@@ -91,3 +91,21 @@ Assemble a private JSON bundle with exactly these fields: checkpoint (one unmodi
 The importer checks the bundle and replacement key, creates and verifies a private SQLite scratch database in the target directory, reconstructs the target-specific journal and binding, fsyncs it, consumes the nonce and advances the independent floors, then publishes using Linux renameat2 with RENAME_NOREPLACE and fsyncs the destination directory. It does not start the node or admit it as a voter. Start the recovered node explicitly using the original independent directory and new certificate/key paths. Confirm non-voting status and current replication, then use authenticated membershipPropose for promotion. Verify a fresh committed write and restart.
 
 Publication is fail-closed rather than guaranteed resumable after a crash. If the process dies after consuming the nonce or advancing the floors but before durable publication, do not roll those files back, reuse the authorization, or manually publish a leftover scratch file. Stop and use the distinct spare-slot recovery procedure; an automated interrupted-publication repair workflow is not implemented. Inspect the result if final directory fsync fails. Repeated recovery, loss of independent records, loss of quorum, hostile host/operator, and simultaneous rollback of both storage volumes remain outside the guarantees.
+
+### Repeated disk loss and interrupted publication (experimental)
+
+The rotation experiment now persists the last committed active certificate and public-key fingerprints for every slot in the independent security floor, separately from any staged-key catch-up override. Repeated recovery uses the recorded previous credential, not an operator-supplied previous certificate or a guess from genesis. The replacement must have a newer epoch and a different certificate/key, and the checkpoint registry must retain the independently observed credential history. Revoked slots cannot be recovered through this path.
+
+Compatibility: a legacy epochs-only security floor may be extended with credential fingerprints only if its observed epochs are still at genesis (0/1). A previously rotated legacy floor fails closed; no automatic migration or reconstruction of unknown active fingerprints is provided. Non-rotation builds retain their original format. Do not delete the floor to force an upgrade.
+
+Before consuming a recovery nonce, the importer now durably records the exact verified scratch file path, SHA-256 file digest, canonical signed manifest and intended credential/election floors in an independent token-bound pending-publication record. The ordinary node startup path refuses to start while this record exists, including if the destination database has already been renamed. The nonce and independent floors are advanced before no-replace rename, and the pending record is removed only after destination-directory fsync.
+
+If an import is interrupted, while the original signed manifest and challenge are still valid, use:
+
+```text
+raftdb-identity-experiment --recovery-resume DB SLOT INITIAL PORT native|wasmer PIN_DIR
+```
+
+This command acquires the original exclusive lease, checks the pending record, verifies that exactly one of the recorded scratch file and destination exists, checks the exact file digest and private file permissions, idempotently advances the same authorized floors, completes no-replace publication if required, and fsyncs before removing the startup fence. It cannot consume that authorization for a different file, slot or credential. Do not manually edit the pending record, rename a scratch file or roll back the independent records. The external authority must ensure the target remains excluded throughout the authorization/publication window.
+
+If the authorization expires or the file is absent, ambiguous or changed, continuation fails closed; automated repair/re-authorization of that pending publication is not implemented. Use an operator-approved distinct spare rather than bypassing the pending record. CI-only fault hooks exercise process exits after pending-marker creation, after floor fsync and after rename. They are excluded from ordinary builds. Full power-loss/storage-controller behavior, compromised local storage and physical multi-host failover are not established by these process-exit tests.
