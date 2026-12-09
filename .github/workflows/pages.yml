@@ -37,6 +37,22 @@ jobs:
           if [ -f frontend/package-lock.json ]; then npm --prefix frontend ci --no-audit --no-fund; else npm --prefix frontend install --no-audit --no-fund; fi
       - name: Package dashboard with tested WASM assets
         run: npm run build:frontend
+      - name: Install pinned Emscripten and SQLite source
+        run: |
+          sudo apt-get update && sudo apt-get install -y tcl-dev tcl unzip nlohmann-json3-dev
+          git clone --depth 1 --branch 4.0.15 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install 4.0.15
+          "$RUNNER_TEMP/emsdk/emsdk" activate 4.0.15
+          mkdir -p "$RUNNER_TEMP/raftdb-browser"
+          cd "$RUNNER_TEMP/raftdb-browser"
+          curl -fsSL --retry 3 https://www.sqlite.org/2026/sqlite-src-3540100.zip -o sqlite.zip
+          python3 -c "import hashlib; assert hashlib.sha3_256(open('sqlite.zip','rb').read()).hexdigest()=='877c6f4996ce7adb368686bce21638de9e3d91534832ad3d9d119037d1bc22ad'"
+          unzip -q sqlite.zip
+          echo "SQLITE_SOURCE=$PWD/sqlite-src-3540100" >> "$GITHUB_ENV"
+      - name: Build unified C++ browser engine
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          bash frontend/build-unified.sh
       - name: Install Chromium
         run: npm --prefix frontend exec -- playwright install --with-deps chromium
       - name: Browser integration and UI tests
@@ -51,6 +67,7 @@ jobs:
           trap 'kill "$SERVER" || true' EXIT
           for i in {1..20}; do curl -fsS "$RAFTDB_BASE_URL" >/dev/null && break; sleep 1; done
           npm run test:browser
+          node frontend/unified-browser-test.js
       - name: Upload Pages artifact
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v3

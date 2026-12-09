@@ -95,7 +95,13 @@ struct NodeHost {
 #if defined(RAFTDB_WASI_PIPE)
  std::string pipeManifest;int logicalTime=0;
  int now(){return logicalTime;}
- const char* transport_name()const{return "wasi-pipe";}
+ const char* transport_name()const{
+#if defined(RAFTDB_BROWSER)
+ return "browser-local";
+#else
+ return "wasi-pipe";
+#endif
+ }
  unsigned long long tls_received()const{return 0;}
  unsigned long long tls_rejected()const{return 0;}
  unsigned long long tls_dropped()const{return 0;}
@@ -129,7 +135,11 @@ struct NodeHost {
    else{if(db.scalar("SELECT COUNT(*) FROM temporal_transactions")!=0)throw std::runtime_error("Refusing nonempty application without Raft configuration");Statement s(db.db,"INSERT INTO native_raft_config VALUES(1,?,?,?)");s.integer(1,id);s.integer(2,n);s.integer(3,port);s.done();}
    db.exec("CREATE TABLE IF NOT EXISTS native_raft_transport(singleton INTEGER PRIMARY KEY CHECK(singleton=1),manifest TEXT NOT NULL)");
 #if defined(RAFTDB_WASI_PIPE)
+#if defined(RAFTDB_BROWSER)
+   const std::string manifest="browser-local-v1";
+#else
    const std::string manifest="wasi-pipe:"+pipeManifest;
+#endif
    bool secure=true;
 #else
    const std::string manifest=tls?tls->manifest():"udp-lab";
@@ -171,7 +181,9 @@ static int field(const void* bytes,int i){int v;std::memcpy(&v,static_cast<const
 extern "C" void host_send(const void* bytes,int len){
  if(!node||len!=FRAME||field(bytes,1)!=node->id)throw std::runtime_error("Invalid outgoing Raft frame");
  int to=field(bytes,2);if(to<0||to>=node->n||to==node->id)throw std::runtime_error("Invalid outgoing peer");
- #if defined(RAFTDB_WASI_PIPE)
+ #if defined(RAFTDB_BROWSER)
+ browser_send(bytes,len);
+ #elif defined(RAFTDB_WASI_PIPE)
  std::cout<<"@send "<<raft_pipe::hex(static_cast<const unsigned char*>(bytes),len)<<"\n"<<std::flush;
  #else
  if(node->tls){node->tls->send(bytes,len,to);return;}
@@ -394,7 +406,9 @@ static void command_line(const std::string& line){
  }catch(const std::exception& e){std::cout<<"{\"error\":"<<quote(e.what())<<"}\n";}
  std::cout.flush();
 }
-#if defined(RAFTDB_WASI_PIPE)
+#if defined(RAFTDB_BROWSER)
+// Browser lifecycle is implemented in frontend/browser-runtime.cpp.
+#elif defined(RAFTDB_WASI_PIPE)
 int main(int argc,char** argv){
  try{
   if(argc!=6)throw std::runtime_error("Usage: raftdb-wasi-guest DB NODE_ID PEERS BASE_PORT TRANSPORT_MANIFEST");

@@ -1,0 +1,62 @@
+const {chromium}=require('playwright');
+const assert=require('node:assert/strict');
+const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
+(async()=>{const browser=await chromium.launch({headless:true});try{
+ const page=await browser.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
+ await page.route('**/*',route=>route.request().url().startsWith(base)?route.continue():route.abort());
+ await page.goto(base+'unified.html');
+ await page.waitForFunction(()=>document.querySelector('#unified-status')?.textContent==='UNIFIED C++ WASM ONLINE',{},{timeout:60000});
+ const result=await page.evaluate(async()=>{
+  const c=globalThis.unifiedCluster;
+  function check(v,msg){if(!v)throw Error(msg);}
+  const set=(table,key,value,from=0,to=null)=>({op:'set',table,key,value,from,to});
+  const apply=(op,ts,body)=>{const r=c.commit({op,ts,...body});check(r.outcome==='applied',JSON.stringify(r));return r.revision;};
+  const scan=table=>({op:'scan',table});
+  const query=(rev,at,plan,id=c.leader())=>c.call(id,{op:'snapshot',revision:rev,at,plan}).rows.map(r=>r.values);
+  let a=apply('temporal',1000,{changes:[set('products','A',{id:1,price:100,tenant:'A',secret:99}),set('products','B',{id:2,price:80,tenant:'B',secret:88})]});
+  let b=apply('temporal',1100,{changes:[set('products','A',{id:1,price:55,tenant:'A',secret:99},100,200)]});
+  check(query(a,150,scan('products'))[0].price===100,'historical knowledge');
+  check(query(b,150,scan('products'))[0].price===55,'valid time correction');
+  const compiled=c.call(c.leader(),{op:'select-snapshot',revision:b,at:150,sql:'SELECT id, price FROM products WHERE price >= ? ORDER BY price DESC',params:[60]});
+  check(compiled.rows.length===1&&compiled.rows[0].values.id===2,'C++ SELECT');
+  apply('secBootstrap',1200,{subject:'root',tenant:'A'});
+  apply('secIdentity',1201,{actor:'root',subject:'alice',value:{tenant:'A',roles:['reader']}});
+  for(const action of ['read','history','write'])apply('secPolicy',1202,{actor:'root',key:action,value:{effect:'allow',action,role:'reader',table:'products',columns:'*'}});
+  apply('secPolicy',1203,{actor:'root',key:'deny',value:{effect:'deny',action:'read',role:'reader',table:'products',columns:['secret']}});
+  const q={op:'query',revision:b,at:150,select:'SELECT id, price FROM products',params:[]};
+  const authorized=c.client('alice',q,1300);check(authorized.status===200&&authorized.body.rows.length===1&&authorized.body.rows[0].values.price===55,'secured SELECT');
+  check(c.client('alice',{...q,select:'SELECT secret FROM products'},1301).status===400,'denied column');
+  const write={op:'secWrite',ik:'browser-0001',changes:[set('products','A',{id:1,price:40,tenant:'A',secret:99},125,175)]};
+  check(c.client('alice',write,1302).status===200,'secured write');
+  check(c.client('alice',write,1303).status===200,'idempotent replay');
+  check(c.client('alice',{...write,changes:[set('products','A',{id:1,price:30,tenant:'A',secret:99},125,175)]},1304).status===409,'idempotent conflict');
+  check(c.client('alice',{op:'secWrite',ik:'browser-0002',changes:[set('products','B',{id:2,price:30,tenant:'A',secret:88})]},1305).status===403,'tenant write denial');
+  // SQL schema and constraints run in the same engine, not SQL.js.
+  let rev=c.statuses()[c.leader()].revision;
+  apply('sqlSchema',1400,{base:rev,schema:{name:'items',ddl:'CREATE TABLE items(id INTEGER PRIMARY KEY, qty INTEGER CHECK(qty>=0))'}});
+  rev=c.statuses()[c.leader()].revision;
+  const patch=c.call(c.leader(),{op:'sql-plan',revision:rev,at:0,ts:1401,sql:'INSERT INTO items VALUES(?,?)',params:[1,4]});
+  const receipt=c.commit(patch);check(receipt.outcome==='applied','managed SQL patch');
+  check(c.call(c.leader(),{op:'sql-query',revision:receipt.revision,at:150,sql:'SELECT qty FROM items',params:[]})[0].qty===4,'managed SQL query');
+  // Isolate a follower, commit and compact, then recover from a snapshot.
+  const leader=c.leader(),lag=(leader+1)%3;c.crash(lag);
+  for(let i=0;i<132;i++)apply('temporal',1500+i,{changes:[set('bulk',String(i),{v:i})]});
+  const latest=c.statuses()[leader].revision;
+  c.call(leader,{op:'compact'});check(c.statuses()[leader].base>0,'compaction');
+  await c.restart(lag);c.step(2400);
+  check(c.statuses()[lag].revision===latest,'snapshot catchup');
+  check(query(a,150,scan('products'),lag)[0].price===100,'snapshot historical equality');
+  const old=c.leader();c.crash(old);c.step(1800);check(c.leader()!==old,'leader failover');
+  const survivor=c.leader(),other=c.nodes.findIndex((n,i)=>n?.up&&i!==survivor);
+  c.crash(other);check(c.client('alice',q,2000).status===503,'minority fenced read');
+  await c.restart(other);await c.restart(old);c.step(2400);check(c.leaders().length===1,'recovery');
+  await saveUnifiedCheckpoint('ci-unified',c);
+  const images=await loadUnifiedCheckpoint('ci-unified'),restored=await UnifiedCluster.open(images);
+  const restoredRows=restored.call(restored.leader(),{op:'snapshot',revision:a,at:150,plan:scan('products')}).rows;
+  check(restoredRows.length===2&&restoredRows[0].values.price===100,'checkpoint restore');
+  restored.close();
+  return {revision:latest,base:c.statuses().map(n=>n.base),runtime:c.statuses().map(n=>n.runtime)};
+ });
+ assert.deepEqual(result.runtime,['unified-cpp-wasm','unified-cpp-wasm','unified-cpp-wasm']);
+ assert.deepEqual(errors,[]);console.log('PASS: unified C++ browser replicas, temporal SELECT, secured fences, managed SQL, compaction, snapshot catch-up, failover, minority rejection and IndexedDB checkpoint',result);
+}finally{await browser.close()}})().catch(e=>{console.error(e);process.exitCode=1});
