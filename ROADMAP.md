@@ -289,7 +289,7 @@ Identity administration now validates slot numbers, canonical unsigned epoch str
 
 Batch B adds opt-in enrollment for slots declared empty in the immutable genesis. A security administrator commits the candidate's unique CA-issued credential after proof of possession. An external authority and a majority of the current voters attest the checkpoint used for offline first provisioning. The new host resumes as a restricted learner, then catches up and can be promoted through the authenticated membership API. Native, pipe-host and actual Wasmer integration gates cover enrollment, interrupted publication, replay, catch-up and promotion. See [RECOVERY.md](RECOVERY.md#first-enrollment-of-an-unconfigured-slot-experimental).
 
-Remaining Batch B work includes physical multi-host and power-loss validation, independent-record loss and expired-publication repair. Batch C and R4c remain planned.
+The experimental identity workflow runs full native Raft failover, minority denial and snapshot catch-up over mTLS across three Linux network namespaces. The hosted runner gives each node its own network stack and DNS names. Physical multi-host and power-loss validation still require dedicated hardware. Independent-record loss and expired-publication repair also remain open. Batch C and R4c remain planned.
 
 ## Phase 4 — C++ analytical execution
 
@@ -310,4 +310,8 @@ The standalone trusted operator supports persistent snapshot and interval materi
 
 Authenticated materialized snapshot and interval queries use replicated view definitions and a bounded leader-local cache. Each read obtains a fresh quorum fence and scopes reuse to the explicit data revision, valid-time coordinates and the caller's current identity and rules. Interval queries require one definition covering the requested interval. Tests cover tenant isolation, permission revocation, scheduled policy changes and recomputation after leader failover.
 
-Comparative profiling on browser, Wasmer and distributed hosts remains a Phase 4 gate. Finish the engine acceptance gates before promoting ontology and higher-level bindings. Sentrilis owns the ontology model lifecycle.
+The shared profiling fixture compares row and columnar aggregation of 768 temporal records over 32 groups. It checks result parity before recording timings and reports p50, p95 and p99 for snapshot and interval queries. The Core workflow profiles standalone native processes and HTTPS queries against a three-process native Raft cluster. The WASI workflow profiles standalone Wasmer processes. The frontend workflow times the same authorized queries inside Chromium's unified runtime. Each run uses two warm-ups and 21 measured samples per variant and mode, alternating plan order. Standalone timings include process startup. Distributed HTTPS timings include authentication, transport and a Raft read fence. Browser timings include the in-browser read fence. The numbers characterize the CI fixture and its execution paths.
+
+Run the shared profile with `python3 analytics_profile.py core-dist/raftdb-local` or `python3 analytics_profile.py --runtime wasmer ./wasmer-local.sh`. The distributed fixture uses `python3 native-client-tests.py core-dist/raftdb-raft-local --profile-analytics`. Set `RAFTDB_PROFILE_ANALYTICS=1` for the unified browser integration test.
+
+Finish the engine acceptance gates before promoting ontology and higher-level bindings. Sentrilis owns the ontology model lifecycle.
