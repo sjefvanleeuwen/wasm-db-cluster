@@ -4,11 +4,13 @@ on:
     branches: [main]
     paths:
       - 'frontend/**'
+      - 'analytics_profile.py'
       - '.github/workflows/pages.yml'
   pull_request:
     branches: [main]
     paths:
       - 'frontend/**'
+      - 'analytics_profile.py'
       - '.github/workflows/pages.yml'
   workflow_run:
     workflows: ["RaftDB Core CI"]
@@ -60,6 +62,7 @@ jobs:
         run: npm --prefix frontend exec -- playwright install --with-deps chromium
       - name: Browser integration and UI tests
         env:
+          RAFTDB_PROFILE_ANALYTICS: '1'
           RAFTDB_BASE_URL: http://127.0.0.1:8080/wasm-db-cluster/
           RAFTDB_FULL_BROWSER_TESTS: ${{ (github.event_name == 'workflow_run' || steps.core.outputs.cache-hit != 'true') && '1' || '0' }}
         run: |

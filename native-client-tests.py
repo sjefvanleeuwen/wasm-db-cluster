@@ -74,6 +74,22 @@ with tempfile.TemporaryDirectory() as d:
         for action in ['read','write']:
             submit('secPolicy',actor='root',key=action,value={'effect':'allow','action':action,'role':'writer','table':'records','columns':'*'})
         submit('secPolicy',actor='root',key='deny-secret',value={'effect':'deny','action':'read','role':'writer','table':'records','columns':['secret']})
+        if '--profile-analytics' in sys.argv[2:]:
+            from analytics_profile import profile, workload
+            fixture=workload()
+            for action in ('read','history'):
+                submit('secPolicy',actor='root',key='analytics-'+action,
+                       value={'effect':'allow','action':action,'role':'writer','table':'analyticsSamples','columns':'*'})
+            size=fixture['batchSize']
+            for start in range(0,len(fixture['changes']),size):
+                revision=submit('temporal',changes=fixture['changes'][start:start+size])
+            auth=token()
+            def query(coordinates,plan):
+                code,result=api(l,{'op':'query','revision':revision,**coordinates,'plan':plan},auth)
+                if code!=200:raise RuntimeError((code,result))
+                return result
+            print(json.dumps(profile(fixture,query,'three-native-raft-processes-https'),indent=2))
+            sys.exit(0)
         def change(k,tenant,v):return {'op':'set','table':'records','key':k,'from':0,'value':{'tenant':tenant,'v':v,'secret':99}}
         rev=submit('temporal',changes=[change('a','A',1),change('b','B',2)])
         tok=token();q={'op':'query','plan':{'op':'scan','table':'records'}}
