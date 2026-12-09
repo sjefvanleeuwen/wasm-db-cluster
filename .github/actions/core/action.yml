@@ -17,7 +17,7 @@ runs:
     - name: Compute core version
       id: key
       shell: bash
-      run: echo "value=raftdb-core-v1-ubuntu24-${{ runner.arch }}-${{ hashFiles('raft-node.cpp', 'runtime.js', 'database.js', 'temporal.js', 'temporal-tests.js', 'durability.js', 'file-storage.js', 'clock.js', 'recovery-tests.js', 'temporal-sql.js', 'sql-tests.js', 'file-storage-tests.js', 'security.js', 'security-tests.js', 'algebra.js', 'algebra-tests.js', 'integrity.js', 'secure-sql.js', 'phase23-tests.js', 'native-security.js', 'native-security-tests.js', 'native-gateway.js', 'tls-transport.js', 'encrypted-storage.js', 'native-node.js', 'native-node-tests.js', 'increment-tests.js', 'gateway-increment-tests.js', 'native-async-gateway.js', 'raftdb-client.js', 'resource-quota.js', 'key-provider.js', 'query-compiler.js', 'planning-increment-tests.js', 'optimizer-tests.js', 'spill-operators.js', 'encrypted-spill.js', 'spill-tests.js', 'native-spill-tests.js', 'phase3-final-tests.js', 'scale-tests.js', 'phase3-benchmark.js', 'native-planning-tests.js', 'providers.js', 'native-provider.js', 'tests.js', 'db-tests.js', 'provider-tests.js', 'run-provider-tests.js', 'build-core.sh', 'package.json', 'package-lock.json', '.github/actions/core/action.yml') }}" >> "$GITHUB_OUTPUT"
+      run: echo "value=raftdb-core-v1-ubuntu24-${{ runner.arch }}-${{ hashFiles('raft-node.cpp', 'query-kernel.cpp', 'query-kernel-native-test.cpp', 'query-kernel.js', 'query-kernel-tests.js', 'runtime.js', 'database.js', 'temporal.js', 'temporal-tests.js', 'durability.js', 'file-storage.js', 'clock.js', 'recovery-tests.js', 'temporal-sql.js', 'sql-tests.js', 'file-storage-tests.js', 'security.js', 'security-tests.js', 'algebra.js', 'algebra-tests.js', 'integrity.js', 'secure-sql.js', 'phase23-tests.js', 'native-security.js', 'native-security-tests.js', 'native-gateway.js', 'tls-transport.js', 'encrypted-storage.js', 'native-node.js', 'native-node-tests.js', 'increment-tests.js', 'gateway-increment-tests.js', 'native-async-gateway.js', 'raftdb-client.js', 'resource-quota.js', 'key-provider.js', 'query-compiler.js', 'planning-increment-tests.js', 'optimizer-tests.js', 'spill-operators.js', 'encrypted-spill.js', 'spill-tests.js', 'native-spill-tests.js', 'phase3-final-tests.js', 'scale-tests.js', 'phase3-benchmark.js', 'native-planning-tests.js', 'providers.js', 'native-provider.js', 'tests.js', 'db-tests.js', 'provider-tests.js', 'run-provider-tests.js', 'build-core.sh', 'package.json', 'package-lock.json', '.github/actions/core/action.yml') }}" >> "$GITHUB_OUTPUT"
     - name: Restore exact verified core assets
       id: restore
       uses: actions/cache/restore@v4
@@ -83,6 +83,7 @@ runs:
       shell: bash
       run: |
         test -s core-dist/raft-node.wasm
+        test -s core-dist/query-kernel.wasm
         test -s core-dist/vendor/sqljs/sql-wasm.wasm
         test -s core-dist/vendor/sqljs/sql-wasm.js
         test "$(cat core-dist/core-version.txt)" = "${{ steps.key.outputs.value }}"

@@ -4,6 +4,10 @@ on:
     branches: [main]
     paths:
       - 'raft-node.cpp'
+      - 'query-kernel.cpp'
+      - 'query-kernel-native-test.cpp'
+      - 'query-kernel.js'
+      - 'query-kernel-tests.js'
       - 'runtime.js'
       - 'database.js'
       - 'temporal.js'
@@ -61,6 +65,10 @@ on:
     branches: [main]
     paths:
       - 'raft-node.cpp'
+      - 'query-kernel.cpp'
+      - 'query-kernel-native-test.cpp'
+      - 'query-kernel.js'
+      - 'query-kernel-tests.js'
       - 'runtime.js'
       - 'database.js'
       - 'temporal.js'

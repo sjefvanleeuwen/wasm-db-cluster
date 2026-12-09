@@ -13,6 +13,7 @@ for marker, file in [
     ('SQL_RUNTIME', 'temporal-sql.js'),
     ('SECURITY_RUNTIME', 'security.js'),
     ('SPILL_RUNTIME', 'spill-operators.js'),
+    ('QUERY_KERNEL_RUNTIME', 'query-kernel.js'),
     ('ALGEBRA_RUNTIME', 'algebra.js'),
     ('INTEGRITY_RUNTIME', 'integrity.js'),
     ('SECURE_SQL_RUNTIME', 'secure-sql.js'),
@@ -34,10 +35,13 @@ for marker, file in [
     ('SPILL_TESTS', 'spill-tests.js'),
     ('PHASE3_FINAL_TESTS', 'phase3-final-tests.js'),
     ('SCALE_TESTS', 'scale-tests.js'),
+    ('QUERY_KERNEL_TESTS', 'query-kernel-tests.js'),
 ]:
     key = '/* ' + marker + ' */'
     assert s.count(key) == 1, key
     s = s.replace(key, (root / file).read_text())
+assert s.count('QUERY_KERNEL_BASE64') == 1
+s = s.replace('QUERY_KERNEL_BASE64', base64.b64encode((root / 'core-dist/query-kernel.wasm').read_bytes()).decode())
 assert s.count('RAFT_BASE64') == 1
 s = s.replace('RAFT_BASE64', base64.b64encode((root / 'core-dist/raft-node.wasm').read_bytes()).decode())
 (root / 'dist').mkdir(exist_ok=True)

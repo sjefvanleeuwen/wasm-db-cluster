@@ -64,6 +64,7 @@ function algSubtract(a,b){
 function algJoin(a,b,on){
  if(!Array.isArray(on)||!on.length||on.length>16)throw Error('Join keys required');for(const p of on){algField(p.left);algField(p.right)}
  if(b.length>a.length){const swapped=algJoin(b,a,on.map(p=>({left:p.right,right:p.left})));return swapped.map(r=>({...r,values:Object.fromEntries(Object.entries(r.values).sort(([a],[b])=>a<b?-1:a>b?1:0))}));}
+ const kernel=currentQueryKernel();if(kernel)return kernel.join(a,b,on,algGet,algKey);
  const index=new Map(),key=(row,side)=>{const a=on.map(p=>algGet(row,p[side]));return a.some(v=>v===null||typeof v==='object')?null:algKey(a)};
  for(const r of b){const k=key(r,'right');if(k===null)continue;if(!index.has(k))index.set(k,[]);index.get(k).push(r)}
  const result=[];let work=0;
@@ -177,7 +178,7 @@ function algCompareKeys(a,b,fields){
  }return 0;
 }
 function algSort(rows,by){
- const fields=algSortSpec(by),decorated=rows.map((r,i)=>({r,i,keys:algSortKeys(r,fields)}));
+ const fields=algSortSpec(by),kernel=currentQueryKernel();if(kernel)return kernel.sort(rows,fields,algSortKeys,algCompareKeys);const decorated=rows.map((r,i)=>({r,i,keys:algSortKeys(r,fields)}));
  decorated.sort((a,b)=>algCompareKeys(a.keys,b.keys,fields)||a.i-b.i);return decorated.map(x=>x.r);
 }
 function algAggregate(rows,measures){
@@ -186,6 +187,7 @@ function algAggregate(rows,measures){
   const values=rows.map(r=>algGet(r,m.field)).filter(v=>v!==null);
   if(m.fn==='count')return [m.as,values.length];if(!values.length)return [m.as,null];
   if(values.some(v=>typeof v!=='number'||!Number.isFinite(v)))throw Error('Numeric aggregation requires numbers');
+  const kernel=currentQueryKernel();if(kernel)return [m.as,kernel.aggregate(values,m.fn)];
   let value;if(m.fn==='sum'||m.fn==='avg'){value=values.reduce((a,b)=>a+b,0);if(m.fn==='avg')value/=values.length}else if(m.fn==='min')value=Math.min(...values);else if(m.fn==='max')value=Math.max(...values);else throw Error('Unknown aggregate');
   if(!Number.isFinite(value))throw Error('Aggregate overflow');return [m.as,value];
  }));
@@ -276,7 +278,7 @@ class TemporalAlgebra {
     const rows=algCap(this.scan(table,alias,entityKey,attribute));this.metrics.scans++;this.metrics.scanRows+=rows.length;if(this.metrics.scanRows>50000)throw Error('Query scan budget exceeded');this.scanCache.set(key,rows);return rows;
    }
    case'limit':{if(!Number.isInteger(p.count)||p.count<0||p.count>ALG_LIMIT)throw Error('Invalid limit');if(p.count===0)return [];if(this.scanIterator&&algStreamable(p.input,depth+1,!!this.spillFactory)){const out=[];for(const row of this.stream(p.input,depth+1)){out.push(row);if(out.length>=p.count)break}return p.count?out:[]}return input().slice(0,p.count);}
-   case'filter':return input().filter(r=>algPredicate(p.where,r));
+   case'filter':{const rows=input(),kernel=currentQueryKernel();return kernel&&['eq','ne','lt','le','gt','ge','isNull'].includes(p.where?.op)?kernel.filter(rows,p.where,algGet):rows.filter(r=>algPredicate(p.where,r));}
    case'project':{if(!Array.isArray(p.fields)||!p.fields.length||p.fields.length>64)throw Error('Invalid projection');const fields=p.fields.map(v=>typeof v==='string'?{field:algField(v),as:algField(v)}:{field:algField(v.field),as:algField(v.as)});if(new Set(fields.map(f=>f.as)).size!==fields.length)throw Error('Duplicate projection alias');return input().map(r=>({...r,values:Object.fromEntries(fields.map(f=>[f.as,algGet(r,f.field)]))}))}
    case'joinGraph':return this.spillFactory?this.collect(this.spillGraph(p,depth)):algJoinGraph(p.inputs,p.edges,this,depth);
    case'sort':return this.spillFactory?this.collect(this.spillSort(p,depth)):algSort(input(),p.by);
@@ -324,7 +326,7 @@ function optimizeTemporalPlan(plan,depth=0){
  return p;
 }
 if(typeof module!=='undefined'){
- const spill=require('./spill-operators');
+ const spill=require('./spill-operators');Object.assign(global,require('./query-kernel'));
  // The spill implementation uses the same canonical comparison/interval semantics.
  Object.assign(global,{algSortSpec,algSortKeys,algCompareKeys,algField,algGet,algKey,algIntersect,algAggregate,...spill});
  module.exports={TemporalAlgebra,algebraContext,algebraScan,algebraScanRows,algIntersect,optimizeTemporalPlan};

@@ -7,9 +7,12 @@ Security-first, provider-neutral, temporal-by-default architecture. Keep core an
 | 1 | Stabilize Raft, SQLite, persistence, snapshots and temporal SQL; verify native, WASM and browser pipelines | Core, cross-process persistence and browser deployment passed (150 tests/provider) |
 | 2 | Identity provider, RBAC, ABAC, row/column and tenant policies, temporal grants, audit, secure execution boundary; authenticated transport and production host | PARKED — functional baseline accepted for continued development; 123 tests/provider and native security integration passed. Maintenance and regression fixes only; production hardening deferred |
 | 3 | Language-neutral temporal relational algebra: selection, projection, interval joins, union/difference, grouping, graph traversal, integrity, planner | PARKED — functional baseline accepted; 150 tests/provider and native external-memory tests passed; synthetic benchmarks recorded. Maintenance and regression fixes only |
-| 4 | Analytical provider, temporal OLAP, window functions, cubes/materialized views, forecasting and scenario analysis | Next — not started |
-| 5 | Temporal SPARQL and ontology engine, semantic relationships and inference | Planned |
-| 6 | Governed AI agents, tool access, decision provenance and temporal context | Planned |
+| M | C++/WASM migration of database runtime; native and portable WASM ABI, differential parity | ACTIVE — first typed execution kernels committed, CI pending | 
+| 4 | C++ analytical provider, columnar temporal OLAP, vectorized execution, windows and materialized views | Deferred until migration baseline |
+| 5 | Temporal ontology engine, semantic relationships and inference | Planned |
+| 6 | Extended GraphQL and Prisma-style typed nested SDK | Planned |
+| 7 | Governed AI agents, tool access, decision provenance and temporal context | Planned |
+| Optional | SPARQL/RDF interoperability adapter | Planned |
 
 ## Rules
 - Authorization is evaluated at current policy time and policy revision, independently of historical data query time. Auditors may inspect old policies only under current authorization.
@@ -25,7 +28,7 @@ Security-first, provider-neutral, temporal-by-default architecture. Keep core an
 
 ## Phase 2 feature freeze
 
-Phase 2 is parked as of 2026-12-09. Continue running all security tests and fix regressions or newly identified security defects; do not add discretionary security features during phase 3. Revisit before production exposure: independent security review, certificate lifecycle, direct KMS integration, distributed audit aggregation, cluster-wide tenant quotas, operational hardening and resource isolation for untrusted queries. The accepted development baseline is not a production security certification. Phase 3 is also parked; phase 4 is the next major feature-development priority.
+Phase 2 is parked as of 2026-12-09. Continue running all security tests and fix regressions or newly identified security defects; do not add discretionary security features during phase 3. Revisit before production exposure: independent security review, certificate lifecycle, direct KMS integration, distributed audit aggregation, cluster-wide tenant quotas, operational hardening and resource isolation for untrusted queries. The accepted development baseline is not a production security certification. Phase 3 is also parked; the C++/WASM migration is the next major development priority.
 
 
 ## Phase 3 feature freeze
@@ -62,3 +65,8 @@ CI run 48225089024, commit 0ae945a, Linux x64 / Node.js 22.23.5, synthetic itera
 Sort run buffer peaked at 256 rows with 47 merge heads; join build block peaked at 5 rows for this particular distribution. These are isolated operator measurements, not end-to-end distributed query latency, production capacity, or comparative speedups. Future benchmarks must use multiple runs, controlled datasets, and explicit hardware/configuration. No performance target is assumed without user approval.
 
 Phase 2 and 3 remain frozen for feature expansion; performance work is planned, not started. Security regression checks remain mandatory.
+
+
+## Migration track M — C++ runtime before analytics
+
+Keep the 150-test/provider JavaScript implementation as a reference. M1: typed portable C++17 kernels for materialized scalar filters, numeric aggregates, stable sorting and temporal hash joins; use them by default in native Node/WASM and browser execution with differential tests. M2: port full relational operators, streaming and external-memory orchestration and query planning. M3: port temporal storage mutation and integrity logic and authorization policy evaluation without weakening the current trust boundary. M4: consolidate SQLite C and C++ engine using portable host interfaces; native executable and WASI/Wasmer integration tests. JavaScript should ultimately be frontend/host/SDK glue, not the database computation runtime. No phase 4 implementation until migration checkpoint. Existing security tests remain mandatory. Native C++ kernels and WASM share the same source; full native database executable and Wasmer runtime are not yet available.
