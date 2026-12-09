@@ -18,7 +18,7 @@ async function main(){
  const set=(table,key,value,from=0,to=null)=>({op:'set',table,key,value,from,to});
  const del=(table,key,from=0,to=null)=>({op:'delete',table,key,from,to});
  function apply(command,expected='applied'){
-  ++rev;const raw=JSON.stringify({...command,ts:1000+rev});const reference=state.apply(rev,rev,raw);compare(reference,expected,'reference receipt');
+  ++rev;const raw=JSON.stringify({...command,ts:1000+rev});assert.ok(Buffer.byteLength(raw,'utf8')<=511,'Fixture exceeds replicated command envelope');const reference=state.apply(rev,rev,raw);compare(reference,expected,'reference receipt');
   const native=cli(['apply',rev,raw],expected==='applied'?0:2);compare(native,{revision:rev,outcome:reference},'native receipt');return rev;
  }
  const scan=(table,alias)=>({op:'scan',table,...(alias?{alias}:{})});
@@ -33,7 +33,9 @@ async function main(){
  }
  try{
   cli(['init']);
-  const initial=apply({op:'temporal',changes:[set('p','a',{id:1,v:10,n:null,txt:'β'}),set('p','b',{id:2,v:20,n:1,txt:'😀'}),set('q','a',{pid:1,x:4},10,90),set('q','b',{pid:2,x:8},25,75),set('edge','a',{a:1,b:2}),set('edge','b',{a:2,b:3})]});
+  apply({op:'temporal',changes:[set('p','a',{id:1,v:10,n:null,txt:'β'}),set('p','b',{id:2,v:20,n:1,txt:'😀'})]});
+  apply({op:'temporal',changes:[set('q','a',{pid:1,x:4},10,90),set('q','b',{pid:2,x:8},25,75)]});
+  const initial=apply({op:'temporal',changes:[set('edge','a',{a:1,b:2}),set('edge','b',{a:2,b:3})]});
   apply({op:'temporal',changes:[set('p','a',{id:1,v:15,n:null,txt:'β'},25,75)]});
   query(scan('p'),{revision:initial,at:50});query(scan('p'),{to:null});
   const f={op:'filter',input:scan('p'),where:{op:'or',args:[{op:'isNull',field:'n'},{op:'ge',field:'v',value:20}]}};
