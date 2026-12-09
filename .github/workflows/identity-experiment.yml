@@ -37,6 +37,8 @@ jobs:
           /tmp/identity-raft-kernel-test
           clang++ -std=c++17 -O1 -g -fsanitize=address,undefined identity-hard-state-test.cpp -lcrypto -o /tmp/identity-hard-state-test
           /tmp/identity-hard-state-test
+          clang++ -std=c++17 -O1 -g -fsanitize=address,undefined identity-rotation-policy-test.cpp -o /tmp/identity-rotation-policy-test
+          /tmp/identity-rotation-policy-test
       - name: Compile experimental native host and sidecar
         run: |
           clang++ -O1 -std=c++17 -DRAFTDB_LINKED_HOST -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT native-raft-runtime.cpp raft-node.cpp query-kernel.cpp -pthread -lsqlite3 -lssl -lcrypto -o /tmp/raftdb-identity-experiment
@@ -49,10 +51,14 @@ jobs:
         run: |
           clang++ -O1 -g -std=c++17 -fsanitize=address,undefined identity-transport-test.cpp -pthread -lssl -lcrypto -o /tmp/identity-transport-test
           RAFTDB_IDENTITY_TRANSPORT_TEST=/tmp/identity-transport-test python3 native-membership-tests.py /tmp/raftdb-identity-experiment --identity-experiment
+      - name: Verify controlled rotation in native processes
+        run: python3 native-membership-tests.py /tmp/raftdb-identity-experiment --identity-experiment --rotation-experiment
       - name: Verify experimental sidecar and guest proof protocol over real TLS
         env:
           RAFTDB_WASI_GUEST: /tmp/raftdb-identity-pipe-experiment
-        run: python3 native-membership-tests.py /tmp/raftdb-identity-sidecar-experiment --identity-experiment
+        run: |
+          python3 native-membership-tests.py /tmp/raftdb-identity-sidecar-experiment --identity-experiment
+          python3 native-membership-tests.py /tmp/raftdb-identity-sidecar-experiment --identity-experiment --rotation-experiment
   identity-wasmer:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -79,8 +85,6 @@ jobs:
           curl -fsSL --retry 3 https://get.wasmer.io -o "$RUNNER_TEMP/install-wasmer.sh"
           bash "$RUNNER_TEMP/install-wasmer.sh" v7.5.0
           echo "$HOME/.wasmer/bin" >> "$GITHUB_PATH"
-      - name: Build pinned SQLite and shared WASI dependencies
-        run: bash build-wasi.sh
       - name: Prepare experimental guest launcher
         run: chmod +x wasmer-dynamic-guest.sh
       - name: Verify experimental identity proof and staging in actual Wasmer guests
@@ -91,4 +95,4 @@ jobs:
             -I"$SQLITE_SOURCE" -I"$PWD/wasi-dist/include" native-raft-runtime.cpp raft-node.cpp query-kernel.cpp \
             "$SQLITE_SOURCE/libsqlite3.a" -lunwind -Wl,-z,stack-size=4194304 -o "$RUNNER_TEMP/identity-experiment.wasm"
           c++ -O2 -std=c++17 -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT native-wasi-sidecar.cpp -pthread -lssl -lcrypto -o "$RUNNER_TEMP/identity-sidecar"
-          RAFTDB_WASI_RAFT_MODULE="$RUNNER_TEMP/identity-experiment.wasm" RAFTDB_WASI_GUEST="$PWD/wasmer-dynamic-guest.sh" python3 native-membership-tests.py "$RUNNER_TEMP/identity-sidecar" --identity-experiment
+          RAFTDB_WASI_RAFT_MODULE="$RUNNER_TEMP/identity-experiment.wasm" RAFTDB_WASI_GUEST="$PWD/wasmer-dynamic-guest.sh" python3 native-membership-tests.py "$RUNNER_TEMP/identity-sidecar" --identity-experiment --rotation-experiment
