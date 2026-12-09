@@ -343,7 +343,7 @@ with tempfile.TemporaryDirectory() as d:
             lost_scratch=Path(read_mirrored_registry(target)['pending']['scratch'])
             lost_scratch.unlink()
             reject(args(target),'pending recovery publication')
-            assert 'publication file missing' in offline('--recovery-resume',*offline_args,expected=1,now=expired)
+            assert 'Pending recovery file missing' in offline('--recovery-resume',*offline_args,expected=1,now=expired)
             assert 'challenge is for a different operation' in offline('--recovery-rebuild',*offline_args,*extra,expected=1,now=rebuild_time)
             rebuild=offline('--recovery-rebuild-challenge',*offline_args,now=rebuild_time)
             assert rebuild['firstEnrollment'] and rebuild['nonce']!=renewal['nonce']
