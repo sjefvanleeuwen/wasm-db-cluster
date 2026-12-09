@@ -174,6 +174,18 @@ with tempfile.TemporaryDirectory() as d:
             assert code==200 and verified['proofVerified'] and not verified['committed'] and not verified['admissionEnabled'],(code,verified)
             assert verified['certificateFingerprint']==fingerprint
             assert api(l,verify,root_token)[0]==403
+            # A different certificate with an already registered public key
+            # may receive a challenge, but must fail credential eligibility.
+            ssl('x509','-req','-in',certs/'node3.csr','-CA',certs/'ca.pem','-CAkey',certs/'ca.key','-CAcreateserial','-days','2','-out',certs/'reissued.pem')
+            reused_der=subprocess.run(['openssl','x509','-in',str(certs/'reissued.pem'),'-outform','DER'],capture_output=True,check=True).stdout
+            reused_fp=hashlib.sha256(reused_der).hexdigest()
+            assert reused_fp!=registry['records'][3]['activeFingerprint']
+            code,reused_challenge=api(l,{**request,'certificateFingerprint':reused_fp},root_token)
+            assert code==200,(code,reused_challenge)
+            reused_sig=subprocess.run(['openssl','dgst','-sha256','-sign',str(certs/'node3.key'),'-sigopt','rsa_padding_mode:pss','-sigopt','rsa_pss_saltlen:digest'],input=bytes.fromhex(reused_challenge['message']),capture_output=True,check=True).stdout
+            code,reused_result=api(l,{'op':'identityVerify','nonce':reused_challenge['nonce'],'certificateDer':reused_der.hex(),'signature':reused_sig.hex()},root_token)
+            assert code==409,(code,reused_result)
+            assert registry['records'][3]['activePublicKeyFingerprint']!='0'*64
             assert call(l,'membership')['identityRegistry']['records']==registry['records']
             with sqlite3.connect(root/f'node{l}.sqlite') as conn:
                 raw=conn.execute('SELECT command FROM local_receipts WHERE log_index=?',(verified['authorizationRevision'],)).fetchone()[0]
