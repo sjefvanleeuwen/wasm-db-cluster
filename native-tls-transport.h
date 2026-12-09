@@ -354,7 +354,9 @@ public:
    const char* configured=std::getenv("RAFTDB_CLUSTER_ID");std::string cluster=configured?configured:"";
    if(cluster.size()!=64||cluster.find_first_not_of("0123456789abcdef")!=std::string::npos||cluster.find_first_not_of('0')==std::string::npos)throw std::runtime_error("Invalid TLS cluster ID");
    configure_endpoints();
-   clusterProtocol="raftdb/1/"+cluster;
+   const char* rotation=std::getenv("RAFTDB_ROTATION_EXPERIMENT");
+   if(rotation&&std::string(rotation)!="1")throw std::runtime_error("Invalid rotation experiment mode");
+   clusterProtocol=std::string(rotation?"raftdb/2/":"raftdb/1/")+cluster;
    alpnWire.push_back(static_cast<unsigned char>(clusterProtocol.size()));
    alpnWire.insert(alpnWire.end(),clusterProtocol.begin(),clusterProtocol.end());
    if(SSL_CTX_set_alpn_protos(ctx,alpnWire.data(),static_cast<unsigned>(alpnWire.size()))!=0)throw std::runtime_error("TLS cluster ALPN setup failed");
@@ -401,6 +403,8 @@ public:
   activePins.swap(nextPins);activeKeys.swap(nextKeys);
  }
  void publish_policy(unsigned mask){publish_credentials(mask,pins,keyPins);}
+ const Pin& local_certificate()const{return localPin;}
+ const Pin& local_public_key()const{return localKey;}
  std::string key_manifest()const{
   static const char* hex="0123456789abcdef";std::string value="tls13:";
   for(const auto& pin:keyPins){for(auto b:pin){value+=hex[b>>4];value+=hex[b&15];}value+=':';}
