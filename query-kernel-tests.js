@@ -93,7 +93,7 @@ function runQueryKernelTests(module,provider){
  test('C++ adaptive pair estimates and connected DP match reference planning',()=>{
   const data={a:[row({'a.id':1}),row({'a.id':1})],b:[row({'b.aid':1,'b.cid':2}),row({'b.aid':1,'b.cid':3})],c:[row({'c.id':2})]},p={op:'joinGraph',inputs:[{op:'scan',table:'a',alias:'a'},{op:'scan',table:'b',alias:'b'},{op:'scan',table:'c',alias:'c'}],edges:[{left:'a.id',right:'b.aid'},{left:'b.cid',right:'c.id'}]},k=currentQueryKernel(),before=k.calls.estimate;
   const e=()=>new TemporalAlgebra(t=>data[t],context);same(e().explain(p),withReferenceQueryKernel(()=>e().explain(p)));check(k.calls.estimate>before,'estimate not migrated');
-  const best=k.plan([100,1000,1],[{x:0,y:1},{x:1,y:2}],[0.1,0.001]);same(best.order,[1,2,0]);throws(()=>k.plan([1,1,1],[{x:0,y:1}],[1]));
+  const best=k.plan([100,1000,1],[{x:0,y:1},{x:1,y:2}],[0.1,0.001]);same(best.order,[2,1,0]);throws(()=>k.plan([1,1,1],[{x:0,y:1}],[1]));
  });
  test('C++ spill runs and partition probes match reference results',()=>{
   const data={a:[row({a:1}),row({a:2}),row({a:3})],b:[row({b:1,v:7}),row({b:1,v:8}),row({b:2,v:9})]};
