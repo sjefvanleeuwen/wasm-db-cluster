@@ -44,6 +44,8 @@ with tempfile.TemporaryDirectory() as d:
         if rotation:result['RAFTDB_ROTATION_EXPERIMENT']='1'
         if enrollment:result['RAFTDB_GENESIS_EMPTY_MASK']='24'
         return result
+    def read_mirrored_registry(slot,directory=identity):
+        return json.loads((directory/f'node{slot}.identity').read_text())
     def ssl(*args):
         subprocess.run(['openssl',*map(str,args)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     ssl('req','-x509','-newkey','rsa:2048','-nodes','-days','2','-subj','/CN=Dynamic Raft CA','-keyout',certs/'ca.key','-out',certs/'ca.pem')
@@ -297,15 +299,21 @@ with tempfile.TemporaryDirectory() as d:
             assert 'authorization rejected' in offline('--enrollment-import',*offline_args,*wrong_key,expected=1)
             assert not db.exists()
             offline('--enrollment-import',*offline_args,*extra,expected=86,interrupt='after-marker')
+            binding_name=f'node{target}.identity'
+            before_floors=(identity/binding_name).read_bytes()
+            (identity/binding_name).unlink()
             reject(args(target),'pending recovery publication')
+            assert (identity/binding_name).read_bytes()==before_floors
             offline('--recovery-resume',*offline_args,expected=86,interrupt='after-floors')
+            # A crash can leave the primary one generation behind the mirror.
+            # The next start must preserve the newer, consumed challenge.
+            (identity/binding_name).write_bytes(before_floors)
             reject(args(target),'pending recovery publication')
+            assert read_mirrored_registry(target)['challenge']['consumed']
+            assert read_mirrored_registry(target)==read_mirrored_registry(target,floor_mirror)
             expired=challenge['expires']
-            challenge_record=identity/f'node{target}.recovery-challenge'
-            challenge_record.unlink()
             assert 'Only expired' in offline('--recovery-renew-challenge',*offline_args,expected=1,now=expired-1)
-            assert 'recovery record unavailable' in offline('--recovery-resume',*offline_args,expected=1,now=expired-1)
-            assert not challenge_record.exists() and not db.exists()
+            assert not db.exists()
             assert 'authorization expired' in offline('--recovery-resume',*offline_args,expected=1,now=expired)
             renewal=offline('--recovery-renew-challenge',*offline_args,now=expired)
             assert renewal['firstEnrollment'] and renewal['nonce']!=challenge['nonce']
@@ -327,6 +335,7 @@ with tempfile.TemporaryDirectory() as d:
             assert all((identity/('node3.'+name)).read_bytes()==data for name,data in floors.items())
             write_enrollment()
             offline('--recovery-renew',*offline_args,*extra,expected=86,interrupt='after-renewal',now=expired)
+            (floor_mirror/binding_name).unlink()
             reject(args(target),'pending recovery publication')
             published=offline('--recovery-resume',*offline_args,now=expired)
             for suffix in ('hard-state','security-floor'):
@@ -360,7 +369,7 @@ with tempfile.TemporaryDirectory() as d:
             start(target)
             until(lambda:stable(15))
             assert call(target,'receipt 97')['outcome']=='applied'
-            print('PASS: signed learner provisioning, lost challenge record, renewed attestation, promotion and restart')
+            print('PASS: signed learner provisioning, mirrored pending state, renewed attestation, promotion and restart')
             sys.exit(0)
         if experimental:
             registry=config['identityRegistry']
@@ -771,13 +780,14 @@ with tempfile.TemporaryDirectory() as d:
                         previous_name=peer_certificates.get(lost,f'node{lost}')
                         replacement=f'recovered-{cycle}'
                         lost_mask=full&~(1<<lost)
-                        # Lose the database and one of the two independently
-                        # persisted floor sets. Keep an old DB to test rollback.
+                        # Lose the database and one complete set of slot
+                        # records. Keep an old DB to test rollback.
                         stop(lost)
-                        lost_floor_dir=identity if cycle==0 else floor_mirror
-                        for name in floor_names:
+                        lost_registry_dir=identity if cycle==0 else floor_mirror
+                        binding_name=f'node{lost}.identity'
+                        for name in [binding_name,*floor_names]:
                             assert (identity/name).read_bytes()==(floor_mirror/name).read_bytes()
-                            (lost_floor_dir/name).unlink()
+                            (lost_registry_dir/name).unlink()
                         lost_db=root/f'node{lost}.sqlite'
                         lost_backup=root/f'lost-{lost}.backup'
                         with sqlite3.connect(lost_db) as src, sqlite3.connect(lost_backup) as dst:src.backup(dst)
@@ -867,20 +877,19 @@ with tempfile.TemporaryDirectory() as d:
                         interrupted=subprocess.run([importer,'--recovery-import',*recovery_args,*map(str,extra)],env=interrupted_env,capture_output=True,text=True,timeout=30)
                         assert interrupted.returncode==86,(boundary,interrupted.returncode,interrupted.stdout,interrupted.stderr)
                         assert lost_db.exists()==(cycle==1)
+                        if cycle==1:(identity/binding_name).unlink()
                         reject(args(lost),'pending recovery publication')
                         if cycle==0:
                             # The marker is durable but the authorization has
                             # not yet been consumed. Resume until the next
                             # interruption boundary, after floor fsync.
-                            challenge_record=identity/f'node{lost}.recovery-challenge'
-                            assert not json.loads(challenge_record.read_text())['consumed']
+                            assert not read_mirrored_registry(lost)['challenge']['consumed']
                             interrupted=subprocess.run([importer,'--recovery-resume',*recovery_args],env=dict(env(slot=lost),RAFTDB_TEST_RECOVERY_INTERRUPT='after-floors'),capture_output=True,text=True,timeout=30)
                             assert interrupted.returncode==86,(interrupted.returncode,interrupted.stdout,interrupted.stderr)
-                            assert json.loads(challenge_record.read_text())['consumed']
+                            assert read_mirrored_registry(lost)['challenge']['consumed']
                             assert not lost_db.exists()
                             reject(args(lost),'pending recovery publication')
-                        pending_file=identity/f'node{lost}.recovery-pending'
-                        pending=json.loads(pending_file.read_text())
+                        pending=read_mirrored_registry(lost)['pending']
                         prepared=lost_db if lost_db.exists() else Path(pending['scratch'])
                         # Alter one byte and confirm continuation rejects the
                         # changed file without removing the startup fence.
@@ -890,7 +899,8 @@ with tempfile.TemporaryDirectory() as d:
                         with prepared.open('r+b') as f:
                             f.seek(100);f.write(original_byte)
                         result=offline('--recovery-resume')
-                        assert not pending_file.exists()
+                        assert read_mirrored_registry(lost)['pending'] is None
+                        assert read_mirrored_registry(lost)==read_mirrored_registry(lost,floor_mirror)
                         assert all((identity/name).read_bytes()==(floor_mirror/name).read_bytes() for name in floor_names)
                         assert result=={'published':True,'slot':lost,'checkpointIndex':snap['index'],'voting':False,'networkStarted':False},result
                         assert lost_db.exists() and not (lost_db.stat().st_mode&0o077)
@@ -915,7 +925,7 @@ with tempfile.TemporaryDirectory() as d:
                         assert code==202,(code,p)
                         until(lambda:stable(full));commit(110+2*cycle,10+2*cycle)
                         stop(lost);start(lost);until(lambda:receipt_all(110+2*cycle))
-                        print(f'PASS: missing database and {lost_floor_dir.name} floors, signed import and authenticated promotion')
+                        print(f'PASS: missing database and all {lost_registry_dir.name} records, signed import and authenticated promotion')
 
 
 

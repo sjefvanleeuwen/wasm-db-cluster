@@ -137,6 +137,8 @@ int main(){
   NativeIdentityFence f(bound,1,3,20000,"genesis","native-test",true,true);
   assert(f.pending_recovery_publication()["test"]=="pending");
   rejected([&]{f.issue_recovery_nonce(200);});
+  assert(!std::filesystem::exists(root+"/node1.recovery-challenge"));
+  assert(f.issue_recovery_nonce(200,120,std::string(64,'a')).size()==64);
  }
  // Losing the identity binding must not allow a new token to be minted
  // over the surviving records, even with no local database.
@@ -218,12 +220,32 @@ int main(){
   rejected([&]{f.recovery_floors();});
  }
  assert(setenv("RAFTDB_IDENTITY_MODE","new",1)==0);
+ const auto newDb=root+"/new-mirrored.sqlite";
  {
-  NativeIdentityFence f(root+"/new-mirrored.sqlite",3,3,20000,"genesis","native-test");
+  NativeIdentityFence f(newDb,3,3,20000,"genesis","native-test");
   f.observe_hard_state(1,-1,0);
   f.observe_security_floor(initialEpochs,0,127);
   assert(read(root+"/node3.hard-state")==read(mirror+"/node3.hard-state"));
   assert(read(root+"/node3.security-floor")==read(mirror+"/node3.security-floor"));
+ }
+ assert(setenv("RAFTDB_IDENTITY_MODE","resume",1)==0);
+ {
+  NativeIdentityFence f(newDb,3,3,20000,"genesis","native-test",true);
+  f.issue_recovery_nonce(100,120);
+  f.begin_recovery_publication(nlohmann::json{{"test","pending"}});
+ }
+ const auto mirrorBinding=mirror+"/node3.identity";
+ const auto validBinding=read(mirrorBinding);
+ auto conflict=nlohmann::json::parse(validBinding);
+ conflict["pending"]=nullptr;
+ {std::ofstream out(mirrorBinding);out<<conflict.dump();}
+ rejected([&]{NativeIdentityFence f(newDb,3,3,20000,"genesis","native-test",true,true);});
+ {std::ofstream out(mirrorBinding);out<<validBinding;}
+ std::filesystem::remove(root+"/node3.identity");
+ {
+  NativeIdentityFence f(newDb,3,3,20000,"genesis","native-test",true,true);
+  assert(f.pending_recovery_publication()["test"]=="pending");
+  assert(read(root+"/node3.identity")==read(mirrorBinding));
  }
  std::filesystem::remove_all(root);
 }
