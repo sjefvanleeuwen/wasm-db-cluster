@@ -28,6 +28,7 @@
 #include "identity-transport-policy.h"
 #include <cstdlib>
 #include <arpa/inet.h>
+#include "identity-peer-discovery.h"
 #endif
 class NativeTlsTransport {
 public:
@@ -72,7 +73,8 @@ private:
  raft_identity::TransportGate gate;
  std::string clusterProtocol;
  std::vector<unsigned char> alpnWire;
- std::vector<sockaddr_in> endpoints;
+ std::vector<raft_identity::PeerEndpoint> endpoints;
+ sockaddr_in bindEndpoint{};
  bool explicitEndpoints=false;
 #endif
  std::vector<std::unique_ptr<Peer>> peers;
@@ -111,35 +113,28 @@ private:
   return digest(x.get());
  }
  static sockaddr_in address(int p){sockaddr_in a{};a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);a.sin_port=htons(p);return a;}
- sockaddr_in peer_address(int peer)const{
+ sockaddr_in peer_address(int peer){
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
-  if(explicitEndpoints)return endpoints.at(peer);
+  if(explicitEndpoints)return endpoints.at(peer).next();
 #endif
   return address(port+peer);
  }
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
- // Explicit IPv4 endpoints, one for each immutable slot. Discovery is
- // configuration only; a network address never proves node identity.
+ // Static slot names, dynamic address resolution on reconnect. Names never
+ // grant identity; the TLS certificate/key and cluster binding still do.
  void configure_endpoints(){
-  const char* raw=std::getenv("RAFTDB_PEER_ENDPOINTS");if(!raw)return;
-  std::string value=raw;if(value.empty()||value.size()>512)throw std::runtime_error("Invalid peer endpoints");
-  std::size_t begin=0;
-  while(begin<value.size()){
-   auto end=value.find(',',begin);auto token=value.substr(begin,end==std::string::npos?end:end-begin);
-   auto colon=token.find(':');if(colon==std::string::npos||colon!=token.rfind(':'))throw std::runtime_error("Expected IPv4:port peer endpoint");
-   auto host=token.substr(0,colon),p=token.substr(colon+1);
-   if(p.empty()||p.size()>5||p.find_first_not_of("0123456789")!=std::string::npos)throw std::runtime_error("Invalid peer port");
-   unsigned number=static_cast<unsigned>(std::stoul(p));sockaddr_in a{};
-   a.sin_family=AF_INET;a.sin_port=htons(number);
-   if(number<1024||number>65535||inet_pton(AF_INET,host.c_str(),&a.sin_addr)!=1)throw std::runtime_error("Invalid peer endpoint");
-   auto ip=ntohl(a.sin_addr.s_addr);
-   if((ip>>24)==0||(ip>>24)>=224)throw std::runtime_error("Invalid unicast peer address");
-   for(auto old:endpoints)if(old.sin_addr.s_addr==a.sin_addr.s_addr&&old.sin_port==a.sin_port)throw std::runtime_error("Duplicate peer endpoint");
-   endpoints.push_back(a);if(endpoints.size()>static_cast<std::size_t>(n))throw std::runtime_error("Too many peer endpoints");
-   if(end==std::string::npos)break;
-   begin=end+1;if(begin==value.size())throw std::runtime_error("Empty peer endpoint");
+  const char* raw=std::getenv("RAFTDB_PEER_ENDPOINTS");
+  const char* local=std::getenv("RAFTDB_PEER_BIND");
+  if(!raw){if(local)throw std::runtime_error("Peer bind requires endpoint map");return;}
+  endpoints=raft_identity::parse_peer_endpoints(raw,n);
+  if(local){
+   auto bind=raft_identity::PeerEndpoint::parse(local);
+   if(!bind.numeric)throw std::runtime_error("Peer bind requires numeric IPv4 address");
+   bindEndpoint=bind.next();
+  }else{
+   if(!endpoints.at(id).numeric)throw std::runtime_error("DNS local endpoint requires RAFTDB_PEER_BIND");
+   bindEndpoint=endpoints.at(id).next();
   }
-  if(endpoints.size()!=static_cast<std::size_t>(n))throw std::runtime_error("Expected one endpoint per slot");
   explicitEndpoints=true;
  }
 #endif
@@ -367,7 +362,10 @@ public:
    SSL_CTX_set_options(ctx,SSL_OP_NO_RENEGOTIATION);
    listener.fd=socket(AF_INET,SOCK_STREAM,0);int yes=1;
    if(listener.fd<0||setsockopt(listener.fd,SOL_SOCKET,SO_REUSEADDR,&yes,sizeof yes)!=0||!nonblocking(listener.fd))throw std::runtime_error("TLS listener setup failed");
-   auto a=peer_address(id);
+   auto a=address(port+id);
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+   if(explicitEndpoints)a=bindEndpoint;
+#endif
    if(bind(listener.fd,reinterpret_cast<sockaddr*>(&a),sizeof a)!=0||listen(listener.fd,n*3)!=0)throw std::runtime_error("TLS peer bind failed");
    peers.resize(n);for(int i=0;i<n;++i)if(i!=id)peers[i]=std::make_unique<Peer>();
    for(int i=0;i<n;++i)if(i!=id)peers[i]->thread=std::thread([this,i]{writer(i);});
