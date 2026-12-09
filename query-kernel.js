@@ -2,17 +2,74 @@
  * One synchronous instance per host; no await/reentrancy within a call.
  * The reference engine remains available for differential testing. */
 class WasmQueryKernel{
- constructor(module){const x=new WebAssembly.Instance(module,{}).exports;if(x.qk_abi()!==1)throw Error('Unsupported query kernel ABI');this.x=x;this.capacity=x.qk_capacity();this.calls={filter:0,aggregate:0,sort:0,join:0};}
+ constructor(module){const x=new WebAssembly.Instance(module,{}).exports;if(x.qk_abi()!==2)throw Error('Unsupported query kernel ABI');this.x=x;this.capacity=x.qk_capacity();this.calls={filter:0,aggregate:0,sort:0,join:0,compound:0,coalesce:0,coverage:0,traverse:0};}
  view(name,Type,length=this.capacity){return new Type(this.x.memory.buffer,this.x[name](),length)}
  check(n){if(n<0||n>this.capacity)throw Error('Query kernel capacity exceeded')}
- filter(rows,p,get){
+ encodeComparison(rows,p,get){
   this.check(rows.length);const op={eq:0,ne:1,lt:2,le:3,gt:4,ge:5,isNull:6}[p.op];if(typeof op!=='number')throw Error('Unsupported kernel filter');
   const a=this.view('qk_lhs',Float64Array),b=this.view('qk_rhs',Float64Array),k=this.view('qk_kinds',Int32Array);
   // Dictionary ranks preserve JavaScript UTF-16 lexical order for strings.
   const values=rows.map(r=>[get(r,p.field),op===6?null:Object.hasOwn(p,'other')?get(r,p.other):p.value]);
   const strings=[...new Set(values.flat().filter(v=>typeof v==='string'))].sort(),rank=new Map(strings.map((v,i)=>[v,i]));
   for(let i=0;i<values.length;i++){const [x,y]=values[i];k[i]=op===6?(x===null?2:0):x!==null&&y!==null&&typeof x===typeof y&&['number','string','boolean'].includes(typeof x)?1:0;if(k[i]===1){a[i]=typeof x==='string'?rank.get(x):Number(x);b[i]=typeof y==='string'?rank.get(y):Number(y)}}
-  const n=this.x.qk_filter(rows.length,op);if(n<0)throw Error('Query kernel filter failed');this.calls.filter++;const ix=this.view('qk_index',Int32Array,n);return Array.from(ix,i=>rows[i]);
+  return op;
+ }
+ filter(rows,p,get){const op=this.encodeComparison(rows,p,get);const n=this.x.qk_filter(rows.length,op);if(n<0)throw Error('Query kernel filter failed');this.calls.filter++;const ix=this.view('qk_index',Int32Array,n);return Array.from(ix,i=>rows[i]);
+ }
+ compound(rows,p,get){
+  this.check(rows.length);if(!rows.length)return [];
+  const x=this.x;let nodes=0;x.qk_truth_reset();
+  const visit=(v,depth=0)=>{
+   if(!v||depth>32||++nodes>1024)throw Error('Invalid predicate');
+   if(v.op==='and'||v.op==='or'){
+    if(!Array.isArray(v.args)||!v.args.length||v.args.length>32)throw Error('Invalid predicate operands');
+    visit(v.args[0],depth+1);
+    for(let i=1;i<v.args.length;i++){visit(v.args[i],depth+1);if(x.qk_truth_combine(rows.length,v.op==='and'?0:1)!==0)throw Error('Predicate stack overflow')}
+   }else if(v.op==='not'){visit(v.arg,depth+1);if(x.qk_truth_combine(rows.length,2)!==0)throw Error('Predicate stack overflow')}
+   else if(x.qk_truth_push(rows.length,this.encodeComparison(rows,v,get))!==0)throw Error('Predicate stack overflow');
+  };
+  try{visit(p);const n=x.qk_truth_finish(rows.length);if(n<0)throw Error('Query kernel predicate failed');this.calls.compound++;return Array.from(this.view('qk_index',Int32Array,n),i=>rows[i])}finally{x.qk_truth_reset()}
+ }
+ encodeIntervals(rows,side,key){
+  this.check(rows.length);const keys=this.view('qk_'+side+'_keys',Int32Array),from=this.view('qk_'+side+'_from',Float64Array),to=this.view('qk_'+side+'_to',Float64Array);
+  for(let i=0;i<rows.length;i++){const r=rows[i];keys[i]=key(r,i);from[i]=r.from;to[i]=r.to===null?Infinity:r.to}
+ }
+ readSpans(n,project){
+  if(n===-2)throw Error('Temporal query row limit exceeded');if(n===-3)throw Error('Query kernel work limit exceeded');if(n<0)throw Error('Query kernel interval operation failed');
+  const l=this.view('qk_out_left',Int32Array,n),r=this.view('qk_out_right',Int32Array,n),f=this.view('qk_out_from',Float64Array,n),t=this.view('qk_out_to',Float64Array,n);
+  return Array.from({length:n},(_,i)=>({values:project(l[i],r[i]),from:f[i],to:t[i]===Infinity?null:t[i]}));
+ }
+ coalesce(rows,keyOf){
+  const ids=new Map();this.encodeIntervals(rows,'left',r=>{const k=keyOf(r.values);if(!ids.has(k))ids.set(k,ids.size+1);return ids.get(k)});
+  const n=this.x.qk_coalesce(rows.length);this.calls.coalesce++;return this.readSpans(n,i=>rows[i].values);
+ }
+ coverage(a,b,on,mode,fields,get,keyOf){
+  const ids=new Map(),id=v=>{const k=keyOf(v);if(!ids.has(k))ids.set(k,ids.size+1);return ids.get(k)};
+  const key=(r,side)=>{if(on===null)return id(r.values);const v=on.map(p=>get(r,p[side]));return v.some(x=>x===null||typeof x==='object')?0:id(v)};
+  this.encodeIntervals(b,'right',r=>key(r,'right'));this.encodeIntervals(a,'left',r=>key(r,'left'));
+  const n=this.x.qk_coverage_join(a.length,b.length,mode);this.calls.coverage++;
+  return this.readSpans(n,(i,j)=>{
+   const l=a[i];if(mode!==0)return l.values;
+   if(fields.some(k=>Object.hasOwn(l.values,k)))throw Error('Use distinct scan aliases');
+   return {...l.values,...Object.fromEntries(fields.map(k=>[k,j<0?null:get(b[j],k)]))};
+  });
+ }
+ intersect(a,b,keyOf){
+  // Exact tuple equality is represented by a shared synthetic key. The
+  // C++ join intersects intervals; the host retains the left tuple.
+  const ids=new Map(),key=r=>{const k=keyOf(r.values);if(!ids.has(k))ids.set(k,ids.size+1);return ids.get(k)};
+  this.encodeIntervals(b,'right',key);this.encodeIntervals(a,'left',key);
+  const n=this.x.qk_join(a.length,b.length);this.calls.join++;return this.readSpans(n,i=>a[i].values);
+ }
+ traverse(edges,p,c,get,keyOf){
+  this.check(edges.length);const ids=new Map(),vertices=[null],id=v=>{if(!['string','number'].includes(typeof v))throw Error('Invalid graph endpoint');const k=keyOf(v);if(!ids.has(k)){ids.set(k,vertices.length);vertices.push(v)}return ids.get(k)};
+  const root=id(p.start);this.encodeIntervals(edges,'left',r=>id(get(r,p.fromField)));
+  const dest=this.view('qk_right_keys',Int32Array);for(let i=0;i<edges.length;i++)dest[i]=id(get(edges[i],p.toField));
+  const n=this.x.qk_traverse(edges.length,root,p.maxDepth??4,c.from,c.to===null?Infinity:c.to);
+  if(n<0)return this.readSpans(n,()=>null);
+  const nodes=this.view('qk_path_nodes',Int32Array,n*9),lengths=this.view('qk_path_length',Int32Array,n),f=this.view('qk_out_from',Float64Array,n),t=this.view('qk_out_to',Float64Array,n);
+  this.calls.traverse++;
+  return Array.from({length:n},(_,i)=>{const path=Array.from(nodes.subarray(i*9,i*9+lengths[i]),v=>vertices[v]);return {values:{start:p.start,end:path[path.length-1],depth:path.length-1,path},from:f[i],to:t[i]===Infinity?null:t[i]}});
  }
  aggregate(values,fn){
   this.check(values.length);this.view('qk_numbers',Float64Array,values.length).set(values);if(this.x.qk_aggregate(values.length)!==0)throw Error('Query kernel aggregate failed');this.calls.aggregate++;

@@ -7,7 +7,7 @@ function runQueryKernelTests(module,provider){
   const a=e().execute(plan),b=withReferenceQueryKernel(()=>e().execute(plan));same(a,b);
  };
  test('WASM ABI loaded and materialized scalar comparisons run in C++',()=>{
-  const k=currentQueryKernel();check(k?.x.qk_abi()===1,'WASM not active');const before=k.calls.filter;
+  const k=currentQueryKernel();check(k?.x.qk_abi()===2,'WASM not active');const before=k.calls.filter;
   const data={a:[row({v:1}),row({v:'1'}),row({v:null}),row({v:2}),row({v:true}),row({v:'β'}),row({v:'😀'})]};
   for(const op of ['eq','ne','lt','le','gt','ge','isNull'])for(const value of [1,'β',null,true])differential(data,{op:'filter',input:scan('a'),where:{op,field:'v',value}});
   check(k.calls.filter>before,'filter never called WASM');
@@ -43,6 +43,40 @@ function runQueryKernelTests(module,provider){
    const k=currentQueryKernel(),before=k.calls.aggregate;const p={op:'group',input:scan('records'),by:[],measures:[{fn:'sum',field:'v',as:'s'}]};same(g.query('alice-token',p).rows.map(r=>r.values),[{s:3}]);check(k.calls.aggregate>before,'gateway did not use kernel');
    throws(()=>g.query('alice-token',{op:'filter',input:scan('records'),where:{op:'eq',field:'secret',value:99}}));
   }finally{x.close()}
+ });
+ test('Compound predicate C++ three-valued truth tables and eager field checks',()=>{
+  const vals=[null,0,1,'1',true],data={a:vals.flatMap(a=>vals.map(b=>row({a,b})))},k=currentQueryKernel(),before=k.calls.compound;
+  const x={op:'eq',field:'a',value:1},y={op:'eq',field:'b',value:1},z={op:'isNull',field:'b'};
+  for(const p of [{op:'and',args:[x,y]},{op:'or',args:[x,y,z]},{op:'not',arg:{op:'and',args:[x,{op:'or',args:[y,z]}]}}])differential(data,{op:'filter',input:scan('a'),where:p});
+  check(k.calls.compound>before,'compound not called');
+  throws(()=>new TemporalAlgebra(()=>[row({a:0})],context).execute({op:'filter',input:scan('a'),where:{op:'and',args:[x,{op:'eq',field:'hidden',value:1}]}}));
+ });
+ test('C++ coalescing preserves group insertion order, touching boundaries and infinity',()=>{
+  const k=currentQueryKernel(),before=k.calls.coalesce,data={a:[row({v:'B'},10,30),row({v:'A'},0,20),row({v:'B'},0,10),row({v:'B'},25,null),row({v:'A'},50,60)]};
+  differential(data,{op:'coalesce',input:scan('a')},{mode:'interval',from:0,to:null,revision:1});check(k.calls.coalesce>before,'coalesce not called');
+ });
+ test('C++ outer, anti and semi joins preserve bag multiplicity and half-open gaps',()=>{
+  const k=currentQueryKernel(),before=k.calls.coverage,data={a:[row({id:1,v:'x'},0,100),row({id:1,v:'x'},0,100),row({id:null,v:'n'},0,null),row({id:2,v:'z'},0,50)],b:[row({rid:1,r:4},10,40),row({rid:1,r:5},20,60),row({rid:1,r:6},70,100),row({rid:null,r:9},0,null)]};
+  for(const op of ['leftJoin','antiJoin','semiJoin'])differential(data,{op,left:scan('a'),right:scan('b'),on:[{left:'id',right:'rid'}],...(op==='leftJoin'?{rightFields:['rid','r']}:{} )},{mode:'interval',from:0,to:null,revision:1});
+  check(k.calls.coverage>=before+3,'coverage not called');
+ });
+ test('C++ interval set intersection and difference match reference with duplicate tuples',()=>{
+  const data={a:[row({v:1},0,100),row({v:2},0,null),row({v:1},0,100)],b:[row({v:1},10,20),row({v:1},15,40),row({v:1},60,90),row({v:2},50,null)]};
+  for(const op of ['union','difference','intersect'])differential(data,{op,left:scan('a'),right:scan('b')},{mode:'interval',from:0,to:null,revision:1});
+ });
+ test('C++ graph traversal preserves breadth-first paths, cycles, duplicate edges and validity',()=>{
+  const k=currentQueryKernel(),before=k.calls.traverse,data={a:[row({src:'A',dst:'B'},0,60),row({src:'A',dst:'C'},20,null),row({src:'B',dst:'D'},10,80),row({src:'D',dst:'A'},0,100),row({src:'C',dst:'D'},40,90),row({src:'B',dst:'D'},40,70),row({src:'D',dst:'E'},55,null)]};
+  differential(data,{op:'traverse',input:scan('a'),fromField:'src',toField:'dst',start:'A',maxDepth:5},{mode:'interval',from:0,to:null,revision:1});check(k.calls.traverse>before,'traversal not called');
+ });
+ test('Randomized coverage and set operations match reference',()=>{
+  let seed=5;const rand=n=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed%n};
+  for(let trial=0;trial<20;trial++){
+   const mk=(k,n)=>Array.from({length:n},()=>{const f=rand(40);return row({[k]:rand(5)===0?null:rand(4)},f,rand(6)===0?null:f+1+rand(40))});
+   const data={a:mk('a',12),b:mk('b',14)},c={mode:'interval',from:0,to:null,revision:1};
+   for(const op of ['leftJoin','antiJoin','semiJoin'])differential(data,{op,left:scan('a'),right:scan('b'),on:[{left:'a',right:'b'}],...(op==='leftJoin'?{rightFields:['b']}:{} )},c);
+   const sets={a:data.a,b:data.b.map(r=>({...r,values:{a:r.values.b}}))};
+   for(const op of ['intersect','difference'])differential(sets,{op,left:scan('a'),right:scan('b')},c);
+  }
  });
  return results;
 }
