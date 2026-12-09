@@ -31,6 +31,8 @@ jobs:
         run: |
           clang++ -std=c++17 -O1 -g -fsanitize=address,undefined identity-lifecycle-test.cpp -o /tmp/identity-lifecycle-test
           /tmp/identity-lifecycle-test
+          clang++ -std=c++17 -O1 -g -fsanitize=address,undefined identity-enrollment-test.cpp -lcrypto -o /tmp/identity-enrollment-test
+          /tmp/identity-enrollment-test
           clang++ -std=c++17 -O1 -g -fsanitize=address,undefined identity-raft-kernel-test.cpp -o /tmp/identity-raft-kernel-test
           /tmp/identity-raft-kernel-test
       - name: Compile experimental native host and sidecar
