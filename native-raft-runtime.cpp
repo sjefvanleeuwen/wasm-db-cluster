@@ -254,11 +254,17 @@ static void receive_frames(){
   std::memcpy(reinterpret_cast<void*>(inbox_ptr()),frame.data(),FRAME);deliver(node->now(),FRAME);
  }
 }
+#include "workflow/native_scheduler.inc"
+static bool automatic_scheduler=false;
 static void command_line(const std::string& line){
  try{
   std::istringstream input(line);std::string op;input>>op;
   if(op=="status"){
    std::cout<<"{\"id\":"<<node->id<<",\"role\":"<<get(1,0)<<",\"term\":"<<get(2,0)<<",\"last\":"<<get(4,0)<<",\"commit\":"<<get(5,0)<<",\"applied\":"<<get(6,0)<<",\"base\":"<<get(16,0)<<",\"snapshotBytes\":"<<host_snapshot_size()<<",\"transport\":"<<quote(node->tls?"mtls13":"udp-lab")<<",\"tlsReceived\":"<<(node->tls?node->tls->received():0)<<",\"tlsRejected\":"<<(node->tls?node->tls->denied():0)<<",\"tlsDropped\":"<<(node->tls?node->tls->lost():0)<<",\"revision\":"<<node->db.scalar("SELECT COALESCE(MAX(tx),0) FROM temporal_transactions")<<"}\n";
+  }else if(op=="scheduler-tick"){
+   std::string now;input>>now;int id=scheduler_tick(integer(now,-TIME,TIME));std::cout<<"{\"accepted\":"<<id<<"}\n";
+  }else if(op=="scheduler-on"||op=="scheduler-off"){
+   automatic_scheduler=op=="scheduler-on";std::cout<<"{\"enabled\":"<<(automatic_scheduler?"true":"false")<<"}\n";
   }else if(op=="ready-activities"){
    std::string at,limit;input>>at>>limit;workflow_replication::ready_activities(node->db,integer(at,-TIME,TIME),integer(limit,1,100));
   }else if(op=="due-timers"){
@@ -267,7 +273,7 @@ static void command_line(const std::string& line){
    const int ok=compact_log();std::cout<<"{\"compacted\":"<<(ok?"true":"false")<<",\"base\":"<<get(16,0)<<"}\n";
   }else if(op=="submit"){
    std::string id,raw;input>>id;std::getline(input,raw);auto first=raw.find_first_not_of(" \t");if(first==std::string::npos)throw std::runtime_error("Missing command");raw.erase(0,first);
-   int request=static_cast<int>(integer(id,1,2147483646));if(get(1,0)!=2)throw std::runtime_error("Not leader");
+   int request=static_cast<int>(integer(id,1,1999999999));if(get(1,0)!=2)throw std::runtime_error("Not leader");
    {Statement kind(node->db.db,"SELECT CASE WHEN json_valid(?) THEN json_extract(?,'$.op') ELSE '' END");kind.text(1,raw);kind.text(2,raw);if(kind.row()&&kind.str(0)=="activity")workflow_replication::parse_activity(node->db,raw);else if(workflow_replication::is_command(node->db,raw))workflow_replication::parse(node->db,raw);else parse(node->db,request,raw);}
    std::string existing=receipt(request);
    if(!existing.empty()&&existing!=raw)throw std::runtime_error("Idempotency key conflict");
@@ -295,12 +301,17 @@ int main(int argc,char** argv){
   int id=static_cast<int>(integer(argv[2],0,n-1)),port=static_cast<int>(integer(argv[4],1024,65535-n));
   Db db(argv[1]);db.init();db.exec("PRAGMA synchronous=FULL");NodeHost host(db,id,n,port);node=&host;if(argc==10)host.tls=std::make_unique<NativeTlsTransport>(id,n,port,argv[6],argv[7],argv[8],argv[9]);else host.open();host.configure();host.recover();
   std::cout<<"{\"ready\":"<<id<<"}\n"<<std::flush;
-  std::string pending;bool running=true;
+  std::string pending;bool running=true;int next_schedule=0;
   while(running){
    pollfd fds[2]={{host.fd,POLLIN,0},{STDIN_FILENO,POLLIN,0}};
    int rc=poll(fds,2,10);if(rc<0&&errno!=EINTR)throw std::runtime_error("poll failed");
    if(host.tls||(rc>0&&fds[0].revents&POLLIN))receive_frames();
    tick(host.now());
+   if(automatic_scheduler&&host.now()>=next_schedule){
+    next_schedule=host.now()+250;
+    auto now=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    scheduler_tick(now);
+   }
    if(rc>0&&fds[1].revents&(POLLIN|POLLHUP)){
     char bytes[2048];auto count=::read(STDIN_FILENO,bytes,sizeof bytes);
     if(count==0){running=false;continue;}if(count<0){if(errno==EINTR)continue;throw std::runtime_error("stdin failed");}
