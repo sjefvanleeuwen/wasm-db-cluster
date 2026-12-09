@@ -317,6 +317,29 @@ struct NodeHost {
  }
 };
 static NodeHost* node=nullptr;
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+// This gate can narrow the original TLS pin set, never expand it.
+// A staged or replacement certificate is not a transport credential.
+static void publish_identity_transport(){
+ auto& c=*node;
+#if defined(RAFTDB_WASI_PIPE)
+ const auto& pins=c.pipeManifest;const auto& keys=c.pipeKeyManifest;
+#else
+ const auto pins=c.tls->manifest(),keys=c.tls->key_manifest();
+#endif
+ unsigned allowed=0;
+ for(unsigned i=0;i<raft_identity::slots;++i){
+  const auto& record=c.identities.records()[i];
+  if(record.epoch&&!record.revoked&&record.active==identity_pin(pins.substr(6+65*i,64))&&
+     c.identities.public_key(record.active)==identity_pin(keys.substr(6+65*i,64)))allowed|=1u<<i;
+ }
+#if defined(RAFTDB_WASI_PIPE)
+ std::cout<<"@identity-policy "<<allowed<<"\n"<<std::flush;
+#else
+ c.tls->publish_policy(allowed);
+#endif
+}
+#endif
 static int field(const void* bytes,int i){int v;std::memcpy(&v,static_cast<const unsigned char*>(bytes)+i*4,4);return v;}
 extern "C" void host_send(const void* bytes,int len){
  if(!node||len!=FRAME||field(bytes,1)!=node->id)throw std::runtime_error("Invalid outgoing Raft frame");
@@ -355,6 +378,7 @@ extern "C" void host_persist(const void* bytes,int len){
   }catch(...){try{c.db.exec("ROLLBACK");}catch(...){}throw;}
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
   c.identities=installedIdentities;
+  if(c.snapshotDirty&&c.installPending)publish_identity_transport();
 #endif
   c.snapshotDirty=false;c.installPending=false;
  }catch(...){c.fatal=true;throw;}
@@ -430,7 +454,7 @@ extern "C" void host_event(int kind,int who,int index,int value,int request){
   std::memcpy(bytes.data(),reinterpret_cast<const void*>(p),bytes.size());
   raft_identity::Change decoded{};
   if(!raft_identity::decode(bytes,decoded)){node->fatal=true;throw std::runtime_error("Malformed committed identity operation");}
-  node->identities.apply(decoded,static_cast<unsigned>(value));
+  if(node->identities.apply(decoded,static_cast<unsigned>(value)))publish_identity_transport();
   return;
  }
 #endif
@@ -484,7 +508,7 @@ static ClientJson membership_status(){
  const auto& cluster=node->identities.cluster();
  result["identityRegistry"]={{"clusterId",raft_pipe::hex(cluster.data(),cluster.size())},
   {"records",std::move(identities)},{"appliedIndex",get(6,0)},
-  {"transportEnforced",false},{"experimental",true}};
+  {"transportEnforced",false},{"fixedPinPolicyEnforced",true},{"clusterTlsBinding",true},{"experimental",true}};
 #endif
  return result;
 }
@@ -790,7 +814,11 @@ int main(int argc,char** argv){
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
   host.pipeKeyManifest=argv[9];if(!raft_pipe::valid_manifest(host.pipeKeyManifest,n))throw std::runtime_error("Invalid TLS key manifest");
 #endif
-  host.configure();host.recover();std::cout<<"{\"ready\":"<<id<<"}\n"<<std::flush;
+  host.configure();host.recover();
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+  publish_identity_transport();
+#endif
+  std::cout<<"{\"ready\":"<<id<<"}\n"<<std::flush;
   std::string line;
   while(std::getline(std::cin,line)){
    if(line.size()>131072)throw std::runtime_error("Bridge line limit");
@@ -844,7 +872,11 @@ int main(int argc,char** argv){
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
   host.enrollmentProofs=std::make_unique<raft_identity::ProofService>(expected_cluster,argv[6]);
 #endif
-  host.configure();host.recover();if(argc==18)host.api=std::make_unique<NativeClientGateway>(int(integer(argv[11],1024,65535)),argv[12],argv[13],argv[14],argv[15],argv[16],argv[17]);
+  host.configure();host.recover();
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+  publish_identity_transport();
+#endif
+  if(argc==18)host.api=std::make_unique<NativeClientGateway>(int(integer(argv[11],1024,65535)),argv[12],argv[13],argv[14],argv[15],argv[16],argv[17]);
   std::cout<<"{\"ready\":"<<id<<"}\n"<<std::flush;
   std::string pending;bool running=true;
   while(running){
