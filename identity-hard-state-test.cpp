@@ -97,5 +97,45 @@ int main(){
   NativeIdentityFence f(db,0,3,20000,"genesis","native-test");
   rejected([&]{f.observe_hard_state(3,1,2);});
  }
+ // Independent active map is immutable at equal epochs and cannot
+ // silently downgrade to the older epochs-only floor.
+ std::string bound=root+"/bound.sqlite";
+ std::array<std::string,7> certs{},keys{};
+ for(unsigned i=0;i<7;++i){certs[i]=std::string(64,char('1'+i));keys[i]=std::string(64,char('a'+i%6));}
+ // Use distinct keys, including slot 6.
+ keys[6]=std::string(64,'8');
+ assert(setenv("RAFTDB_IDENTITY_MODE","new",1)==0);
+ {
+  NativeIdentityFence f(bound,1,3,20000,"genesis","native-test");
+  f.observe_hard_state(1,-1,1);
+  f.observe_security_floor({1,1,1,1,1,1,1},0,127,certs,keys);
+ }
+ {std::ofstream out(bound);out<<"test";}
+ assert(setenv("RAFTDB_IDENTITY_MODE","resume",1)==0);
+ {
+  NativeIdentityFence f(bound,1,3,20000,"genesis","native-test");
+  auto changed=certs;changed[1]=std::string(64,'9');
+  rejected([&]{f.observe_security_floor({1,1,1,1,1,1,1},0,127,changed,keys);});
+  rejected([&]{f.observe_security_floor({1,1,1,1,1,1,1},0,127);});
+  auto changedKeys=keys;changedKeys[1]=std::string(64,'0');
+  rejected([&]{f.observe_security_floor({1,2,1,1,1,1,1},0,127,changed,changedKeys);});
+  changedKeys[1]=std::string(64,'d');
+  f.observe_security_floor({1,2,1,1,1,1,1},0,127,changed,changedKeys);
+ }
+ std::filesystem::remove(bound);
+ {
+  NativeIdentityFence f(bound,1,3,20000,"genesis","native-test",true);
+  auto state=f.recovery_floors();
+  assert(state["security"]["epochs"][1]=="2");
+  assert(state["security"]["activeCertificates"][1]==std::string(64,'9'));
+  f.begin_recovery_publication(nlohmann::json{{"test","pending"}});
+ }
+ rejected([&]{NativeIdentityFence f(bound,1,3,20000,"genesis","native-test");});
+ rejected([&]{NativeIdentityFence f(bound,1,3,20000,"genesis","native-test",true);});
+ {
+  NativeIdentityFence f(bound,1,3,20000,"genesis","native-test",true,true);
+  assert(f.pending_recovery_publication()["test"]=="pending");
+  rejected([&]{f.issue_recovery_nonce(200);});
+ }
  std::filesystem::remove_all(root);
 }
