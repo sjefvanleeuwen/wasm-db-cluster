@@ -297,6 +297,19 @@ with tempfile.TemporaryDirectory() as d:
             if experimental:assert call(i,'membership')['identityRegistry']['records']==registry['records']
             assert call(i,f'get membershipFacts A {first} 50')[0]['value']=={'v':1}
             assert call(i,'status')['transport']=='mtls13'
+        if experimental:
+            l=until(leader)
+            cancel={'op':'identityCancelStage','slot':3,'expectedEpoch':'2','stagedFingerprint':fingerprint}
+            assert api(l,cancel,alice_token)[0]==403
+            assert api(l,{**cancel,'expectedEpoch':'1'},root_token)[0]==409
+            code,cancelled=api(l,cancel,root_token)
+            assert code==202 and cancelled['accepted'] and not cancelled['committed'],(code,cancelled)
+            expected_records[3].update(epoch='3',stagedFingerprint='0'*64,stagedPublicKeyFingerprint='0'*64)
+            until(lambda:all(call(i,'membership')['identityRegistry']['records']==expected_records for i in nodes))
+            assert api(l,cancel,root_token)[0]==409
+            assert api(l,{**request,'expectedEpoch':'3'},root_token)[0]==409
+            assert all(call(i,'membership')['identityRegistry']['fixedPinPolicyEnforced'] for i in nodes)
+            print('PASS: authorized stage cancellation, historical credential retained, active transport unchanged')
         print('PASS: authenticated dynamic Raft processes, learner snapshot, 3→4→5 voters, minority rejection, failover, removal/rejoin, persisted membership, bootstrap mismatch and historical recovery')
     finally:
         for i in list(nodes):stop(i)
