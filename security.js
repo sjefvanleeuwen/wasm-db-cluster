@@ -46,7 +46,7 @@ function securityReplayAllowed(store,at,revision,c){
  const policy=new TemporalPolicyEngine(store,at,revision);
  return c.op==='secWrite'?!!policy.identity(c.actor):policy.admin(c.actor);
 }
-function securedAlgebra(store,policy,identity,context,exporting=false){
+function securedAlgebra(store,policy,identity,context,exporting=false,engineOptions={}){
  const filter=(table,row)=>{
   const read=policy.read(identity,table,row,context.explicitTime);
   if(!read||!exporting)return read;
@@ -58,7 +58,7 @@ function securedAlgebra(store,policy,identity,context,exporting=false){
  return new TemporalAlgebra(
   (table,alias,key)=>{guard(table);return algebraScan(store,context,table,alias,row=>filter(table,row),key)},
   context,
-  (table,alias,key)=>{guard(table);return algebraScanRows(store,context,table,alias,row=>filter(table,row),key)}
+  (table,alias,key)=>{guard(table);return algebraScanRows(store,context,table,alias,row=>filter(table,row),key)},engineOptions
  );
 }
 class TemporalPolicyEngine {

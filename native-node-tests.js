@@ -2,7 +2,7 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),crypto=require('node:crypto'),{fork,execFileSync}=require('node:child_process');
 const {EncryptedRaftStorage}=require('./encrypted-storage'),{NativeDatabaseNode}=require('./native-node'),{MutualTlsProvider}=require('./tls-transport');
 const https=require('node:https'),{JwtIdentityProvider,FileSecurityAudit}=require('./native-security'),{NativeSecurityGateway}=require('./native-async-gateway'),{createSecureApiServer}=require('./native-gateway');
-const {RaftDBClient}=require('./raftdb-client'),{PrincipalQuota}=require('./resource-quota');
+const {RaftDBClient}=require('./raftdb-client'),{PrincipalQuota}=require('./resource-quota'),{EncryptedSpillWorkspace}=require('./encrypted-spill');
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 async function child(){
  let host,transport,api;
@@ -21,7 +21,7 @@ async function child(){
     const cfg=m.config,read=n=>fs.readFileSync(path.join(cfg.dir,n));
     const identity=new JwtIdentityProvider(cfg.auth);
     const audit=new FileSecurityAudit(path.join(cfg.dir,'audit-'+cfg.id+'.jsonl'),Buffer.from(cfg.auditKey,'hex'));
-    api=createSecureApiServer(new NativeSecurityGateway(host,identity,{audit,maxWait:2500,quota:new PrincipalQuota({burst:50,perSecond:20,maxConcurrent:4})}),{key:read('n'+cfg.id+'.key'),cert:read('n'+cfg.id+'.pem')});
+    api=createSecureApiServer(new NativeSecurityGateway(host,identity,{audit,maxWait:2500,quota:new PrincipalQuota({burst:50,perSecond:20,maxConcurrent:4}),engineOptions:{spillFactory:()=>new EncryptedSpillWorkspace({directory:cfg.dir}),spillOptions:{runRows:2}}}),{key:read('n'+cfg.id+'.key'),cert:read('n'+cfg.id+'.pem')});
     await new Promise(r=>api.listen(0,'127.0.0.1',r));value=api.address().port;
    }
    else if(m.op==='status')value=host.status();
@@ -98,7 +98,7 @@ async function main(){
   assert.equal((await http(l,aliceToken,'/write',mutation)).status,403);
   const client=new RaftDBClient({endpoints:[l,...[0,1,2].filter(i=>i!==l)].map(i=>'https://127.0.0.1:'+apiPorts[i]),token:()=>aliceToken,ca:fs.readFileSync(path.join(dir,'ca.pem')),timeout:4000,deadline:15000});
   const first=await client.write(mutation.changes,'client-write-01');assert.equal(first.replayed,false);
-  const query={plan:{op:'limit',count:1,input:{op:'scan',table:'records',key:'A'}}};
+  const query={plan:{op:'limit',count:1,input:{op:'sort',by:[{field:'name'}],input:{op:'scan',table:'records',key:'A'}}}};
   assert.deepEqual((await call(l,aliceToken,'/query',query)).rows.map(r=>r.values),[{name:'Alpha'}]);
   assert.equal((await http((l+1)%3,aliceToken,'/query',query)).status,503);
   await wait(300);assert(await rpc(children[l],'compact'));const old=l,p=children[old];

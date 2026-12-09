@@ -50,7 +50,7 @@ function algProjection(fields){
  if(new Set(f.map(x=>x.as)).size!==f.length)throw Error('Duplicate projection alias');return f;
 }
 function algProject(row,fields){return {...row,values:Object.fromEntries(fields.map(f=>[f.as,algGet(row,f.field)]))}}
-function algStreamable(p,depth=0){return !!p&&depth<=ALG_DEPTH&&(p.op==='scan'||(['filter','project','limit'].includes(p.op)&&algStreamable(p.input,depth+1))||(p.op==='join'&&algStreamable(p.left,depth+1)))}
+function algStreamable(p,depth=0,spill=false){return !!p&&depth<=ALG_DEPTH&&(p.op==='scan'||(['filter','project','limit'].includes(p.op)&&algStreamable(p.input,depth+1,spill))||(p.op==='join'&&(spill||algStreamable(p.left,depth+1,spill)))||(spill&&p.op==='sort'))}
 function algCoalesce(rows){
  const groups=new Map();for(const r of rows){const k=algKey(r.values);if(!groups.has(k))groups.set(k,[]);groups.get(k).push(r)}
  const result=[];for(const a of groups.values()){
@@ -123,20 +123,23 @@ function algJoinGraph(inputs,edges,engine,depth){
  // Field order is canonical regardless of the physical join order.
  return current.map(r=>({...r,values:Object.fromEntries(Object.keys(r.values).sort().map(k=>[k,r.values[k]]))}));
 }
-function algSort(rows,by){
+function algSortSpec(by){
  if(!Array.isArray(by)||!by.length||by.length>16)throw Error('Invalid sort keys');
- const fields=by.map(x=>{if(!x||!['asc','desc'].includes(x.direction??'asc')||!['first','last'].includes(x.nulls??'last'))throw Error('Invalid sort key');return {field:algField(x.field),direction:x.direction??'asc',nulls:x.nulls??'last'}});
- // Decorate once and validate even if the relation contains just one row.
- const decorated=rows.map((r,i)=>({r,i,keys:fields.map(f=>{const v=algGet(r,f.field);if(v!==null&&!['number','string','boolean'].includes(typeof v))throw Error('Sort keys must be scalar');return v})}));
+ return by.map(x=>{if(!x||!['asc','desc'].includes(x.direction??'asc')||!['first','last'].includes(x.nulls??'last'))throw Error('Invalid sort key');return {field:algField(x.field),direction:x.direction??'asc',nulls:x.nulls??'last'}});
+}
+function algSortKeys(row,fields){return fields.map(f=>{const v=algGet(row,f.field);if(v!==null&&!['number','string','boolean'].includes(typeof v))throw Error('Sort keys must be scalar');return v})}
+function algCompareKeys(a,b,fields){
  const rank={boolean:0,number:1,string:2};
- decorated.sort((a,b)=>{
-  for(let i=0;i<fields.length;i++){
-   const x=a.keys[i],y=b.keys[i],f=fields[i];if(x===y)continue;
-   if(x===null||y===null)return (x===null?-1:1)*(f.nulls==='first'?1:-1);
-   const cmp=typeof x!==typeof y?rank[typeof x]-rank[typeof y]:x<y?-1:1;
-   if(cmp)return f.direction==='desc'?-cmp:cmp;
-  }return a.i-b.i;
- });return decorated.map(x=>x.r);
+ for(let i=0;i<fields.length;i++){
+  const x=a[i],y=b[i],f=fields[i];if(x===y)continue;
+  if(x===null||y===null)return (x===null?-1:1)*(f.nulls==='first'?1:-1);
+  const cmp=typeof x!==typeof y?rank[typeof x]-rank[typeof y]:x<y?-1:1;
+  if(cmp)return f.direction==='desc'?-cmp:cmp;
+ }return 0;
+}
+function algSort(rows,by){
+ const fields=algSortSpec(by),decorated=rows.map((r,i)=>({r,i,keys:algSortKeys(r,fields)}));
+ decorated.sort((a,b)=>algCompareKeys(a.keys,b.keys,fields)||a.i-b.i);return decorated.map(x=>x.r);
 }
 function algAggregate(rows,measures){
  return Object.fromEntries(measures.map(m=>{
@@ -183,9 +186,13 @@ function algGraph(edges,p,context){
  }return algCoalesce(out);
 }
 class TemporalAlgebra {
- constructor(scan,context,scanIterator=null){if(typeof scan!=='function')throw Error('Scan provider required');this.scan=scan;this.context=context;this.scanIterator=scanIterator;}
- execute(plan){this.nodes=0;this.scanCache=new Map();this.metrics={scans:0,scanRows:0,cacheHits:0};this.joinPlans=[];const rows=this.eval(plan,0);return {mode:this.context.mode,revision:this.context.revision,rows:rows.map(r=>({values:r.values,validFrom:r.from,validTo:r.to}))}}
- explain(plan){const result=this.execute(optimizeTemporalPlan(plan));return {plan:optimizeTemporalPlan(plan),mode:result.mode,revision:result.revision,outputRows:result.rows.length,metrics:{...this.metrics},...(this.joinPlans.length?{joinPlans:this.joinPlans}:{})}}
+ constructor(scan,context,scanIterator=null,options={}){if(typeof scan!=='function')throw Error('Scan provider required');this.scan=scan;this.context=context;this.scanIterator=scanIterator;this.spillFactory=options.spillFactory??null;this.spillOptions=options.spillOptions??{};if(this.spillFactory&&typeof this.spillFactory!=='function')throw Error('Invalid spill factory');}
+ execute(plan){this.nodes=0;this.scanCache=new Map();this.metrics={scans:0,scanRows:0,cacheHits:0};this.joinPlans=[];this.spillStats=[];const rows=this.eval(plan,0);return {mode:this.context.mode,revision:this.context.revision,rows:rows.map(r=>({values:r.values,validFrom:r.from,validTo:r.to}))}}
+ explain(plan){const result=this.execute(optimizeTemporalPlan(plan));return {plan:optimizeTemporalPlan(plan),mode:result.mode,revision:result.revision,outputRows:result.rows.length,metrics:{...this.metrics},...(this.joinPlans.length?{joinPlans:this.joinPlans}:{}),...(this.spillStats.length?{spill:this.spillStats}:{})}}
+ *inputRows(p,depth){if(this.scanIterator&&algStreamable(p,depth,!!this.spillFactory))yield* this.stream(p,depth);else yield* this.eval(p,depth)}
+ *spillSort(p,depth){const stats={operator:'sort',runs:0,inputRows:0,outputRows:0,peakBufferRows:0,peakMergeHeads:0};this.spillStats.push(stats);yield* externalTemporalSort(this.inputRows(p.input,depth+1),p.by,this.spillFactory,this.spillOptions,stats)}
+ *spillJoin(p,depth){const stats={operator:'join',inputRows:0,outputRows:0,partitions:0,peakBuildRows:0,probePasses:0};this.spillStats.push(stats);yield* externalTemporalJoin(this.inputRows(p.left,depth+1),this.inputRows(p.right,depth+1),p.on,this.spillFactory,this.spillOptions,stats)}
+ collect(rows){const out=[];for(const row of rows){out.push(row);algCap(out)}return out}
  *stream(p,depth){
   if(!p||depth>ALG_DEPTH||++this.nodes>128)throw Error('Invalid or oversized query plan');
   if(p.op==='scan'){
@@ -196,7 +203,9 @@ class TemporalAlgebra {
   }
   if(p.op==='filter'){for(const r of this.stream(p.input,depth+1))if(algPredicate(p.where,r)===true)yield r;return}
   if(p.op==='project'){const fields=algProjection(p.fields);for(const r of this.stream(p.input,depth+1))yield algProject(r,fields);return}
+  if(p.op==='sort'&&this.spillFactory){yield* this.spillSort(p,depth);return}
   if(p.op==='join'){
+   if(this.spillFactory){yield* this.spillJoin(p,depth);return}
    if(!Array.isArray(p.on)||!p.on.length||p.on.length>16)throw Error('Join keys required');p.on.forEach(k=>{algField(k.left);algField(k.right)});
    const right=this.eval(p.right,depth+1),index=new Map();
    const key=(r,side)=>{const a=p.on.map(k=>algGet(r,k[side]));return a.some(v=>v===null||typeof v==='object')?null:algKey(a)};
@@ -227,8 +236,8 @@ class TemporalAlgebra {
    case'filter':return input().filter(r=>algPredicate(p.where,r));
    case'project':{if(!Array.isArray(p.fields)||!p.fields.length||p.fields.length>64)throw Error('Invalid projection');const fields=p.fields.map(v=>typeof v==='string'?{field:algField(v),as:algField(v)}:{field:algField(v.field),as:algField(v.as)});if(new Set(fields.map(f=>f.as)).size!==fields.length)throw Error('Duplicate projection alias');return input().map(r=>({...r,values:Object.fromEntries(fields.map(f=>[f.as,algGet(r,f.field)]))}))}
    case'joinGraph':return algJoinGraph(p.inputs,p.edges,this,depth);
-   case'sort':return algSort(input(),p.by);
-   case'join':return algJoin(left(),right(),p.on);
+   case'sort':return this.spillFactory?this.collect(this.spillSort(p,depth)):algSort(input(),p.by);
+   case'join':return this.spillFactory?this.collect(this.spillJoin(p,depth)):algJoin(left(),right(),p.on);
    case'leftJoin':case'antiJoin':{
     const a=left(),b=right(),on=p.on;if(!Array.isArray(on)||!on.length||on.length>16)throw Error('Join keys required');on.forEach(k=>{algField(k.left);algField(k.right)});
     const fields=p.op==='leftJoin'?p.rightFields:[];if(!Array.isArray(fields)||fields.length>64)throw Error('Explicit right fields required');fields.forEach(algField);
@@ -271,4 +280,9 @@ function optimizeTemporalPlan(plan,depth=0){
  // No predicate pushdown across policy scans: hidden-field errors must not be bypassed.
  return p;
 }
-if(typeof module!=='undefined')module.exports={TemporalAlgebra,algebraContext,algebraScan,algebraScanRows,algIntersect,optimizeTemporalPlan};
+if(typeof module!=='undefined'){
+ const spill=require('./spill-operators');
+ // The spill implementation uses the same canonical comparison/interval semantics.
+ Object.assign(global,{algSortSpec,algSortKeys,algCompareKeys,algField,algGet,algKey,algIntersect,...spill});
+ module.exports={TemporalAlgebra,algebraContext,algebraScan,algebraScanRows,algIntersect,optimizeTemporalPlan};
+}

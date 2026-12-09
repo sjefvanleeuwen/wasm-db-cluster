@@ -12,6 +12,7 @@ for marker, file in [
     ('TEMPORAL_RUNTIME', 'temporal.js'),
     ('SQL_RUNTIME', 'temporal-sql.js'),
     ('SECURITY_RUNTIME', 'security.js'),
+    ('SPILL_RUNTIME', 'spill-operators.js'),
     ('ALGEBRA_RUNTIME', 'algebra.js'),
     ('INTEGRITY_RUNTIME', 'integrity.js'),
     ('SECURE_SQL_RUNTIME', 'secure-sql.js'),
@@ -30,6 +31,7 @@ for marker, file in [
     ('GATEWAY_INCREMENT_TESTS', 'gateway-increment-tests.js'),
     ('PLANNING_INCREMENT_TESTS', 'planning-increment-tests.js'),
     ('OPTIMIZER_TESTS', 'optimizer-tests.js'),
+    ('SPILL_TESTS', 'spill-tests.js'),
 ]:
     key = '/* ' + marker + ' */'
     assert s.count(key) == 1, key

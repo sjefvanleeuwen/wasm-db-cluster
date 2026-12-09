@@ -10,10 +10,10 @@ class GatewayConflict extends Error{constructor(){super('Idempotency key conflic
 /* Runs in the native node process. No raw database, node or bootstrap methods
  * are exposed by the HTTPS adapter. Clients choose/retry a leader endpoint. */
 class NativeSecurityGateway{
- constructor(node,identityProvider,{audit,clock=node.wall,maxWait=5000,quota=null}={}){
+ constructor(node,identityProvider,{audit,clock=node.wall,maxWait=5000,quota=null,engineOptions={}}={}){
   if(!audit||typeof audit.append!=='function'||typeof audit.list!=='function')throw Error('Explicit audit provider required');
   if(!Number.isInteger(maxWait)||maxWait<100||maxWait>60000)throw Error('Invalid quorum timeout');
-  this.node=node;this.identityProvider=identityProvider;this.audit=audit;this.clock=clock;this.maxWait=maxWait;this.quota=quota;
+  this.node=node;this.identityProvider=identityProvider;this.audit=audit;this.clock=clock;this.maxWait=maxWait;this.quota=quota;this.engineOptions=engineOptions;
  }
  async authenticated(token,action,fn){
   let actor=null,attempted=false,release=null;
@@ -69,13 +69,13 @@ class NativeSecurityGateway{
   return fn({state,store,policy,identity,revision:latest.tx});
  }
  query(token,plan,options={}){return this.authenticated(token,'query',actor=>this.fence(actor,({store,policy,identity,revision})=>{
-  const c=algebraContext(store,options,revision);return securedAlgebra(store,policy,identity,c).execute(optimizeTemporalPlan(plan))
+  const c=algebraContext(store,options,revision);return securedAlgebra(store,policy,identity,c,false,this.engineOptions).execute(optimizeTemporalPlan(plan))
  }))}
  sql(token,request,options={}){return this.authenticated(token,'sql-read',actor=>this.fence(actor,({state,store,policy,identity,revision})=>{
   const c=algebraContext(store,options,revision);if(c.mode!=='snapshot')throw Error('SQL reads require a snapshot');return secureSqlRead(state,store,policy,identity,c,request)
  }))}
  export(token,plan,options={}){return this.authenticated(token,'export',actor=>this.fence(actor,({store,policy,identity,revision})=>{
-  const c=algebraContext(store,options,revision);return JSON.stringify(securedAlgebra(store,policy,identity,c,true).execute(optimizeTemporalPlan(plan)))
+  const c=algebraContext(store,options,revision);return JSON.stringify(securedAlgebra(store,policy,identity,c,true,this.engineOptions).execute(optimizeTemporalPlan(plan)))
  }))}
  policyHistory(token){return this.authenticated(token,'policy-history',actor=>this.fence(actor,({store,policy})=>{if(!policy.admin(actor))throw Error('Authorization denied');return {identities:store.history('SecurityIdentity'),policies:store.history('SecurityPolicy')}}))}
  auditTrail(token){return this.authenticated(token,'audit',actor=>this.fence(actor,({policy})=>{if(!policy.admin(actor))throw Error('Authorization denied');return this.audit.list()}))}
