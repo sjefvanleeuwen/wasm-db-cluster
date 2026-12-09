@@ -27,3 +27,17 @@ Each committed transaction has a physical UTC label and logical tie-breaker. Clo
 ## Verification scope
 
 Nine new recovery/clock cases run on both providers and in the browser. The Node filesystem adapter is tested in CI across separate child processes. Browser CI checks localStorage recovery after page reload. This remains a lab, not a formally verified production distributed database. Persistence/storage failures fail-stop the affected node; operator recovery is required. No online upgrade from old wire versions, dynamic membership or linearizable reads.
+
+## Experimental fixed-pin slot retirement and spare-slot recovery (R4b.3)
+
+The conservative replacement path never reuses a retired voting slot or its key. It is an opt-in experimental capability, not arbitrary certificate rotation.
+
+1. Establish a healthy current quorum and inspect authenticated membershipStatus. Identify an unused pre-pinned slot with an independently protected key and database volume.
+2. When removing a voter would leave fewer than three voters, first start the spare as a learner and promote it using the existing committed joint-consensus transition. Otherwise the surviving quorum may remove the failed voter first.
+3. Remove the failed slot through committed joint consensus, using the expected membership mask and configuration index. Confirm the final configuration; an accepted proposal is not sufficient. The current leader cannot be removed through the existing API.
+4. Submit identityRetire with the removed slot, expectedEpoch (canonical decimal string), and activeFingerprint. This is irreversible within this deployment. Verify the committed revoked record and fixedAllowedMask on the surviving nodes before treating the slot as retired. Do not retry by restoring old identity records.
+5. Where a spare has not already joined, start it with its own pre-pinned credentials, independent local registry and explicitly new database. Allow snapshot/log catch-up, then promote using the existing membership protocol. Verify a fresh quorum-committed write and recovery.
+
+Up-to-date peers deny the retired original certificate and do not accept re-promotion of its slot. Incoming snapshots must preserve the already trusted credential-history prefix, monotonic epochs and revocation state. The independent local security floor also rejects a database backup older than observed security state, but it does not prevent simultaneous rollback of both volumes or a copied identity on another host. A stale partition may not know about a remote retirement. Safety relies on the existing non-Byzantine Raft quorum assumptions and the remaining healthy members enforcing current state.
+
+There are only seven preconfigured slots. Retirement consumes a slot permanently; this is a bounded spare-slot replacement strategy, not indefinite rolling renewal, a general distributed fencing service or recovery after loss of quorum. Do not provision a second instance with the same identity, delete its independent registry, or use an old CA/key to create a replacement. Same-slot replacement, dynamic certificate admission and fully remote multi-host recovery remain disabled.
