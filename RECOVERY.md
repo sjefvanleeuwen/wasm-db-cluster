@@ -41,3 +41,16 @@ The conservative replacement path never reuses a retired voting slot or its key.
 Up-to-date peers deny the retired original certificate and do not accept re-promotion of its slot. Incoming snapshots must preserve the already trusted credential-history prefix, monotonic epochs and revocation state. The independent local security floor also rejects a database backup older than observed security state, but it does not prevent simultaneous rollback of both volumes or a copied identity on another host. A stale partition may not know about a remote retirement. Safety relies on the existing non-Byzantine Raft quorum assumptions and the remaining healthy members enforcing current state.
 
 There are only seven preconfigured slots. Retirement consumes a slot permanently; this is a bounded spare-slot replacement strategy, not indefinite rolling renewal, a general distributed fencing service or recovery after loss of quorum. Do not provision a second instance with the same identity, delete its independent registry, or use an old CA/key to create a replacement. Same-slot replacement, dynamic certificate admission and fully remote multi-host recovery remain disabled.
+
+## Controlled same-slot certificate rotation (separate experimental mode)
+
+For clusters provisioned from the outset with `RAFTDB_ROTATION_EXPERIMENT=1`, the experimental procedure is:
+
+1. Generate a fresh private key locally and obtain a new trusted CA certificate. Keep the original genesis pin directory unchanged; store the new certificate/key at separate protected paths.
+2. Stage the new certificate through the authenticated challenge/proof/stage API. Confirm the committed stage on the target and current quorum.
+3. Remove the target from voting membership through joint consensus. Promote a spare first if needed to maintain three voters. Confirm that the target's intact journal has applied the stable exclusion and staged credential. Stop the target.
+4. Commit identityActivate on the current leader, checking the exact staged fingerprint and expected epoch. Confirm the new active fingerprint on the surviving quorum. Do not interpret HTTP 202 as commitment.
+5. Resume the same slot using its original database, independent identity directory, and new peer TLS certificate/key paths. Keep the genesis manifest immutable. Do not initialize a blank database. The node uses a restricted non-voting catch-up path until it has applied activation.
+6. Confirm the new active fingerprint, non-voting status, catch-up completion and a current committed write. Use the authenticated membershipPropose API with fresh membership CAS; the legacy local promotion command is intentionally blocked for rotated learners. Verify final membership and a subsequent restart with the new key.
+
+If the journal did not persist the exclusion/stage, the new credential must not be used to bootstrap a voter. Use the separate spare-slot procedure instead. This mode is not interchangeable with earlier experimental database/identity bindings. The new path remains subject to dedicated native/WASI/Wasmer regression verification, independent review and the existing quorum assumptions. There is no live in-place key reload and no same-slot lost-disk recovery.
