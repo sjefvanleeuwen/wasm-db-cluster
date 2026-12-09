@@ -89,7 +89,7 @@ static Rows coalesce(const Rows& rows){
 }
 struct Context {I revision;double from,to;bool snapshot;};
 class Engine {
- Db& db;Context context;ScanFilter filter;int nodes=0,scans=0,predicates=0;long long planning=0;
+ Db& db;Context context;ScanFilter filter;bool external=false;int nodes=0,scans=0,predicates=0;long long planning=0;
  std::map<std::string,Rows> cache;
  using Yield=std::function<bool(Row)>;
  bool scan_each(const J& p,const Yield& yield){
@@ -224,18 +224,99 @@ class Engine {
   for(const auto& x:f){auto a=x.is_string()?name(x,true):name(x.at("as"),true),b=x.is_string()?name(x,true):name(x.at("field"),true);require(fields.emplace(a,b).second,"Duplicate projection alias");}return fields;
  }
  static Row projected(Row r,const std::map<std::string,std::string>& fields){J v=J::object();for(auto& f:fields)v[f.first]=get(r,f.second);r.values=std::move(v);return r;}
- static bool streamable(const J& p,int depth){
+ bool streamable(const J& p,int depth)const{
   if(depth>32||!p.is_object())return false;auto op=p.value("op","");
   if(op=="scan")return true;
+  if(external&&(op=="sort"||op=="group"||op=="join"))return true;
   if(op=="filter"||op=="project"||op=="limit")return p.contains("input")&&streamable(p["input"],depth+1);
   if(op=="join")return p.contains("left")&&streamable(p["left"],depth+1);
   return false;
+ }
+ // External mode is explicitly trusted-operator-only. Temporary SQLite
+ // databases have bounded cache/page budgets, are deleted on normal close,
+ // and contain plaintext. No secure gateway can enable this path.
+ struct Scratch {
+  Db db{""};I seq=0;std::size_t bytes=0;
+  Scratch(){db.exec("PRAGMA journal_mode=OFF;PRAGMA synchronous=OFF;PRAGMA temp_store=FILE;PRAGMA cache_size=-512;PRAGMA max_page_count=8192;CREATE TABLE rows(seq INTEGER PRIMARY KEY,k TEXT NOT NULL,v TEXT NOT NULL,f REAL NOT NULL,t REAL)");}
+  void add(const std::string& k,const Row& row){
+   auto v=row.values.dump();bytes+=v.size()+k.size()+64;require(++seq<=50000&&bytes<=24*1024*1024,"External scratch budget exceeded");
+   Statement s(db.db,"INSERT INTO rows VALUES(?,?,?,?,?)");s.integer(1,seq);s.text(2,k);s.text(3,v);s.check(sqlite3_bind_double(s.s,4,row.from));if(row.to==INF)s.check(sqlite3_bind_null(s.s,5));else s.check(sqlite3_bind_double(s.s,5,row.to));s.done();
+  }
+  static Row read(Statement& s,int offset=0){return {J::parse(s.str(offset)),sqlite3_column_double(s.s,offset+1),s.null(offset+2)?INF:sqlite3_column_double(s.s,offset+2)};}
+ };
+ bool input_each(const J& p,int depth,const Yield& yield){
+  if(streamable(p,depth))return stream(p,depth,yield);
+  auto rows=eval(p,depth);for(auto& r:rows)if(!yield(std::move(r)))return false;return true;
+ }
+ struct SortRule {std::string field;bool desc,first;};
+ struct SortCollation {
+  std::vector<SortRule> rules;bool error=false;
+  static int compare(void* ptr,int an,const void* a,int bn,const void* b)noexcept{
+   auto& c=*static_cast<SortCollation*>(ptr);
+   try{
+    auto x=J::parse(static_cast<const char*>(a),static_cast<const char*>(a)+an),y=J::parse(static_cast<const char*>(b),static_cast<const char*>(b)+bn);
+    for(size_t i=0;i<c.rules.size();++i){auto& u=x[i];auto& v=y[i];auto& rule=c.rules[i];int n=0;
+     if(u.is_null()||v.is_null()){if(u.is_null()!=v.is_null())n=(u.is_null()?-1:1)*(rule.first?1:-1);}
+     else {n=cmp(u,v);if(rule.desc)n=-n;}if(n)return n;
+    }return 0;
+   }catch(...){c.error=true;return 0;}
+  }
+ };
+ bool spill_sort(const J& p,int depth,const Yield& yield){
+  SortCollation c;Scratch scratch;const auto& by=p.at("by");require(by.is_array()&&!by.empty()&&by.size()<=16,"Invalid sort keys");
+  for(auto& x:by){auto f=name(x.at("field"),true),d=x.value("direction","asc"),n=x.value("nulls","last");require((d=="asc"||d=="desc")&&(n=="first"||n=="last"),"Invalid sort key");c.rules.push_back({f,d=="desc",n=="first"});}
+  require(sqlite3_create_collation_v2(scratch.db.db,"temporal_sort",SQLITE_UTF8,&c,&SortCollation::compare,nullptr)==SQLITE_OK,"Scratch collation failed");
+  scratch.db.exec("BEGIN");input_each(p.at("input"),depth+1,[&](Row r){J keys=J::array();for(auto& rule:c.rules){auto v=get(r,rule.field);require(scalar(v),"Sort key must be scalar");keys.push_back(v);}scratch.add(keys.dump(),r);return true;});
+  scratch.db.exec("COMMIT;CREATE INDEX order_rows ON rows(k COLLATE temporal_sort,seq)");
+  require(!c.error,"Scratch comparison failed");
+  Statement s(scratch.db.db,"SELECT v,f,t FROM rows ORDER BY k COLLATE temporal_sort,seq");
+  while(s.row()){require(!c.error,"Scratch comparison failed");if(!yield(Scratch::read(s)))return false;}return true;
+ }
+ bool spill_join(const J& p,int depth,const Yield& yield){
+  const auto& on=p.at("on");require(on.is_array()&&!on.empty()&&on.size()<=16,"Invalid join keys");for(const auto& k:on){name(k.at("left"),true);name(k.at("right"),true);}
+  Scratch scratch;scratch.db.exec("BEGIN");input_each(p.at("right"),depth+1,[&](Row r){auto k=tuple(r,on,"right");if(!k.is_null())scratch.add(key(k),r);return true;});scratch.db.exec("COMMIT;CREATE INDEX lookup_rows ON rows(k,seq)");
+  int work=0;
+  return input_each(p.at("left"),depth+1,[&](Row l){
+   auto k=tuple(l,on,"left");if(k.is_null())return true;Statement s(scratch.db.db,"SELECT v,f,t FROM rows WHERE k=? ORDER BY seq");s.text(1,key(k));
+   while(s.row()){require(++work<=1000000,"Join work limit exceeded");auto r=Scratch::read(s);double from=std::max(l.from,r.from),to=std::min(l.to,r.to);if(from>=to)continue;
+    auto values=l.values;for(auto v=r.values.begin();v!=r.values.end();++v){require(!values.contains(v.key()),"Use distinct scan aliases");values[v.key()]=v.value();}
+    if(!yield({std::move(values),from,to}))return false;
+   }return true;
+  });
+ }
+ bool spill_group(const J& p,int depth,const Yield& yield){
+  auto by=p.at("by"),measures=p.at("measures");require(by.is_array()&&by.size()<=16&&measures.is_array()&&!measures.empty()&&measures.size()<=16,"Invalid grouping");
+  std::set<std::string> names;std::vector<std::string> fields;for(const auto& x:by){auto f=name(x,true);require(names.insert(f).second,"Duplicate group field");fields.push_back(f);}
+  struct Measure{std::string as,field;int fn;};std::vector<Measure> ms;std::vector<std::string> fns={"count","sum","avg","min","max"};
+  for(auto& m:measures){auto as=name(m.at("as"),true);auto fn=m.at("fn").get<std::string>();auto it=std::find(fns.begin(),fns.end(),fn);require(it!=fns.end()&&names.insert(as).second,"Invalid aggregate");ms.push_back({as,m.contains("field")?name(m.at("field"),true):fn=="count"?"":name(m.at("field"),true),int(it-fns.begin())});}
+  Scratch scratch;scratch.db.exec("BEGIN");input_each(p.at("input"),depth+1,[&](Row r){J v=J::object();for(auto& f:fields)v[f]=get(r,f);scratch.add(key(v),r);return true;});scratch.db.exec("COMMIT;CREATE INDEX group_rows ON rows(k,seq)");
+  auto snapshot_group=[&](const std::string& k){
+   J values=J::parse(k);for(int m=0;m<int(ms.size());++m)qk_group_fns()[m]=ms[m].fn;check(qk_acc_reset(ms.size()));
+   Statement s(scratch.db.db,"SELECT v,f,t FROM rows WHERE k=? ORDER BY seq");s.text(1,k);
+   while(s.row()){auto row=Scratch::read(s);for(int m=0;m<int(ms.size());++m){auto v=ms[m].field.empty()?J(1):get(row,ms[m].field);qk_acc_present()[m]=!v.is_null();qk_acc_input()[m]=v.is_null()?0:ms[m].fn==0?1:num(v);}check(qk_acc_add());}
+   check(qk_acc_finish());for(int m=0;m<int(ms.size());++m)values[ms[m].as]=qk_acc_output_present()[m]?J(qk_acc_output()[m]):J();return yield({std::move(values),context.from,context.to});
+  };
+  if(!scratch.seq&&fields.empty()&&context.snapshot)return snapshot_group("{}");
+  Statement groups(scratch.db.db,"SELECT k FROM rows GROUP BY k ORDER BY MIN(seq)");int totalWork=0;
+  while(groups.row()){
+   auto k=groups.str(0);if(context.snapshot){if(!snapshot_group(k))return false;}
+   else {
+    // Reuse the interval sweep kernel one group at a time. Single-group
+    // cardinality and overall work remain bounded until external event sweeps.
+    Rows rows;Statement s(scratch.db.db,"SELECT v,f,t FROM rows WHERE k=? ORDER BY seq");s.text(1,k);while(s.row()){rows.push_back(Scratch::read(s));cap(rows);}
+    totalWork+=rows.size()*int(ms.size());require(totalWork<=1000000,"External group work limit exceeded");
+    auto result=group(rows,by,measures);for(auto& r:result)if(!yield(std::move(r)))return false;
+   }
+  }return true;
  }
  // Pull only as many rows as the consumer needs. Keep predicate and join
  // state outside the shared kernel buffers across callbacks.
  bool stream(const J& p,int depth,const Yield& yield){
   require(p.is_object()&&depth<=32&&++nodes<=128,"Invalid or oversized query plan");auto op=p.at("op").get<std::string>();
   if(op=="scan")return scan_each(p,yield);
+  if(external&&op=="sort")return spill_sort(p,depth,yield);
+  if(external&&op=="group")return spill_group(p,depth,yield);
+  if(external&&op=="join")return spill_join(p,depth,yield);
   if(op=="filter"){
    return stream(p.at("input"),depth+1,[&](Row r){Rows one{r};predicates=0;check(qk_truth_reset());predicate(p.at("where"),one,0);int n=qk_truth_finish(1);check(n);return n==0||yield(std::move(r));});
   }
@@ -261,6 +342,7 @@ class Engine {
  Rows eval(const J& p,int depth){
   require(p.is_object()&&depth<=32&&++nodes<=128,"Invalid or oversized query plan");auto op=p.at("op").get<std::string>();
   if(op=="scan")return scan(p);if(op=="joinGraph")return graph(p,depth);
+  if(external&&(op=="sort"||op=="group"||op=="join")){Rows out;auto yield=[&](Row r){out.push_back(std::move(r));cap(out);return true;};if(op=="sort")spill_sort(p,depth,yield);else if(op=="group")spill_group(p,depth,yield);else spill_join(p,depth,yield);return out;}
   if(op=="join"||op=="leftJoin"||op=="antiJoin"||op=="semiJoin"||op=="intersect"||op=="difference"||op=="union"){
    auto a=eval(p.at("left"),depth+1),b=eval(p.at("right"),depth+1);
    if(op=="union"){a.insert(a.end(),b.begin(),b.end());return coalesce(a);}
@@ -274,10 +356,10 @@ class Engine {
   throw std::runtime_error("Unsupported native query operator");
  }
 public:
- Engine(Db& d,Context c,ScanFilter f={}):db(d),context(c),filter(std::move(f)){require(qk_abi()==6&&qk_capacity()==CAP,"Native kernel ABI mismatch");require(c.revision>=0&&c.revision<=db.scalar("SELECT COALESCE(MAX(tx),0) FROM temporal_transactions")&&c.from<c.to,"Invalid query context");}
+ Engine(Db& d,Context c,ScanFilter f={},bool e=false):db(d),context(c),filter(std::move(f)),external(e){require(!external||!filter,"External scratch is trusted operator only");require(qk_abi()==6&&qk_capacity()==CAP,"Native kernel ABI mismatch");require(c.revision>=0&&c.revision<=db.scalar("SELECT COALESCE(MAX(tx),0) FROM temporal_transactions")&&c.from<c.to,"Invalid query context");}
  J run(const J& p){auto rows=eval(p,0);J out=J::array();for(const auto& r:rows)out.push_back({{"values",r.values},{"validFrom",r.from},{"validTo",r.to==INF?J():J(r.to)}});return {{"mode",context.snapshot?"snapshot":"interval"},{"revision",context.revision},{"rows",out}};}
 };
-static J query(Db& db,I revision,double from,double to,bool snapshot,const std::string& plan,ScanFilter filter={}){
- Engine e(db,{revision,from,to,snapshot},std::move(filter));return e.run(parse(plan));
+static J query(Db& db,I revision,double from,double to,bool snapshot,const std::string& plan,ScanFilter filter={},bool external=false){
+ Engine e(db,{revision,from,to,snapshot},std::move(filter),external);return e.run(parse(plan));
 }
 }

@@ -58,3 +58,20 @@ with tempfile.TemporaryDirectory() as d:
     limited_join={'op':'limit','count':1,'input':{'op':'join','left':scan('big','b'),'right':scan('products','p'),'on':[{'left':'b.id','right':'p.id'}]}}
     assert values(snap(limited_join))[0]['b.id']==1
     print('PASS: native streaming scan/filter/project/limit and hash-probe join over 12000 rows')
+
+    # The scratch path is opt-in and trusted local only. Do not silently use
+    # plaintext scratch for authenticated queries.
+    import os
+    if not os.environ.get('RAFTDB_SKIP_NATIVE_SPILL_TEST'):
+        def spill(plan):
+            return run('spill-snapshot',2,50,json.dumps(plan))['rows']
+        sort={'op':'limit','count':3,'input':{'op':'sort','by':[{'field':'v','direction':'desc'}],'input':scan('big')}}
+        assert [v['id'] for v in values(spill(sort))]==[11999,11998,11997]
+        j={'op':'join','left':scan('products','p'),'right':scan('big','b'),'on':[{'left':'p.id','right':'b.id'}]}
+        assert sorted(v['b.id'] for v in values(spill(j)))==[1,2]
+        g={'op':'group','input':scan('big'),'by':[],'measures':[{'fn':'count','as':'n'},{'fn':'sum','field':'v','as':'total'}]}
+        assert values(spill(g))==[{'n':12000,'total':71994000}]
+        g2={'op':'group','input':scan('products'),'by':['id'],'measures':[{'fn':'sum','field':'price','as':'s'}]}
+        assert values(spill(g2))==values(snap(g2))
+        assert run('spill-query',2,0,100,json.dumps(group))['rows']==query(group)
+        print('PASS: native opt-in bounded SQLite scratch sort, indexed interval join and group')

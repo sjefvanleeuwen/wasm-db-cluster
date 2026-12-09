@@ -201,10 +201,10 @@ int main(int argc,char** argv){
    Host c{db,request,0,recorded,0,command,"applied",{relation,key,value,from,to,set}};mutate(db,c);return c.outcome=="applied"?0:2;
   }
   if(op=="apply"&&argc==5){auto c=parse_command(db,integer(argv[3],1,SAFE),argv[4],false);mutate(db,c);return c.outcome=="applied"?0:2;}
-  if(op=="query"&&argc==7){auto revision=integer(argv[3],0,SAFE),from=integer(argv[4],-TIME,TIME);double to=std::string(argv[5])=="null"?INF:double(integer(argv[5],-TIME,TIME));std::cout<<native_query::query(db,revision,from,to,false,argv[6]).dump()<<"\n";return 0;}
+  if((op=="query"||op=="spill-query")&&argc==7){auto revision=integer(argv[3],0,SAFE),from=integer(argv[4],-TIME,TIME);double to=std::string(argv[5])=="null"?INF:double(integer(argv[5],-TIME,TIME));std::cout<<native_query::query(db,revision,from,to,false,argv[6],{},op=="spill-query").dump()<<"\n";return 0;}
   if(op=="secure-query"&&argc==8){auto subject=native_domain::sec_name(native_query::J(argv[3]));auto revision=integer(argv[4],0,SAFE),from=integer(argv[5],-TIME,TIME);double to=std::string(argv[6])=="null"?INF:double(integer(argv[6],-TIME,TIME));std::cout<<native_domain::secured_query(db,subject,revision,from,to,false,true,argv[7]).dump()<<"\n";return 0;}
   if(op=="secure-snapshot"&&argc==7){auto subject=native_domain::sec_name(native_query::J(argv[3]));auto revision=integer(argv[4],0,SAFE),at=integer(argv[5],-TIME,TIME);std::cout<<native_domain::secured_query(db,subject,revision,at,double(at)+1,true,true,argv[6]).dump()<<"\n";return 0;}
-  if(op=="snapshot"&&argc==6){auto revision=integer(argv[3],0,SAFE),at=integer(argv[4],-TIME,TIME);std::cout<<native_query::query(db,revision,at,double(at)+1,true,argv[5]).dump()<<"\n";return 0;}
+  if((op=="snapshot"||op=="spill-snapshot")&&argc==6){auto revision=integer(argv[3],0,SAFE),at=integer(argv[4],-TIME,TIME);std::cout<<native_query::query(db,revision,at,double(at)+1,true,argv[5],{},op=="spill-snapshot").dump()<<"\n";return 0;}
   if(op=="sql-query"&&argc==7){
    auto revision=integer(argv[3],0,SAFE),at=integer(argv[4],-TIME,TIME);
    std::cout<<native_sql::query(db,revision,at,argv[5],native_query::parse(argv[6])).dump()<<"\n";return 0;

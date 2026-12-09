@@ -49,7 +49,7 @@ jobs:
         run: |
           chmod +x wasmer-local.sh
           python3 native-runtime-tests.py ./wasmer-local.sh
-          python3 native-query-tests.py ./wasmer-local.sh
+          RAFTDB_SKIP_NATIVE_SPILL_TEST=1 python3 native-query-tests.py ./wasmer-local.sh
           python3 native-domain-tests.py ./wasmer-local.sh
           python3 native-sql-tests.py ./wasmer-local.sh
       - uses: actions/upload-artifact@v4
