@@ -35,9 +35,11 @@ def choose_port():
 with tempfile.TemporaryDirectory() as d:
     root=Path(d);certs=root/'certs';certs.mkdir();port=choose_port()
     identity=root/'identities';identity.mkdir(mode=0o700)
-    enrolled=set()
-    def env(mode='resume',directory=identity):
+    floor_mirror=root/'floor-mirror'
+    enrolled=set();mirrored=set()
+    def env(mode='resume',directory=identity,slot=None):
         result=dict(os.environ,RAFTDB_IDENTITY_DIR=str(directory),RAFTDB_IDENTITY_MODE=mode)
+        if slot in mirrored:result['RAFTDB_IDENTITY_FLOOR_MIRROR_DIR']=str(floor_mirror)
         if experimental:result['RAFTDB_CLUSTER_ID']=cluster_id
         if rotation:result['RAFTDB_ROTATION_EXPERIMENT']='1'
         if enrollment:result['RAFTDB_GENESIS_EMPTY_MASK']='24'
@@ -83,7 +85,7 @@ with tempfile.TemporaryDirectory() as d:
         assert line,(p.poll(),p.stderr.read() if p.poll() is not None else '')
         return json.loads(line)
     def start(i):
-        p=subprocess.Popen(args(i),stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1,env=env('resume' if i in enrolled else 'new'))
+        p=subprocess.Popen(args(i),stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1,env=env('resume' if i in enrolled else 'new',slot=i))
         nodes[i]=p;assert read(p)=={'ready':i};enrolled.add(i)
     def stop(i):
         p=nodes.pop(i)
@@ -94,7 +96,7 @@ with tempfile.TemporaryDirectory() as d:
         except subprocess.TimeoutExpired:p.kill();p.wait(timeout=5)
         p.stdout.close();p.stderr.close()
     def reject(command,fragment,mode='resume',directory=identity):
-        p=subprocess.run(command,input='',capture_output=True,text=True,timeout=30,env=env(mode,directory))
+        p=subprocess.run(command,input='',capture_output=True,text=True,timeout=30,env=env(mode,directory,slot=int(command[2])))
         assert p.returncode!=0 and fragment.lower() in p.stderr.lower(),(p.returncode,p.stdout,p.stderr,fragment)
     def call(i,line):
         p=nodes[i];p.stdin.write(line+'\n');p.stdin.flush();return read(p)
@@ -245,8 +247,10 @@ with tempfile.TemporaryDirectory() as d:
             importer=os.environ['RAFTDB_RECOVERY_IMPORTER']
             runtime=os.getenv('RAFTDB_RECOVERY_RUNTIME','native')
             offline_args=[db,target,3,port,runtime,pins]
+            floor_mirror.mkdir(mode=0o700)
+            mirrored.add(target)
             def offline(op,*args,expected=0,interrupt=None,now=None):
-                settings=env()
+                settings=env(slot=target)
                 if interrupt:settings['RAFTDB_TEST_RECOVERY_INTERRUPT']=interrupt
                 if now is not None:settings['RAFTDB_TEST_RECOVERY_TIME']=str(now)
                 p=subprocess.run([importer,op,*map(str,args)],env=settings,capture_output=True,text=True,timeout=30)
@@ -325,6 +329,9 @@ with tempfile.TemporaryDirectory() as d:
             offline('--recovery-renew',*offline_args,*extra,expected=86,interrupt='after-renewal',now=expired)
             reject(args(target),'pending recovery publication')
             published=offline('--recovery-resume',*offline_args,now=expired)
+            for suffix in ('hard-state','security-floor'):
+                floor=f'node{target}.{suffix}'
+                assert (identity/floor).read_bytes()==(floor_mirror/floor).read_bytes()
             bundle=old_bundle
             write_enrollment()
             assert published=={'published':True,'slot':target,'checkpointIndex':generated['checkpointIndex'],
@@ -746,6 +753,17 @@ with tempfile.TemporaryDirectory() as d:
                     import struct
                     l=until(leader)
                     lost=next(i for i in nodes if i!=l and expected_records[i]['epoch']=='1')
+                    floor_mirror.mkdir(mode=0o700)
+                    stop(lost)
+                    mirrored.add(lost)
+                    start(lost)
+                    floor_names=[f'node{lost}.{suffix}' for suffix in ('hard-state','security-floor')]
+                    stop(lost)
+                    # Check normal startup can repair a missing record from
+                    # the mirror when the database survives intact.
+                    (identity/floor_names[0]).unlink()
+                    start(lost)
+                    assert all((identity/name).is_file() for name in floor_names)
                     for cycle in range(2):
                         previous_epoch=expected_records[lost]['epoch']
                         previous_cert=expected_records[lost]['activeFingerprint']
@@ -753,10 +771,13 @@ with tempfile.TemporaryDirectory() as d:
                         previous_name=peer_certificates.get(lost,f'node{lost}')
                         replacement=f'recovered-{cycle}'
                         lost_mask=full&~(1<<lost)
-                        # Preserve the independent floor, deliberately remove the
-                        # entire enrolled DB volume and keep an old backup only
-                        # for the negative rollback test.
+                        # Lose the database and one of the two independently
+                        # persisted floor sets. Keep an old DB to test rollback.
                         stop(lost)
+                        lost_floor_dir=identity if cycle==0 else floor_mirror
+                        for name in floor_names:
+                            assert (identity/name).read_bytes()==(floor_mirror/name).read_bytes()
+                            (lost_floor_dir/name).unlink()
                         lost_db=root/f'node{lost}.sqlite'
                         lost_backup=root/f'lost-{lost}.backup'
                         with sqlite3.connect(lost_db) as src, sqlite3.connect(lost_backup) as dst:src.backup(dst)
@@ -767,7 +788,7 @@ with tempfile.TemporaryDirectory() as d:
                         runtime=os.getenv('RAFTDB_RECOVERY_RUNTIME','native')
                         recovery_args=[str(lost_db),str(lost),'3',str(port),runtime,str(certs)]
                         def offline(op,extra=(),ok=True):
-                            p=subprocess.run([importer,op,*recovery_args,*map(str,extra)],env=env(),capture_output=True,text=True,timeout=30)
+                            p=subprocess.run([importer,op,*recovery_args,*map(str,extra)],env=env(slot=lost),capture_output=True,text=True,timeout=30)
                             if ok:
                                 assert p.returncode==0,(p.returncode,p.stdout,p.stderr)
                                 return json.loads(p.stdout)
@@ -842,7 +863,7 @@ with tempfile.TemporaryDirectory() as d:
                         assert 'authorization rejected' in offline('--recovery-import',wrong_key,False)
                         assert not lost_db.exists()
                         boundary='after-marker' if cycle==0 else 'after-rename'
-                        interrupted_env=dict(env(),RAFTDB_TEST_RECOVERY_INTERRUPT=boundary)
+                        interrupted_env=dict(env(slot=lost),RAFTDB_TEST_RECOVERY_INTERRUPT=boundary)
                         interrupted=subprocess.run([importer,'--recovery-import',*recovery_args,*map(str,extra)],env=interrupted_env,capture_output=True,text=True,timeout=30)
                         assert interrupted.returncode==86,(boundary,interrupted.returncode,interrupted.stdout,interrupted.stderr)
                         assert lost_db.exists()==(cycle==1)
@@ -853,7 +874,7 @@ with tempfile.TemporaryDirectory() as d:
                             # interruption boundary, after floor fsync.
                             challenge_record=identity/f'node{lost}.recovery-challenge'
                             assert not json.loads(challenge_record.read_text())['consumed']
-                            interrupted=subprocess.run([importer,'--recovery-resume',*recovery_args],env=dict(env(),RAFTDB_TEST_RECOVERY_INTERRUPT='after-floors'),capture_output=True,text=True,timeout=30)
+                            interrupted=subprocess.run([importer,'--recovery-resume',*recovery_args],env=dict(env(slot=lost),RAFTDB_TEST_RECOVERY_INTERRUPT='after-floors'),capture_output=True,text=True,timeout=30)
                             assert interrupted.returncode==86,(interrupted.returncode,interrupted.stdout,interrupted.stderr)
                             assert json.loads(challenge_record.read_text())['consumed']
                             assert not lost_db.exists()
@@ -870,6 +891,7 @@ with tempfile.TemporaryDirectory() as d:
                             f.seek(100);f.write(original_byte)
                         result=offline('--recovery-resume')
                         assert not pending_file.exists()
+                        assert all((identity/name).read_bytes()==(floor_mirror/name).read_bytes() for name in floor_names)
                         assert result=={'published':True,'slot':lost,'checkpointIndex':snap['index'],'voting':False,'networkStarted':False},result
                         assert lost_db.exists() and not (lost_db.stat().st_mode&0o077)
                         assert 'absent database' in offline('--recovery-import',extra,False)
@@ -893,7 +915,7 @@ with tempfile.TemporaryDirectory() as d:
                         assert code==202,(code,p)
                         until(lambda:stable(full));commit(110+2*cycle,10+2*cycle)
                         stop(lost);start(lost);until(lambda:receipt_all(110+2*cycle))
-                        print(f'PASS: missing-disk recovery cycle {cycle+1}, exact previous credential floor, signed import and authenticated promotion')
+                        print(f'PASS: missing database and {lost_floor_dir.name} floors, signed import and authenticated promotion')
 
 
 
