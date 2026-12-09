@@ -1,0 +1,59 @@
+
+name: RaftDB WASI / Wasmer CI
+on:
+  workflow_run:
+    workflows: ["RaftDB Core CI"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: raftdb-wasi-main
+  cancel-in-progress: true
+jobs:
+  wasi:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y tcl-dev tcl unzip nlohmann-json3-dev libunwind8
+      - name: Fetch pinned WASI SDK and SQLite source
+        run: |
+          mkdir -p "$RUNNER_TEMP/raftdb-wasi"
+          cd "$RUNNER_TEMP/raftdb-wasi"
+          curl -fsSL --retry 3 https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz -o sdk.tar.gz
+          echo 'b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4  sdk.tar.gz' | sha256sum -c -
+          tar xzf sdk.tar.gz
+          curl -fsSL --retry 3 https://www.sqlite.org/2026/sqlite-src-3540100.zip -o sqlite.zip
+          python3 -c "import hashlib; assert hashlib.sha3_256(open('sqlite.zip','rb').read()).hexdigest()=='877c6f4996ce7adb368686bce21638de9e3d91534832ad3d9d119037d1bc22ad'"
+          unzip -q sqlite.zip
+          echo "WASI_SDK_PATH=$PWD/wasi-sdk-34.0-x86_64-linux" >> "$GITHUB_ENV"
+          echo "SQLITE_SOURCE=$PWD/sqlite-src-3540100" >> "$GITHUB_ENV"
+      - name: Build C++ and SQLite together for WASI
+        run: bash build-wasi.sh
+      - name: Install pinned Wasmer release
+        run: |
+          curl -fsSL --retry 3 https://get.wasmer.io -o "$RUNNER_TEMP/install-wasmer.sh"
+          bash "$RUNNER_TEMP/install-wasmer.sh" v7.5.0
+          echo "$HOME/.wasmer/bin" >> "$GITHUB_PATH"
+      - name: Verify native kernel suite in Wasmer
+        run: |
+          wasmer --version
+          wasmer run wasi-dist/query-kernel-test.wasm --cranelift
+      - name: Verify persistent standalone database, algebra, security, integrity and managed SQL in Wasmer
+        run: |
+          chmod +x wasmer-local.sh
+          python3 native-runtime-tests.py ./wasmer-local.sh
+          python3 native-query-tests.py ./wasmer-local.sh
+          python3 native-domain-tests.py ./wasmer-local.sh
+          python3 native-sql-tests.py ./wasmer-local.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: raftdb-wasi-${{ github.event.workflow_run.head_sha || github.sha }}
+          path: wasi-dist/*.wasm
+          if-no-files-found: error

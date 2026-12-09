@@ -1,7 +1,7 @@
 // Portable C++ temporal mutation sequencer. Host operations are synchronous
 // SQLite bindings; the surrounding replicated transaction belongs to the caller.
 using i32=int;
-#if defined(__wasm__)
+#if defined(__wasm__) && !defined(RAFTDB_LINKED_HOST)
 #define IMPORT(name) __attribute__((import_module("sqlite_host"),import_name(#name)))
 #else
 #define IMPORT(name)

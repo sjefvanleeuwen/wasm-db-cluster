@@ -1,7 +1,7 @@
 // Portable freestanding C++17 execution kernels. Same source for native and WASM.
 // Host supplies bounded typed arrays, never raw pointers into the database.
 using u32=unsigned int;using i32=int;using u64=unsigned long long;
-#if defined(__wasm__)
+#if defined(__wasm__) && !defined(RAFTDB_LINKED_HOST)
 extern "C" void* memset(void* ptr,int value,__SIZE_TYPE__ n){
  auto* p=static_cast<volatile unsigned char*>(ptr);for(__SIZE_TYPE__ i=0;i<n;++i)p[i]=static_cast<unsigned char>(value);return ptr;
 }

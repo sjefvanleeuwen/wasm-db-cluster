@@ -178,7 +178,7 @@ static Host parse_sql_command(Db& db,I request,const std::string& raw,bool repli
  c.body=j;c.operation=1;return c;
 }
 static i32 sql_execute(Host& c,bool secured){
- using namespace native_sql;Context context{c,secured};if(activeSql)return -1;activeSql=&context;
+ using namespace native_sql;native_sql::Context context{c,secured};if(activeSql)return -1;activeSql=&context;
  int rc;try{rc=state_sql(secured?c.previous:c.body["base"].get<I>(),c.previous);activeSql=nullptr;}catch(...){activeSql=nullptr;throw;}
  if(rc==0)return 0;if(rc<0)return -1;c.outcome=rc==2?"rejected: stale SQL snapshot":"rejected: temporal SQL schema or constraint violation";return 1;
 }
