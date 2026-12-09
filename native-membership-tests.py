@@ -156,8 +156,8 @@ with tempfile.TemporaryDirectory() as d:
         root_token=token('root');alice_token=token('alice');revoked_token=token('delegate')
         status_request={'op':'membershipStatus'}
         l=until(leader)
-        assert api(l,status_request,alice_token)[0]==403
-        assert api(l,status_request,revoked_token)[0]==403
+        denied_on_leader(status_request,alice_token,403)
+        denied_on_leader(status_request,revoked_token,403)
         assert api(l,status_request,token('root',exp=1))[0]==401
         assert api(l,{**status_request,'actor':'root'},alice_token)[0]==400
         assert api(next(i for i in nodes if i!=l),status_request,root_token)[0]==503
@@ -177,19 +177,19 @@ with tempfile.TemporaryDirectory() as d:
             der=subprocess.run(['openssl','x509','-in',str(certs/'candidate.pem'),'-outform','DER'],capture_output=True,check=True).stdout
             fingerprint=hashlib.sha256(der).hexdigest()
             request={'op':'identityChallenge','slot':3,'expectedEpoch':'1','action':'stage','certificateFingerprint':fingerprint}
-            assert api(l,request,alice_token)[0]==403
-            assert api(l,request,revoked_token)[0]==403
+            denied_on_leader(request,alice_token,403)
+            denied_on_leader(request,revoked_token,403)
             assert api(l,request,token('root',exp=1))[0]==401
-            assert api(l,{**request,'expectedEpoch':'0'},root_token)[0]==409
+            denied_on_leader({**request,'expectedEpoch':'0'},root_token,409)
             code,challenge=api(l,request,root_token)
             assert code==200 and challenge['proofOnly'] and not challenge['admissionEnabled'],(code,challenge)
             signature=subprocess.run(['openssl','dgst','-sha256','-sign',str(certs/'candidate.key'),'-sigopt','rsa_padding_mode:pss','-sigopt','rsa_pss_saltlen:digest'],input=bytes.fromhex(challenge['message']),capture_output=True,check=True).stdout
             verify={'op':'identityVerify','nonce':challenge['nonce'],'certificateDer':der.hex(),'signature':signature.hex()}
-            assert api(l,verify,alice_token)[0]==403
+            denied_on_leader(verify,alice_token,403)
             code,verified=api(l,verify,root_token)
             assert code==200 and verified['proofVerified'] and not verified['committed'] and not verified['admissionEnabled'],(code,verified)
             assert verified['certificateFingerprint']==fingerprint
-            assert api(l,verify,root_token)[0]==403
+            denied_on_leader(verify,root_token,403)
             # A different certificate with an already registered public key
             # may receive a challenge, but must fail credential eligibility.
             ssl('x509','-req','-in',certs/'node3.csr','-CA',certs/'ca.pem','-CAkey',certs/'ca.key','-CAcreateserial','-days','2','-out',certs/'reissued.pem')
@@ -217,11 +217,11 @@ with tempfile.TemporaryDirectory() as d:
             # The signed challenge, the committed audit intent and the proposal
             # must agree. A mismatched intent consumes proof but changes nothing.
             mismatched=stage_request();mismatched['slot']=4
-            assert api(l,mismatched,root_token)[0]==403
+            denied_on_leader(mismatched,root_token,403)
             assert call(l,'membership')['identityRegistry']['records']==registry['records']
             stage=stage_request()
-            assert api(l,stage,alice_token)[0]==403
-            assert api(l,stage,revoked_token)[0]==403
+            denied_on_leader(stage,alice_token,403)
+            denied_on_leader(stage,revoked_token,403)
             code,staged=api(l,stage,root_token)
             assert code==202 and staged['accepted'] and not staged['committed'] and not staged['admissionEnabled'],(code,staged)
             assert staged['proposalIndex']==staged['authorizationRevision']+1
@@ -230,8 +230,8 @@ with tempfile.TemporaryDirectory() as d:
             def all_staged():
                 return all(call(i,'membership')['identityRegistry']['records']==expected_records for i in nodes)
             until(all_staged)
-            assert api(l,stage,root_token)[0]==403
-            assert api(l,request,root_token)[0]==409
+            denied_on_leader(stage,root_token,403)
+            denied_on_leader(request,root_token,409)
             with sqlite3.connect(root/f'node{l}.sqlite') as conn:
                 raw=conn.execute('SELECT command FROM local_receipts WHERE log_index=?',(staged['authorizationRevision'],)).fetchone()[0]
                 audited=json.loads(raw)
@@ -248,8 +248,8 @@ with tempfile.TemporaryDirectory() as d:
             return m if m['last']==m['commit'] and m['match'][3]>=m['commit'] else None
         m=until(ready)
         proposal={'op':'membershipPropose','targetMask':15,'expectedMask':7,'expectedConfigIndex':m['committedConfigIndex']}
-        assert api(l,proposal,alice_token)[0]==403
-        assert api(l,proposal,revoked_token)[0]==403
+        denied_on_leader(proposal,alice_token,403)
+        denied_on_leader(proposal,revoked_token,403)
         # A stale CAS must be rejected even if a concurrent election causes
         # a transient 503. Re-resolve the leader only for this known-invalid
         # request; never retry an unexpected successful mutation.
@@ -266,7 +266,7 @@ with tempfile.TemporaryDirectory() as d:
         code,accepted=api(l,proposal,root_token)
         assert code==202 and accepted['accepted'] and not accepted['committed'] and accepted['proposalIndex']>accepted['authorizationRevision'],(code,accepted)
         until(lambda:stable(15))
-        assert api(l,proposal,root_token)[0]==409
+        denied_on_leader(proposal,root_token,409)
         # The durable application receipt records the authenticated intent,
         # not a false claim of successful configuration commitment.
         with sqlite3.connect(root/f'node{l}.sqlite') as conn:
@@ -331,14 +331,14 @@ with tempfile.TemporaryDirectory() as d:
             with sqlite3.connect(root/'node0.sqlite') as src, sqlite3.connect(stale) as dst:src.backup(dst)
             l=until(leader)
             cancel={'op':'identityCancelStage','slot':3,'expectedEpoch':'2','stagedFingerprint':fingerprint}
-            assert api(l,cancel,alice_token)[0]==403
-            assert api(l,{**cancel,'expectedEpoch':'1'},root_token)[0]==409
+            denied_on_leader(cancel,alice_token,403)
+            denied_on_leader({**cancel,'expectedEpoch':'1'},root_token,409)
             code,cancelled=api(l,cancel,root_token)
             assert code==202 and cancelled['accepted'] and not cancelled['committed'],(code,cancelled)
             expected_records[3].update(epoch='3',stagedFingerprint='0'*64,stagedPublicKeyFingerprint='0'*64)
             until(lambda:all(call(i,'membership')['identityRegistry']['records']==expected_records for i in nodes))
-            assert api(l,cancel,root_token)[0]==409
-            assert api(l,{**request,'expectedEpoch':'3'},root_token)[0]==409
+            denied_on_leader(cancel,root_token,409)
+            denied_on_leader({**request,'expectedEpoch':'3'},root_token,409)
             assert all(call(i,'membership')['identityRegistry']['fixedPinPolicyEnforced'] for i in nodes)
             print('PASS: authorized stage cancellation, historical credential retained, active transport unchanged')
             # The independent floor must reject a genuine earlier database
@@ -389,11 +389,11 @@ with tempfile.TemporaryDirectory() as d:
             mask=31&~(1<<retired)
             retire={'op':'identityRetire','slot':retired,'expectedEpoch':expected_records[retired]['epoch'],
                     'activeFingerprint':expected_records[retired]['activeFingerprint']}
-            assert api(l,retire,alice_token)[0]==403
-            assert api(l,retire,root_token)[0]==409 # still a voter
+            denied_on_leader(retire,alice_token,403)
+            denied_on_leader(retire,root_token,409) # still a voter
             stop(retired);change(mask) # remove an offline voter via the surviving quorum
             l=until(leader)
-            assert api(l,{**retire,'expectedEpoch':'0'},root_token)[0]==409
+            denied_on_leader({**retire,'expectedEpoch':'0'},root_token,409)
             code,retirement=api(l,retire,root_token)
             assert code==202 and retirement['accepted'] and not retirement['committed'],(code,retirement)
             expected_records[retired].update(epoch=str(int(retire['expectedEpoch'])+1),revoked=True,stagedFingerprint='0'*64,stagedPublicKeyFingerprint='0'*64)
@@ -407,7 +407,7 @@ with tempfile.TemporaryDirectory() as d:
             l=until(leader)
             current=call(l,'membership')
             promote={'op':'membershipPropose','targetMask':31,'expectedMask':mask,'expectedConfigIndex':current['committedConfigIndex']}
-            assert api(l,promote,root_token)[0]==409
+            denied_on_leader(promote,root_token,409)
             assert 'error' in call(l,'membership-propose 31')
             # Old process has not observed retirement. Up-to-date peers deny
             # its original pin; it must not receive fresh writes or rejoin.
