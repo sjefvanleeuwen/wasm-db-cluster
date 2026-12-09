@@ -24,6 +24,26 @@
 #endif
 #endif
 #include "raft-pipe-codec.h"
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+#if !defined(RAFTDB_DYNAMIC_MEMBERSHIP) || defined(RAFTDB_BROWSER)
+#error Identity log experiment requires a non-browser dynamic host
+#endif
+#include "identity-lifecycle.h"
+static raft_identity::Registry identity_from_snapshot(const std::string& raw){
+ auto j=nlohmann::json::parse(raw);
+ const auto& data=j.at("identityRegistry");
+ raft_identity::Registry::Snapshot bytes{};
+ if(!data.is_array()||data.size()!=bytes.size())throw std::runtime_error("Invalid identity snapshot size");
+ for(unsigned i=0;i<bytes.size();++i){
+  const auto& v=data[i];
+  if(!v.is_number_integer()||v.get<double>()<0||v.get<double>()>255)throw std::runtime_error("Invalid identity snapshot byte");
+  bytes[i]=v.get<unsigned char>();
+ }
+ raft_identity::Registry result;
+ if(!result.restore(bytes))throw std::runtime_error("Invalid identity snapshot registry");
+ return result;
+}
+#endif
 extern "C" {
  void init(int,int,int); std::uintptr_t state_ptr();int state_capacity();int restore(int,int);void replay();
  std::uintptr_t inbox_ptr();void deliver(int,int);void tick(int);std::uintptr_t command_ptr();
@@ -118,6 +138,9 @@ static void install_application(Db& db,const Snapshot& snap){
 struct NodeHost {
  Db& db;int id,n,port,fd=-1;bool initializing=false,fatal=false,installPending=false,snapshotDirty=false;
  Snapshot snapshot;Stage stage;I nextClient=0;
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+ raft_identity::Registry identities;
+#endif
 #if defined(RAFTDB_WASI_PIPE)
  std::string pipeManifest;int logicalTime=0;
  int now(){return logicalTime;}
@@ -189,11 +212,16 @@ struct NodeHost {
    bool secure=bool(tls);
 #endif
    Statement mode(db.db,"SELECT manifest FROM native_raft_transport WHERE singleton=1");
-   if(mode.row()){if(mode.str(0)!=manifest)throw std::runtime_error("Native transport mode or peer pin mismatch");}
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+   const auto boundManifest="identity-experiment-v1:"+manifest;
+#else
+   const auto& boundManifest=manifest;
+#endif
+   if(mode.row()){if(mode.str(0)!=boundManifest)throw std::runtime_error("Native transport mode or peer pin mismatch");}
    else {
     // Pre-transport-manifest journals originated in the UDP-only lab.
     if(secure&&db.scalar("SELECT COUNT(*) FROM native_raft_state")!=0)throw std::runtime_error("Explicit migration required for existing UDP database");
-    Statement w(db.db,"INSERT INTO native_raft_transport VALUES(1,?)");w.text(1,manifest);w.done();
+    Statement w(db.db,"INSERT INTO native_raft_transport VALUES(1,?)");w.text(1,boundManifest);w.done();
    }
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP) && !defined(RAFTDB_BROWSER)
    db.exec("CREATE TABLE IF NOT EXISTS native_raft_identity(singleton INTEGER PRIMARY KEY CHECK(singleton=1),token TEXT NOT NULL)");
@@ -211,6 +239,9 @@ struct NodeHost {
   }catch(...){db.exec("ROLLBACK");throw;}
  }
  void recover(){
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+  identities=raft_identity::Registry{};
+#endif
   std::vector<unsigned char> data;
   {Statement s(db.db,"SELECT data FROM native_raft_state WHERE singleton=1");if(s.row()){const auto* p=static_cast<const unsigned char*>(sqlite3_column_blob(s.s,0));int n=sqlite3_column_bytes(s.s,0);if(n<=0||n>state_capacity())throw std::runtime_error("Invalid Raft state size");data.assign(p,p+n);}}
   if(data.empty()&&db.scalar("SELECT COUNT(*) FROM local_receipts")!=0)throw std::runtime_error("Missing Raft journal");
@@ -222,6 +253,9 @@ struct NodeHost {
     if(s.row()){snapshot={static_cast<int>(s.number(0)),static_cast<int>(s.number(1)),static_cast<int>(s.number(2)),s.str(3)};
      if(!base||snapshot.index!=base||snapshot.term!=get(11,base)||snapshot.state!=get(7,0))throw std::runtime_error("Durable snapshot boundary mismatch");
      snapshot_header(db,snapshot);
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+     identities=identity_from_snapshot(snapshot.bytes);
+#endif
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
     auto cfg=membership_snapshot(snapshot.bytes,snapshot.index);if(cfg[0]!=get(26,0)||cfg[1]!=get(27,0)||cfg[2]!=get(28,0))throw std::runtime_error("Snapshot membership mismatch");
 #endif
@@ -255,6 +289,10 @@ extern "C" void host_persist(const void* bytes,int len){
  auto& c=*node;
  try{
   if(len<=0||len>state_capacity())throw std::runtime_error("Invalid journal size");
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+  auto installedIdentities=c.identities;
+  if(c.snapshotDirty&&c.installPending)installedIdentities=identity_from_snapshot(c.snapshot.bytes);
+#endif
   c.db.exec("BEGIN IMMEDIATE");
   try{
    if(c.snapshotDirty){
@@ -267,6 +305,9 @@ extern "C" void host_persist(const void* bytes,int len){
    s.check(sqlite3_bind_blob(s.s,1,bytes,len,SQLITE_TRANSIENT));s.done();
    c.db.exec("COMMIT");
   }catch(...){try{c.db.exec("ROLLBACK");}catch(...){}throw;}
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+  c.identities=installedIdentities;
+#endif
   c.snapshotDirty=false;c.installPending=false;
  }catch(...){c.fatal=true;throw;}
 }
@@ -280,7 +321,11 @@ extern "C" int host_snapshot_create(int index,int term,int state){
  try{
   Snapshot next=capture(c.db,index,term,state);
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
-  auto payload=nlohmann::json::parse(next.bytes);payload["membership"]={get(20,0),get(21,0),get(23,0)};next.bytes=payload.dump();
+  auto payload=nlohmann::json::parse(next.bytes);payload["membership"]={get(20,0),get(21,0),get(23,0)};
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+  payload["identityRegistry"]=c.identities.snapshot();
+#endif
+  next.bytes=payload.dump();
 #endif
   if(next.bytes.size()>SNAPSHOT_LIMIT)return 0;
   snapshot_header(c.db,next);
@@ -305,6 +350,9 @@ extern "C" int host_snapshot_receive(int sender,int leaderTerm,int index,int ter
  if(static_cast<int>(p.bytes.size())!=total)return static_cast<int>(p.bytes.size());
  Snapshot next{index,term,state,std::move(p.bytes)};p=Stage{};
  try{snapshot_header(c.db,next);
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+ identity_from_snapshot(next.bytes);
+#endif
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
  membership_snapshot(next.bytes,next.index);
 #endif
@@ -324,6 +372,20 @@ extern "C" void host_event(int kind,int who,int index,int value,int request){
  browser_event(kind,who,index,value,request);
 #endif
  if(kind==18)throw std::runtime_error("Raft invariant violation");
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+ if(kind==23){
+  // Replay from the durable base snapshot, not from separately mutable state.
+  // A structurally valid but stale transition is a deterministic no-op.
+  raft_identity::Command bytes{};
+  auto p=payload_ptr(index);
+  if(!p||value<0||value>=128){node->fatal=true;throw std::runtime_error("Invalid committed identity event");}
+  std::memcpy(bytes.data(),reinterpret_cast<const void*>(p),bytes.size());
+  raft_identity::Change decoded{};
+  if(!raft_identity::decode(bytes,decoded)){node->fatal=true;throw std::runtime_error("Malformed committed identity operation");}
+  node->identities.apply(decoded,static_cast<unsigned>(value));
+  return;
+ }
+#endif
  if(kind!=10||request==0)return;
  const auto* p=reinterpret_cast<const char*>(payload_ptr(index));if(!p)throw std::runtime_error("Missing committed command");
  std::size_t len=0;while(len<PAYLOAD_BYTES&&p[len])++len;if(len==0||len>=PAYLOAD_BYTES)throw std::runtime_error("Invalid committed command");
