@@ -4,6 +4,8 @@
 import json, os, select, socket, subprocess, sys, tempfile, time, sqlite3, shutil, ssl as tls_ssl, http.client, base64
 from pathlib import Path
 exe=str(Path(sys.argv[1]).resolve())
+experimental="--identity-experiment" in sys.argv[2:]
+cluster_id="1"*64
 def choose_port():
     for _ in range(100):
         sockets=[socket.socket() for i in range(14)]
@@ -22,7 +24,9 @@ with tempfile.TemporaryDirectory() as d:
     identity=root/'identities';identity.mkdir(mode=0o700)
     enrolled=set()
     def env(mode='resume',directory=identity):
-        return dict(os.environ,RAFTDB_IDENTITY_DIR=str(directory),RAFTDB_IDENTITY_MODE=mode)
+        result=dict(os.environ,RAFTDB_IDENTITY_DIR=str(directory),RAFTDB_IDENTITY_MODE=mode)
+        if experimental:result['RAFTDB_CLUSTER_ID']=cluster_id
+        return result
     def ssl(*args):
         subprocess.run(['openssl',*map(str,args)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     ssl('req','-x509','-newkey','rsa:2048','-nodes','-days','2','-subj','/CN=Dynamic Raft CA','-keyout',certs/'ca.key','-out',certs/'ca.pem')
@@ -142,6 +146,15 @@ with tempfile.TemporaryDirectory() as d:
         assert api(l,{**status_request,'actor':'root'},alice_token)[0]==400
         assert api(next(i for i in nodes if i!=l),status_request,root_token)[0]==503
         code,config=api(l,status_request,root_token);assert code==200 and config['committedVoters']==7,(code,config)
+        if experimental:
+            registry=config['identityRegistry']
+            assert registry['clusterId']==cluster_id and registry['experimental'] and not registry['transportEnforced']
+            assert len(registry['records'])==7
+            for i,record in enumerate(registry['records']):
+                fingerprint=subprocess.run(['openssl','x509','-in',str(certs/f'node{i}.pem'),'-outform','DER'],capture_output=True,check=True).stdout
+                import hashlib
+                assert record['slot']==i and record['epoch']=='1' and not record['revoked']
+                assert record['activeFingerprint']==hashlib.sha256(fingerprint).hexdigest()
         first=commit(101,1)['revision']
         for i in nodes:call(i,'compact')
         start(3)
@@ -166,6 +179,7 @@ with tempfile.TemporaryDirectory() as d:
             record=json.loads(raw);assert record['actor']=='root' and record['membershipIntent']==proposal
         print('PASS: authenticated admin membership status and CAS proposal, reader/revoked/expired rejection, stale request rejection, 202 acceptance and durable intent provenance')
         assert call(3,'membership')['voting'] and call(3,'status')['base']>0
+        if experimental:assert call(3,'membership')['identityRegistry']['records']==registry['records']
         assert call(3,f'get membershipFacts A {first} 50')[0]['value']=={'v':1}
         # In a four-member configuration, two remaining voters cannot commit.
         l=until(leader);stopped=[i for i in nodes if i!=l][:2]
@@ -211,6 +225,7 @@ with tempfile.TemporaryDirectory() as d:
         for i in range(5):start(i)
         until(leader);until(lambda:stable(31));until(lambda:receipt_all(104))
         for i in nodes:
+            if experimental:assert call(i,'membership')['identityRegistry']['records']==registry['records']
             assert call(i,f'get membershipFacts A {first} 50')[0]['value']=={'v':1}
             assert call(i,'status')['transport']=='mtls13'
         print('PASS: authenticated dynamic Raft processes, learner snapshot, 3→4→5 voters, minority rejection, failover, removal/rejoin, persisted membership, bootstrap mismatch and historical recovery')
