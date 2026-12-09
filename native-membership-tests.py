@@ -625,7 +625,12 @@ with tempfile.TemporaryDirectory() as d:
                     # Prove the old backup now fails the independently
                     # advanced floors, even before the recovered node starts.
                     recovered_db=root/'recovered.saved'
-                    lost_db.rename(recovered_db);shutil.copy2(lost_backup,lost_db)
+                    lost_db.rename(recovered_db)
+                    # A second publication with the consumed challenge must
+                    # fail even if the destination has disappeared again.
+                    assert 'last-observed genesis credential' in offline('--recovery-import',extra,False)
+                    assert not lost_db.exists()
+                    shutil.copy2(lost_backup,lost_db)
                     reject(args(lost),'hard-state floor rollback')
                     lost_db.unlink();recovered_db.rename(lost_db)
                     peer_certificates[lost]='recovered';start(lost)
