@@ -3,10 +3,20 @@ on:
   push:
     paths:
       - 'workflow/**'
+      - 'native-raft-runtime.cpp'
+      - 'native-runtime.cpp'
+      - 'native-tls-transport.h'
+      - 'raft-node.cpp'
+      - 'state-machine.cpp'
       - '.github/workflows/workflow-engine.yml'
   pull_request:
     paths:
       - 'workflow/**'
+      - 'native-raft-runtime.cpp'
+      - 'native-runtime.cpp'
+      - 'native-tls-transport.h'
+      - 'raft-node.cpp'
+      - 'state-machine.cpp'
       - '.github/workflows/workflow-engine.yml'
   workflow_dispatch:
 permissions:
