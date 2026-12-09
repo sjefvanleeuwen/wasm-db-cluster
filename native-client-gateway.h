@@ -46,7 +46,7 @@ private:
  static bool sslwait(SSL* s,int rc,int fd,Clock::time_point deadline){int e=SSL_get_error(s,rc);return e==SSL_ERROR_WANT_READ?waitfd(fd,POLLIN,deadline):e==SSL_ERROR_WANT_WRITE?waitfd(fd,POLLOUT,deadline):false;}
  static void send_response(SSL* s,int fd,int status,const J& response){
   auto body=response.dump();if(body.size()>4*1024*1024){status=413;body="{\"error\":\"Response limit\"}";}
-  std::string message="HTTP/1.1 "+std::to_string(status)+(status==200?" OK":" Error")+"\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: "+std::to_string(body.size())+"\r\n\r\n"+body;
+  std::string message="HTTP/1.1 "+std::to_string(status)+(status==200?" OK":status==202?" Accepted":" Error")+"\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: "+std::to_string(body.size())+"\r\n\r\n"+body;
   auto deadline=Clock::now()+std::chrono::seconds(2);
   for(size_t offset=0;offset<message.size()&&Clock::now()<deadline;){int rc=SSL_write(s,message.data()+offset,int(message.size()-offset));if(rc>0)offset+=rc;else if(!sslwait(s,rc,fd,deadline))break;}
   // Signal the end of the response before closing the TCP socket.

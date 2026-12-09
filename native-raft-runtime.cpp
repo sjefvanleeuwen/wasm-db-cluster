@@ -356,6 +356,29 @@ static int client_id(){
  if(!n.nextClient){I max=1000000000+n.id-8;Statement s(n.db.db,"SELECT COALESCE(MAX(request_id),0) FROM local_receipts WHERE request_id>=1000000000 AND request_id%8=?");s.integer(1,n.id);if(s.row())max=std::max(max,s.number(0));for(int k=get(16,0)+1;k<=get(4,0);++k){I id=get(13,k);if(id>=1000000000&&id%8==n.id)max=std::max(max,id);}n.nextClient=max+8;}
  if(n.nextClient>2147483646)throw std::runtime_error("Client ID exhaustion");int id=int(n.nextClient);n.nextClient+=8;return id;
 }
+#if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
+static int voter_count(int mask){int count=0;while(mask){count+=mask&1;mask>>=1;}return count;}
+static ClientJson membership_status(){
+ using J=ClientJson;J match=J::array();for(int i=0;i<node->n;++i)match.push_back(get(14,i));
+ return {{"id",node->id},{"voting",get(29,0)!=0},{"voters",get(18,0)},{"jointVoters",get(19,0)},{"committedVoters",get(20,0)},{"committedJoint",get(21,0)},{"configIndex",get(22,0)},{"committedConfigIndex",get(23,0)},{"match",match},{"last",get(4,0)},{"commit",get(5,0)},{"bootstrap",dynamic_initial_peers},{"slots",node->n}};
+}
+// A membership operation uses a replicated security fence, not caller roles
+// or transport claims. The expected config is a compare-and-set precondition.
+// The durable fence records intent; only the Raft configuration log records
+// acceptance and commitment. A 202 is not a completion receipt.
+static bool membership_request(const ClientJson& b){
+ auto op=b.at("op").get<std::string>();return op=="membershipStatus"||op=="membershipPropose";
+}
+static ClientJson membership_intent(const ClientJson& b){
+ using J=ClientJson;auto op=b.at("op").get<std::string>();
+ if(op=="membershipStatus"){native_query::require(b.size()==1,"Unexpected membership status fields");return J{{"op",op}};}
+ native_query::require(b.size()==4,"Expected targetMask, expectedMask and expectedConfigIndex");
+ int target=native_query::count(b.at("targetMask"),1,127),old=native_query::count(b.at("expectedMask"),1,127);
+ int index=native_query::count(b.at("expectedConfigIndex"),0,2147483646);
+ native_query::require(voter_count(target)>=3&&voter_count(old)>=3&&voter_count(target^old)==1,"Invalid membership transition");
+ return {{"op",op},{"targetMask",target},{"expectedMask",old},{"expectedConfigIndex",index}};
+}
+#endif
 static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::vector<ClientOperation>& pending){
  using J=ClientJson;
  if(get(1,0)!=2||pending.size()>=8)return client_error(503,"Leader/quorum unavailable");
@@ -363,6 +386,11 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
   native_domain::sec_name(J(actor));auto op=b.at("op").get<std::string>();bool reading=op=="query"||op=="export";
   if(b.contains("actor")||b.contains("ts")||b.contains("lc"))throw std::runtime_error("Reserved field");
   J cmd={{"actor",actor},{"ts",ts}};
+#if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
+  if(membership_request(b)){
+   b=membership_intent(b);reading=true;cmd["op"]="secFence";cmd["membershipIntent"]=b;
+  }else
+#endif
   if(reading){
    cmd["op"]="secFence";if(b.contains("plan")==b.contains("select"))throw std::runtime_error("Choose plan or SELECT");
    if(b.contains("select"))b["plan"]=native_select::compile(b.at("select").get<std::string>(),b.value("params",J::array()));
@@ -383,8 +411,31 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
  if(cancel||get(1,0)!=2||get(2,0)!=it->term){pending.erase(it);return client_error(503,"Quorum unavailable; retry with same idempotency key");}
  Statement s(node->db.db,"SELECT r.log_index,r.outcome,t.recorded_at FROM local_receipts r JOIN temporal_transactions t ON t.tx=r.log_index WHERE r.request_id=?");s.integer(1,id);
  if(!s.row())return J{{"pending",id}};
- auto p=std::move(*it);pending.erase(it);
  I rev=s.number(0),at=s.number(2);auto outcome=s.str(1);
+#if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
+ if(membership_request(it->body)){
+  auto finish=[&](ClientJson result){pending.erase(it);return result;};
+  if(outcome!="applied")return finish(client_error(403,"Authorization denied"));
+  try{
+   native_domain::Policy policy(node->db,rev,at,it->actor);
+   if(!policy.admin())return finish(client_error(403,"Membership administration requires security-admin"));
+   // No intervening log append may separate the committed authorization
+   // fence from the proposal. This also rejects concurrent revocations,
+   // pending policy changes and competing membership requests.
+   if(get(4,0)!=rev||get(5,0)!=rev||get(6,0)!=rev)return finish(client_error(409,"Authorization fence superseded; obtain fresh membership status"));
+   auto b=it->body;auto op=b.at("op").get<std::string>();
+   if(op=="membershipStatus")return finish(client_result(200,membership_status()));
+   int target=b.at("targetMask").get<int>(),old=b.at("expectedMask").get<int>(),index=b.at("expectedConfigIndex").get<int>();
+   if(get(20,0)!=old||get(23,0)!=index||get(19,0)||get(21,0)||get(22,0)!=index)return finish(client_error(409,"Membership configuration changed or transition in progress"));
+   if(!(target&(1<<node->id)))return finish(client_error(409,"Serving leader removal is not supported"));
+   for(int j=0;j<node->n;++j)if((target&~old&(1<<j))&&get(14,j)<rev)return J{{"pending",id}};
+   int proposal=membership_propose(target);
+   if(!proposal)return finish(client_error(409,"Membership proposal rejected"));
+   return finish(client_result(202,J{{"accepted",true},{"committed",false},{"proposalIndex",proposal},{"authorizationRevision",rev},{"targetMask",target}}));
+  }catch(...){if(node->fatal)throw;return finish(client_error(400,"Invalid membership operation"));}
+ }
+#endif
+ auto p=std::move(*it);pending.erase(it);
  if(outcome!="applied")return client_result(outcome=="rejected: authorization denied"?403:409,J{{"requestId",id},{"revision",rev},{"outcome",outcome}});
  if(!p.reading)return client_result(200,J{{"requestId",id},{"revision",rev},{"outcome",outcome}});
  try{
@@ -434,8 +485,7 @@ static void command_line(const std::string& line){
   }
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
   else if(op=="membership"){
-   using J=native_query::J;J match=J::array();for(int i=0;i<node->n;++i)match.push_back(get(14,i));
-   std::cout<<J{{"id",node->id},{"voting",get(29,0)!=0},{"voters",get(18,0)},{"jointVoters",get(19,0)},{"committedVoters",get(20,0)},{"committedJoint",get(21,0)},{"configIndex",get(22,0)},{"committedConfigIndex",get(23,0)},{"match",match},{"last",get(4,0)},{"commit",get(5,0)},{"bootstrap",dynamic_initial_peers},{"slots",node->n}}.dump()<<"\n";
+   std::cout<<membership_status().dump()<<"\n";
   }else if(op=="membership-propose"){
    std::string raw,extra;input>>raw;if(input>>extra)throw std::runtime_error("Expected one target voter mask");
    int target=int(integer(raw,1,127)),index=membership_propose(target);

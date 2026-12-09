@@ -147,7 +147,17 @@ static J security_body(const J& j){
  require(j.is_object()&&j.at("op").is_string(),"Invalid security command");std::string op=j["op"].get<std::string>();J body={{"op",op}};
  if(op=="secBootstrap"){body["subject"]=sec_name(j.at("subject"));body["tenant"]=sec_name(j.at("tenant"));require(!j.contains("ik"),"Invalid client key");return body;}
  body["actor"]=sec_name(j.at("actor"));
- if(op=="secFence"){require(!j.contains("ik"),"Invalid client key");return body;}
+ if(op=="secFence"){require(!j.contains("ik"),"Invalid client key");
+#if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
+  if(j.contains("membershipIntent")){
+   const auto& m=j.at("membershipIntent");require(m.is_object(),"Invalid membership intent");
+   auto op=m.at("op").get<std::string>();
+   if(op=="membershipStatus")require(m.size()==1,"Invalid membership status intent");
+   else {require(op=="membershipPropose"&&m.size()==4,"Invalid membership proposal intent");count(m.at("targetMask"),1,127);count(m.at("expectedMask"),1,127);count(m.at("expectedConfigIndex"),0,2147483646);}
+   body["membershipIntent"]=m;
+  }
+#endif
+  return body;}
  if(op=="secWrite"){body["changes"]=j.at("changes");}
  else {
   require(op=="secIdentity"||op=="secPolicy"||op=="secConstraint","Unsupported security command");

@@ -1,17 +1,17 @@
 # Shared real-process test for the native dynamic host and Wasmer sidecar.
 # All seven TLS identities are pinned before bootstrap; only the initial
 # three voters are running. No JavaScript or simulated transport.
-import json, os, select, socket, subprocess, sys, tempfile, time, sqlite3, shutil
+import json, os, select, socket, subprocess, sys, tempfile, time, sqlite3, shutil, ssl as tls_ssl, http.client, base64
 from pathlib import Path
 exe=str(Path(sys.argv[1]).resolve())
 def choose_port():
     for _ in range(100):
-        sockets=[socket.socket() for i in range(7)]
+        sockets=[socket.socket() for i in range(14)]
         try:
             sockets[0].bind(('127.0.0.1',0))
             p=sockets[0].getsockname()[1]
-            if p>65528: continue
-            for i in range(1,7): sockets[i].bind(('127.0.0.1',p+i))
+            if p>65521: continue
+            for i in range(1,14): sockets[i].bind(('127.0.0.1',p+i))
             return p
         except OSError: pass
         finally:
@@ -30,9 +30,23 @@ with tempfile.TemporaryDirectory() as d:
         name=f'node{i}'
         ssl('req','-newkey','rsa:2048','-nodes','-subj','/CN='+name,'-keyout',certs/(name+'.key'),'-out',certs/(name+'.csr'))
         ssl('x509','-req','-in',certs/(name+'.csr'),'-CA',certs/'ca.pem','-CAkey',certs/'ca.key','-CAcreateserial','-days','2','-out',certs/(name+'.pem'))
+    ssl('genpkey','-algorithm','RSA','-pkeyopt','rsa_keygen_bits:2048','-out',certs/'jwt.key')
+    ssl('pkey','-in',certs/'jwt.key','-pubout','-out',certs/'jwt.pem')
+    def token(actor,**extra):
+        def b64(b):return base64.urlsafe_b64encode(b).rstrip(b'=').decode()
+        raw=b64(json.dumps({'alg':'RS256','kid':'membership','typ':'JWT'}).encode())+'.'+b64(json.dumps({'sub':actor,'iss':'membership-test','aud':'raftdb','exp':int(time.time())+600,**extra}).encode())
+        sig=subprocess.run(['openssl','dgst','-sha256','-sign',str(certs/'jwt.key')],input=raw.encode(),capture_output=True,check=True).stdout
+        return raw+'.'+b64(sig)
+    context=tls_ssl.create_default_context(cafile=str(certs/'ca.pem'));context.check_hostname=False
+    def api(i,body,tok):
+        c=http.client.HTTPSConnection('127.0.0.1',port+7+i,context=context,timeout=10)
+        try:
+            c.request('POST','/v1/execute',json.dumps(body),{'Authorization':'Bearer '+tok,'Content-Type':'application/json'})
+            r=c.getresponse();return r.status,json.loads(r.read())
+        finally:c.close()
     nodes={}
     def args(i,initial=3):
-        return [exe,str(root/f'node{i}.sqlite'),str(i),str(initial),str(port),'--tls',str(certs/'ca.pem'),str(certs/f'node{i}.pem'),str(certs/f'node{i}.key'),str(certs)]
+        return [exe,str(root/f'node{i}.sqlite'),str(i),str(initial),str(port),'--tls',str(certs/'ca.pem'),str(certs/f'node{i}.pem'),str(certs/f'node{i}.key'),str(certs),'--api',str(port+7+i),str(certs/f'node{i}.pem'),str(certs/f'node{i}.key'),str(certs/'jwt.pem'),'membership-test','raftdb','membership']
     def read(p,timeout=25):
         if not select.select([p.stdout],[],[],timeout)[0]:raise RuntimeError('Process response timeout')
         line=p.stdout.readline()
@@ -103,11 +117,54 @@ with tempfile.TemporaryDirectory() as d:
         duplicate=args(0);duplicate[4]=str(choose_port())
         reject(duplicate,'slot already in use')
         l=until(leader);until(lambda:stable(7))
+        def admin_command(r,op,**body):
+            raw=json.dumps({'op':op,'ts':1000+r,**body},separators=(',',':'))
+            def attempt():
+                l=leader()
+                if l is None:return None
+                if call(l,f'receipt {r}') is None:
+                    response=call(l,f'submit {r} '+raw)
+                    if response.get('accepted')!=r:return None
+                result=receipt_all(r)
+                if result:assert result['outcome']=='applied',result
+                return result
+            return until(attempt)
+        admin_command(91,'secBootstrap',subject='root',tenant='A')
+        admin_command(92,'secIdentity',actor='root',subject='alice',value={'tenant':'A','roles':['reader']})
+        admin_command(93,'secIdentity',actor='root',subject='delegate',value={'tenant':'A','roles':['security-admin']})
+        admin_command(94,'secIdentity',actor='root',subject='delegate',value=None)
+        root_token=token('root');alice_token=token('alice');revoked_token=token('delegate')
+        status_request={'op':'membershipStatus'}
+        l=until(leader)
+        assert api(l,status_request,alice_token)[0]==403
+        assert api(l,status_request,revoked_token)[0]==403
+        assert api(l,status_request,token('root',exp=1))[0]==401
+        assert api(l,{**status_request,'actor':'root'},alice_token)[0]==400
+        assert api(next(i for i in nodes if i!=l),status_request,root_token)[0]==503
+        code,config=api(l,status_request,root_token);assert code==200 and config['committedVoters']==7,(code,config)
         first=commit(101,1)['revision']
         for i in nodes:call(i,'compact')
         start(3)
         assert not call(3,'membership')['voting']
-        change(15,3)
+        l=until(leader)
+        def ready():
+            m=call(l,'membership')
+            return m if m['last']==m['commit'] and m['match'][3]>=m['commit'] else None
+        m=until(ready)
+        proposal={'op':'membershipPropose','targetMask':15,'expectedMask':7,'expectedConfigIndex':m['committedConfigIndex']}
+        assert api(l,proposal,alice_token)[0]==403
+        assert api(l,proposal,revoked_token)[0]==403
+        assert api(l,{**proposal,'expectedConfigIndex':m['committedConfigIndex']+1},root_token)[0]==409
+        code,accepted=api(l,proposal,root_token)
+        assert code==202 and accepted['accepted'] and not accepted['committed'] and accepted['proposalIndex']>accepted['authorizationRevision'],(code,accepted)
+        until(lambda:stable(15))
+        assert api(l,proposal,root_token)[0]==409
+        # The durable application receipt records the authenticated intent,
+        # not a false claim of successful configuration commitment.
+        with sqlite3.connect(root/f'node{l}.sqlite') as conn:
+            raw=conn.execute('SELECT command FROM local_receipts WHERE log_index=?',(accepted['authorizationRevision'],)).fetchone()[0]
+            record=json.loads(raw);assert record['actor']=='root' and record['membershipIntent']==proposal
+        print('PASS: authenticated admin membership status and CAS proposal, reader/revoked/expired rejection, stale request rejection, 202 acceptance and durable intent provenance')
         assert call(3,'membership')['voting'] and call(3,'status')['base']>0
         assert call(3,f'get membershipFacts A {first} 50')[0]['value']=={'v':1}
         # In a four-member configuration, two remaining voters cannot commit.
@@ -115,6 +172,7 @@ with tempfile.TemporaryDirectory() as d:
         for i in stopped:stop(i)
         assert call(l,'submit 102 '+command(2,1102))=={'accepted':102}
         time.sleep(1.0);assert call(l,'receipt 102') is None
+        assert api(l,status_request,root_token)[0]==503
         for i in stopped:start(i)
         until(leader);commit(102,2)
         start(4);assert not call(4,'membership')['voting'];change(31,4)
