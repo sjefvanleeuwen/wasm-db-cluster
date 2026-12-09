@@ -13,7 +13,13 @@
 #include "state-machine.cpp"
 using I=sqlite3_int64;
 static constexpr I SAFE=9007199254740991LL, TIME=8640000000000000LL;
+#if defined(RAFTDB_NATIVE_CLUSTER)
+static constexpr int FORMAT=1380205109;
+#define RAFTDB_FORMAT_SQL "PRAGMA application_id=1380205109;"
+#else
 static constexpr int FORMAT=1380205108;
+#define RAFTDB_FORMAT_SQL "PRAGMA application_id=1380205108;"
+#endif
 static const double INF=std::numeric_limits<double>::infinity();
 struct Statement {
  sqlite3_stmt* s=nullptr;
@@ -45,7 +51,7 @@ struct Db {
    I id=scalar("PRAGMA application_id");
    if(id==0){
     if(scalar("SELECT COUNT(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'")!=0)throw std::runtime_error("Refusing non-local database");
-    exec("PRAGMA application_id=1380205108; PRAGMA user_version=1;"
+    exec(RAFTDB_FORMAT_SQL "PRAGMA user_version=1;"
      "CREATE TABLE temporal_transactions(tx INTEGER PRIMARY KEY,request_id INTEGER UNIQUE NOT NULL,recorded_at INTEGER NOT NULL,logical INTEGER NOT NULL CHECK(logical>=0));"
      "CREATE TABLE temporal_versions(version_id INTEGER PRIMARY KEY,relation TEXT NOT NULL,entity_key TEXT NOT NULL,valid_from INTEGER NOT NULL,valid_to INTEGER,tx_from INTEGER NOT NULL,tx_to INTEGER,value_json TEXT NOT NULL,CHECK(valid_to IS NULL OR valid_from<valid_to),CHECK(tx_to IS NULL OR tx_from<tx_to));"
      "CREATE INDEX temporal_lookup ON temporal_versions(relation,entity_key,tx_from,tx_to,valid_from,valid_to);"
@@ -60,7 +66,7 @@ struct Change {std::string relation,key,json;I from;double to;bool set;};
 struct Version {I id,tx,from;double to;std::string json;};
 struct Host {
  Db& db;I request,revision=0,proposed,logical=0;std::string canonical,outcome="applied";Change change;
- std::vector<Version> rows;std::string error;bool open=false;
+ std::vector<Version> rows;std::string error;bool open=false;I forcedRevision=0;
 };
 static Host* active=nullptr;
 template<class F> static i32 guard(F fn){
@@ -99,7 +105,7 @@ extern "C" i32 host_tx_record(){return guard([]{
  Statement s(c.db.db,"SELECT tx,recorded_at,logical FROM temporal_transactions ORDER BY tx DESC LIMIT 1");
  if(s.row()){last=s.number(0);if(s.number(1)>=physical){physical=s.number(1);l=s.number(2)+1;}}
  if(last>=SAFE||l>SAFE)throw std::runtime_error("Revision or logical clock overflow");
- c.revision=last+1;c.logical=l;
+ c.revision=c.forcedRevision?c.forcedRevision:last+1;if(c.revision<=last||c.revision>SAFE)throw std::runtime_error("Non-monotonic replicated revision");c.logical=l;
  Statement w(c.db.db,"INSERT INTO temporal_transactions VALUES(?,?,?,?)");w.integer(1,c.revision);w.integer(2,c.request);w.integer(3,physical);w.integer(4,l);w.done();return 0;
 });}
 extern "C" i32 host_tx_replay(){return 0;}
@@ -157,11 +163,11 @@ static std::string canonical_json(Db& db,const std::string& raw){
  Statement v(db.db,"SELECT json_valid(?)");v.text(1,raw);if(!v.row()||v.number(0)!=1)throw std::runtime_error("Invalid JSON");
  Statement s(db.db,"SELECT json_type(?),json(?)");s.text(1,raw);s.text(2,raw);if(!s.row()||s.str(0)!="object")throw std::runtime_error("Expected JSON object");return s.str(1);
 }
-static void mutate(Db& db,Host& c){
+static void mutate(Db& db,Host& c,bool emit=true){
  if(active)throw std::runtime_error("Reentrant native state");active=&c;
  try{if(state_apply(2,0)!=0)throw std::runtime_error(c.error.empty()?"C++ state apply failed":c.error);active=nullptr;}
  catch(...){if(c.open){try{db.exec("ROLLBACK");}catch(...){}}active=nullptr;throw;}
- std::cout<<"{\"revision\":"<<c.revision<<",\"outcome\":"<<quote(c.outcome)<<"}\n";
+ if(emit)std::cout<<"{\"revision\":"<<c.revision<<",\"outcome\":"<<quote(c.outcome)<<"}\n";
 }
 static void read(Db& db,const std::string& relation,const std::string& key,I revision,I at,bool history){
  validate_names(relation,key);

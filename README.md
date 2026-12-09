@@ -122,3 +122,13 @@ python3 native-runtime-tests.py ./raftdb-local
 ```
 
 Local-only trusted operator CLI; separate plaintext SQLite format, no distributed or secured API compatibility yet. Do not open an existing cluster database with this executable. See MIGRATION.md.
+
+
+### Native Raft loopback lab
+
+```sh
+c++ -O2 -std=c++17 native-raft-runtime.cpp raft-node.cpp -lsqlite3 -o raftdb-raft-local
+python3 native-raft-tests.py ./raftdb-raft-local ./raftdb-local
+```
+
+One native process per replica, trusted localhost UDP, persistent Raft log and SQLite application receipts. The stdin operator protocol supports status, submit, receipt and explicit-revision get. No authenticated network service, snapshots or full domain/query parity yet. Do not expose this lab to untrusted clients. Browser WASM remains a required deployment target.

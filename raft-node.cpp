@@ -7,7 +7,13 @@ struct Node{int magic,nodeId,peers,up,role,term,vote,base,baseTerm,baseState,len
 struct Msg{int kind,from,to,term,a,b,c,d,e,f;char payload[PAYLOAD];};
 static_assert(sizeof(Msg)==552,"wire layout");
 static Node local;static Msg inbox;static char command[PAYLOAD];static int n,self,now;static U rng;
+#if defined(__wasm__)
 #define HOST(x) extern "C" __attribute__((import_module("host"),import_name(#x)))
+#else
+#include <cstring>
+#define HOST(x) extern "C"
+#endif
+using RaftPtr=__UINTPTR_TYPE__;
 HOST(send) void host_send(const void*,int);
 HOST(event) void host_event(int,int,int,int,int);
 HOST(persist) void host_persist(const void*,int);
@@ -17,8 +23,10 @@ HOST(snapshot_create) int host_snapshot_create(int,int,int);
 HOST(snapshot_size) int host_snapshot_size();
 HOST(snapshot_read) void host_snapshot_read(int,void*,int);
 HOST(snapshot_receive) int host_snapshot_receive(int,int,int,int,int,int,int,const void*,int);
+ #if defined(__wasm__)
 extern "C" void *memset(void*p,int v,unsigned long z){auto*q=(unsigned char*)p;while(z--)*q++=(unsigned char)v;return p;}
 extern "C" void *memcpy(void*p,const void*s,unsigned long z){auto*q=(unsigned char*)p;auto*r=(const unsigned char*)s;while(z--)*q++=*r++;return p;}
+#endif
 static int min(int a,int b){return a<b?a:b;}static int max(int a,int b){return a>b?a:b;}
 static int randn(int k){rng^=rng<<13;rng^=rng>>17;rng^=rng<<5;return rng%(U)k;}
 static Entry& at(int k){return local.log[k-local.base];}
@@ -100,7 +108,7 @@ static void receive(Msg m){
 }
 #define API extern "C" __attribute__((visibility("default")))
 API void init(int id,int nodes,int seed){self=id;n=nodes;now=0;rng=seed?(U)seed:1;memset(&local,0,sizeof local);local.magic=MAGIC;local.nodeId=id;local.peers=nodes;local.up=1;local.vote=-1;timer(self);save();}
-API int state_ptr(){return (int)(unsigned long)&local;}
+API RaftPtr state_ptr(){return reinterpret_cast<RaftPtr>(&local);}
 API int state_capacity(){return sizeof local;}
 API int restore(int time,int bytes){
  auto&s=local;if(s.magic!=MAGIC||s.nodeId!=self||s.peers!=n||s.term<0||s.vote< -1||s.vote>=n||s.base<0||s.baseTerm<0||s.baseTerm>s.term||s.len<s.base||s.len-s.base>L||s.commit<s.base||s.commit>s.len||bytes!=sizeFor(s.len-s.base)||s.log[0].term!=s.baseTerm)return 0;
@@ -109,15 +117,15 @@ API int restore(int time,int bytes){
 }
 API void replay(){apply(self,false);}
 API int compact_log(){return local.up&&compact();}
-API int inbox_ptr(){return (int)(unsigned long)&inbox;}
+API RaftPtr inbox_ptr(){return reinterpret_cast<RaftPtr>(&inbox);}
 API void deliver(int time,int bytes){if(bytes!=sizeof(Msg)||time<now)return;now=time;receive(inbox);}
 API void tick(int time){if(time<now)return;now=time;auto&s=local;if(!s.up)return;if(s.role==2){if(now>=s.heartbeat)broadcast(self);}else if(now>=s.deadline)election(self);}
 API void crash(){auto&s=local;s.up=0;s.role=0;s.ballots=0;event(12,self);}
 API void recover(int time){now=time;local.up=1;local.role=0;timer(self);event(13,self,local.term);}
 static bool canSubmit(int id){auto&s=local;return s.up&&s.role==2&&id>0&&s.len-s.base<L&&s.len<2147483646;}
 API int submit(int value,int id){auto&s=local;if(!s.up||s.role!=2||id<=0)return 0;if(host_seen(id))return id;for(int k=s.base+1;k<=s.len;k++)if(at(k).id==id)return id;if(!canSubmit(id))return 0;s.len++;at(s.len)={s.term,value,id};save();event(16,self,s.len,value,id);broadcast(self);return id;}
-API int command_ptr(){return (int)(unsigned long)command;}
-API int payload_ptr(int k){return k>local.base&&k<=local.len?(int)(unsigned long)at(k).payload:0;}
+API RaftPtr command_ptr(){return reinterpret_cast<RaftPtr>(command);}
+API RaftPtr payload_ptr(int k){return k>local.base&&k<=local.len?reinterpret_cast<RaftPtr>(at(k).payload):0;}
 API int submit_command(int id,int size){auto&s=local;if(!s.up||s.role!=2||id<=0||size<=0||size>=PAYLOAD)return 0;if(host_seen(id))return id;for(int k=s.base+1;k<=s.len;k++)if(at(k).id==id)return id;if(!canSubmit(id))return 0;s.len++;auto&e=at(s.len);e={s.term,0,id};memcpy(e.payload,command,size);save();event(16,self,s.len,0,id);broadcast(self);return id;}
 API void force_timeout(){if(local.up&&local.role!=2)local.deadline=now;}
 API int get(int f,int j){auto&s=local;switch(f){case 0:return s.up;case 1:return s.role;case 2:return s.term;case 3:return s.vote;case 4:return s.len;case 5:return s.commit;case 6:return s.applied;case 7:return s.state;case 8:return max(0,s.deadline-now);case 9:return count(s.ballots);case 11:return termAt(j);case 12:return j>s.base&&j<=s.len?at(j).value:0;case 13:return j>s.base&&j<=s.len?at(j).id:0;case 14:return j>=0&&j<n?s.match[j]:0;case 15:return j>=0&&j<n?s.next[j]:0;case 16:return s.base;case 17:return s.len-s.base;}return 0;}
