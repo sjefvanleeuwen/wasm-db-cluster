@@ -24,7 +24,8 @@ class NativeIdentityFence {
  Fd directory,lease;
  std::string dbPath,tokenValue,modeValue;
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
- std::string securityRecord;bool floorSeen=false;
+ std::string securityRecord,hardStateRecord;bool floorSeen=false,hardStateSeen=false;
+ int hardTerm=-1,hardVote=-1,hardCommit=-1;
 #endif
  static void fail(const char* msg){throw std::runtime_error(std::string("Identity fence: ")+msg);}
  static void private_file(int fd){
@@ -58,7 +59,7 @@ public:
   struct stat ds{};if(directory.v<0||fstat(directory.v,&ds)!=0||ds.st_uid!=geteuid()||(ds.st_mode&0077))fail("registry directory must exist and be private (0700)");
   std::string slot="node"+std::to_string(id),lock=slot+".lock",record=slot+".identity";
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
-  securityRecord=slot+".security-floor";
+  securityRecord=slot+".security-floor";hardStateRecord=slot+".hard-state";
 #endif
   lease.v=openat(directory.v,lock.c_str(),O_RDWR|O_CREAT|O_NOFOLLOW|O_CLOEXEC,0600);
   if(lease.v<0)fail("cannot open slot lease");private_file(lease.v);
@@ -86,6 +87,42 @@ public:
   }
  }
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+ // A second independent record protects the local Raft term, vote and commit
+ // boundary against database-only rollback. The SQLite journal is persisted
+ // first; this record must be fsynced before any dependent network message.
+ void observe_hard_state(int term,int vote,int commit){
+  if(term<0||vote< -1||vote>=7||commit<0||commit>=2147483647||(!term&&vote!=-1)||hardStateRecord.empty())fail("invalid hard-state floor");
+  auto compare=[&](int previousTerm,int previousVote,int previousCommit){
+   if(term<previousTerm||commit<previousCommit||(term==previousTerm&&previousVote!=-1&&vote!=previousVote))
+    fail("hard-state floor rollback or double vote");
+  };
+  if(hardStateSeen){
+   compare(hardTerm,hardVote,hardCommit);
+   if(term==hardTerm&&vote==hardVote&&commit==hardCommit)return;
+  }
+  J next={{"version",1},{"token",tokenValue},{"term",term},{"vote",vote},{"commit",commit}};
+  Fd existing(openat(directory.v,hardStateRecord.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC));
+  if(existing.v>=0){
+   private_file(existing.v);auto old=J::parse(read_all(existing.v));
+   if(!old.is_object()||old.size()!=5||old.at("version")!=1||old.at("token")!=tokenValue)fail("invalid hard-state floor record");
+   auto bounded=[&](const char* name,int lo,int hi){
+    const auto& v=old.at(name);if(!v.is_number_integer()||v.get<double>()<lo||v.get<double>()>hi)fail("invalid hard-state floor value");
+    return v.get<int>();
+   };
+   int previousTerm=bounded("term",0,2147483647),previousVote=bounded("vote",-1,6),previousCommit=bounded("commit",0,2147483646);
+   if(!previousTerm&&previousVote!=-1)fail("invalid hard-state vote");
+   compare(previousTerm,previousVote,previousCommit);
+   if(old==next){hardStateSeen=true;hardTerm=term;hardVote=vote;hardCommit=commit;return;}
+  }else if(errno!=ENOENT||hardStateSeen||modeValue!="new")fail("hard-state floor missing; cannot resume");
+  std::string temp=hardStateRecord+"."+random_token()+".tmp";
+  Fd out(openat(directory.v,temp.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600));
+  if(out.v<0)fail("hard-state floor creation failed");
+  try{
+   private_file(out.v);write_all(out.v,next.dump()+"\n");
+   if(renameat(directory.v,temp.c_str(),directory.v,hardStateRecord.c_str())!=0||fsync(directory.v)!=0)fail("hard-state floor publish failed");
+   hardStateSeen=true;hardTerm=term;hardVote=vote;hardCommit=commit;
+  }catch(...){unlinkat(directory.v,temp.c_str(),0);throw;}
+ }
  // Independent local high-water mark, not a distributed vote or term fence.
  // Store only security transitions. A restored journal must not regress any
  // observed epoch, membership revision or previously denied fixed pin.
