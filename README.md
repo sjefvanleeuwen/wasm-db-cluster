@@ -127,10 +127,20 @@ Local-only trusted operator CLI; separate plaintext SQLite format, no distribute
 ### Native Raft loopback lab
 
 ```sh
-c++ -O2 -std=c++17 native-raft-runtime.cpp raft-node.cpp -lsqlite3 -o raftdb-raft-local
+c++ -O2 -std=c++17 native-raft-runtime.cpp raft-node.cpp -pthread -lsqlite3 -lssl -lcrypto -o raftdb-raft-local
 python3 native-raft-tests.py ./raftdb-raft-local ./raftdb-local
 ```
 
-One native process per replica, trusted localhost UDP, persistent Raft log and SQLite application receipts. The stdin operator protocol supports status, submit, receipt and explicit-revision get. No authenticated network service or full domain/query parity yet. Native snapshots and compaction are implemented and pending CI verification. Do not expose this lab to untrusted clients. Browser WASM remains a required deployment target.
+One native process per replica, trusted localhost UDP, persistent Raft log and SQLite application receipts. The stdin operator protocol supports status, submit, receipt and explicit-revision get. No authenticated network service or full domain/query parity yet. Native snapshots and compaction are verified. Do not expose this lab to untrusted clients. Browser WASM remains a required deployment target.
 
 Native snapshot extension: `compact` in the operator protocol requests log compaction. `status` reports `base` and `snapshotBytes`. The native Raft host stages and atomically installs full historical snapshots with their Raft journal, within the 16 MiB transfer bound. See MIGRATION.md.
+
+
+Native mutual TLS lab mode (OpenSSL development headers required):
+
+```sh
+./raftdb-raft-local node0.sqlite 0 3 12000 --tls ca.pem node0.pem node0.key ./pins
+python3 native-raft-tests.py ./raftdb-raft-local ./raftdb-local --tls
+```
+
+The pin directory must contain node0.pem through nodeN.pem (one distinct certificate for each configured node); peers use TLS 1.3 and the exact configured certificate. TLS transport remains loopback-only and separate from UDP mode. A persisted transport manifest rejects mode/pin changes. Application data is still plaintext SQLite. Latest TLS CI pending.

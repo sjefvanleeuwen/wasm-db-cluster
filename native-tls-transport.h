@@ -1,0 +1,228 @@
+#pragma once
+// Native loopback mutual TLS transport. Worker threads own SSL sessions;
+// only immutable validated frames enter the consensus thread's bounded queue.
+#include <openssl/ssl.h>
+#include <openssl/pem.h>
+#include <openssl/x509v3.h>
+#include <atomic>
+#include <thread>
+#include <mutex>
+#include <condition_variable>
+#include <deque>
+#include <array>
+#include <vector>
+#include <memory>
+#include <string>
+#include <stdexcept>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <cerrno>
+#include <poll.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+class NativeTlsTransport {
+public:
+ using Frame=std::array<unsigned char,552>;
+ using Pin=std::array<unsigned char,32>;
+private:
+ static constexpr std::size_t QUEUE=4096,OUT_QUEUE=256;
+ using Clock=std::chrono::steady_clock;
+ struct Socket {
+  int fd=-1;
+  explicit Socket(int value=-1):fd(value){}
+  ~Socket(){if(fd>=0)::close(fd);}
+  Socket(const Socket&)=delete;Socket& operator=(const Socket&)=delete;
+  int release(){int v=fd;fd=-1;return v;}
+ };
+ struct Session {
+  Socket socket; SSL* ssl=nullptr;
+  explicit Session(int fd):socket(fd){}
+  ~Session(){if(ssl)SSL_free(ssl);}
+ };
+ struct Peer {
+  std::mutex mutex;std::condition_variable cv;std::deque<Frame> queue;std::thread thread;
+ };
+ struct Reader {
+  std::thread thread;std::shared_ptr<std::atomic<bool>> done;
+ };
+ int id,n,port;
+ SSL_CTX* ctx=nullptr;Socket listener;
+ std::vector<Pin> pins;
+ std::vector<std::unique_ptr<Peer>> peers;
+ std::vector<Reader> readers;
+ std::thread acceptor;
+ std::atomic<bool> stopping{false};
+ std::mutex incomingMutex;std::deque<Frame> incoming;
+ std::atomic<unsigned long long> accepted{0},rejected{0},dropped{0};
+ static int field(const Frame& f,int i){int v;std::memcpy(&v,f.data()+4*i,4);return v;}
+ static bool nonblocking(int fd){int flags=fcntl(fd,F_GETFL,0);return flags>=0&&fcntl(fd,F_SETFL,flags|O_NONBLOCK)==0;}
+ static void tune(int fd){int yes=1;setsockopt(fd,IPPROTO_TCP,TCP_NODELAY,&yes,sizeof yes);}
+ static Pin digest(X509* cert){
+  Pin p{};unsigned int len=0;
+  if(!cert||X509_digest(cert,EVP_sha256(),p.data(),&len)!=1||len!=p.size())throw std::runtime_error("Invalid TLS certificate digest");
+  return p;
+ }
+ static Pin readPin(const std::string& path){
+  std::unique_ptr<FILE,decltype(&fclose)> f(fopen(path.c_str(),"rb"),&fclose);
+  if(!f)throw std::runtime_error("Missing pinned peer certificate: "+path);
+  std::unique_ptr<X509,decltype(&X509_free)> x(PEM_read_X509(f.get(),nullptr,nullptr,nullptr),&X509_free);
+  return digest(x.get());
+ }
+ static sockaddr_in address(int p){sockaddr_in a{};a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);a.sin_port=htons(p);return a;}
+ bool wait(int fd,short events,Clock::time_point deadline){
+  while(!stopping&&Clock::now()<deadline){
+   pollfd p{fd,events,0};int rc=poll(&p,1,50);
+   if(rc>0)return (p.revents&events)!=0;
+   if(rc<0&&errno!=EINTR)return false;
+  }return false;
+ }
+ bool want(Session& s,int rc,Clock::time_point deadline){
+  int e=SSL_get_error(s.ssl,rc);
+  return e==SSL_ERROR_WANT_READ?wait(s.socket.fd,POLLIN,deadline):e==SSL_ERROR_WANT_WRITE?wait(s.socket.fd,POLLOUT,deadline):false;
+ }
+ bool handshake(Session& s,bool server){
+  auto deadline=Clock::now()+std::chrono::seconds(2);
+  while(!stopping&&Clock::now()<deadline){
+   int rc=server?SSL_accept(s.ssl):SSL_connect(s.ssl);
+   if(rc==1)return SSL_get_verify_result(s.ssl)==X509_V_OK&&SSL_version(s.ssl)==TLS1_3_VERSION;
+   if(!want(s,rc,deadline))return false;
+  }return false;
+ }
+ int identify(Session& s){
+  std::unique_ptr<X509,decltype(&X509_free)> cert(SSL_get1_peer_certificate(s.ssl),&X509_free);
+  if(!cert)return -1;
+  Pin p=digest(cert.get());
+  for(int i=0;i<n;++i)if(i!=id&&pins[i]==p)return i;
+  return -1;
+ }
+ bool transfer(Session& s,Frame& frame,bool write){
+  auto deadline=Clock::now()+std::chrono::seconds(write?2:4);
+  std::size_t offset=0;
+  while(offset<frame.size()&&!stopping&&Clock::now()<deadline){
+   std::size_t count=0;int rc=write?SSL_write_ex(s.ssl,frame.data()+offset,frame.size()-offset,&count):SSL_read_ex(s.ssl,frame.data()+offset,frame.size()-offset,&count);
+   if(rc==1){if(!count)return false;offset+=count;}
+   else if(!want(s,rc,deadline))return false;
+  }return offset==frame.size();
+ }
+ std::unique_ptr<Session> connectPeer(int peer){
+  auto s=std::make_unique<Session>(socket(AF_INET,SOCK_STREAM,0));
+  if(s->socket.fd<0||!nonblocking(s->socket.fd))return {};
+  tune(s->socket.fd);auto a=address(port+peer);
+  if(connect(s->socket.fd,reinterpret_cast<sockaddr*>(&a),sizeof a)!=0){
+   if(errno!=EINPROGRESS||!wait(s->socket.fd,POLLOUT,Clock::now()+std::chrono::milliseconds(500)))return {};
+   int error=0;socklen_t len=sizeof error;if(getsockopt(s->socket.fd,SOL_SOCKET,SO_ERROR,&error,&len)!=0||error)return {};
+  }
+  s->ssl=SSL_new(ctx);
+  if(!s->ssl||SSL_set_fd(s->ssl,s->socket.fd)!=1)return {};
+  if(!handshake(*s,false)||identify(*s)!=peer){++rejected;return {};}
+  return s;
+ }
+ void writer(int peer){
+  auto& p=*peers[peer];std::unique_ptr<Session> s;
+  while(!stopping){
+   Frame frame{};
+   {
+    std::unique_lock<std::mutex> lock(p.mutex);
+    p.cv.wait_for(lock,std::chrono::milliseconds(100),[&]{return stopping||!p.queue.empty();});
+    if(stopping)break;if(p.queue.empty())continue;
+    frame=p.queue.front();p.queue.pop_front();
+   }
+   try{
+    if(!s)s=connectPeer(peer);
+    if(!s||!transfer(*s,frame,true)){s.reset();++dropped;}
+   }catch(...){s.reset();++dropped;}
+  }
+ }
+ void reader(int fd,std::shared_ptr<std::atomic<bool>> done){
+  Session s(fd);s.ssl=SSL_new(ctx);
+  try{
+   if(!s.ssl||SSL_set_fd(s.ssl,fd)!=1||!handshake(s,true)){++rejected;}
+   else {
+    int peer=identify(s);
+    if(peer<0)++rejected;
+    else {
+     Frame frame{};
+     while(!stopping&&transfer(s,frame,false)){
+      if(field(frame,1)!=peer||field(frame,2)!=id||field(frame,0)<1||field(frame,0)>6){++rejected;break;}
+      std::lock_guard<std::mutex> lock(incomingMutex);
+      if(incoming.size()>=QUEUE){++dropped;continue;}
+      incoming.push_back(frame);++accepted;
+     }
+    }
+   }
+  }catch(...){++rejected;}
+  done->store(true);
+ }
+ void reap(){
+  for(auto it=readers.begin();it!=readers.end();){
+   if(it->done->load()){it->thread.join();it=readers.erase(it);}else ++it;
+  }
+ }
+ void acceptLoop(){
+  while(!stopping){
+   reap();
+   pollfd p{listener.fd,POLLIN,0};int rc=poll(&p,1,50);
+   if(rc<=0||!(p.revents&POLLIN))continue;
+   sockaddr_in a{};socklen_t size=sizeof a;Socket fd(accept(listener.fd,reinterpret_cast<sockaddr*>(&a),&size));
+   if(fd.fd<0)continue;
+   if(a.sin_family!=AF_INET||a.sin_addr.s_addr!=htonl(INADDR_LOOPBACK)||readers.size()>=static_cast<std::size_t>(n*3)||!nonblocking(fd.fd)){++rejected;continue;}
+   tune(fd.fd);auto done=std::make_shared<std::atomic<bool>>(false);
+   try{
+    readers.push_back(Reader{});readers.back().done=done;
+    int acceptedFd=fd.fd;
+    try{readers.back().thread=std::thread([this,acceptedFd,done]{reader(acceptedFd,done);});fd.release();}
+    catch(...){readers.pop_back();throw;}
+   }catch(...){++dropped;}
+  }
+ }
+ void shutdown(){
+  stopping=true;
+  for(auto& p:peers)if(p)p->cv.notify_all();
+  if(acceptor.joinable())acceptor.join();
+  for(auto& p:peers)if(p&&p->thread.joinable())p->thread.join();
+  for(auto& r:readers)if(r.thread.joinable())r.thread.join();
+  if(ctx){SSL_CTX_free(ctx);ctx=nullptr;}
+ }
+public:
+ NativeTlsTransport(int self,int count,int base,const std::string& ca,const std::string& cert,const std::string& key,const std::string& directory):id(self),n(count),port(base){
+  try{
+   for(int i=0;i<n;++i){auto pin=readPin(directory+"/node"+std::to_string(i)+".pem");for(const auto& old:pins)if(old==pin)throw std::runtime_error("Duplicate peer certificate pin");pins.push_back(pin);}
+   ctx=SSL_CTX_new(TLS_method());
+   if(!ctx||SSL_CTX_set_min_proto_version(ctx,TLS1_3_VERSION)!=1||SSL_CTX_set_max_proto_version(ctx,TLS1_3_VERSION)!=1||
+      SSL_CTX_load_verify_locations(ctx,ca.c_str(),nullptr)!=1||
+      SSL_CTX_use_certificate_chain_file(ctx,cert.c_str())!=1||
+      SSL_CTX_use_PrivateKey_file(ctx,key.c_str(),SSL_FILETYPE_PEM)!=1||
+      SSL_CTX_check_private_key(ctx)!=1||digest(SSL_CTX_get0_certificate(ctx))!=pins[id])throw std::runtime_error("TLS configuration or local certificate pin mismatch");
+   SSL_CTX_set_verify(ctx,SSL_VERIFY_PEER|SSL_VERIFY_FAIL_IF_NO_PEER_CERT,nullptr);
+   SSL_CTX_set_session_cache_mode(ctx,SSL_SESS_CACHE_OFF);SSL_CTX_set_num_tickets(ctx,0);
+   SSL_CTX_set_options(ctx,SSL_OP_NO_RENEGOTIATION);
+   listener.fd=socket(AF_INET,SOCK_STREAM,0);int yes=1;
+   if(listener.fd<0||setsockopt(listener.fd,SOL_SOCKET,SO_REUSEADDR,&yes,sizeof yes)!=0||!nonblocking(listener.fd))throw std::runtime_error("TLS listener setup failed");
+   auto a=address(port+id);
+   if(bind(listener.fd,reinterpret_cast<sockaddr*>(&a),sizeof a)!=0||listen(listener.fd,n*3)!=0)throw std::runtime_error("TLS loopback bind failed");
+   peers.resize(n);for(int i=0;i<n;++i)if(i!=id)peers[i]=std::make_unique<Peer>();
+   for(int i=0;i<n;++i)if(i!=id)peers[i]->thread=std::thread([this,i]{writer(i);});
+   acceptor=std::thread([this]{acceptLoop();});
+  }catch(...){shutdown();throw;}
+ }
+ ~NativeTlsTransport(){shutdown();}
+ NativeTlsTransport(const NativeTlsTransport&)=delete;NativeTlsTransport& operator=(const NativeTlsTransport&)=delete;
+ std::string manifest()const{
+  static const char* hex="0123456789abcdef";std::string value="tls13:";
+  for(const auto& pin:pins){for(auto b:pin){value+=hex[b>>4];value+=hex[b&15];}value+=':';}
+  return value;
+ }
+ void send(const void* bytes,int len,int peer){
+  if(len!=552||peer<0||peer>=n||peer==id)throw std::runtime_error("Invalid TLS frame");
+  Frame f{};std::memcpy(f.data(),bytes,f.size());auto& p=*peers[peer];
+  {std::lock_guard<std::mutex> lock(p.mutex);if(p.queue.size()>=OUT_QUEUE){++dropped;return;}p.queue.push_back(f);}p.cv.notify_one();
+ }
+ bool receive(Frame& frame){std::lock_guard<std::mutex> lock(incomingMutex);if(incoming.empty())return false;frame=incoming.front();incoming.pop_front();return true;}
+ unsigned long long received()const{return accepted.load();}
+ unsigned long long denied()const{return rejected.load();}
+ unsigned long long lost()const{return dropped.load();}
+};
