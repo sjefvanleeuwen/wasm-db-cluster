@@ -532,117 +532,126 @@ with tempfile.TemporaryDirectory() as d:
                     import struct
                     l=until(leader)
                     lost=next(i for i in nodes if i!=l and expected_records[i]['epoch']=='1')
-                    lost_mask=full&~(1<<lost)
-                    # Preserve the independent floor, deliberately remove the
-                    # entire enrolled DB volume and keep an old backup only
-                    # for the negative rollback test.
-                    stop(lost)
-                    lost_db=root/f'node{lost}.sqlite'
-                    lost_backup=root/f'lost-{lost}.backup'
-                    with sqlite3.connect(lost_db) as src, sqlite3.connect(lost_backup) as dst:src.backup(dst)
-                    for suffix in ('','-wal','-shm','-journal'):
-                        path=Path(str(lost_db)+suffix)
-                        if path.exists():path.unlink()
-                    reject(args(lost),'enrolled database missing')
-                    runtime=os.getenv('RAFTDB_RECOVERY_RUNTIME','native')
-                    recovery_args=[str(lost_db),str(lost),'3',str(port),runtime,str(certs)]
-                    def offline(op,extra=(),ok=True):
-                        p=subprocess.run([importer,op,*recovery_args,*map(str,extra)],env=env(),capture_output=True,text=True,timeout=30)
-                        if ok:
+                    for cycle in range(2):
+                        previous_epoch=expected_records[lost]['epoch']
+                        previous_cert=expected_records[lost]['activeFingerprint']
+                        previous_key=expected_records[lost]['activePublicKeyFingerprint']
+                        previous_name=peer_certificates.get(lost,f'node{lost}')
+                        replacement=f'recovered-{cycle}'
+                        lost_mask=full&~(1<<lost)
+                        # Preserve the independent floor, deliberately remove the
+                        # entire enrolled DB volume and keep an old backup only
+                        # for the negative rollback test.
+                        stop(lost)
+                        lost_db=root/f'node{lost}.sqlite'
+                        lost_backup=root/f'lost-{lost}.backup'
+                        with sqlite3.connect(lost_db) as src, sqlite3.connect(lost_backup) as dst:src.backup(dst)
+                        for suffix in ('','-wal','-shm','-journal'):
+                            path=Path(str(lost_db)+suffix)
+                            if path.exists():path.unlink()
+                        reject(args(lost),'enrolled database missing')
+                        runtime=os.getenv('RAFTDB_RECOVERY_RUNTIME','native')
+                        recovery_args=[str(lost_db),str(lost),'3',str(port),runtime,str(certs)]
+                        def offline(op,extra=(),ok=True):
+                            p=subprocess.run([importer,op,*recovery_args,*map(str,extra)],env=env(),capture_output=True,text=True,timeout=30)
+                            if ok:
+                                assert p.returncode==0,(p.returncode,p.stdout,p.stderr)
+                                return json.loads(p.stdout)
+                            assert p.returncode!=0,(p.stdout,p.stderr)
+                            return p.stderr
+                        change(lost_mask)
+                        l=until(leader)
+                        ssl('req','-newkey','rsa:2048','-nodes','-subj','/CN=Recovered node','-keyout',certs/(replacement+'.key'),'-out',certs/(replacement+'.csr'))
+                        ssl('x509','-req','-in',certs/(replacement+'.csr'),'-CA',certs/'ca.pem','-CAkey',certs/'ca.key','-CAcreateserial','-days','2','-out',certs/(replacement+'.pem'))
+                        def der_file(name):
+                            return subprocess.run(['openssl','x509','-in',str(certs/(name+'.pem')),'-outform','DER'],capture_output=True,check=True).stdout
+                        def sign_bytes(name,message):
+                            return subprocess.run(['openssl','dgst','-sha256','-sign',str(certs/(name+'.key')),'-sigopt','rsa_padding_mode:pss','-sigopt','rsa_pss_saltlen:digest'],input=message,capture_output=True,check=True).stdout.hex()
+                        recover_der=der_file(replacement)
+                        recover_fp=hashlib.sha256(recover_der).hexdigest()
+                        recover_req={'op':'identityChallenge','slot':lost,'expectedEpoch':previous_epoch,'action':'stage','certificateFingerprint':recover_fp}
+                        def recovery_proof(op):
+                            code,c=api(l,recover_req,root_token);assert code==200,(code,c)
+                            return {'op':op,'nonce':c['nonce'],'certificateDer':recover_der.hex(),'signature':sign_bytes(replacement,bytes.fromhex(c['message']))}
+                        code,p=api(l,recovery_proof('identityVerify'),root_token);assert code==200,(code,p)
+                        recover_key=p['publicKeyFingerprint']
+                        stage=recovery_proof('identityStage')
+                        stage.update(slot=lost,expectedEpoch=previous_epoch,certificateFingerprint=recover_fp,publicKeyFingerprint=recover_key)
+                        code,p=api(l,stage,root_token);assert code==202,(code,p)
+                        expected_records[lost].update(epoch=str(int(previous_epoch)+1),stagedFingerprint=recover_fp,stagedPublicKeyFingerprint=recover_key)
+                        until(lambda:all(call(i,'membership')['identityRegistry']['records']==expected_records for i in nodes))
+                        l=until(leader)
+                        code,p=api(l,{'op':'identityActivate','slot':lost,'expectedEpoch':str(int(previous_epoch)+1),'stagedFingerprint':recover_fp},root_token)
+                        assert code==202,(code,p)
+                        expected_records[lost].update(epoch=str(int(previous_epoch)+2),activeFingerprint=recover_fp,activePublicKeyFingerprint=recover_key,stagedFingerprint='0'*64,stagedPublicKeyFingerprint='0'*64)
+                        until(lambda:all(call(i,'membership')['identityRegistry']['records']==expected_records for i in nodes))
+                        challenge=offline('--recovery-challenge')
+                        assert challenge['slot']==lost and challenge['floors']['security']['epochs'][lost]==previous_epoch
+                        assert challenge['floors']['security']['activeCertificates'][lost]==previous_cert
+                        assert challenge['floors']['security']['activeKeys'][lost]==previous_key
+                        exports=until(matching_exports)
+                        checkpoint=exports[0];snap=json.loads(checkpoint['snapshot'])
+                        assert snap['membership'][0]==lost_mask and not snap['membership'][1]
+                        manifest=(b'RIR\x01'+bytes([lost,lost_mask])+bytes.fromhex(cluster_id)+bytes.fromhex(challenge['nonce'])+
+                                  hashlib.sha256(checkpoint['snapshot'].encode()).digest()+hashlib.sha256(bytes(snap['identityRegistry'])).digest()+
+                                  bytes.fromhex(recover_fp)+bytes.fromhex(recover_key)+struct.pack('>QQQIIII',int(previous_epoch)+2,challenge['issued'],challenge['expires'],snap['membership'][2],snap['index'],snap['term'],checkpoint['currentTerm']))
+                        assert len(manifest)==238
+                        def offline_tool(*args):
+                            p=subprocess.run([importer,*map(str,args)],env=env(),capture_output=True,text=True,timeout=30)
                             assert p.returncode==0,(p.returncode,p.stdout,p.stderr)
                             return json.loads(p.stdout)
-                        assert p.returncode!=0,(p.stdout,p.stderr)
-                        return p.stderr
-                    change(lost_mask)
-                    l=until(leader)
-                    ssl('req','-newkey','rsa:2048','-nodes','-subj','/CN=Recovered node','-keyout',certs/'recovered.key','-out',certs/'recovered.csr')
-                    ssl('x509','-req','-in',certs/'recovered.csr','-CA',certs/'ca.pem','-CAkey',certs/'ca.key','-CAcreateserial','-days','2','-out',certs/'recovered.pem')
-                    def der_file(name):
-                        return subprocess.run(['openssl','x509','-in',str(certs/(name+'.pem')),'-outform','DER'],capture_output=True,check=True).stdout
-                    def sign_bytes(name,message):
-                        return subprocess.run(['openssl','dgst','-sha256','-sign',str(certs/(name+'.key')),'-sigopt','rsa_padding_mode:pss','-sigopt','rsa_pss_saltlen:digest'],input=message,capture_output=True,check=True).stdout.hex()
-                    recover_der=der_file('recovered')
-                    recover_fp=hashlib.sha256(recover_der).hexdigest()
-                    recover_req={'op':'identityChallenge','slot':lost,'expectedEpoch':'1','action':'stage','certificateFingerprint':recover_fp}
-                    def recovery_proof(op):
-                        code,c=api(l,recover_req,root_token);assert code==200,(code,c)
-                        return {'op':op,'nonce':c['nonce'],'certificateDer':recover_der.hex(),'signature':sign_bytes('recovered',bytes.fromhex(c['message']))}
-                    code,p=api(l,recovery_proof('identityVerify'),root_token);assert code==200,(code,p)
-                    recover_key=p['publicKeyFingerprint']
-                    stage=recovery_proof('identityStage')
-                    stage.update(slot=lost,expectedEpoch='1',certificateFingerprint=recover_fp,publicKeyFingerprint=recover_key)
-                    code,p=api(l,stage,root_token);assert code==202,(code,p)
-                    expected_records[lost].update(epoch='2',stagedFingerprint=recover_fp,stagedPublicKeyFingerprint=recover_key)
-                    until(lambda:all(call(i,'membership')['identityRegistry']['records']==expected_records for i in nodes))
-                    l=until(leader)
-                    code,p=api(l,{'op':'identityActivate','slot':lost,'expectedEpoch':'2','stagedFingerprint':recover_fp},root_token)
-                    assert code==202,(code,p)
-                    expected_records[lost].update(epoch='3',activeFingerprint=recover_fp,activePublicKeyFingerprint=recover_key,stagedFingerprint='0'*64,stagedPublicKeyFingerprint='0'*64)
-                    until(lambda:all(call(i,'membership')['identityRegistry']['records']==expected_records for i in nodes))
-                    challenge=offline('--recovery-challenge')
-                    assert challenge['slot']==lost and challenge['floors']['security']['epochs'][lost]=='1'
-                    exports=until(matching_exports)
-                    checkpoint=exports[0];snap=json.loads(checkpoint['snapshot'])
-                    assert snap['membership'][0]==lost_mask and not snap['membership'][1]
-                    manifest=(b'RIR\x01'+bytes([lost,lost_mask])+bytes.fromhex(cluster_id)+bytes.fromhex(challenge['nonce'])+
-                              hashlib.sha256(checkpoint['snapshot'].encode()).digest()+hashlib.sha256(bytes(snap['identityRegistry'])).digest()+
-                              bytes.fromhex(recover_fp)+bytes.fromhex(recover_key)+struct.pack('>QQQIIII',3,challenge['issued'],challenge['expires'],snap['membership'][2],snap['index'],snap['term'],checkpoint['currentTerm']))
-                    assert len(manifest)==238
-                    def offline_tool(*args):
-                        p=subprocess.run([importer,*map(str,args)],env=env(),capture_output=True,text=True,timeout=30)
-                        assert p.returncode==0,(p.returncode,p.stdout,p.stderr)
-                        return json.loads(p.stdout)
-                    def private_checkpoint(e):
-                        path=root/f"recovery-checkpoint-{e['sourceSlot']}.json"
-                        path.write_text(json.dumps(e));path.chmod(0o600)
-                        return path
-                    generated=offline_tool('--recovery-manifest',private_checkpoint(checkpoint),lost,challenge['nonce'],challenge['issued'],challenge['expires'])
-                    assert generated['manifest']==manifest.hex()
-                    ssl('genpkey','-algorithm','RSA','-pkeyopt','rsa_keygen_bits:2048','-out',certs/'recovery-authority.key')
-                    ssl('pkey','-in',certs/'recovery-authority.key','-pubout','-out',certs/'recovery-authority.pem')
-                    votes=[]
-                    for e in exports:
-                        signer=e['sourceSlot'];name=peer_certificates.get(signer,f'node{signer}')
-                        endorsement=offline_tool('--recovery-endorse',private_checkpoint(e),manifest.hex(),certs/(name+'.pem'),certs/(name+'.key'))
-                        assert endorsement['slot']==signer and endorsement['certificateDer']==der_file(name).hex()
-                        votes.append(endorsement)
-                    bundle={'checkpoint':checkpoint,'manifest':manifest.hex(),'authoritySignature':sign_bytes('recovery-authority',manifest),'endorsements':votes}
-                    bundle_path=root/'recovery-bundle.json'
-                    def write_bundle(value):
-                        bundle_path.write_text(json.dumps(value));bundle_path.chmod(0o600)
-                    extra=[certs/'ca.pem',certs/'recovered.pem',certs/'recovered.key',certs/'recovery-authority.pem',bundle_path]
-                    write_bundle({**bundle,'endorsements':votes[:1]})
-                    assert 'authorization rejected' in offline('--recovery-import',extra,False)
-                    assert not lost_db.exists()
-                    write_bundle(bundle)
-                    wrong_key=extra.copy();wrong_key[2]=certs/f'node{lost}.key'
-                    assert 'authorization rejected' in offline('--recovery-import',wrong_key,False)
-                    assert not lost_db.exists()
-                    result=offline('--recovery-import',extra)
-                    assert result=={'published':True,'slot':lost,'checkpointIndex':snap['index'],'voting':False,'networkStarted':False},result
-                    assert lost_db.exists() and not (lost_db.stat().st_mode&0o077)
-                    assert 'absent database' in offline('--recovery-import',extra,False)
-                    # Prove the old backup now fails the independently
-                    # advanced floors, even before the recovered node starts.
-                    recovered_db=root/'recovered.saved'
-                    lost_db.rename(recovered_db)
-                    # A second publication with the consumed challenge must
-                    # fail even if the destination has disappeared again.
-                    assert 'last-observed genesis credential' in offline('--recovery-import',extra,False)
-                    assert not lost_db.exists()
-                    shutil.copy2(lost_backup,lost_db)
-                    reject(args(lost),'hard-state floor rollback')
-                    lost_db.unlink();recovered_db.rename(lost_db)
-                    peer_certificates[lost]='recovered';start(lost)
-                    assert not call(lost,'membership')['voting']
-                    assert call(lost,'membership')['identityRegistry']['records']==expected_records
-                    commit(109,9)
-                    l=until(leader);current=call(l,'membership')
-                    code,p=api(l,{'op':'membershipPropose','targetMask':full,'expectedMask':lost_mask,'expectedConfigIndex':current['committedConfigIndex']},root_token)
-                    assert code==202,(code,p)
-                    until(lambda:stable(full));commit(110,10)
-                    stop(lost);start(lost);until(lambda:receipt_all(110))
-                    print('PASS: actual missing-disk recovery, signed checkpoint import, independent floor advance, non-voting startup and authenticated promotion')
+                        def private_checkpoint(e):
+                            path=root/f"recovery-checkpoint-{e['sourceSlot']}.json"
+                            path.write_text(json.dumps(e));path.chmod(0o600)
+                            return path
+                        generated=offline_tool('--recovery-manifest',private_checkpoint(checkpoint),lost,challenge['nonce'],challenge['issued'],challenge['expires'])
+                        assert generated['manifest']==manifest.hex()
+                        if cycle==0:
+                            ssl('genpkey','-algorithm','RSA','-pkeyopt','rsa_keygen_bits:2048','-out',certs/'recovery-authority.key')
+                            ssl('pkey','-in',certs/'recovery-authority.key','-pubout','-out',certs/'recovery-authority.pem')
+                        votes=[]
+                        for e in exports:
+                            signer=e['sourceSlot'];name=peer_certificates.get(signer,f'node{signer}')
+                            endorsement=offline_tool('--recovery-endorse',private_checkpoint(e),manifest.hex(),certs/(name+'.pem'),certs/(name+'.key'))
+                            assert endorsement['slot']==signer and endorsement['certificateDer']==der_file(name).hex()
+                            votes.append(endorsement)
+                        bundle={'checkpoint':checkpoint,'manifest':manifest.hex(),'authoritySignature':sign_bytes('recovery-authority',manifest),'endorsements':votes}
+                        bundle_path=root/'recovery-bundle.json'
+                        def write_bundle(value):
+                            bundle_path.write_text(json.dumps(value));bundle_path.chmod(0o600)
+                        extra=[certs/'ca.pem',certs/(replacement+'.pem'),certs/(replacement+'.key'),certs/'recovery-authority.pem',bundle_path]
+                        write_bundle({**bundle,'endorsements':votes[:1]})
+                        assert 'authorization rejected' in offline('--recovery-import',extra,False)
+                        assert not lost_db.exists()
+                        write_bundle(bundle)
+                        wrong_key=extra.copy();wrong_key[2]=certs/(previous_name+'.key')
+                        assert 'authorization rejected' in offline('--recovery-import',wrong_key,False)
+                        assert not lost_db.exists()
+                        result=offline('--recovery-import',extra)
+                        assert result=={'published':True,'slot':lost,'checkpointIndex':snap['index'],'voting':False,'networkStarted':False},result
+                        assert lost_db.exists() and not (lost_db.stat().st_mode&0o077)
+                        assert 'absent database' in offline('--recovery-import',extra,False)
+                        # Prove the old backup now fails the independently
+                        # advanced floors, even before the recovered node starts.
+                        recovered_db=root/'recovered.saved'
+                        lost_db.rename(recovered_db)
+                        # A second publication with the consumed challenge must
+                        # fail even if the destination has disappeared again.
+                        assert 'challenge already consumed' in offline('--recovery-import',extra,False)
+                        assert not lost_db.exists()
+                        shutil.copy2(lost_backup,lost_db)
+                        reject(args(lost),'hard-state floor rollback')
+                        lost_db.unlink();recovered_db.rename(lost_db)
+                        peer_certificates[lost]=replacement;start(lost)
+                        assert not call(lost,'membership')['voting']
+                        assert call(lost,'membership')['identityRegistry']['records']==expected_records
+                        commit(109+2*cycle,9+2*cycle)
+                        l=until(leader);current=call(l,'membership')
+                        code,p=api(l,{'op':'membershipPropose','targetMask':full,'expectedMask':lost_mask,'expectedConfigIndex':current['committedConfigIndex']},root_token)
+                        assert code==202,(code,p)
+                        until(lambda:stable(full));commit(110+2*cycle,10+2*cycle)
+                        stop(lost);start(lost);until(lambda:receipt_all(110+2*cycle))
+                        print(f'PASS: missing-disk recovery cycle {cycle+1}, exact previous credential floor, signed import and authenticated promotion')
 
 
 
