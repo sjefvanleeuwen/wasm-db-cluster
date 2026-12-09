@@ -27,6 +27,7 @@
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
 #include "identity-transport-policy.h"
 #include <cstdlib>
+#include <arpa/inet.h>
 #endif
 class NativeTlsTransport {
 public:
@@ -69,6 +70,8 @@ private:
  raft_identity::TransportGate gate;
  std::string clusterProtocol;
  std::vector<unsigned char> alpnWire;
+ std::vector<sockaddr_in> endpoints;
+ bool explicitEndpoints=false;
 #endif
  std::vector<std::unique_ptr<Peer>> peers;
  std::vector<Reader> readers;
@@ -100,6 +103,38 @@ private:
   return digest(x.get());
  }
  static sockaddr_in address(int p){sockaddr_in a{};a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);a.sin_port=htons(p);return a;}
+ sockaddr_in peer_address(int peer)const{
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+  if(explicitEndpoints)return endpoints.at(peer);
+#endif
+  return address(port+peer);
+ }
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+ // Explicit IPv4 endpoints, one for each immutable slot. Discovery is
+ // configuration only; a network address never proves node identity.
+ void configure_endpoints(){
+  const char* raw=std::getenv("RAFTDB_PEER_ENDPOINTS");if(!raw)return;
+  std::string value=raw;if(value.empty()||value.size()>512)throw std::runtime_error("Invalid peer endpoints");
+  std::size_t begin=0;
+  while(begin<value.size()){
+   auto end=value.find(',',begin);auto token=value.substr(begin,end==std::string::npos?end:end-begin);
+   auto colon=token.find(':');if(colon==std::string::npos||colon!=token.rfind(':'))throw std::runtime_error("Expected IPv4:port peer endpoint");
+   auto host=token.substr(0,colon),p=token.substr(colon+1);
+   if(p.empty()||p.size()>5||p.find_first_not_of("0123456789")!=std::string::npos)throw std::runtime_error("Invalid peer port");
+   unsigned number=static_cast<unsigned>(std::stoul(p));sockaddr_in a{};
+   a.sin_family=AF_INET;a.sin_port=htons(number);
+   if(number<1024||number>65535||inet_pton(AF_INET,host.c_str(),&a.sin_addr)!=1)throw std::runtime_error("Invalid peer endpoint");
+   auto ip=ntohl(a.sin_addr.s_addr);
+   if((ip>>24)==0||(ip>>24)>=224)throw std::runtime_error("Invalid unicast peer address");
+   for(auto old:endpoints)if(old.sin_addr.s_addr==a.sin_addr.s_addr&&old.sin_port==a.sin_port)throw std::runtime_error("Duplicate peer endpoint");
+   endpoints.push_back(a);if(endpoints.size()>static_cast<std::size_t>(n))throw std::runtime_error("Too many peer endpoints");
+   if(end==std::string::npos)break;
+   begin=end+1;if(begin==value.size())throw std::runtime_error("Empty peer endpoint");
+  }
+  if(endpoints.size()!=static_cast<std::size_t>(n))throw std::runtime_error("Expected one endpoint per slot");
+  explicitEndpoints=true;
+ }
+#endif
  bool wait(int fd,short events,Clock::time_point deadline){
   while(!stopping&&Clock::now()<deadline){
    pollfd p{fd,events,0};int rc=poll(&p,1,50);
@@ -158,7 +193,7 @@ private:
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
   s->ticket=gate.ticket();if(!valid(*s,peer))return {};
 #endif
-  tune(s->socket.fd);auto a=address(port+peer);
+  tune(s->socket.fd);auto a=peer_address(peer);
   if(connect(s->socket.fd,reinterpret_cast<sockaddr*>(&a),sizeof a)!=0){
    if(errno!=EINPROGRESS||!wait(s->socket.fd,POLLOUT,Clock::now()+std::chrono::milliseconds(500)))return {};
    int error=0;socklen_t len=sizeof error;if(getsockopt(s->socket.fd,SOL_SOCKET,SO_ERROR,&error,&len)!=0||error)return {};
@@ -246,7 +281,13 @@ private:
    if(rc<=0||!(p.revents&POLLIN))continue;
    sockaddr_in a{};socklen_t size=sizeof a;Socket fd(accept(listener.fd,reinterpret_cast<sockaddr*>(&a),&size));
    if(fd.fd<0)continue;
-   if(a.sin_family!=AF_INET||a.sin_addr.s_addr!=htonl(INADDR_LOOPBACK)||readers.size()>=static_cast<std::size_t>(n*3)||!nonblocking(fd.fd)){++rejected;continue;}
+   if(a.sin_family!=AF_INET||
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+      (!explicitEndpoints&&a.sin_addr.s_addr!=htonl(INADDR_LOOPBACK))||
+#else
+      a.sin_addr.s_addr!=htonl(INADDR_LOOPBACK)||
+#endif
+      readers.size()>=static_cast<std::size_t>(n*3)||!nonblocking(fd.fd)){++rejected;continue;}
    tune(fd.fd);auto done=std::make_shared<std::atomic<bool>>(false);
    try{
     readers.push_back(Reader{});readers.back().done=done;
@@ -288,6 +329,7 @@ public:
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
    const char* configured=std::getenv("RAFTDB_CLUSTER_ID");std::string cluster=configured?configured:"";
    if(cluster.size()!=64||cluster.find_first_not_of("0123456789abcdef")!=std::string::npos||cluster.find_first_not_of('0')==std::string::npos)throw std::runtime_error("Invalid TLS cluster ID");
+   configure_endpoints();
    clusterProtocol="raftdb/1/"+cluster;
    alpnWire.push_back(static_cast<unsigned char>(clusterProtocol.size()));
    alpnWire.insert(alpnWire.end(),clusterProtocol.begin(),clusterProtocol.end());
@@ -299,8 +341,8 @@ public:
    SSL_CTX_set_options(ctx,SSL_OP_NO_RENEGOTIATION);
    listener.fd=socket(AF_INET,SOCK_STREAM,0);int yes=1;
    if(listener.fd<0||setsockopt(listener.fd,SOL_SOCKET,SO_REUSEADDR,&yes,sizeof yes)!=0||!nonblocking(listener.fd))throw std::runtime_error("TLS listener setup failed");
-   auto a=address(port+id);
-   if(bind(listener.fd,reinterpret_cast<sockaddr*>(&a),sizeof a)!=0||listen(listener.fd,n*3)!=0)throw std::runtime_error("TLS loopback bind failed");
+   auto a=peer_address(id);
+   if(bind(listener.fd,reinterpret_cast<sockaddr*>(&a),sizeof a)!=0||listen(listener.fd,n*3)!=0)throw std::runtime_error("TLS peer bind failed");
    peers.resize(n);for(int i=0;i<n;++i)if(i!=id)peers[i]=std::make_unique<Peer>();
    for(int i=0;i<n;++i)if(i!=id)peers[i]->thread=std::thread([this,i]{writer(i);});
    acceptor=std::thread([this]{acceptLoop();});
