@@ -71,4 +71,4 @@ class TemporalStore {
  diff(before,after){if(before.table!==after.table)throw Error('Compare snapshots of the same relation');const a=new Map(this.query(before).map(r=>[r.key,r.value])),b=new Map(this.query(after).map(r=>[r.key,r.value]));return [...new Set([...a.keys(),...b.keys()])].sort().flatMap(key=>{const x=a.get(key),y=b.get(key);return JSON.stringify(x)===JSON.stringify(y)?[]:[{key,kind:!a.has(key)?'added':!b.has(key)?'removed':'changed',before:x??null,after:y??null}];});}
  canonical(){return [this.timeline(),this.db.all('SELECT relation,entity_key,valid_from,valid_to,tx_from,tx_to,value_json FROM temporal_versions ORDER BY relation,entity_key,tx_from,valid_from')];}
 }
-if(typeof module!=='undefined')module.exports={TemporalStore,temporalChanges,temporalInstant};
+if(typeof module!=='undefined')module.exports={TemporalStore,temporalChanges,temporalInstant,temporalKey,temporalJSON};

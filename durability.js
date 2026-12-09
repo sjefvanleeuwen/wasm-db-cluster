@@ -42,4 +42,4 @@ function decodeNodeSnapshot(bytes,index,term,state){
  if(s.version!==1||!Number.isSafeInteger(s.index)||s.index<=0||!Number.isSafeInteger(s.term)||s.term<=0||!Number.isInteger(s.state)||!Array.isArray(s.seen)||s.seen.some(i=>!Number.isInteger(i)||i<=0)||new Set(s.seen).size!==s.seen.length)throw Error('Invalid snapshot metadata');
  if(index!==undefined&&(s.index!==index||s.term!==term||s.state!==state))throw Error('Snapshot metadata mismatch');return s;
 }
-if(typeof module!=='undefined')module.exports={MemoryRaftStorage,BrowserRaftStorage,encodeDurableRecord,decodeDurableRecord,encodeNodeSnapshot,decodeNodeSnapshot,SNAPSHOT_MAX};
+if(typeof module!=='undefined')module.exports={MemoryRaftStorage,BrowserRaftStorage,encodeDurableRecord,decodeDurableRecord,encodeNodeSnapshot,decodeNodeSnapshot,SNAPSHOT_MAX,bytesBase64,base64Bytes};
