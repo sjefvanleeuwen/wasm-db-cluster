@@ -13,9 +13,9 @@ struct Record {
  bool revoked=false;
 };
 enum class Action { enroll, stage, activate, cancel, revoke };
-struct Change { unsigned slot; std::uint64_t expected; Action action; Pin pin{}; };
+struct Change { unsigned slot; std::uint64_t expected; Action action; Pin pin{}, publicKey{}; };
 // Canonical command payload, not a proof of authorization or commitment.
-using Command=std::array<unsigned char,46>;
+using Command=std::array<unsigned char,78>;
 inline bool encode(const Change& c,Command& out){
  unsigned action=0;
  switch(c.action){
@@ -26,32 +26,36 @@ inline bool encode(const Change& c,Command& out){
   case Action::revoke:action=5;break;
   default:return false;
  }
- if(c.slot>=slots||((action<=3)==(c.pin==Pin{})))return false;
- Command b{};b[0]='I';b[1]='D';b[2]='C';b[3]=1;
+ if(c.slot>=slots||((action<=3)==(c.pin==Pin{}))||((action<=2)==(c.publicKey==Pin{})))return false;
+ Command b{};b[0]='I';b[1]='D';b[2]='C';b[3]=2;
  b[4]=static_cast<unsigned char>(c.slot);b[5]=static_cast<unsigned char>(action);
  for(unsigned k=0;k<8;++k)b[6+k]=static_cast<unsigned char>(c.expected>>(8*(7-k)));
- for(unsigned k=0;k<32;++k)b[14+k]=c.pin[k];
+ for(unsigned k=0;k<32;++k){b[14+k]=c.pin[k];b[46+k]=c.publicKey[k];}
  out=b;return true;
 }
 inline bool decode(const Command& b,Change& out){
- if(b[0]!='I'||b[1]!='D'||b[2]!='C'||b[3]!=1||b[4]>=slots||b[5]<1||b[5]>5)return false;
+ if(b[0]!='I'||b[1]!='D'||b[2]!='C'||b[3]!=2||b[4]>=slots||b[5]<1||b[5]>5)return false;
  Change c{};c.slot=b[4];
  constexpr Action actions[]={Action::enroll,Action::stage,Action::activate,Action::cancel,Action::revoke};
  c.action=actions[b[5]-1];
  for(unsigned k=0;k<8;++k)c.expected=(c.expected<<8)|b[6+k];
- for(unsigned k=0;k<32;++k)c.pin[k]=b[14+k];
+ for(unsigned k=0;k<32;++k){c.pin[k]=b[14+k];c.publicKey[k]=b[46+k];}
  Command canonical{};if(!encode(c,canonical)||canonical!=b)return false;
  out=c;return true;
 }
 class Registry {
  std::array<Record,slots> records_{};
  static constexpr unsigned historyCapacity=256;
- std::array<Pin,historyCapacity> history_{};
+ std::array<Pin,historyCapacity> history_{},keys_{};
  unsigned historyCount_=0;
  Pin cluster_{};
- bool remember(const Pin& p){
-  if(empty(p)||used(p)||historyCount_==historyCapacity)return false;
-  history_[historyCount_++]=p;return true;
+ bool key_used(const Pin& p)const{
+  for(unsigned i=0;i<historyCount_;++i)if(keys_[i]==p)return true;
+  return false;
+ }
+ bool remember(const Pin& p,const Pin& key){
+  if(empty(p)||empty(key)||used(p)||key_used(key)||historyCount_==historyCapacity)return false;
+  history_[historyCount_]=p;keys_[historyCount_++]=key;return true;
  }
  static bool empty(const Pin& p){return p==Pin{};}
  bool used(const Pin& p) const {
@@ -61,24 +65,37 @@ class Registry {
 public:
  const auto& records()const{return records_;}
  const Pin& cluster()const{return cluster_;}
+ Pin public_key(const Pin& certificate)const{
+  for(unsigned i=0;i<historyCount_;++i)if(history_[i]==certificate)return keys_[i];
+  return {};
+ }
+ // A challenge may be issued before the public key is verified. This is
+ // a read-only eligibility check, not authorization or admission.
+ bool eligible(unsigned slot,std::uint64_t epoch,Action action,const Pin& pin,unsigned voters)const{
+  if(slot>=slots||voters>=128||empty(pin)||used(pin)||historyCount_==historyCapacity)return false;
+  const auto& r=records_[slot];
+  if(r.epoch!=epoch||epoch==std::numeric_limits<std::uint64_t>::max())return false;
+  if(action==Action::enroll)return !r.epoch&&!(voters&(1u<<slot));
+  return action==Action::stage&&r.epoch&&!r.revoked&&empty(r.staged);
+ }
  // Explicit genesis, only on an empty registry. Pins are not proof of possession.
- bool bootstrap(const Pin& cluster,const std::array<Pin,slots>& pins,unsigned voters){
+ bool bootstrap(const Pin& cluster,const std::array<Pin,slots>& pins,const std::array<Pin,slots>& keys,unsigned voters){
   if(empty(cluster)||!empty(cluster_)||historyCount_||voters>=128)return false;
   unsigned count=0;for(unsigned i=0;i<slots;++i)if(voters&(1u<<i))++count;
   if(count<3)return false;
   Registry next;next.cluster_=cluster;
   for(unsigned i=0;i<slots;++i){
-   if(empty(pins[i])){if(voters&(1u<<i))return false;continue;}
-   if(!next.remember(pins[i]))return false;
+   if(empty(pins[i])){if((voters&(1u<<i))||!empty(keys[i]))return false;continue;}
+   if(!next.remember(pins[i],keys[i]))return false;
    next.records_[i].epoch=1;next.records_[i].active=pins[i];
   }
   *this=next;return true;
  }
  // Canonical fixed-width snapshot, independent of host padding and endianness.
  // Authenticity and cluster binding are the caller's responsibility.
- using Snapshot=std::array<unsigned char,4+slots*73+32+2+historyCapacity*32>;
+ using Snapshot=std::array<unsigned char,4+slots*73+32+2+historyCapacity*64>;
  Snapshot snapshot()const{
-  Snapshot out{};out[0]='I';out[1]='D';out[2]='R';out[3]=2;
+  Snapshot out{};out[0]='I';out[1]='D';out[2]='R';out[3]=3;
   unsigned p=4;
   for(const auto& r:records_){
    for(int k=7;k>=0;--k)out[p++]=static_cast<unsigned char>(r.epoch>>(8*k));
@@ -90,10 +107,11 @@ public:
   out[p++]=static_cast<unsigned char>(historyCount_>>8);
   out[p++]=static_cast<unsigned char>(historyCount_);
   for(const auto& pin:history_)for(auto b:pin)out[p++]=b;
+  for(const auto& key:keys_)for(auto b:key)out[p++]=b;
   return out;
  }
  bool restore(const Snapshot& in){
-  if(in[0]!='I'||in[1]!='D'||in[2]!='R'||in[3]!=2)return false;
+  if(in[0]!='I'||in[1]!='D'||in[2]!='R'||in[3]!=3)return false;
   Registry next;unsigned p=4;
   for(auto& r:next.records_){
    for(unsigned k=0;k<8;++k)r.epoch=(r.epoch<<8)|in[p++];
@@ -119,6 +137,12 @@ public:
    if(empty(pin))return false;
    for(unsigned j=0;j<i;++j)if(next.history_[j]==pin)return false;
   }
+  for(unsigned i=0;i<historyCapacity;++i){
+   auto& key=next.keys_[i];for(auto& b:key)b=in[p++];
+   if(i>=next.historyCount_){if(!empty(key))return false;continue;}
+   if(empty(key))return false;
+   for(unsigned j=0;j<i;++j)if(next.keys_[j]==key)return false;
+  }
   for(const auto& r:next.records_){
    if(!empty(r.active)&&!next.used(r.active))return false;
    if(!empty(r.staged)&&!next.used(r.staged))return false;
@@ -133,7 +157,7 @@ public:
   Change c{};return decode(bytes,c)&&apply(c,committedVoters);
  }
  bool apply(const Change& c,unsigned committedVoters){
-  if(c.slot>=slots||committedVoters>=128)return false;
+  Command canonical{};if(!encode(c,canonical)||committedVoters>=128)return false;
   auto& r=records_[c.slot];
   if(r.epoch!=c.expected||r.epoch==std::numeric_limits<std::uint64_t>::max())return false;
   bool voter=(committedVoters&(1u<<c.slot))!=0;
@@ -156,7 +180,7 @@ public:
     next.revoked=true;next.staged={};break;
    default:return false;
   }
-  if((c.action==Action::enroll||c.action==Action::stage)&&!remember(c.pin))return false;
+  if((c.action==Action::enroll||c.action==Action::stage)&&!remember(c.pin,c.publicKey))return false;
   ++next.epoch;r=next;return true;
  }
 };
