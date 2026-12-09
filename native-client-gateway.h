@@ -28,6 +28,8 @@ private:
   std::string message="HTTP/1.1 "+std::to_string(status)+(status==200?" OK":" Error")+"\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: "+std::to_string(body.size())+"\r\n\r\n"+body;
   auto deadline=Clock::now()+std::chrono::seconds(2);
   for(size_t offset=0;offset<message.size()&&Clock::now()<deadline;){int rc=SSL_write(s,message.data()+offset,int(message.size()-offset));if(rc>0)offset+=rc;else if(!sslwait(s,rc,fd,deadline))break;}
+  // Signal the end of the response before closing the TCP socket.
+  for(;;){int rc=SSL_shutdown(s);if(rc>=0||!sslwait(s,rc,fd,deadline))break;}
  }
  void serve(int fd){
   struct Close{int fd;~Close(){::close(fd);}}close{fd};
@@ -47,10 +49,10 @@ private:
    while(std::getline(input,line)){if(!line.empty()&&line.back()=='\r')line.pop_back();auto pos=line.find(':');if(pos==std::string::npos||!pos)throw std::runtime_error("Invalid header");auto name=line.substr(0,pos);for(char& c:name)c=char(std::tolower(static_cast<unsigned char>(c)));auto value=line.substr(pos+1);auto first=value.find_first_not_of(" \t");if(first==std::string::npos)throw std::runtime_error("Empty header");if(!headers.emplace(name,value.substr(first)).second)throw std::runtime_error("Duplicate header");}
    if(headers.count("transfer-encoding")||!headers.count("content-length"))throw std::runtime_error("Invalid framing");
    size_t len=0;auto l=headers.at("content-length");auto r=std::from_chars(l.data(),l.data()+l.size(),len);if(r.ec!=std::errc()||r.ptr!=l.data()+l.size()||len>65536)throw std::runtime_error("Body limit");
-   auto a=headers.find("authorization");if(a==headers.end()||a->second.rfind("Bearer ",0)!=0){send_response(s.get(),fd,401,{{"error","Unauthorized"}});return;}
-   std::string token=a->second.substr(7),actor;try{actor=verify(token);}catch(...){send_response(s.get(),fd,401,{{"error","Unauthorized"}});return;}
    while(bytes.size()<end+4+len)if(!more(end+4+len))return;
    if(bytes.size()!=end+4+len)throw std::runtime_error("Invalid body framing");
+   auto a=headers.find("authorization");if(a==headers.end()||a->second.rfind("Bearer ",0)!=0){send_response(s.get(),fd,401,{{"error","Unauthorized"}});return;}
+   std::string token=a->second.substr(7),actor;try{actor=verify(token);}catch(...){send_response(s.get(),fd,401,{{"error","Unauthorized"}});return;}
    auto body=native_query::parse(bytes.substr(end+4));if(!body.is_object())throw std::runtime_error("Invalid request");
    auto q=std::make_shared<Request>();q->actor=actor;q->token=token;q->body=std::move(body);q->deadline=Clock::now()+std::chrono::seconds(4);
    {std::lock_guard<std::mutex> g(mutex);queued=q;}

@@ -91,20 +91,19 @@ struct Context {I revision;double from,to;bool snapshot;};
 class Engine {
  Db& db;Context context;ScanFilter filter;int nodes=0,scans=0,predicates=0;long long planning=0;
  std::map<std::string,Rows> cache;
- Rows scan(const J& p){
+ using Yield=std::function<bool(Row)>;
+ bool scan_each(const J& p,const Yield& yield){
   auto table=name(p.at("table"));validate_names(table,"_");
   std::string alias=p.contains("alias")?name(p.at("alias")):"",entity;
   if(p.contains("key")){require(p["key"].is_string(),"Invalid entity key");entity=p["key"].get<std::string>();validate_names(table,entity);}
   std::string attr;J expected;
   if(p.contains("attribute")){attr=name(p.at("attribute").at("field"));expected=p.at("attribute").at("equals");require(scalar(expected),"Invalid attribute selector");}
-  std::string cacheKey=key(p);auto cached=cache.find(cacheKey);if(cached!=cache.end())return cached->second;
   Statement s(db.db,context.snapshot?
    "SELECT value_json,valid_from,valid_to FROM temporal_versions WHERE relation=? AND (?='' OR entity_key=?) AND tx_from<=? AND (tx_to IS NULL OR tx_to>?) AND valid_from<=? AND (valid_to IS NULL OR valid_to>?) ORDER BY entity_key,valid_from":
    "SELECT value_json,valid_from,valid_to FROM temporal_versions WHERE relation=? AND (?='' OR entity_key=?) AND tx_from<=? AND (tx_to IS NULL OR tx_to>?) AND (? IS NULL OR valid_from<?) AND (valid_to IS NULL OR valid_to>?) ORDER BY entity_key,valid_from");
   s.text(1,table);s.text(2,entity);s.text(3,entity);s.integer(4,context.revision);s.integer(5,context.revision);
   if(context.snapshot){s.integer(6,static_cast<I>(context.from));s.integer(7,static_cast<I>(context.from));}
   else {s.end(6,context.to);s.end(7,context.to);s.integer(8,static_cast<I>(context.from));}
-  Rows out;
   while(s.row()){
    require(++scans<=50000,"Raw temporal scan budget exceeded");
    J values=J::parse(s.str(0));require(values.is_object(),"Invalid stored row");
@@ -112,9 +111,10 @@ class Engine {
    if(!attr.empty()){auto it=values.find(attr);if(it==values.end()||!scalar(*it)||key(*it)!=key(expected))continue;}
    if(!alias.empty()){J a=J::object();for(auto it=values.begin();it!=values.end();++it)a[alias+"."+it.key()]=it.value();values=std::move(a);}
    double from=context.snapshot?context.from:std::max(context.from,double(s.number(1))),to=context.snapshot?context.to:std::min(context.to,s.null(2)?INF:double(s.number(2)));
-   if(from<to){out.push_back({std::move(values),from,to});cap(out);}
-  }cache.emplace(cacheKey,out);return out;
+   if(from<to&&!yield({std::move(values),from,to}))return false;
+  }return true;
  }
+ Rows scan(const J& p){auto cacheKey=key(p);auto cached=cache.find(cacheKey);if(cached!=cache.end())return cached->second;Rows out;scan_each(p,[&](Row r){out.push_back(std::move(r));cap(out);return true;});cache.emplace(cacheKey,out);return out;}
  void predicate(const J& p,const Rows& rows,int depth){
   require(p.is_object()&&depth<=32&&++predicates<=1024,"Invalid predicate");
   auto op=p.at("op").get<std::string>();
@@ -219,6 +219,45 @@ class Engine {
   require(bi>=0,"Disconnected join graph");result=join(parts[bi],parts[bj],best,"join");used.insert(aliases[bi]);used.insert(aliases[bj]);
   while(used.size()<parts.size()){bj=-1;for(int j=0;j<int(parts.size());++j){if(used.count(aliases[j]))continue;auto on=onFor(used,aliases[j]);if(on.empty())continue;double pairs=estimate(result,parts[j],on),c=result.size()+parts[j].size()+pairs;if(bj<0||c<cost||(c==cost&&pairs<priorPairs)){bj=j;best=on;cost=c;priorPairs=pairs;}}require(bj>=0,"Disconnected join graph");result=join(std::move(result),parts[bj],best,"join");used.insert(aliases[bj]);}return result;
  }
+ static std::map<std::string,std::string> projection(const J& f){
+  require(f.is_array()&&!f.empty()&&f.size()<=64,"Invalid projection");std::map<std::string,std::string> fields;
+  for(const auto& x:f){auto a=x.is_string()?name(x,true):name(x.at("as"),true),b=x.is_string()?name(x,true):name(x.at("field"),true);require(fields.emplace(a,b).second,"Duplicate projection alias");}return fields;
+ }
+ static Row projected(Row r,const std::map<std::string,std::string>& fields){J v=J::object();for(auto& f:fields)v[f.first]=get(r,f.second);r.values=std::move(v);return r;}
+ static bool streamable(const J& p,int depth){
+  if(depth>32||!p.is_object())return false;auto op=p.value("op","");
+  if(op=="scan")return true;
+  if(op=="filter"||op=="project"||op=="limit")return p.contains("input")&&streamable(p["input"],depth+1);
+  if(op=="join")return p.contains("left")&&streamable(p["left"],depth+1);
+  return false;
+ }
+ // Pull only as many rows as the consumer needs. Keep predicate and join
+ // state outside the shared kernel buffers across callbacks.
+ bool stream(const J& p,int depth,const Yield& yield){
+  require(p.is_object()&&depth<=32&&++nodes<=128,"Invalid or oversized query plan");auto op=p.at("op").get<std::string>();
+  if(op=="scan")return scan_each(p,yield);
+  if(op=="filter"){
+   return stream(p.at("input"),depth+1,[&](Row r){Rows one{r};predicates=0;check(qk_truth_reset());predicate(p.at("where"),one,0);int n=qk_truth_finish(1);check(n);return n==0||yield(std::move(r));});
+  }
+  if(op=="project"){auto fields=projection(p.at("fields"));return stream(p.at("input"),depth+1,[&](Row r){return yield(projected(std::move(r),fields));});}
+  if(op=="limit"){
+   int n=count(p.at("count"),0,CAP);if(!n)return true;bool accepted=true;
+   stream(p.at("input"),depth+1,[&](Row r){accepted=yield(std::move(r));return accepted&&--n>0;});return accepted;
+  }
+  if(op=="join"){
+   const auto& on=p.at("on");require(on.is_array()&&!on.empty()&&on.size()<=16,"Invalid join keys");for(const auto& k:on){name(k.at("left"),true);name(k.at("right"),true);}
+   auto right=eval(p.at("right"),depth+1);std::map<std::string,std::vector<size_t>> index;int work=0;
+   for(size_t i=0;i<right.size();++i){auto k=tuple(right[i],on,"right");if(!k.is_null())index[key(k)].push_back(i);}
+   return stream(p.at("left"),depth+1,[&](Row l){
+    auto k=tuple(l,on,"left");if(k.is_null())return true;auto it=index.find(key(k));if(it==index.end())return true;
+    for(auto i:it->second){require(++work<=1000000,"Join work limit exceeded");auto& r=right[i];double from=std::max(l.from,r.from),to=std::min(l.to,r.to);if(from>=to)continue;
+     auto values=l.values;for(auto v=r.values.begin();v!=r.values.end();++v){require(!values.contains(v.key()),"Use distinct scan aliases");values[v.key()]=v.value();}
+     if(!yield({std::move(values),from,to}))return false;
+    }return true;
+   });
+  }
+  throw std::runtime_error("Unsupported streaming operator");
+ }
  Rows eval(const J& p,int depth){
   require(p.is_object()&&depth<=32&&++nodes<=128,"Invalid or oversized query plan");auto op=p.at("op").get<std::string>();
   if(op=="scan")return scan(p);if(op=="joinGraph")return graph(p,depth);
@@ -227,13 +266,10 @@ class Engine {
    if(op=="union"){a.insert(a.end(),b.begin(),b.end());return coalesce(a);}
    return join(std::move(a),std::move(b),p.value("on",J::array()),op,p.value("rightFields",J::array()));
   }
-  if(op=="limit"){int n=count(p.at("count"),0,CAP);if(!n)return {};auto r=eval(p.at("input"),depth+1);if(r.size()>std::size_t(n))r.resize(n);return r;}
+  if(op=="limit"){int n=count(p.at("count"),0,CAP);if(!n)return {};if(streamable(p.at("input"),depth+1)){Rows out;stream(p.at("input"),depth+1,[&](Row r){out.push_back(std::move(r));return out.size()<std::size_t(n);});return out;}auto r=eval(p.at("input"),depth+1);if(r.size()>std::size_t(n))r.resize(n);return r;}
   auto r=eval(p.at("input"),depth+1);
   if(op=="filter"){predicates=0;check(qk_truth_reset());predicate(p.at("where"),r,0);int n=qk_truth_finish(r.size());check(n);Rows out;for(int i=0;i<n;++i)out.push_back(r[qk_index()[i]]);return out;}
-  if(op=="project"){const auto& f=p.at("fields");require(f.is_array()&&!f.empty()&&f.size()<=64,"Invalid projection");std::map<std::string,std::string> fields;
-   for(const auto& x:f){auto a=x.is_string()?name(x,true):name(x.at("as"),true),b=x.is_string()?name(x,true):name(x.at("field"),true);require(fields.emplace(a,b).second,"Duplicate projection alias");}
-   for(auto& x:r){J v=J::object();for(auto& f:fields)v[f.first]=get(x,f.second);x.values=std::move(v);}return r;
-  }
+  if(op=="project"){auto fields=projection(p.at("fields"));for(auto& x:r)x=projected(std::move(x),fields);return r;}
   if(op=="sort")return sort(r,p.at("by"));if(op=="coalesce")return coalesce(r);if(op=="group")return group(r,p.at("by"),p.at("measures"));if(op=="traverse")return traverse(r,p);
   throw std::runtime_error("Unsupported native query operator");
  }

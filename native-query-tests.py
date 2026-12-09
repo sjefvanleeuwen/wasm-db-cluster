@@ -44,3 +44,17 @@ with tempfile.TemporaryDirectory() as d:
     run('apply',3,json.dumps({'op':'temporal','ts':1003,'changes':[set_('products','c',{'id':3}),set_('products','c',{'id':4})]}),expected=1)
     assert run('latest')==2
     print('PASS: native C++ temporal algebra materialized scan/filter/project/sort/join/coverage/set/group/traverse/joinGraph, history, atomic batch validation')
+
+    # Construct an isolated trusted test fixture using SQLite directly. No
+    # per-row process overhead; all rows share the known committed revision.
+    # This is deliberately not a public mutation path.
+    import sqlite3
+    with sqlite3.connect(db) as fixture:
+        fixture.executemany("INSERT INTO temporal_versions(relation,entity_key,valid_from,valid_to,tx_from,tx_to,value_json) VALUES('big',?,0,NULL,2,NULL,?)",
+            [(f'{i:05}',json.dumps({'id':i,'v':i})) for i in range(12000)])
+    run('snapshot',2,50,json.dumps(scan('big')),expected=1)
+    stream={'op':'limit','count':3,'input':{'op':'project','fields':['id'],'input':{'op':'filter','where':{'op':'ge','field':'v','value':11000},'input':scan('big')}}}
+    assert values(snap(stream))==[{'id':11000},{'id':11001},{'id':11002}]
+    limited_join={'op':'limit','count':1,'input':{'op':'join','left':scan('big','b'),'right':scan('products','p'),'on':[{'left':'b.id','right':'p.id'}]}}
+    assert values(snap(limited_join))[0]['b.id']==1
+    print('PASS: native streaming scan/filter/project/limit and hash-probe join over 12000 rows')
