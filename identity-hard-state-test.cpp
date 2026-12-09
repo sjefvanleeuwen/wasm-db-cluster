@@ -56,6 +56,7 @@ int main(){
  {
   NativeIdentityFence f(db,0,3,20000,"genesis","native-test",true);
   rejected([&]{f.consume_recovery_nonce(std::string(64,'a'),std::string(64,'b'),101);});
+  rejected([&]{f.consume_recovery_nonce(nonce,std::string(64,'b'),99);});
   f.consume_recovery_nonce(nonce,std::string(64,'b'),101);
   rejected([&]{f.consume_recovery_nonce(nonce,std::string(64,'b'),101);});
   nonce=f.issue_recovery_nonce(102,1);
