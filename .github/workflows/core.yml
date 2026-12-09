@@ -3,6 +3,7 @@ on:
   push:
     branches: [main]
     paths:
+      - 'reference/**'
       - 'raft-node.cpp'
       - 'query-kernel.cpp'
       - 'state-machine.cpp'
@@ -88,6 +89,7 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - 'reference/**'
       - 'raft-node.cpp'
       - 'query-kernel.cpp'
       - 'state-machine.cpp'

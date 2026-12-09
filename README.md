@@ -1,8 +1,8 @@
-# RaftDB — pluggable SQLite providers
+# RaftDB — unified C++ temporal database
 
 [Live dashboard](https://sjefvanleeuwen.github.io/wasm-db-cluster/)
 
-Three independent C++ Raft WASM instances communicate through a virtual WebSocket network. Each node has a separate logical SQLite database. SQL.js and official SQLite adapters implement the same contract; the replicated state machine has no dependency on either engine. A native Node.js SQLite provider is supplied for headless tests and future host integration.
+The default dashboard runs three independent unified C++/SQLite WebAssembly replicas, each with its own Raft, transaction, authorization and query engine. Native and WASI/Wasmer targets share that C++ source. JavaScript is limited to browser host integration and UI on the default page. The old split-module engine lives under `reference/` for differential tests and legacy server compatibility.
 
 ## Independent pipelines
 
@@ -17,9 +17,10 @@ Three independent C++ Raft WASM instances communicate through a virtual WebSocke
 | Area | Source |
 |---|---|
 | Raft consensus | `raft-node.cpp` |
-| Virtual network / host | `runtime.js` |
-| Replicated state machine | `database.js` |
-| Database providers | `providers.js`, `native-provider.js` |
+| Browser host adapter | `frontend/unified-host.js` |
+| Replicated state machine | `state-machine.cpp`, `native-runtime.cpp`, `native-raft-runtime.cpp` |
+| Query and SQL engine | `native-query.h`, `native-select.h`, `native-sql.h` |
+| Reference JS engine | `reference/` (maintenance only) |
 | Core tests | `tests.js`, `db-tests.js`, `provider-tests.js` |
 | Dashboard and browser tests | `frontend/` |
 | Core artifact | `core-dist/` (generated) |
@@ -27,7 +28,7 @@ Three independent C++ Raft WASM instances communicate through a virtual WebSocke
 
 ## Local development
 
-Requires Node.js 22.16+, Clang, LLD and Python 3.
+Requires Node.js 22.16+ for build/test tooling, Clang, LLD, Python 3, Emscripten 4.0.15 and an extracted SQLite source tree for the unified browser build. Set `SQLITE_SOURCE` to that tree and activate Emscripten before the commands below. Native executables do not require Node.js at runtime.
 
 ```bash
 npm install
@@ -39,9 +40,9 @@ npm run build:frontend
 python3 -m http.server 8080 --directory dist
 ```
 
-Open http://localhost:8080. After changing only UI code, run `npm run build:frontend` again; no C++ compilation is needed. To run browser tests, install Chromium with `npm --prefix frontend exec -- playwright install --with-deps chromium`, then use `npm run test:browser` with the server running. Set `RAFTDB_FULL_BROWSER_TESTS=1` to additionally run the 186 core tests in Chromium. `npm run build` builds both core and frontend.
+Open http://localhost:8080 for the unified C++ engine; `reference.html` is the legacy test dashboard. Run `npm run build:frontend` to package both. `npm run build:reference` packages just the reference page, without replacing the default index. To intentionally use the old reference engine as the default in a legacy-only local build, set `RAFTDB_REFERENCE_AS_DEFAULT=1` when running `npm run build:reference`. To run browser tests, install Chromium with `npm --prefix frontend exec -- playwright install --with-deps chromium`, then use `npm run test:browser` with the server running. Set `RAFTDB_FULL_BROWSER_TESTS=1` to additionally run the 186 core tests in Chromium. `npm run build` builds both core and frontend.
 
-The SQL.js dependency is vendored in the published site; no CDN is needed for the default provider. The optional official SQLite provider requires a compatible distribution under `dist/vendor/official/` or network access to its CDN. Its actual WASM integration has not been verified. Provider selection is at initialization, not live migration.
+The SQL.js dependency is vendored for the reference dashboard only; the unified default links SQLite directly and never loads SQL.js. The optional official SQLite provider requires a compatible distribution under `dist/vendor/official/` or network access to its CDN. Its actual WASM integration has not been verified. Provider selection is at initialization, not live migration.
 
 ## Contract and limitations
 

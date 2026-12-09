@@ -38,8 +38,8 @@ jobs:
       - name: Install reference test driver dependencies
         run: |
           if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
-      - name: Package dashboard with tested WASM assets
-        run: npm run build:frontend
+      - name: Package reference dashboard for regression tests
+        run: npm run build:reference
       - name: Install pinned Emscripten and SQLite source
         run: |
           sudo apt-get update && sudo apt-get install -y tcl-dev tcl unzip nlohmann-json3-dev
@@ -70,7 +70,6 @@ jobs:
           trap 'kill "$SERVER" || true' EXIT
           for i in {1..20}; do curl -fsS "$RAFTDB_BASE_URL" >/dev/null && break; sleep 1; done
           npm run test:browser
-          node frontend/unified-browser-test.js
       - name: Upload Pages artifact
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v3

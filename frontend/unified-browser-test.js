@@ -2,10 +2,15 @@ const {chromium}=require('playwright');
 const assert=require('node:assert/strict');
 const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
 (async()=>{const browser=await chromium.launch({headless:true});try{
- const page=await browser.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
+ const page=await browser.newPage(),errors=[],requests=[];page.on('pageerror',e=>errors.push(e.message));page.on('request',r=>requests.push(r.url()));
  await page.route('**/*',route=>route.request().url().startsWith(base)?route.continue():route.abort());
  await page.goto(base);
  await page.waitForFunction(()=>document.querySelector('#unified-status')?.textContent==='UNIFIED C++ WASM ONLINE',{},{timeout:60000});
+ // The default page must not instantiate the legacy JS engine.
+ assert.equal(await page.evaluate(()=>typeof globalThis.DatabaseCluster==='undefined'&&typeof globalThis.SQLJsProvider==='undefined'&&typeof globalThis.installQueryKernel==='undefined'&&typeof globalThis.installStateMachine==='undefined'),true);
+ assert.equal(requests.some(url=>/\/(?:vendor\/sqljs\/|reference\.html|query-kernel\.wasm|state-machine\.wasm|raft-node\.wasm)/.test(url)),false);
+ assert.equal(requests.some(url=>url.endsWith('/raftdb-unified.wasm')),true);
+ console.log('PASS: default browser uses unified WASM without the legacy JS database engine or SQL.js');
  const result=await page.evaluate(async()=>{
   const c=globalThis.unifiedCluster;
   function check(v,msg){if(!v)throw Error(msg);}

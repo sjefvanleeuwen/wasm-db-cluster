@@ -10,8 +10,10 @@
     "test:native": "node run-provider-tests.js native",
     "test:official": "node run-provider-tests.js official",
     "build": "bash build.sh",
-    "test:browser": "npm --prefix frontend test",
+    "test:browser": "npm --prefix frontend test && node frontend/unified-browser-test.js",
     "build:core": "bash build-core.sh",
-    "build:frontend": "bash frontend/build.sh"
+    "build:frontend": "bash frontend/build.sh && bash frontend/build-unified.sh",
+    "build:reference": "bash frontend/build.sh",
+    "build:unified": "bash frontend/build-unified.sh"
   }
 }

@@ -6,6 +6,8 @@ ROOT="$PWD"
 : "${JSON_INCLUDE:=/usr/include}"
 SQLITE="$(realpath "$SQLITE_SOURCE")"
 mkdir -p .browser-build/include dist
+command -v emcc >/dev/null
+command -v em++ >/dev/null
 cp -R "$JSON_INCLUDE/nlohmann" .browser-build/include/
 (
  cd "$SQLITE"
@@ -25,3 +27,4 @@ cp frontend/unified-host.js frontend/unified.html dist/
 # Promote the tested unified engine to the root dashboard. The legacy
 # browser-compatible modules remain on reference.html for regression tests.
 cp dist/unified.html dist/index.html
+touch dist/.nojekyll
