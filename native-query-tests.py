@@ -59,6 +59,24 @@ with tempfile.TemporaryDirectory() as d:
         {**nullable,'measures':[{'fn':'count','as':'id'}]},
     ]:
         run('snapshot',2,50,json.dumps(invalid),expected=1)
+    encoded_columnar=json.dumps(columnar)
+    assert run('view-refresh-snapshot','totals',1,50,encoded_columnar)=={'name':'totals','revision':1,'rowCount':1}
+    old_view=run('view-read','totals',1)
+    assert old_view['rows']==snap(columnar,rev=1) and old_view['from']==50 and old_view['to']==51
+    run('view-read','totals',2,expected=1)
+    run('view-refresh-snapshot','totals',2,60,encoded_columnar,expected=1)
+    assert run('view-read','totals',1)==old_view
+    assert run('view-refresh-snapshot','totals',2,50,encoded_columnar)['revision']==2
+    assert run('view-read','totals',2)['rows']==snap(columnar)
+    run('view-read','totals',1,expected=1)
+    run('view-refresh-snapshot','totals',1,50,encoded_columnar,expected=1)
+    run('view-drop','totals',1,expected=1)
+    assert run('view-drop','totals',2)=={'name':'totals','dropped':True}
+    run('view-read','totals',2,expected=1)
+    assert run('view-refresh','series',2,0,'null',encoded_columnar)['rowCount']==3
+    stored_intervals=run('view-read','series',2)
+    assert stored_intervals['to'] is None and stored_intervals['rows']==query(columnar,start=0,end='null')
+    print('PASS: standalone analytical materialized views, revision-aware refresh, rollback and persistence')
     assert values(snap({'op':'sort','input':scan('products'),'by':[{'field':'price','direction':'desc'}]}))[0]['id']==2
     assert len(query({'op':'traverse','input':scan('edges'),'fromField':'a','toField':'b','start':1}))==2
     assert len(query({'op':'joinGraph','inputs':[scan('products','p'),scan('orders','o')],'edges':j['on']}))==4

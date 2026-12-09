@@ -60,6 +60,19 @@ The shared C++ `window` operator appends fields to authorized snapshot rows. Giv
 
 Ranking supports `row_number`, `rank` and `dense_rank`. Ties follow stable input order for `row_number`. `rank` and `dense_rank` give tied rows the same rank. Aggregate functions use the fixed frame from the first row in the partition through the current ordered row. Window ordering controls the calculation and the output retains input order. Use an outer `sort` to order the result. The operator accepts up to 10,000 input rows and 4 MiB of encoded distinct partition keys.
 
+## Standalone analytical materialized views
+
+The trusted standalone operator can persist a query result from an explicit revision and valid-time context. Use the same commands with the native executable or after the database path in the Wasmer launcher.
+
+| Command after `raftdb-local DB` | Behavior |
+|---|---|
+| `view-refresh-snapshot NAME REV VALID_AT PLAN_JSON` | Build or refresh a snapshot result |
+| `view-refresh NAME REV FROM TO PLAN_JSON` | Build or refresh an interval result, with `null` for an open end |
+| `view-read NAME REV` | Read the materialized result when its source revision matches |
+| `view-drop NAME REV` | Remove the materialization when its source revision matches |
+
+Refresh keeps the plan and valid-time context fixed for a view name and atomically replaces the result at the same or a newer revision. A failed refresh preserves the previous result. To use a different definition, use a new name or drop the existing view explicitly. The database stores up to 128 views and 64 MiB of encoded definitions and results, with at most 4 MiB per result. The materialization does not advance the authoritative revision. Views are available through the standalone trusted operator, outside the browser and authenticated Raft query path.
+
 
 ## Phase 3 extensions
 Left outer temporal join and anti join preserve unmatched portions of the left interval; outer join requires an explicit list of right-side fields for NULL extension. Comparisons with NULL yield unknown; NOT and boolean combinations preserve three-valued logic, and filtering retains true only. Inner equijoins choose the smaller input as their hash build side; output ordering is unspecified. The conservative plan optimizer removes duplicate coalescing without pushing predicates across authorization boundaries. This is initial cost-aware execution, not a full cost-based optimizer.

@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'native-query.h'
+      - 'native-materialized-view.h'
       - 'native-query-tests.py'
       - 'query-aggregate.h'
       - '.github/workflows/wasi.yml'
