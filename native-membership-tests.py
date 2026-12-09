@@ -247,8 +247,10 @@ with tempfile.TemporaryDirectory() as d:
             importer=os.environ['RAFTDB_RECOVERY_IMPORTER']
             runtime=os.getenv('RAFTDB_RECOVERY_RUNTIME','native')
             offline_args=[db,target,3,port,runtime,pins]
+            floor_mirror.mkdir(mode=0o700)
+            mirrored.add(target)
             def offline(op,*args,expected=0,interrupt=None,now=None):
-                settings=env()
+                settings=env(slot=target)
                 if interrupt:settings['RAFTDB_TEST_RECOVERY_INTERRUPT']=interrupt
                 if now is not None:settings['RAFTDB_TEST_RECOVERY_TIME']=str(now)
                 p=subprocess.run([importer,op,*map(str,args)],env=settings,capture_output=True,text=True,timeout=30)
@@ -327,6 +329,9 @@ with tempfile.TemporaryDirectory() as d:
             offline('--recovery-renew',*offline_args,*extra,expected=86,interrupt='after-renewal',now=expired)
             reject(args(target),'pending recovery publication')
             published=offline('--recovery-resume',*offline_args,now=expired)
+            for suffix in ('hard-state','security-floor'):
+                floor=f'node{target}.{suffix}'
+                assert (identity/floor).read_bytes()==(floor_mirror/floor).read_bytes()
             bundle=old_bundle
             write_enrollment()
             assert published=={'published':True,'slot':target,'checkpointIndex':generated['checkpointIndex'],

@@ -195,6 +195,13 @@ int main(){
   f.observe_security_floor(nextEpochs,9,123);
   assert(read(primaryHard)==read(mirrorHard)&&read(primarySecurity)==read(mirrorSecurity));
  }
+ auto currentVote=read(mirrorHard);
+ {std::ofstream out(mirrorHard);out<<beforeVote;}
+ {
+  NativeIdentityFence f(mirroredDb,2,3,20000,"genesis","native-test");
+  rejected([&]{f.observe_hard_state(4,1,9);});
+  assert(read(primaryHard)==currentVote);
+ }
  std::filesystem::remove(mirrorHard);
  std::filesystem::remove(mirroredDb);
  {
@@ -209,6 +216,14 @@ int main(){
  {
   NativeIdentityFence f(mirroredDb,2,3,20000,"genesis","native-test",true);
   rejected([&]{f.recovery_floors();});
+ }
+ assert(setenv("RAFTDB_IDENTITY_MODE","new",1)==0);
+ {
+  NativeIdentityFence f(root+"/new-mirrored.sqlite",3,3,20000,"genesis","native-test");
+  f.observe_hard_state(1,-1,0);
+  f.observe_security_floor(initialEpochs,0,127);
+  assert(read(root+"/node3.hard-state")==read(mirror+"/node3.hard-state"));
+  assert(read(root+"/node3.security-floor")==read(mirror+"/node3.security-floor"));
  }
  std::filesystem::remove_all(root);
 }
