@@ -5,7 +5,7 @@ This module is independent of database migration track M. It uses portable C++17
 | Milestone | Scope | Status |
 |---|---|---|
 | W1 | Deterministic version-pinned state machine, start/signal, optimistic revision, command deduplication, independent tests | Verified: native CI run 48232327193 |
-| W2 | Native temporal store adapter, replicated atomic transitions, historical valid/transaction-time queries | Local adapter verified in CI run 48232956242; W2b native replicated adapter implemented, verification pending |
+| W2 | Native temporal store adapter, replicated atomic transitions, historical valid/transaction-time queries | Local adapter verified in CI run 48232956242; W2b native replicated adapter verified in CI run 48233437506 |
 | W3 | Durable timers, activities, retries, transactional outbox, fencing and recovery | Planned |
 | W4 | Parallel tokens, joins, compensation and subflows | Planned |
 | W5 | BPMN/DMN import and validation, human tasks, authorization and AI activities | Planned |
@@ -45,4 +45,4 @@ The same portable C++ interpreter runs only on committed commands. SQLite transa
 
 This branch incorporates the native mTLS host and peer transport from main at 2f8b078; main itself has not been changed. The native cluster remains a trusted loopback operator interface with no client authorization or quorum-fenced reads. The workflow path currently uses full-history scans and direct SQLite statements inside the committed application callback, not the general native transaction sequencer. No atomic business-data mutation, outbox, timers, parallel tokens, production security or browser/WASI integration is claimed. The small command envelope limits definition size; a separate replicated definition registry is future work.
 
-Independent CTest builds the actual native Raft cluster and runs the existing three-process temporal regression scenario extended with workflow version, stale/invalid/terminal outcomes, historical reads, duplicate requests, reserved relation, failover, minority isolation, automatic snapshot catch-up and restart assertions on both UDP and mTLS. CI results pending.
+Independent CTest builds the actual native Raft cluster and runs the existing three-process temporal regression scenario extended with workflow version, stale/invalid/terminal outcomes, historical reads, duplicate requests, reserved relation, failover, minority isolation, automatic snapshot catch-up and restart assertions on both UDP and mTLS. Native build and all four CTest suites passed in CI run 48233437506 (kernel, local temporal, UDP Raft, mTLS Raft). Full main-branch integration and browser/WASI verification remain outstanding.
