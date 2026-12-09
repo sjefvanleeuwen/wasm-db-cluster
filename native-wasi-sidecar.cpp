@@ -120,11 +120,31 @@ int main(int argc,char** argv){
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
   if(tls.key_manifest()!=keys)throw std::runtime_error("Public-key manifest changed");
 #endif
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+  bool transportFault=false;
+#endif
   auto exchange=[&](const std::string& line,bool bridge,bool first=false){
    auto deadline=Clock::now()+std::chrono::seconds(first?20:5);if(!first)child.write_line(line,deadline);
    for(int i=0;i<1024;++i){auto s=child.read_line(deadline);
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
-    if(s.rfind("@identity-policy ",0)==0){tls.publish_policy(static_cast<unsigned>(integer(s.c_str()+17,0,127)));continue;}
+    if(s.rfind("@identity-policy ",0)==0){
+     try{
+      auto policy=J::parse(s.substr(17));
+      if(!policy.is_object()||policy.size()!=3||!policy.at("allowed").is_number_integer()||!policy.at("configIndex").is_number_integer()||
+         !policy.at("epochs").is_array()||policy.at("epochs").size()!=7)throw std::runtime_error("Invalid guest security floor");
+      auto mask=policy.at("allowed").get<long long>(),config=policy.at("configIndex").get<long long>();
+      if(mask<0||mask>=128||config<0||config>2147483646)throw std::runtime_error("Invalid guest security floor range");
+      std::array<std::uint64_t,7> epochs{};
+      for(unsigned k=0;k<epochs.size();++k){
+       auto value=policy.at("epochs")[k].get<std::string>();
+       if(value.empty()||value.size()>20||value.find_first_not_of("0123456789")!=std::string::npos)throw std::runtime_error("Invalid guest security epoch");
+       epochs[k]=std::stoull(value);if(std::to_string(epochs[k])!=value)throw std::runtime_error("Noncanonical guest security epoch");
+      }
+      fence.observe_security_floor(epochs,static_cast<int>(config),static_cast<unsigned>(mask));
+      tls.publish_policy(static_cast<unsigned>(mask));
+     }catch(...){transportFault=true;tls.publish_policy(0);throw;}
+     continue;
+    }
 #endif
     if(s.rfind("@send ",0)==0){auto f=raft_pipe::unhex(s.substr(6));int from=raft_pipe::field(f,1),to=raft_pipe::field(f,2);if(from!=id||to<0||to>=n||to==id)throw std::runtime_error("Guest sender mismatch");tls.send(f.data(),f.size(),to);continue;}
     auto j=J::parse(s);if(bridge&&(!j.is_object()||j.value("bridgeAck",false)!=true))throw std::runtime_error("Guest bridge protocol failure");
@@ -186,7 +206,7 @@ int main(int argc,char** argv){
         auto stage=J{{"actor",q->actor},{"nonce",q->body.at("nonce")},{"revision",rev},{"term",term},{"command",raft_pipe::hex(command.data(),command.size())}};
         r=exchange("@identity-stage "+stage.dump(),false);
        }else r=J{{"status",proof.status},{"body",std::move(proof.body)}};
-      }catch(...){r=J{{"status",400},{"body",{{"error","Invalid identity proof operation"}}}};}
+      }catch(...){if(transportFault)throw;r=J{{"status",400},{"body",{{"error","Invalid identity proof operation"}}}};}
      }
 #endif
      if(r.contains("pending"))++it;else{finish(q,r);it=clients.erase(it);}
