@@ -32,6 +32,7 @@
 #include "identity-rotation-policy.h"
 #if !defined(RAFTDB_WASI_PIPE)
 #include "identity-proof-service.h"
+#include "identity-recovery-checkpoint.h"
 #endif
 static raft_identity::Pin identity_pin(const std::string& hex){
  raft_identity::Pin pin{};
@@ -46,6 +47,7 @@ static raft_identity::Pin identity_pin(const std::string& hex){
 }
 extern "C" int identity_propose(int);
 extern "C" void identity_reset_peer(int);
+extern "C" int identity_recovery_journal(void*,int,int,int,int,int,int,int,int,int,int,int);
 static raft_identity::Pin expected_cluster{};
 static raft_identity::Registry identity_genesis(const std::string& pins,const std::string& keys,int initial){
  if(initial<3||initial>7||!raft_pipe::valid_manifest(pins,7)||!raft_pipe::valid_manifest(keys,7))throw std::runtime_error("Invalid identity genesis manifest");
@@ -161,6 +163,61 @@ static void install_application(Db& db,const Snapshot& snap){
     db.scalar("SELECT COUNT(*) FROM temporal_versions WHERE json_type(value_json)!='object'"))
    throw std::runtime_error("Invalid snapshot application history");
 }
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT) && !defined(RAFTDB_WASI_PIPE)
+// Offline staging artifact only: never write the live enrolled path, token,
+// transport binding or native_raft_state table here. The distinct application
+// ID prevents ordinary hosts from opening this artifact as a live database.
+// The future publisher must consume the independent nonce and install under
+// the offline slot lease, with a crash-safe publication protocol.
+static void stage_verified_recovery(Db& db,const std::string& exported,
+ const raft_identity::RecoveryManifest& manifest,const raft_identity::RecoveryFloor& floor,int floorVote,
+ const raft_identity::Registry& genesis,EVP_PKEY* authority,const std::vector<unsigned char>& authoritySignature,
+ X509_STORE* trust,const std::vector<raft_identity::RecoveryEndorsement>& endorsements,
+ X509* localCert,EVP_PKEY* localKey,std::uint64_t now){
+ using namespace raft_identity;
+ RecoveryCheckpoint c{};RecoveryManifest expected{};RecoveryMessage actual{},canonical{};
+ VerifiedCredential local{};
+ if(!parse_recovery_checkpoint(exported,c)||!c.registry.extends(genesis)||
+    !checkpoint_manifest(c,manifest.slot,manifest.nonce,manifest.issued,manifest.expires,expected)||
+    !recovery_message(expected,canonical)||!recovery_message(manifest,actual)||canonical!=actual||
+    !localCert||!localKey||X509_check_private_key(localCert,localKey)!=1||
+    !credential_fingerprints(localCert,local)||local.certificate!=manifest.certificate||local.publicKey!=manifest.publicKey||
+    !verify_recovery_bundle(manifest,floor,c.registry,c.snapshot.data(),c.snapshot.size(),authority,authoritySignature,trust,endorsements,now))
+  throw std::runtime_error("Recovery checkpoint authorization rejected");
+ // Validate the replacement leaf against both TLS purposes at trusted time.
+ for(int purpose:{X509_PURPOSE_SSL_CLIENT,X509_PURPOSE_SSL_SERVER}){
+  std::unique_ptr<X509_STORE_CTX,decltype(&X509_STORE_CTX_free)> verify(X509_STORE_CTX_new(),X509_STORE_CTX_free);
+  if(X509_check_ca(localCert)!=0||!verify||X509_STORE_CTX_init(verify.get(),trust,localCert,nullptr)!=1||
+     X509_STORE_CTX_set_purpose(verify.get(),purpose)!=1)throw std::runtime_error("Invalid replacement certificate");
+  X509_VERIFY_PARAM_set_time(X509_STORE_CTX_get0_param(verify.get()),static_cast<std::time_t>(now));
+  if(X509_verify_cert(verify.get())!=1)throw std::runtime_error("Untrusted replacement certificate");
+ }
+ std::vector<unsigned char> bytes(state_capacity());
+ int size=identity_recovery_journal(bytes.data(),static_cast<int>(bytes.size()),manifest.slot,c.index,c.term,c.state,c.voters,c.configIndex,
+  manifest.currentTerm,floor.term,floorVote,floor.commit);
+ if(!size)throw std::runtime_error("Invalid recovery journal boundary");
+ // Require the caller to supply an isolated, newly created staging database.
+ // The SQL transaction either records both validated application and journal,
+ // or leaves the initialized empty database unchanged.
+ db.exec("PRAGMA synchronous=FULL");
+ db.exec("BEGIN IMMEDIATE");
+ try{
+  if(db.scalar("PRAGMA application_id")!=FORMAT||
+     db.scalar("SELECT COUNT(*) FROM temporal_transactions")||
+     db.scalar("SELECT COUNT(*) FROM temporal_versions")||
+     db.scalar("SELECT COUNT(*) FROM local_receipts")||
+     db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE name LIKE 'native_raft_%' OR name='recovery_staging'"))
+   throw std::runtime_error("Recovery staging database is not empty");
+  Snapshot snap{static_cast<int>(c.index),static_cast<int>(c.term),c.state,c.snapshot};
+  install_application(db,snap);
+  db.exec("CREATE TABLE recovery_staging(singleton INTEGER PRIMARY KEY CHECK(singleton=1),manifest BLOB NOT NULL,snapshot TEXT NOT NULL,journal BLOB NOT NULL);");
+  Statement insert(db.db,"INSERT INTO recovery_staging VALUES(1,?,?,?)");
+  insert.check(sqlite3_bind_blob(insert.s,1,actual.data(),static_cast<int>(actual.size()),SQLITE_TRANSIENT));
+  insert.text(2,c.snapshot);insert.check(sqlite3_bind_blob(insert.s,3,bytes.data(),size,SQLITE_TRANSIENT));insert.done();
+  db.exec("PRAGMA application_id=1380205110;COMMIT");
+ }catch(...){try{db.exec("ROLLBACK");}catch(...){}throw;}
+}
+#endif
 struct NodeHost {
  Db& db;int id,n,port,fd=-1;bool initializing=false,fatal=false,installPending=false,snapshotDirty=false;
  Snapshot snapshot;Stage stage;I nextClient=0;
@@ -995,7 +1052,7 @@ int main(int argc,char** argv){
   }node=nullptr;return 0;
  }catch(const std::exception& e){std::cerr<<"raftdb-wasi-guest: "<<e.what()<<"\n";return 1;}
 }
-#else
+#elif !defined(RAFTDB_RECOVERY_STAGING_TEST)
 int main(int argc,char** argv){
  try{
   if(argc!=5&&((argc!=10&&argc!=18)||std::string(argv[5])!="--tls"||(argc==18&&std::string(argv[10])!="--api")))throw std::runtime_error("Usage: raftdb-raft-local DB NODE_ID PEERS BASE_PORT [--tls CA CERT KEY PIN_DIRECTORY [--api PORT CERT KEY JWT_PUBLIC_KEY ISSUER AUDIENCE KID]]");
