@@ -8,8 +8,15 @@ class EncryptedRaftStorage{
  constructor(directory,{clusterId,keys,activeKey}){
   if(typeof clusterId!=='string'||!/^[A-Za-z0-9_-]{1,80}$/.test(clusterId))throw Error('Invalid cluster identifier');
   this.dir=path.resolve(directory);this.clusterId=clusterId;this.keys=new Map();
-  for(const [id,key] of Object.entries(keys||{}))this.addKey(id,key);
-  this.useKey(activeKey);fs.mkdirSync(this.dir,{recursive:true,mode:0o700});
+  this.replaceKeyRing({keys,activeKey});fs.mkdirSync(this.dir,{recursive:true,mode:0o700});
+ }
+ replaceKeyRing({keys,activeKey}){
+  const next=new Map();for(const [id,key] of Object.entries(keys||{})){
+   if(!/^[A-Za-z0-9_-]{1,40}$/.test(id)||!Buffer.isBuffer(key)||key.length!==32||next.size>=64)throw Error('Invalid encryption key ring');next.set(id,Buffer.from(key))
+  }
+  if(!next.has(activeKey))throw Error('Unknown active encryption key');
+  for(const [id,key] of this.keys){if(next.has(id)&&!crypto.timingSafeEqual(key,next.get(id)))throw Error('Key IDs are immutable')}
+  const previous=this.keys;this.keys=next;this.activeKey=activeKey;for(const key of previous.values())key.fill(0);
  }
  addKey(id,key){if(typeof id!=='string'||!/^[A-Za-z0-9_-]{1,40}$/.test(id)||!Buffer.isBuffer(key)||key.length!==32||this.keys.has(id))throw Error('Invalid or duplicate AES-256 key');this.keys.set(id,Buffer.from(key))}
  useKey(id){if(!this.keys.has(id))throw Error('Unknown active encryption key');this.activeKey=id}

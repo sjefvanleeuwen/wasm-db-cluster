@@ -6,6 +6,8 @@ CREATE INDEX temporal_recorded ON temporal_transactions(recorded_at,tx);
 CREATE TABLE temporal_versions(version_id INTEGER PRIMARY KEY,relation TEXT NOT NULL,entity_key TEXT NOT NULL,valid_from INTEGER NOT NULL,valid_to INTEGER,tx_from INTEGER NOT NULL,tx_to INTEGER,value_json TEXT NOT NULL,CHECK(valid_to IS NULL OR valid_from<valid_to),CHECK(tx_to IS NULL OR tx_from<tx_to));
 CREATE INDEX temporal_lookup ON temporal_versions(relation,entity_key,tx_from,tx_to,valid_from,valid_to);
 CREATE INDEX temporal_current ON temporal_versions(relation,entity_key,valid_from) WHERE tx_to IS NULL;
+CREATE INDEX temporal_current_span ON temporal_versions(relation,valid_from,valid_to,entity_key) WHERE tx_to IS NULL;
+CREATE INDEX temporal_history_span ON temporal_versions(relation,tx_from,valid_from);
 `;
 function temporalInstant(value){
  const n=typeof value==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?(?:Z|[+-]\d\d:\d\d)$/.test(value)?Date.parse(value):value;
@@ -59,8 +61,9 @@ class TemporalStore {
  decode(r,history=false){return {table:r.relation,key:r.entity_key,value:JSON.parse(r.value_json),validFrom:r.valid_from,validTo:r.valid_to,txFrom:r.tx_from,txTo:history?r.tx_to:null};}
  scanStatement(o,interval=false){
   const table=temporalRelation(o.table),key=o.key===undefined?undefined:temporalKey(o.key),tx=this.resolve(o);
-  let sql='SELECT * FROM temporal_versions WHERE relation=?'+(key===undefined?'':' AND entity_key=?')+' AND tx_from<=? AND (tx_to IS NULL OR tx_to>?)';
-  const params=key===undefined?[table,tx,tx]:[table,key,tx,tx];
+  const current=tx===this.latest().tx;
+  let sql='SELECT * FROM temporal_versions WHERE relation=?'+(key===undefined?'':' AND entity_key=?')+(current?' AND tx_to IS NULL':' AND tx_from<=? AND (tx_to IS NULL OR tx_to>?)');
+  const params=[table,...(key===undefined?[]:[key]),...(current?[]:[tx,tx])];
   if(interval){const from=temporalInstant(o.from),to=o.to==null?null:temporalInstant(o.to);if(to!==null&&to<=from)throw Error('Invalid query interval');
    sql+=' AND (valid_to IS NULL OR valid_to>?)';params.push(from);
    if(to!==null){sql+=' AND valid_from<?';params.push(to)}

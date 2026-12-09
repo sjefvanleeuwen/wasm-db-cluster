@@ -10,20 +10,21 @@ class GatewayConflict extends Error{constructor(){super('Idempotency key conflic
 /* Runs in the native node process. No raw database, node or bootstrap methods
  * are exposed by the HTTPS adapter. Clients choose/retry a leader endpoint. */
 class NativeSecurityGateway{
- constructor(node,identityProvider,{audit,clock=node.wall,maxWait=5000}={}){
+ constructor(node,identityProvider,{audit,clock=node.wall,maxWait=5000,quota=null}={}){
   if(!audit||typeof audit.append!=='function'||typeof audit.list!=='function')throw Error('Explicit audit provider required');
   if(!Number.isInteger(maxWait)||maxWait<100||maxWait>60000)throw Error('Invalid quorum timeout');
-  this.node=node;this.identityProvider=identityProvider;this.audit=audit;this.clock=clock;this.maxWait=maxWait;
+  this.node=node;this.identityProvider=identityProvider;this.audit=audit;this.clock=clock;this.maxWait=maxWait;this.quota=quota;
  }
  async authenticated(token,action,fn){
-  let actor=null,attempted=false;
+  let actor=null,attempted=false,release=null;
   try{
    actor=this.identityProvider.authenticate(token);
    if(typeof actor!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(actor))throw Error('Authentication required');
    this.audit.append({actor,action,outcome:'attempted',at:this.clock()});attempted=true;
+   if(this.quota)release=this.quota.acquire(actor);
    const result=await fn(actor);
    this.audit.append({actor,action,outcome:'allowed',at:this.clock()});return result;
-  }catch(e){if(attempted||actor===null)this.audit.append({actor,action,outcome:'denied',at:this.clock()});throw e}
+  }catch(e){if(attempted||actor===null)this.audit.append({actor,action,outcome:'denied',at:this.clock()});throw e}finally{release?.()}
  }
  async commit(command){
   const c=validateSecurityCommand(command),n=this.node,start=n.status();

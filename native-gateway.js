@@ -34,7 +34,7 @@ function createSecureApiServer(gateway,{key,cert,maxBody=65536,maxConcurrent=16}
      case'/policy-history':value=gateway.policyHistory(t);break;
     }
     value=await value;if(!res.destroyed)answer(200,{result:value});
-   }catch(e){const status=[409,503].includes(e?.statusCode)?e.statusCode:403;if(!res.destroyed)answer(status,{error:status===503?'Leader or quorum unavailable; retry with the same request key':status===409?'Idempotency key conflict':'Request denied or unavailable'})}
+   }catch(e){const status=[409,429,503].includes(e?.statusCode)?e.statusCode:403;if(!res.destroyed)answer(status,{error:status===503?'Leader or quorum unavailable; retry with the same request key':status===409?'Idempotency key conflict':status===429?'Principal request quota exceeded':'Request denied or unavailable'})}
    finally{finish()}
   });
  });

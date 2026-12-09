@@ -50,7 +50,7 @@ function algProjection(fields){
  if(new Set(f.map(x=>x.as)).size!==f.length)throw Error('Duplicate projection alias');return f;
 }
 function algProject(row,fields){return {...row,values:Object.fromEntries(fields.map(f=>[f.as,algGet(row,f.field)]))}}
-function algStreamable(p,depth=0){return !!p&&depth<=ALG_DEPTH&&(p.op==='scan'||(['filter','project','limit'].includes(p.op)&&algStreamable(p.input,depth+1)))}
+function algStreamable(p,depth=0){return !!p&&depth<=ALG_DEPTH&&(p.op==='scan'||(['filter','project','limit'].includes(p.op)&&algStreamable(p.input,depth+1))||(p.op==='join'&&algStreamable(p.left,depth+1)))}
 function algCoalesce(rows){
  const groups=new Map();for(const r of rows){const k=algKey(r.values);if(!groups.has(k))groups.set(k,[]);groups.get(k).push(r)}
  const result=[];for(const a of groups.values()){
@@ -116,6 +116,18 @@ class TemporalAlgebra {
   }
   if(p.op==='filter'){for(const r of this.stream(p.input,depth+1))if(algPredicate(p.where,r)===true)yield r;return}
   if(p.op==='project'){const fields=algProjection(p.fields);for(const r of this.stream(p.input,depth+1))yield algProject(r,fields);return}
+  if(p.op==='join'){
+   if(!Array.isArray(p.on)||!p.on.length||p.on.length>16)throw Error('Join keys required');p.on.forEach(k=>{algField(k.left);algField(k.right)});
+   const right=this.eval(p.right,depth+1),index=new Map();
+   const key=(r,side)=>{const a=p.on.map(k=>algGet(r,k[side]));return a.some(v=>v===null||typeof v==='object')?null:algKey(a)};
+   for(const r of right){const k=key(r,'right');if(k===null)continue;if(!index.has(k))index.set(k,[]);index.get(k).push(r)}
+   let work=0;
+   for(const l of this.stream(p.left,depth+1)){const k=key(l,'left');if(k===null)continue;for(const r of index.get(k)||[]){
+    if(++work>1000000)throw Error('Join work limit exceeded');const span=algIntersect(l,r);if(!span)continue;
+    if(Object.keys(l.values).some(k=>Object.hasOwn(r.values,k)))throw Error('Use distinct scan aliases for join columns');
+    yield {values:{...l.values,...r.values},...span};
+   }}return;
+  }
   if(p.op==='limit'){
    if(!Number.isInteger(p.count)||p.count<0||p.count>ALG_LIMIT)throw Error('Invalid limit');
    if(p.count===0)return;let n=0;for(const r of this.stream(p.input,depth+1)){yield r;if(++n===p.count)return}return;
@@ -131,7 +143,7 @@ class TemporalAlgebra {
     if(this.scanCache.has(key)){this.metrics.cacheHits++;return this.scanCache.get(key)}
     const rows=algCap(this.scan(table,alias,entityKey));this.metrics.scans++;this.metrics.scanRows+=rows.length;if(this.metrics.scanRows>50000)throw Error('Query scan budget exceeded');this.scanCache.set(key,rows);return rows;
    }
-   case'limit':{if(!Number.isInteger(p.count)||p.count<0||p.count>ALG_LIMIT)throw Error('Invalid limit');if(this.scanIterator&&algStreamable(p.input)){const out=[];for(const row of this.stream(p.input,depth+1)){out.push(row);if(out.length>=p.count)break}return p.count?out:[]}return input().slice(0,p.count);}
+   case'limit':{if(!Number.isInteger(p.count)||p.count<0||p.count>ALG_LIMIT)throw Error('Invalid limit');if(p.count===0)return [];if(this.scanIterator&&algStreamable(p.input)){const out=[];for(const row of this.stream(p.input,depth+1)){out.push(row);if(out.length>=p.count)break}return p.count?out:[]}return input().slice(0,p.count);}
    case'filter':return input().filter(r=>algPredicate(p.where,r));
    case'project':{if(!Array.isArray(p.fields)||!p.fields.length||p.fields.length>64)throw Error('Invalid projection');const fields=p.fields.map(v=>typeof v==='string'?{field:algField(v),as:algField(v)}:{field:algField(v.field),as:algField(v.as)});if(new Set(fields.map(f=>f.as)).size!==fields.length)throw Error('Duplicate projection alias');return input().map(r=>({...r,values:Object.fromEntries(fields.map(f=>[f.as,algGet(r,f.field)]))}))}
    case'join':return algJoin(left(),right(),p.on);

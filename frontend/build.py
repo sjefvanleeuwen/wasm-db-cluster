@@ -26,7 +26,9 @@ for marker, file in [
     ('ALGEBRA_TESTS', 'algebra-tests.js'),
     ('PHASE23_TESTS', 'phase23-tests.js'),
     ('INCREMENT_TESTS', 'increment-tests.js'),
+    ('QUERY_COMPILER', 'query-compiler.js'),
     ('GATEWAY_INCREMENT_TESTS', 'gateway-increment-tests.js'),
+    ('PLANNING_INCREMENT_TESTS', 'planning-increment-tests.js'),
 ]:
     key = '/* ' + marker + ' */'
     assert s.count(key) == 1, key
