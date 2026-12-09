@@ -22,6 +22,7 @@ extern "C" {
  int qk_acc_reset(int);int qk_acc_add();int qk_acc_finish();
  int qk_traverse(int,int,int,double,double);int* qk_path_nodes();int* qk_path_length();
  double qk_estimate_pairs(int,int);
+ double* qk_plan_counts();double* qk_plan_rates();int* qk_plan_x();int* qk_plan_y();int* qk_plan_order();int qk_plan(int,int);
 }
 namespace native_query {
 using J=nlohmann::json;
@@ -227,7 +228,7 @@ class Engine {
  bool streamable(const J& p,int depth)const{
   if(depth>32||!p.is_object())return false;auto op=p.value("op","");
   if(op=="scan")return true;
-  if(external&&(op=="sort"||op=="group"||op=="join"))return true;
+  if(external&&(op=="sort"||op=="group"||op=="join"||op=="joinGraph"))return true;
   if(op=="filter"||op=="project"||op=="limit")return p.contains("input")&&streamable(p["input"],depth+1);
   if(op=="join")return p.contains("left")&&streamable(p["left"],depth+1);
   return false;
@@ -289,7 +290,11 @@ class Engine {
   std::set<std::string> names;std::vector<std::string> fields;for(const auto& x:by){auto f=name(x,true);require(names.insert(f).second,"Duplicate group field");fields.push_back(f);}
   struct Measure{std::string as,field;int fn;};std::vector<Measure> ms;std::vector<std::string> fns={"count","sum","avg","min","max"};
   for(auto& m:measures){auto as=name(m.at("as"),true);auto fn=m.at("fn").get<std::string>();auto it=std::find(fns.begin(),fns.end(),fn);require(it!=fns.end()&&names.insert(as).second,"Invalid aggregate");ms.push_back({as,m.contains("field")?name(m.at("field"),true):fn=="count"?"":name(m.at("field"),true),int(it-fns.begin())});}
-  Scratch scratch;scratch.db.exec("BEGIN");input_each(p.at("input"),depth+1,[&](Row r){J v=J::object();for(auto& f:fields)v[f]=get(r,f);scratch.add(key(v),r);return true;});scratch.db.exec("COMMIT;CREATE INDEX group_rows ON rows(k,seq)");
+  Scratch scratch;scratch.db.exec("BEGIN");input_each(p.at("input"),depth+1,[&](Row r){
+   J v=J::object();for(auto& f:fields)v[f]=get(r,f);
+   for(auto& m:ms)if(!m.field.empty()){const auto& a=get(r,m.field);if(m.fn!=0&&!a.is_null())num(a);}
+   scratch.add(key(v),r);return true;
+  });scratch.db.exec("COMMIT;CREATE INDEX group_rows ON rows(k,seq)");
   auto snapshot_group=[&](const std::string& k){
    J values=J::parse(k);for(int m=0;m<int(ms.size());++m)qk_group_fns()[m]=ms[m].fn;check(qk_acc_reset(ms.size()));
    Statement s(scratch.db.db,"SELECT v,f,t FROM rows WHERE k=? ORDER BY seq");s.text(1,k);
@@ -297,17 +302,56 @@ class Engine {
    check(qk_acc_finish());for(int m=0;m<int(ms.size());++m)values[ms[m].as]=qk_acc_output_present()[m]?J(qk_acc_output()[m]):J();return yield({std::move(values),context.from,context.to});
   };
   if(!scratch.seq&&fields.empty()&&context.snapshot)return snapshot_group("{}");
-  Statement groups(scratch.db.db,"SELECT k FROM rows GROUP BY k ORDER BY MIN(seq)");int totalWork=0;
-  while(groups.row()){
-   auto k=groups.str(0);if(context.snapshot){if(!snapshot_group(k))return false;}
-   else {
-    // Reuse the interval sweep kernel one group at a time. Single-group
-    // cardinality and overall work remain bounded until external event sweeps.
-    Rows rows;Statement s(scratch.db.db,"SELECT v,f,t FROM rows WHERE k=? ORDER BY seq");s.text(1,k);while(s.row()){rows.push_back(Scratch::read(s));cap(rows);}
-    totalWork+=rows.size()*int(ms.size());require(totalWork<=1000000,"External group work limit exceeded");
-    auto result=group(rows,by,measures);for(auto& r:result)if(!yield(std::move(r)))return false;
+  if(context.snapshot){
+   Statement groups(scratch.db.db,"SELECT DISTINCT k FROM rows ORDER BY k");while(groups.row())if(!snapshot_group(groups.str(0)))return false;return true;
+  }
+  // Disk-backed boundary stream, with ends before starts at each instant.
+  // Active rows retain original sequence to preserve floating sum order.
+  scratch.db.exec("CREATE TABLE events(k TEXT NOT NULL,inf INTEGER NOT NULL,at REAL NOT NULL,kind INTEGER NOT NULL,seq INTEGER NOT NULL);"
+   "INSERT INTO events SELECT k,0,f,1,seq FROM rows;"
+   "INSERT INTO events SELECT k,t IS NULL,COALESCE(t,0),0,seq FROM rows;"
+   "CREATE INDEX event_order ON events(k,inf,at,kind,seq)");
+  Statement events(scratch.db.db,"SELECT k,inf,at,kind,seq FROM events ORDER BY k,inf,at,kind,seq");
+  std::map<I,Row> active;std::string groupKey;bool seen=false,hasPending=false;double at=0;Row pending{};int work=0;
+  auto flush=[&](){if(!hasPending)return true;hasPending=false;return yield(std::move(pending));};
+  auto segment=[&](double to){
+   if(active.empty()||!(at<to))return true;
+   work+=int(active.size())*int(ms.size());require(work<=1000000,"External group work limit exceeded");
+   for(int m=0;m<int(ms.size());++m)qk_group_fns()[m]=ms[m].fn;check(qk_acc_reset(ms.size()));
+   for(auto& p:active){for(int m=0;m<int(ms.size());++m){auto v=ms[m].field.empty()?J(1):get(p.second,ms[m].field);qk_acc_present()[m]=!v.is_null();qk_acc_input()[m]=v.is_null()?0:ms[m].fn==0?1:num(v);}check(qk_acc_add());}
+   check(qk_acc_finish());J values=J::parse(groupKey);for(int m=0;m<int(ms.size());++m)values[ms[m].as]=qk_acc_output_present()[m]?J(qk_acc_output()[m]):J();
+   if(hasPending&&pending.to==at&&key(pending.values)==key(values)){pending.to=to;return true;}
+   if(!flush())return false;pending={std::move(values),at,to};hasPending=true;return true;
+  };
+  while(events.row()){
+   auto k=events.str(0);double next=events.number(1)?INF:sqlite3_column_double(events.s,2);
+   if(!seen||k!=groupKey){require(active.empty(),"Unbalanced group events");if(!flush())return false;seen=true;groupKey=k;at=next;}
+   else if(at!=next){if(!segment(next))return false;at=next;}
+   I seq=events.number(4);if(events.number(3)==0){require(active.erase(seq)==1,"Unbalanced group end");}
+   else{
+    require(active.size()<4096,"External group overlap limit exceeded");
+    Statement row(scratch.db.db,"SELECT v,f,t FROM rows WHERE seq=?");row.integer(1,seq);require(row.row(),"Missing group row");require(active.emplace(seq,Scratch::read(row)).second,"Duplicate group start");
    }
-  }return true;
+  }
+  require(active.empty(),"Unbalanced group events");return flush();
+ }
+ bool spill_graph(const J& p,int depth,const Yield& yield){
+  const auto& inputs=p.at("inputs");const auto& edges=p.at("edges");
+  require(inputs.is_array()&&inputs.size()>=2&&inputs.size()<=8&&edges.is_array()&&!edges.empty()&&edges.size()<=32,"Invalid join graph");
+  std::map<std::string,int> aliases;std::vector<std::string> ordered;std::vector<Rows> samples(inputs.size());std::vector<int> counts(inputs.size(),0);
+  for(int i=0;i<int(inputs.size());++i){const auto& x=inputs[i];require(x.at("op")=="scan","Join graph requires scans");auto alias=name(x.at("alias"));require(aliases.emplace(alias,i).second,"Duplicate alias");ordered.push_back(alias);}
+  auto owner=[&](const J& f){auto s=name(f,true);auto pos=s.find('.');require(pos!=std::string::npos&&s.find('.',pos+1)==std::string::npos&&aliases.count(s.substr(0,pos)),"Unknown graph field");return aliases.at(s.substr(0,pos));};
+  struct Edge{int x,y;std::string l,r;};std::vector<Edge> graph;std::vector<std::set<std::string>> fields(inputs.size());
+  for(const auto& e:edges){int x=owner(e.at("left")),y=owner(e.at("right"));require(x!=y,"Invalid join edge");auto l=name(e["left"],true),r=name(e["right"],true);graph.push_back({x,y,l,r});fields[x].insert(l);fields[y].insert(r);}
+  for(int i=0;i<int(inputs.size());++i)input_each(inputs[i],depth+1,[&](Row row){for(auto& f:fields[i])get(row,f);require(++counts[i]<=50000,"Graph input limit");if(samples[i].size()<64)samples[i].push_back(std::move(row));return true;});
+  for(int i=0;i<int(inputs.size());++i)qk_plan_counts()[i]=counts[i];
+  for(int j=0;j<int(graph.size());++j){auto& e=graph[j];int matches=0;for(auto& a:samples[e.x])for(auto& b:samples[e.y]){
+   const auto& x=get(a,e.l);const auto& y=get(b,e.r);if(!x.is_null()&&!y.is_null()&&scalar(x)&&scalar(y)&&type(x)==type(y)&&cmp(x,y)==0)++matches;
+  }double pairs=double(samples[e.x].size())*samples[e.y].size();qk_plan_x()[j]=e.x;qk_plan_y()[j]=e.y;qk_plan_rates()[j]=pairs?std::max(matches/pairs,1.0/std::max(1.0,double(counts[e.x])*counts[e.y])):0;}
+  int n=qk_plan(inputs.size(),graph.size());check(n);std::vector<int> order(qk_plan_order(),qk_plan_order()+n);
+  std::set<int> used{order[0]};J plan=inputs[order[0]];
+  for(int i=1;i<n;++i){int next=order[i];J on=J::array();for(auto& e:graph){if(used.count(e.x)&&e.y==next)on.push_back({{"left",e.l},{"right",e.r}});else if(used.count(e.y)&&e.x==next)on.push_back({{"left",e.r},{"right",e.l}});}require(!on.empty(),"Disconnected join graph");plan={{"op","join"},{"left",std::move(plan)},{"right",inputs[next]},{"on",on}};used.insert(next);}
+  return input_each(plan,depth+1,yield);
  }
  // Pull only as many rows as the consumer needs. Keep predicate and join
  // state outside the shared kernel buffers across callbacks.
@@ -317,6 +361,7 @@ class Engine {
   if(external&&op=="sort")return spill_sort(p,depth,yield);
   if(external&&op=="group")return spill_group(p,depth,yield);
   if(external&&op=="join")return spill_join(p,depth,yield);
+  if(external&&op=="joinGraph")return spill_graph(p,depth,yield);
   if(op=="filter"){
    return stream(p.at("input"),depth+1,[&](Row r){Rows one{r};predicates=0;check(qk_truth_reset());predicate(p.at("where"),one,0);int n=qk_truth_finish(1);check(n);return n==0||yield(std::move(r));});
   }
@@ -341,8 +386,8 @@ class Engine {
  }
  Rows eval(const J& p,int depth){
   require(p.is_object()&&depth<=32&&++nodes<=128,"Invalid or oversized query plan");auto op=p.at("op").get<std::string>();
-  if(op=="scan")return scan(p);if(op=="joinGraph")return graph(p,depth);
-  if(external&&(op=="sort"||op=="group"||op=="join")){Rows out;auto yield=[&](Row r){out.push_back(std::move(r));cap(out);return true;};if(op=="sort")spill_sort(p,depth,yield);else if(op=="group")spill_group(p,depth,yield);else spill_join(p,depth,yield);return out;}
+  if(op=="scan")return scan(p);if(op=="joinGraph"&&!external)return graph(p,depth);
+  if(external&&(op=="sort"||op=="group"||op=="join"||op=="joinGraph")){Rows out;auto yield=[&](Row r){out.push_back(std::move(r));cap(out);return true;};if(op=="sort")spill_sort(p,depth,yield);else if(op=="group")spill_group(p,depth,yield);else if(op=="join")spill_join(p,depth,yield);else spill_graph(p,depth,yield);return out;}
   if(op=="join"||op=="leftJoin"||op=="antiJoin"||op=="semiJoin"||op=="intersect"||op=="difference"||op=="union"){
    auto a=eval(p.at("left"),depth+1),b=eval(p.at("right"),depth+1);
    if(op=="union"){a.insert(a.end(),b.begin(),b.end());return coalesce(a);}

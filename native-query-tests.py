@@ -73,5 +73,15 @@ with tempfile.TemporaryDirectory() as d:
         assert values(spill(g))==[{'n':12000,'total':71994000}]
         g2={'op':'group','input':scan('products'),'by':['id'],'measures':[{'fn':'sum','field':'price','as':'s'}]}
         assert values(spill(g2))==values(snap(g2))
-        assert run('spill-query',2,0,100,json.dumps(group))['rows']==query(group)
+        assert sorted(run('spill-query',2,0,100,json.dumps(group))['rows'],key=lambda x:x['validFrom'])==sorted(query(group),key=lambda x:x['validFrom'])
         print('PASS: native opt-in bounded SQLite scratch sort, indexed interval join and group')
+
+        # 12,000 facts in one group, but only one active per segment.
+        with sqlite3.connect(db) as fixture:
+            fixture.executemany("INSERT INTO temporal_versions(relation,entity_key,valid_from,valid_to,tx_from,tx_to,value_json) VALUES('events',?,?,?,2,NULL,?)",
+              [(str(i),i,i+1,'{"v":1}') for i in range(12000)])
+        eventplan={'op':'group','input':scan('events'),'by':[],'measures':[{'fn':'sum','field':'v','as':'sum'}]}
+        assert run('spill-query',2,0,12000,json.dumps(eventplan))['rows']==[{'values':{'sum':1},'validFrom':0,'validTo':12000}]
+        graph={'op':'joinGraph','inputs':[scan('big','b'),scan('products','p'),scan('orders','o')],'edges':[{'left':'b.id','right':'p.id'},{'left':'p.id','right':'o.pid'}]}
+        assert sorted(v['b.id'] for v in values(spill(graph)))==[1,2]
+        print('PASS: native external event sweep beyond 10000 rows per group and spill-aware C++ DP join graph')

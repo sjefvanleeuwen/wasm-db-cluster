@@ -156,3 +156,5 @@ Standalone WASI build: set `WASI_SDK_PATH` to wasi-sdk 34+, `SQLITE_SOURCE` to t
 Native HTTPS candidate (loopback only): append `--api PORT CERT KEY JWT_PUBLIC_KEY ISSUER AUDIENCE KID` to the native Raft `--tls` invocation. `POST /v1/execute` with a Bearer RS256 token and JSON `op: query|export|secWrite|secIdentity|secPolicy|secConstraint`. Reads commit a fresh security fence; writes require `ik`. Actor is derived from the verified token. Bootstrap remains a trusted operator operation. Native at-rest encryption is not implemented. See MIGRATION.md for limitations.
 
 Trusted native local operators can opt into bounded temporary SQLite external execution with `spill-snapshot REV AT PLAN` or `spill-query REV FROM TO PLAN`. The scratch store is plaintext and not exposed through secured APIs. Single interval groups remain bounded. Use only in a controlled environment.
+
+Native external grouping supports disk-backed interval events with bounded active overlap, and external join graphs use the C++ bounded DP optimizer. Trusted operator-only scratch execution; no at-rest encryption. CI pending.
