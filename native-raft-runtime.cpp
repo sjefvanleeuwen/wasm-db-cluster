@@ -44,12 +44,12 @@ static raft_identity::Pin identity_pin(const std::string& hex){
  return pin;
 }
 static raft_identity::Pin expected_cluster{};
-static raft_identity::Registry identity_genesis(const std::string& pins,int initial){
- if(initial<3||initial>7||!raft_pipe::valid_manifest(pins,7))throw std::runtime_error("Invalid identity genesis manifest");
- std::array<raft_identity::Pin,7> credentials{};
- for(unsigned i=0;i<credentials.size();++i)credentials[i]=identity_pin(pins.substr(6+65*i,64));
+static raft_identity::Registry identity_genesis(const std::string& pins,const std::string& keys,int initial){
+ if(initial<3||initial>7||!raft_pipe::valid_manifest(pins,7)||!raft_pipe::valid_manifest(keys,7))throw std::runtime_error("Invalid identity genesis manifest");
+ std::array<raft_identity::Pin,7> credentials{},publicKeys{};
+ for(unsigned i=0;i<credentials.size();++i){credentials[i]=identity_pin(pins.substr(6+65*i,64));publicKeys[i]=identity_pin(keys.substr(6+65*i,64));}
  raft_identity::Registry result;
- if(!result.bootstrap(expected_cluster,credentials,(1u<<initial)-1))throw std::runtime_error("Invalid identity genesis");
+ if(!result.bootstrap(expected_cluster,credentials,publicKeys,(1u<<initial)-1))throw std::runtime_error("Invalid identity genesis");
  return result;
 }
 static raft_identity::Registry identity_from_snapshot(const std::string& raw){
@@ -169,7 +169,11 @@ struct NodeHost {
 #endif
 #endif
 #if defined(RAFTDB_WASI_PIPE)
- std::string pipeManifest;int logicalTime=0;
+ std::string pipeManifest;
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+ std::string pipeKeyManifest;
+#endif
+ int logicalTime=0;
  int now(){return logicalTime;}
  const char* transport_name()const{
 #if defined(RAFTDB_BROWSER)
@@ -240,11 +244,16 @@ struct NodeHost {
 #endif
    Statement mode(db.db,"SELECT manifest FROM native_raft_transport WHERE singleton=1");
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
-   const auto boundManifest="identity-experiment-v2:"+raft_pipe::hex(expected_cluster.data(),expected_cluster.size())+":"+manifest;
+   const auto boundManifest="identity-experiment-v3:"+raft_pipe::hex(expected_cluster.data(),expected_cluster.size())+":"+manifest+
 #if defined(RAFTDB_WASI_PIPE)
-   identities=identity_genesis(pipeManifest,dynamic_initial_peers);
+    ":"+pipeKeyManifest;
 #else
-   identities=identity_genesis(tls->manifest(),dynamic_initial_peers);
+    ":"+tls->key_manifest();
+#endif
+#if defined(RAFTDB_WASI_PIPE)
+   identities=identity_genesis(pipeManifest,pipeKeyManifest,dynamic_initial_peers);
+#else
+   identities=identity_genesis(tls->manifest(),tls->key_manifest(),dynamic_initial_peers);
 #endif
 #else
    const auto& boundManifest=manifest;
@@ -273,9 +282,9 @@ struct NodeHost {
  void recover(){
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
 #if defined(RAFTDB_WASI_PIPE)
-  identities=identity_genesis(pipeManifest,dynamic_initial_peers);
+  identities=identity_genesis(pipeManifest,pipeKeyManifest,dynamic_initial_peers);
 #else
-  identities=identity_genesis(tls->manifest(),dynamic_initial_peers);
+  identities=identity_genesis(tls->manifest(),tls->key_manifest(),dynamic_initial_peers);
 #endif
 #endif
   std::vector<unsigned char> data;
@@ -465,6 +474,8 @@ static ClientJson membership_status(){
   identities.push_back(J{{"slot",slot++},{"epoch",std::to_string(record.epoch)},
    {"activeFingerprint",raft_pipe::hex(record.active.data(),record.active.size())},
    {"stagedFingerprint",raft_pipe::hex(record.staged.data(),record.staged.size())},
+   {"activePublicKeyFingerprint",raft_pipe::hex(node->identities.public_key(record.active).data(),32)},
+   {"stagedPublicKeyFingerprint",raft_pipe::hex(node->identities.public_key(record.staged).data(),32)},
    {"revoked",record.revoked}});
  }
  const auto& cluster=node->identities.cluster();
@@ -518,8 +529,7 @@ static ClientJson identity_proof_intent(const ClientJson& b){
 }
 static bool proof_candidate(const raft_identity::EnrollmentChallenge& c){
  if(c.cluster!=expected_cluster||get(19,0)||get(21,0))return false;
- auto copy=node->identities;
- return copy.apply({c.slot,c.expected,c.action,c.certificate},static_cast<unsigned>(get(20,0)));
+ return node->identities.eligible(c.slot,c.expected,c.action,c.certificate,static_cast<unsigned>(get(20,0)));
 }
 static ClientJson identity_proof_finish(const std::string& actor,const ClientJson& b,I rev){
  using namespace raft_identity;using J=ClientJson;
@@ -547,7 +557,8 @@ static ClientJson identity_proof_finish(const std::string& actor,const ClientJso
  std::unique_ptr<X509,decltype(&X509_free)> cert(d2i_X509(nullptr,&cursor,static_cast<long>(certBytes.size())),X509_free);
  VerifiedCredential verified{};
  if(!cert||cursor!=certBytes.data()+certBytes.size()||!verify_enrollment(node->enrollmentTrust.get(),cert.get(),expected_cluster,consumed,signature,now,verified))return client_error(403,"Certificate proof rejected");
- if(!proof_candidate(consumed))return client_error(409,"Credential transition no longer eligible");
+ auto proposed=node->identities;
+ if(!proof_candidate(consumed)||!proposed.apply({consumed.slot,consumed.expected,consumed.action,verified.certificate,verified.publicKey},static_cast<unsigned>(get(20,0))))return client_error(409,"Credential transition no longer eligible or key already used");
  return client_result(200,J{{"proofVerified",true},{"admissionEnabled",false},{"committed",false},
   {"certificateFingerprint",raft_pipe::hex(verified.certificate.data(),verified.certificate.size())},
   {"publicKeyFingerprint",raft_pipe::hex(verified.publicKey.data(),verified.publicKey.size())},
@@ -738,7 +749,7 @@ int main(int argc,char** argv){
  try{
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
-  if(argc!=9)throw std::runtime_error("Experimental guest requires explicit cluster ID");
+  if(argc!=10)throw std::runtime_error("Experimental guest requires explicit cluster ID and public-key manifest");
   expected_cluster=identity_pin(argv[8]);
 #else
   if(argc!=8)throw std::runtime_error("Dynamic guest requires identity mode and token from its sidecar");
@@ -756,6 +767,9 @@ int main(int argc,char** argv){
   int id=int(integer(argv[2],0,n-1)),port=int(integer(argv[4],1024,65535-n));
   Db db(argv[1]);db.init();db.exec("PRAGMA synchronous=FULL");NodeHost host(db,id,n,port);node=&host;
   host.pipeManifest=argv[5];if(!raft_pipe::valid_manifest(host.pipeManifest,n))throw std::runtime_error("Invalid TLS pin manifest");
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+  host.pipeKeyManifest=argv[9];if(!raft_pipe::valid_manifest(host.pipeKeyManifest,n))throw std::runtime_error("Invalid TLS key manifest");
+#endif
   host.configure();host.recover();std::cout<<"{\"ready\":"<<id<<"}\n"<<std::flush;
   std::string line;
   while(std::getline(std::cin,line)){
@@ -793,8 +807,8 @@ int main(int argc,char** argv){
   const char* cluster=std::getenv("RAFTDB_CLUSTER_ID");
   if(!cluster)throw std::runtime_error("RAFTDB_CLUSTER_ID required");
   expected_cluster=identity_pin(cluster);
-  identity_genesis(tls->manifest(),dynamic_initial_peers);
-  NativeIdentityFence fence(argv[1],id,dynamic_initial_peers,port,tls->manifest()+":"+cluster,"native-identity-experiment");
+  identity_genesis(tls->manifest(),tls->key_manifest(),dynamic_initial_peers);
+  NativeIdentityFence fence(argv[1],id,dynamic_initial_peers,port,tls->manifest()+":"+tls->key_manifest()+":"+cluster,"native-identity-experiment");
 #else
   NativeIdentityFence fence(argv[1],id,dynamic_initial_peers,port,tls->manifest(),"native");
 #endif
