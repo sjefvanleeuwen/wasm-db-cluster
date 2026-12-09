@@ -6,7 +6,7 @@ This module is independent of database migration track M. It uses portable C++17
 |---|---|---|
 | W1 | Deterministic version-pinned state machine, start/signal, optimistic revision, command deduplication, independent tests | Verified: native CI run 48232327193 |
 | W2 | Native temporal store adapter, replicated atomic transitions, historical valid/transaction-time queries | Local adapter verified in CI run 48232956242; W2b native replicated adapter verified in CI run 48233437506 |
-| W3 | Durable timers, activities, retries, transactional outbox, fencing and recovery | W3a durable timer journal implemented; CI pending; activities/outbox remain |
+| W3 | Durable timers, activities, retries, transactional outbox, fencing and recovery | W3a durable timer journal verified in CI 48233788878; valid-time causality refinement pending CI; activities/outbox remain |
 | W4 | Parallel tokens, joins, compensation and subflows | Planned |
 | W5 | BPMN/DMN import and validation, human tasks, authorization and AI activities | Planned |
 | W6 | Browser WASM and WASI host integration, process mining, simulation and benchmarks | Planned |
@@ -53,6 +53,6 @@ A successful workflow start or signal can optionally include a timer object {id,
 
 The local diagnostic command due-timers NOW LIMIT (1..100) lists pending due timers in deterministic due/key order. An external trusted scheduler submits a normal workflow signal carrying fire:timer-id, the original expected workflow revision and configured event. Both explicit proposed time and effective valid time must be at least due. The committed transition and fired marker share a transaction; repeated, early, incorrect or superseded fires cannot perform another transition. A due timer whose original workflow revision was superseded records a stale marker on a correctly formed fire attempt. The caller must provide trustworthy times and unique positive Raft request IDs. No OS wall clock is read on replicas.
 
-Snapshots and retained-log recovery preserve pending and final timer records. The UDP and mTLS integration suites exercise atomic rejection, historical queries, early/wrong event rejection, stale revisions, duplicate fire attempts, failover, pending timers through compaction and whole-cluster restart. CI pending.
+Snapshots and retained-log recovery preserve pending and final timer records. The UDP and mTLS integration suites exercise atomic rejection, historical queries, early/wrong event rejection, stale revisions, duplicate fire attempts, failover, pending timers through compaction and whole-cluster restart. All four native CTest suites passed in CI 48233788878. A subsequent refinement prevents retiring a stale timer at a valid time earlier than the superseding workflow transition; its regression test is pending CI.
 
 This is a durable timer protocol, not yet an automatic production timer service. Discovery is a local diagnostic query, not quorum-fenced. A stale read may propose unnecessary commands but the committed application validates them. The external scheduler, activity leasing, retries/backoff, timeout policies, transactional outbox and worker fencing remain W3b/W3c. No external effects execute inside the Raft callback. Browser/WASI and production authentication remain outstanding.
