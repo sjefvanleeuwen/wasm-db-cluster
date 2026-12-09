@@ -136,6 +136,14 @@ with tempfile.TemporaryDirectory() as d:
             assert call(i,'due-timers 499 100')==[]
             assert [x['instance'] for x in call(i,'due-timers 500 100')]==['timed']
             assert call(i,f'get workflow_events bad-timer:1 {t1} 999')==[]
+        wf_submit(612,wf('future-stale','',0,100,graph,timer=timer))
+        wf_submit(613,wf('future-stale','reject',1,700))
+        wf_submit(614,wf('future-stale','approve',1,500,fire='deadline'),'workflow-conflict')
+        for i in nodes:
+            assert 'future-stale' in [x['instance'] for x in call(i,'due-timers 500 100')]
+        wf_submit(615,wf('future-stale','approve',1,700,fire='deadline'),'workflow-conflict')
+        for i in nodes:
+            assert 'future-stale' not in [x['instance'] for x in call(i,'due-timers 700 100')]
         w1=wf_submit(501,wf('order','',0,100,graph))
         w2=wf_submit(502,wf('order','approve',1,200))
         w3=wf_submit(503,wf('order','reject',1,201),'workflow-conflict')
