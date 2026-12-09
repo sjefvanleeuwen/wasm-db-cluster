@@ -47,18 +47,18 @@ function securityReplayAllowed(store,at,revision,c){
  return c.op==='secWrite'?!!policy.identity(c.actor):policy.admin(c.actor);
 }
 function securedAlgebra(store,policy,identity,context,exporting=false,engineOptions={}){
- const filter=(table,row)=>{
+ const filter=(table,row,attribute)=>{
   const read=policy.read(identity,table,row,context.explicitTime);
-  if(!read||!exporting)return read;
+  if(!read)return null;if(attribute!==undefined&&(!Object.hasOwn(read,attribute.field)||read[attribute.field]!==attribute.equals))return null;if(!exporting)return read;
   const cols=new Set(policy.columns(identity,table,'export',row));
   const values=Object.fromEntries(Object.entries(read).filter(([k])=>cols.has(k)));
-  return Object.keys(values).length?values:null;
+  return Object.keys(values).length&&(attribute===undefined||Object.hasOwn(values,attribute.field))?values:null;
  };
  const guard=table=>{if(securityReserved(table))throw Error('Authorization denied')};
  return new TemporalAlgebra(
-  (table,alias,key)=>{guard(table);return algebraScan(store,context,table,alias,row=>filter(table,row),key)},
+  (table,alias,key,attribute)=>{guard(table);return algebraScan(store,context,table,alias,row=>filter(table,row,attribute),key,attribute)},
   context,
-  (table,alias,key)=>{guard(table);return algebraScanRows(store,context,table,alias,row=>filter(table,row),key)},engineOptions
+  (table,alias,key,attribute)=>{guard(table);return algebraScanRows(store,context,table,alias,row=>filter(table,row,attribute),key,attribute)},engineOptions
  );
 }
 class TemporalPolicyEngine {

@@ -8,6 +8,12 @@ CREATE INDEX temporal_lookup ON temporal_versions(relation,entity_key,tx_from,tx
 CREATE INDEX temporal_current ON temporal_versions(relation,entity_key,valid_from) WHERE tx_to IS NULL;
 CREATE INDEX temporal_current_span ON temporal_versions(relation,valid_from,valid_to,entity_key) WHERE tx_to IS NULL;
 CREATE INDEX temporal_history_span ON temporal_versions(relation,tx_from,valid_from);
+CREATE TABLE temporal_attributes(version_id INTEGER NOT NULL,relation TEXT NOT NULL,field TEXT NOT NULL,kind TEXT NOT NULL,atom,PRIMARY KEY(version_id,field));
+CREATE INDEX temporal_attribute_lookup ON temporal_attributes(relation,field,kind,atom,version_id);
+CREATE TRIGGER temporal_attributes_insert AFTER INSERT ON temporal_versions BEGIN
+ INSERT INTO temporal_attributes SELECT NEW.version_id,NEW.relation,j.key,CASE WHEN j.type IN ('integer','real') THEN 'number' ELSE j.type END,j.atom FROM json_each(NEW.value_json) j WHERE j.type IN ('integer','real','text','true','false','null');
+END;
+CREATE TRIGGER temporal_attributes_delete AFTER DELETE ON temporal_versions BEGIN DELETE FROM temporal_attributes WHERE version_id=OLD.version_id; END;
 `;
 function temporalInstant(value){
  const n=typeof value==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?(?:Z|[+-]\d\d:\d\d)$/.test(value)?Date.parse(value):value;
@@ -36,6 +42,11 @@ function temporalChanges(changes){
   return result;
  });
 }
+function temporalAttribute(a){
+ if(!a||typeof a.field!=='string'||!/^[A-Za-z][A-Za-z0-9_]{0,47}$/.test(a.field)||!Object.hasOwn(a,'equals'))throw Error('Invalid attribute selector');
+ const v=a.equals;if(v!==null&&!['number','string','boolean'].includes(typeof v)||typeof v==='number'&&!Number.isFinite(v))throw Error('Expected scalar attribute');
+ return {field:a.field,equals:v};
+}
 class TemporalStore {
  constructor(db,clock=()=>Date.now()){this.db=db;this.clock=clock;db.exec(TEMPORAL_SCHEMA);}
  latest(){return this.db.all('SELECT tx, recorded_at AS recordedAt,logical FROM temporal_transactions ORDER BY tx DESC LIMIT 1')[0]||{tx:0,recordedAt:null,logical:0};}
@@ -45,8 +56,8 @@ class TemporalStore {
  replace(tx,table,key,from,to,value){
   table=temporalRelation(table);key=temporalKey(key);from=temporalInstant(from);to=to==null?null:temporalInstant(to);
   if(to!==null&&to<=from)throw Error('Invalid valid-time interval');
-  const d=this.db,old=d.all('SELECT version_id,valid_from,valid_to,value_json FROM temporal_versions WHERE relation=? AND entity_key=? AND tx_to IS NULL AND (valid_to IS NULL OR valid_to>?) AND (? IS NULL OR valid_from<?) ORDER BY valid_from',table,key,from,to,to);
-  for(const r of old){d.run('UPDATE temporal_versions SET tx_to=? WHERE version_id=?',tx,r.version_id);if(r.valid_from<from)this.insert(table,key,r.valid_from,from,tx,r.value_json);if(to!==null&&(r.valid_to===null||r.valid_to>to))this.insert(table,key,to,r.valid_to,tx,r.value_json);}
+  const d=this.db,old=d.all('SELECT version_id,valid_from,valid_to,value_json,tx_from FROM temporal_versions WHERE relation=? AND entity_key=? AND tx_to IS NULL AND (valid_to IS NULL OR valid_to>?) AND (? IS NULL OR valid_from<?) ORDER BY valid_from',table,key,from,to,to);
+  for(const r of old){if(r.tx_from===tx)d.run('DELETE FROM temporal_versions WHERE version_id=?',r.version_id);else d.run('UPDATE temporal_versions SET tx_to=? WHERE version_id=?',tx,r.version_id);if(r.valid_from<from)this.insert(table,key,r.valid_from,from,tx,r.value_json);if(to!==null&&(r.valid_to===null||r.valid_to>to))this.insert(table,key,to,r.valid_to,tx,r.value_json);}
   if(value!==undefined)this.insert(table,key,from,to,tx,JSON.stringify(temporalJSON(value)));
  }
  apply(tx,recordedAt,changes){for(const c of temporalChanges(changes))this.replace(tx,c.table,c.key,c.from??recordedAt,c.to??null,c.op==='set'?c.value:undefined);}
@@ -64,6 +75,7 @@ class TemporalStore {
   const current=tx===this.latest().tx;
   let sql='SELECT * FROM temporal_versions WHERE relation=?'+(key===undefined?'':' AND entity_key=?')+(current?' AND tx_to IS NULL':' AND tx_from<=? AND (tx_to IS NULL OR tx_to>?)');
   const params=[table,...(key===undefined?[]:[key]),...(current?[]:[tx,tx])];
+  if(o.attribute!==undefined){const a=temporalAttribute(o.attribute),v=a.equals,kind=v===null?'null':typeof v==='string'?'text':typeof v==='number'?'number':v?'true':'false';sql+=' AND version_id IN (SELECT version_id FROM temporal_attributes WHERE relation=? AND field=? AND kind=? AND atom IS ?)';params.push(table,a.field,kind,typeof v==='boolean'?Number(v):v)}
   if(interval){const from=temporalInstant(o.from),to=o.to==null?null:temporalInstant(o.to);if(to!==null&&to<=from)throw Error('Invalid query interval');
    sql+=' AND (valid_to IS NULL OR valid_to>?)';params.push(from);
    if(to!==null){sql+=' AND valid_from<?';params.push(to)}
@@ -84,4 +96,4 @@ class TemporalStore {
  diff(before,after){if(before.table!==after.table)throw Error('Compare snapshots of the same relation');const a=new Map(this.query(before).map(r=>[r.key,r.value])),b=new Map(this.query(after).map(r=>[r.key,r.value]));return [...new Set([...a.keys(),...b.keys()])].sort().flatMap(key=>{const x=a.get(key),y=b.get(key);return JSON.stringify(x)===JSON.stringify(y)?[]:[{key,kind:!a.has(key)?'added':!b.has(key)?'removed':'changed',before:x??null,after:y??null}];});}
  canonical(){return [this.timeline(),this.db.all('SELECT relation,entity_key,valid_from,valid_to,tx_from,tx_to,value_json FROM temporal_versions ORDER BY relation,entity_key,tx_from,valid_from')];}
 }
-if(typeof module!=='undefined')module.exports={TemporalStore,temporalChanges,temporalInstant,temporalKey,temporalJSON};
+if(typeof module!=='undefined')module.exports={TemporalStore,temporalChanges,temporalInstant,temporalKey,temporalJSON,temporalAttribute};

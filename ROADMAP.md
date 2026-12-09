@@ -6,7 +6,7 @@ Security-first, provider-neutral, temporal-by-default architecture. Keep core an
 |---|---|---|
 | 1 | Stabilize Raft, SQLite, persistence, snapshots and temporal SQL; verify native, WASM and browser pipelines | Core, cross-process persistence and browser deployment passed (123 tests/provider) |
 | 2 | Identity provider, RBAC, ABAC, row/column and tenant policies, temporal grants, audit, secure execution boundary; authenticated transport and production host | PARKED — functional baseline accepted for continued development; 123 tests/provider and native security integration passed. Maintenance and regression fixes only; production hardening deferred |
-| 3 | Language-neutral temporal relational algebra: selection, projection, interval joins, union/difference, grouping, graph traversal, integrity, planner | ACTIVE — 134 tests/provider passed; adaptive join planning, interval aggregation and grouped/ordered SELECT verified. Encrypted external sort and partitioned joins added; new CI pending |
+| 3 | Language-neutral temporal relational algebra: selection, projection, interval joins, union/difference, grouping, graph traversal, integrity, planner | ACTIVE — 134 tests/provider passed; adaptive join planning, interval aggregation and grouped/ordered SELECT verified. External sort LIMIT fix, indexed scalar attributes and bounded temporal delete cascades added; new CI pending |
 | 4 | Analytical provider, temporal OLAP, window functions, cubes/materialized views, forecasting and scenario analysis | Planned |
 | 5 | Temporal SPARQL and ontology engine, semantic relationships and inference | Planned |
 | 6 | Governed AI agents, tool access, decision provenance and temporal context | Planned |

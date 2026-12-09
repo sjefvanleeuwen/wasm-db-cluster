@@ -29,10 +29,10 @@ function algebraContext(store,o={},maxRevision=store.latest().tx){
  if(o.mode==='interval'){const from=temporalInstant(o.from??ALG_MIN),to=o.to==null?null:temporalInstant(o.to);if(to!==null&&to<=from)throw Error('Invalid interval');return {mode:'interval',from,to,revision,explicitTime:true}}
  const validAt=temporalInstant(o.validAt??store.clock());return {mode:'snapshot',validAt,from:validAt,to:validAt+1,revision,explicitTime};
 }
-function* algebraScanRows(store,c,table,alias,filter=x=>x,key=undefined){
+function* algebraScanRows(store,c,table,alias,filter=x=>x,key=undefined,attribute=undefined){
  algName(table);if(alias!==undefined)algName(alias);
  const o=c.mode==='interval'?{table,from:c.from,to:c.to,asOf:c.revision}:{table,validAt:c.validAt,asOf:c.revision};
- if(key!==undefined)o.key=temporalKey(key);
+ if(key!==undefined)o.key=temporalKey(key);if(attribute!==undefined)o.attribute=temporalAttribute(attribute);
  let work=0;
  for(const fact of store.scanFacts(o,c.mode==='interval')){
   if(++work>50000)throw Error('Raw temporal scan budget exceeded');
@@ -41,8 +41,8 @@ function* algebraScanRows(store,c,table,alias,filter=x=>x,key=undefined){
   yield {values:alias?Object.fromEntries(Object.entries(values).map(([k,v])=>[alias+'.'+k,v])):values,...span};
  }
 }
-function algebraScan(store,c,table,alias,filter=x=>x,key=undefined){
- const out=[];for(const row of algebraScanRows(store,c,table,alias,filter,key)){out.push(row);algCap(out)}return out;
+function algebraScan(store,c,table,alias,filter=x=>x,key=undefined,attribute=undefined){
+ const out=[];for(const row of algebraScanRows(store,c,table,alias,filter,key,attribute)){out.push(row);algCap(out)}return out;
 }
 function algProjection(fields){
  if(!Array.isArray(fields)||!fields.length||fields.length>64)throw Error('Invalid projection');
@@ -197,8 +197,8 @@ class TemporalAlgebra {
   if(!p||depth>ALG_DEPTH||++this.nodes>128)throw Error('Invalid or oversized query plan');
   if(p.op==='scan'){
    const table=algName(p.table),alias=p.alias===undefined?undefined:algName(p.alias),key=p.key===undefined?undefined:temporalKey(p.key);
-   this.metrics.scans++;
-   for(const r of (this.scanIterator||this.scan)(table,alias,key)){if(++this.metrics.scanRows>50000)throw Error('Query scan budget exceeded');yield r}
+   const attribute=p.attribute===undefined?undefined:temporalAttribute(p.attribute);this.metrics.scans++;
+   for(const r of (this.scanIterator||this.scan)(table,alias,key,attribute)){if(++this.metrics.scanRows>50000)throw Error('Query scan budget exceeded');yield r}
    return;
   }
   if(p.op==='filter'){for(const r of this.stream(p.input,depth+1))if(algPredicate(p.where,r)===true)yield r;return}
@@ -228,11 +228,11 @@ class TemporalAlgebra {
   const input=()=>this.eval(p.input,depth+1),left=()=>this.eval(p.left,depth+1),right=()=>this.eval(p.right,depth+1);
   switch(p.op){
    case'scan':{
-    const table=algName(p.table),alias=p.alias===undefined?undefined:algName(p.alias),entityKey=p.key===undefined?undefined:temporalKey(p.key),key=JSON.stringify([table,alias??null,entityKey??null]);
+    const table=algName(p.table),alias=p.alias===undefined?undefined:algName(p.alias),entityKey=p.key===undefined?undefined:temporalKey(p.key),attribute=p.attribute===undefined?undefined:temporalAttribute(p.attribute),key=JSON.stringify([table,alias??null,entityKey??null,attribute??null]);
     if(this.scanCache.has(key)){this.metrics.cacheHits++;return this.scanCache.get(key)}
-    const rows=algCap(this.scan(table,alias,entityKey));this.metrics.scans++;this.metrics.scanRows+=rows.length;if(this.metrics.scanRows>50000)throw Error('Query scan budget exceeded');this.scanCache.set(key,rows);return rows;
+    const rows=algCap(this.scan(table,alias,entityKey,attribute));this.metrics.scans++;this.metrics.scanRows+=rows.length;if(this.metrics.scanRows>50000)throw Error('Query scan budget exceeded');this.scanCache.set(key,rows);return rows;
    }
-   case'limit':{if(!Number.isInteger(p.count)||p.count<0||p.count>ALG_LIMIT)throw Error('Invalid limit');if(p.count===0)return [];if(this.scanIterator&&algStreamable(p.input)){const out=[];for(const row of this.stream(p.input,depth+1)){out.push(row);if(out.length>=p.count)break}return p.count?out:[]}return input().slice(0,p.count);}
+   case'limit':{if(!Number.isInteger(p.count)||p.count<0||p.count>ALG_LIMIT)throw Error('Invalid limit');if(p.count===0)return [];if(this.scanIterator&&algStreamable(p.input,depth+1,!!this.spillFactory)){const out=[];for(const row of this.stream(p.input,depth+1)){out.push(row);if(out.length>=p.count)break}return p.count?out:[]}return input().slice(0,p.count);}
    case'filter':return input().filter(r=>algPredicate(p.where,r));
    case'project':{if(!Array.isArray(p.fields)||!p.fields.length||p.fields.length>64)throw Error('Invalid projection');const fields=p.fields.map(v=>typeof v==='string'?{field:algField(v),as:algField(v)}:{field:algField(v.field),as:algField(v.as)});if(new Set(fields.map(f=>f.as)).size!==fields.length)throw Error('Duplicate projection alias');return input().map(r=>({...r,values:Object.fromEntries(fields.map(f=>[f.as,algGet(r,f.field)]))}))}
    case'joinGraph':return algJoinGraph(p.inputs,p.edges,this,depth);

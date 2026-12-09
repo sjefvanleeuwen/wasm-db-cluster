@@ -32,6 +32,7 @@ for marker, file in [
     ('PLANNING_INCREMENT_TESTS', 'planning-increment-tests.js'),
     ('OPTIMIZER_TESTS', 'optimizer-tests.js'),
     ('SPILL_TESTS', 'spill-tests.js'),
+    ('PHASE3_FINAL_TESTS', 'phase3-final-tests.js'),
 ]:
     key = '/* ' + marker + ' */'
     assert s.count(key) == 1, key
