@@ -110,3 +110,18 @@ Dynamic native and Wasmer hosts now require a private, persistent registry direc
 ### R4b.2 — Authenticated administrative membership API
 
 R4b.1 native identity and dynamic membership tests passed in core run 48300281256; browser and Wasmer verification still pending at implementation time. The shared dynamic host now accepts `membershipStatus` and `membershipPropose` through the existing authenticated HTTPS execute endpoint. Both require a fresh committed secFence and current security-admin role. Proposals require an expected voter mask and committed configuration index; reject stale requests, competing/pending configuration, outgoing leader removal and intervening log appends after authorization. Wait for a new learner to acknowledge the authorization fence before proposing. HTTP 202 explicitly means accepted but not committed; poll fresh authorized status for final configuration. The replicated security fence records actor and intended target/configuration in the receipt, not a completion receipt. Native and WASI use the same C++ handler; the sidecar still only authenticates and transports. Trusted stdin remains privileged; fixed binaries do not expose this API. Tests cover revoked/ordinary users, expired tokens, stale configuration, accepted proposal, durable intent and minority denial. CI pending. No claim of durable idempotency keys or distributed membership admin audit completion. R4b.3 distributed identity epochs, certificate lifecycle and remote discovery remain planned.
+
+
+#### R4b.3a–g — Distributed identity and certificate lifecycle acceptance gates
+
+Status: planned; no distributed identity enforcement is enabled by this document.
+
+- **R4b.3a:** stable cluster/slot identity, monotonically increasing replicated credential epoch, compare-and-set transitions, snapshot and journal replay. Do not equate an epoch counter with fencing. A stale voter must be unable to form or contribute to a quorum after replacement.
+- **R4b.3b:** authenticated enrollment of non-voting learners; proof of possession, cluster-bound certificate and unique key, committed authorization before admission.
+- **R4b.3c:** staged certificate rotation with bounded overlap, durable activation and rollback rules. Preserve quorum; never allow two independently running voters for one slot.
+- **R4b.3d:** committed revocation, session termination and invalidation of already queued frames; recheck authorization at delivery. Define fail-closed behavior under partition and expiry.
+- **R4b.3e:** explicit authenticated endpoint configuration and discovery; bind endpoints to cluster and identity, never authorize membership from discovery alone.
+- **R4b.3f:** lost-disk recovery requires removal of the old voter under joint consensus, independently fresh identity/key, learner catch-up and explicit promotion. No automatic reuse of an old voting identity, even with a restored local token.
+- **R4b.3g:** read-only dashboard lifecycle visibility first; existing authenticated administrative endpoint for mutations. Test native/WASI parity, restart, snapshot, duplicate processes, stale credentials, queued frames, leader loss, partitions, minority denial and rolling rotation. Keep fixed-pin deployment compatible. Record actual CI runs before marking complete.
+
+Implementation ordering: identity state and persistence first, then authenticated admission and transport enforcement together; do not activate replacement or rotation until the distributed fencing and recovery gates pass. Private keys remain host-local; the WASI guest owns consensus decisions. No new JavaScript consensus or certificate policy.
