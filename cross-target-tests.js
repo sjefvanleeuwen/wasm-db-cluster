@@ -1,0 +1,74 @@
+// Compare identical committed commands and plan fixtures against the JS
+// reference, browser-compatible WASM modules, and standalone C++/WASI CLI.
+// Node is a test driver only; not a dependency of the standalone engine.
+const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),{spawnSync}=require('node:child_process');
+Object.assign(global,require('./runtime'),require('./providers'),require('./temporal'),require('./durability'),require('./clock'),require('./temporal-sql'),require('./security'),require('./algebra'),require('./integrity'),require('./secure-sql'),require('./query-compiler'),require('./database'));
+const exe=path.resolve(process.argv[2]||'core-dist/raftdb-local');
+const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
+const rowKey=r=>JSON.stringify(canonical(r));
+const ordered=r=>r.map(canonical);
+const bag=r=>ordered(r).sort((a,b)=>{let x=rowKey(a),y=rowKey(b);return x<y?-1:x>y?1:0});
+async function main(){
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'raftdb-parity-')),file=path.join(dir,'parity.sqlite');
+ const provider=new SQLJsProvider(await require('sql.js')()),db=provider.create(0),state=new SQLiteState(db,()=>150,provider);
+ let rev=0,checks=0;
+ function cli(args,code=0){const r=spawnSync(exe,[file,...args.map(String)],{encoding:'utf8',timeout:20000,maxBuffer:4*1024*1024});assert.equal(r.status,code,JSON.stringify({args,status:r.status,stdout:r.stdout,stderr:r.stderr,error:r.error?.message}));return JSON.parse(r.stdout);}
+ function compare(a,b,label){assert.deepEqual(canonical(a),canonical(b),label);checks++;}
+ const set=(table,key,value,from=0,to=null)=>({op:'set',table,key,value,from,to});
+ const del=(table,key,from=0,to=null)=>({op:'delete',table,key,from,to});
+ function apply(command,expected='applied'){
+  ++rev;const raw=JSON.stringify({...command,ts:1000+rev});const reference=state.apply(rev,rev,raw);compare(reference,expected,'reference receipt');
+  const native=cli(['apply',rev,raw],expected==='applied'?0:2);compare(native,{revision:rev,outcome:reference},'native receipt');return rev;
+ }
+ const scan=(table,alias)=>({op:'scan',table,...(alias?{alias}:{})});
+ function query(p,{revision=rev,from=0,to=100,at,actor,order=false}={}){
+  const c=algebraContext(state.temporal,at===undefined?{mode:'interval',from,to,asOf:revision}:{validAt:at,asOf:revision});
+  let engine;
+  if(actor){const now=state.temporal.latest(),policy=new TemporalPolicyEngine(state.temporal,now.recordedAt,now.tx);engine=securedAlgebra(state.temporal,policy,policy.identity(actor),c);}
+  else engine=new TemporalAlgebra((t,a,k,attr)=>algebraScan(state.temporal,c,t,a,undefined,k,attr),c,(t,a,k,attr)=>algebraScanRows(state.temporal,c,t,a,undefined,k,attr));
+  const result=engine.execute(p),cmd=(actor?'secure-':'')+(at===undefined?'query':'snapshot');
+  const actual=cli([cmd,...(actor?[actor]:[]),revision,...(at===undefined?[from,to===null?'null':to]:[at]),JSON.stringify(p)]);
+  compare({mode:actual.mode,revision:actual.revision,rows:(order?ordered:bag)(actual.rows)},{mode:result.mode,revision:result.revision,rows:(order?ordered:bag)(result.rows)},'query '+JSON.stringify(p));
+ }
+ try{
+  cli(['init']);
+  const initial=apply({op:'temporal',changes:[set('p','a',{id:1,v:10,n:null,txt:'β'}),set('p','b',{id:2,v:20,n:1,txt:'😀'}),set('q','a',{pid:1,x:4},10,90),set('q','b',{pid:2,x:8},25,75),set('edge','a',{a:1,b:2}),set('edge','b',{a:2,b:3})]});
+  apply({op:'temporal',changes:[set('p','a',{id:1,v:15,n:null,txt:'β'},25,75)]});
+  query(scan('p'),{revision:initial,at:50});query(scan('p'),{to:null});
+  const f={op:'filter',input:scan('p'),where:{op:'or',args:[{op:'isNull',field:'n'},{op:'ge',field:'v',value:20}]}};
+  query(f);query({op:'project',input:f,fields:['id',{field:'v',as:'amount'}]});
+  query({op:'sort',input:scan('p'),by:[{field:'txt',direction:'desc'},{field:'v',direction:'asc'}]},{at:50,order:true});
+  query({op:'limit',count:1,input:scan('p')},{order:true});
+  query({...scan('p'),attribute:{field:'id',equals:1}});
+  const j={left:scan('p','p'),right:scan('q','q'),on:[{left:'p.id',right:'q.pid'}]};
+  for(const op of ['join','leftJoin','antiJoin','semiJoin'])query({op,...j,rightFields:['q.pid','q.x']});
+  for(const op of ['union','intersect','difference'])query({op,left:scan('p'),right:scan('p')});
+  const g={op:'group',input:scan('p'),by:[],measures:[{fn:'count',as:'n'},{fn:'sum',field:'v',as:'sum'},{fn:'avg',field:'v',as:'avg'},{fn:'min',field:'n',as:'min'}]};
+  query(g);query(g,{at:50});query({op:'traverse',input:scan('edge'),fromField:'a',toField:'b',start:1});
+  query({op:'joinGraph',inputs:[scan('p','p'),scan('q','q')],edges:j.on});
+  apply({op:'secBootstrap',subject:'root',tenant:'A'});
+  apply({op:'secIdentity',actor:'root',subject:'alice',value:{tenant:'A',roles:['reader'],attrs:{team:'x'}}});
+  for(const action of ['read','history','write'])apply({op:'secPolicy',actor:'root',key:action,value:{effect:'allow',action,role:'reader',table:'records',columns:'*'}});
+  apply({op:'secPolicy',actor:'root',key:'deny',value:{effect:'deny',action:'read',role:'reader',table:'records',columns:['secret']}});
+  const a={tenant:'A',v:1,secret:99},b={tenant:'B',v:2,secret:88};
+  const data=apply({op:'temporal',changes:[set('records','a',a),set('records','b',b)]});
+  query(scan('records'),{actor:'alice',at:50});
+  apply({op:'secWrite',actor:'alice',changes:[set('records','b',a)]},'rejected: authorization denied');
+  const write={op:'secWrite',actor:'alice',ik:'request-123',changes:[set('records','a',{...a,v:3})]};
+  apply(write);apply(write);apply({...write,changes:[set('records','a',{...a,v:4})]},'rejected: idempotency key conflict');
+  query(scan('records'),{actor:'alice',at:50});query(scan('records'),{actor:'alice',at:50,revision:data});
+  apply({op:'secPolicy',actor:'root',key:'history',value:null});query(scan('records'),{actor:'alice',at:50,revision:data});
+  apply({op:'secConstraint',actor:'root',key:'unique',value:{kind:'unique',table:'parents',fields:['id']}});
+  apply({op:'secConstraint',actor:'root',key:'fk',value:{parent:'parents',child:'children',fields:['pid'],references:['id'],onDelete:'cascade'}});
+  const old=apply({op:'temporal',changes:[set('parents','p',{tenant:'A',id:1}),set('children','c',{tenant:'A',pid:1})]});
+  apply({op:'temporal',changes:[set('parents','q',{tenant:'A',id:1})]},'rejected: temporal referential integrity');
+  apply({op:'temporal',changes:[del('parents','p',25,75)]});
+  query(scan('children'));query(scan('children'),{revision:old});
+  let base=rev;apply({op:'sqlSchema',base,schema:{name:'items',ddl:'CREATE TABLE items(id INTEGER PRIMARY KEY, qty INTEGER CHECK(qty>=0))'}});
+  base=rev;apply({op:'sqlPatch',base,changes:[set('items','[1]',{id:1,qty:4})]});
+  base=rev;apply({op:'sqlPatch',base,changes:[set('items','[1]',{id:1,qty:-1})]},'rejected: temporal SQL schema or constraint violation');
+  const scratch=sqlMaterialize(state,{validAt:50,asOf:rev});try{compare(cli(['sql-query',rev,50,'SELECT id,qty FROM items','[]']),scratch.db.all('SELECT id,qty FROM items'),'managed SQL');}finally{scratch.db.close()}
+  console.log('PASS: '+checks+' cross-target command/query assertions against '+(process.env.RAFTDB_REFERENCE_ONLY==='1'?'JavaScript reference':'browser-compatible WASM core')+' and '+exe);
+ }finally{db.close();fs.rmSync(dir,{recursive:true,force:true});}
+}
+main().catch(e=>{console.error(e);process.exitCode=1;});
