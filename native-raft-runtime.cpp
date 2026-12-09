@@ -30,7 +30,7 @@
 #endif
 #include "identity-lifecycle.h"
 #if !defined(RAFTDB_WASI_PIPE)
-#include "identity-challenge.h"
+#include "identity-proof-service.h"
 #endif
 static raft_identity::Pin identity_pin(const std::string& hex){
  raft_identity::Pin pin{};
@@ -43,6 +43,7 @@ static raft_identity::Pin identity_pin(const std::string& hex){
  if(pin==raft_identity::Pin{})throw std::runtime_error("Zero identity fingerprint");
  return pin;
 }
+extern "C" int identity_propose(int);
 static raft_identity::Pin expected_cluster{};
 static raft_identity::Registry identity_genesis(const std::string& pins,const std::string& keys,int initial){
  if(initial<3||initial>7||!raft_pipe::valid_manifest(pins,7)||!raft_pipe::valid_manifest(keys,7))throw std::runtime_error("Invalid identity genesis manifest");
@@ -164,8 +165,10 @@ struct NodeHost {
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
  raft_identity::Registry identities;
 #if !defined(RAFTDB_WASI_PIPE)
- std::unique_ptr<raft_identity::ChallengeStore> enrollmentChallenges;
- std::unique_ptr<X509_STORE,decltype(&X509_STORE_free)> enrollmentTrust{nullptr,X509_STORE_free};
+ std::unique_ptr<raft_identity::ProofService> enrollmentProofs;
+#else
+ int proofStageRevision=0,proofStageTerm=0;
+ std::string proofStageActor,proofStageNonce;
 #endif
 #endif
 #if defined(RAFTDB_WASI_PIPE)
@@ -502,9 +505,9 @@ static ClientJson membership_intent(const ClientJson& b){
  return {{"op",op},{"targetMask",target},{"expectedMask",old},{"expectedConfigIndex",index}};
 }
 #endif
-#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT) && !defined(RAFTDB_WASI_PIPE)
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
 static bool identity_proof_request(const ClientJson& b){
- auto op=b.at("op").get<std::string>();return op=="identityChallenge"||op=="identityVerify";
+ auto op=b.at("op").get<std::string>();return op=="identityChallenge"||op=="identityVerify"||op=="identityStage";
 }
 static std::vector<unsigned char> identity_bytes(const ClientJson& j,std::size_t limit){
  auto text=j.get<std::string>();
@@ -521,49 +524,57 @@ static ClientJson identity_proof_intent(const ClientJson& b){
  auto op=b.at("op").get<std::string>();
  if(op=="identityChallenge"){
   native_query::require(b.size()==5,"Invalid challenge fields");
-  return b; // shared security_body validates all fields before replication
+  return b;
  }
- native_query::require(op=="identityVerify"&&b.size()==4,"Invalid proof fields");
+ native_query::require((op=="identityVerify"&&b.size()==4)||(op=="identityStage"&&b.size()==8),"Invalid proof fields");
  identity_bytes(b.at("certificateDer"),16384);identity_bytes(b.at("signature"),8192);
- return {{"op",op},{"nonce",b.at("nonce")}};
+ ClientJson result={{"op",op},{"nonce",b.at("nonce")}};
+ if(op=="identityStage")for(const char* field:{"slot","expectedEpoch","certificateFingerprint","publicKeyFingerprint"})result[field]=b.at(field);
+ return result;
 }
-static bool proof_candidate(const raft_identity::EnrollmentChallenge& c){
- if(c.cluster!=expected_cluster||get(19,0)||get(21,0))return false;
- return node->identities.eligible(c.slot,c.expected,c.action,c.certificate,static_cast<unsigned>(get(20,0)));
-}
-static ClientJson identity_proof_finish(const std::string& actor,const ClientJson& b,I rev){
+// Only an inert staged credential can be committed through this API.
+// The active TLS pin, voting membership and process identity are unchanged.
+static ClientJson identity_stage_propose(const std::string& actor,const std::string& nonce,int rev,int term,const raft_identity::Change& change){
  using namespace raft_identity;using J=ClientJson;
- if(!node->enrollmentChallenges||!node->enrollmentTrust)return client_error(503,"Proof service unavailable");
- const auto wall=std::time(nullptr);if(wall<=0)return client_error(503,"Clock unavailable");
- const auto now=static_cast<std::uint64_t>(wall);
- if(b.at("op")=="identityChallenge"){
-  EnrollmentChallenge c{};c.cluster=expected_cluster;
-  c.slot=b.at("slot").get<unsigned>();c.expected=std::stoull(b.at("expectedEpoch").get<std::string>());
-  c.action=b.at("action")=="enroll"?Action::enroll:Action::stage;
-  c.certificate=identity_pin(b.at("certificateFingerprint").get<std::string>());
-  if(!proof_candidate(c))return client_error(409,"Credential transition not currently eligible");
-  EnrollmentChallenge issued{};
-  if(!node->enrollmentChallenges->issue(actor,c.slot,c.expected,c.action,c.certificate,now,issued))return client_error(503,"Challenge unavailable");
-  ProofMessage message{};if(!proof_message(issued,message))throw std::runtime_error("Invalid issued challenge");
-  return client_result(200,J{{"nonce",raft_pipe::hex(issued.nonce.data(),issued.nonce.size())},
-   {"message",raft_pipe::hex(message.data(),message.size())},{"expires",issued.expires},
-   {"authorizationRevision",rev},{"proofOnly",true},{"admissionEnabled",false}});
- }
- auto certBytes=identity_bytes(b.at("certificateDer"),16384),signature=identity_bytes(b.at("signature"),8192);
- auto nonce=identity_pin(b.at("nonce").get<std::string>());
- EnrollmentChallenge consumed{};
- if(!node->enrollmentChallenges->consume(actor,nonce,now,consumed))return client_error(403,"Challenge unavailable");
- const unsigned char* cursor=certBytes.data();
- std::unique_ptr<X509,decltype(&X509_free)> cert(d2i_X509(nullptr,&cursor,static_cast<long>(certBytes.size())),X509_free);
- VerifiedCredential verified{};
- if(!cert||cursor!=certBytes.data()+certBytes.size()||!verify_enrollment(node->enrollmentTrust.get(),cert.get(),expected_cluster,consumed,signature,now,verified))return client_error(403,"Certificate proof rejected");
- auto proposed=node->identities;
- if(!proof_candidate(consumed)||!proposed.apply({consumed.slot,consumed.expected,consumed.action,verified.certificate,verified.publicKey},static_cast<unsigned>(get(20,0))))return client_error(409,"Credential transition no longer eligible or key already used");
- return client_result(200,J{{"proofVerified",true},{"admissionEnabled",false},{"committed",false},
-  {"certificateFingerprint",raft_pipe::hex(verified.certificate.data(),verified.certificate.size())},
-  {"publicKeyFingerprint",raft_pipe::hex(verified.publicKey.data(),verified.publicKey.size())},
-  {"authorizationRevision",rev}});
+ if(get(1,0)!=2||get(2,0)!=term||get(4,0)!=rev||get(5,0)!=rev||get(6,0)!=rev||get(19,0)||get(21,0))return client_error(409,"Authorization fence superseded");
+ if(change.action!=Action::stage)return client_error(409,"Only staging is enabled");
+ Statement s(node->db.db,"SELECT r.command,r.outcome,t.recorded_at FROM local_receipts r JOIN temporal_transactions t ON t.tx=r.log_index WHERE r.log_index=?");
+ s.integer(1,rev);if(!s.row()||s.str(1)!="applied")return client_error(403,"Authorization receipt unavailable");
+ auto record=J::parse(s.str(0));auto intent=record.at("identityIntent");
+ J expected={{"op","identityStage"},{"nonce",nonce},{"slot",change.slot},{"expectedEpoch",std::to_string(change.expected)},
+ {"certificateFingerprint",raft_pipe::hex(change.pin.data(),32)},{"publicKeyFingerprint",raft_pipe::hex(change.publicKey.data(),32)}};
+ if(record.at("actor")!=actor||intent!=expected)return client_error(403,"Proof does not match authorized credential intent");
+ native_domain::Policy policy(node->db,rev,s.number(2),actor);
+ if(!policy.admin())return client_error(403,"Identity administration requires security-admin");
+ auto copy=node->identities;Command bytes{};
+ if(!copy.apply(change,static_cast<unsigned>(get(20,0)))||!encode(change,bytes))return client_error(409,"Credential transition not eligible");
+ std::memcpy(reinterpret_cast<void*>(command_ptr()),bytes.data(),bytes.size());
+ int index=identity_propose(int(bytes.size()));
+ if(!index)return client_error(409,"Identity proposal rejected");
+ return client_result(202,J{{"accepted",true},{"committed",false},{"admissionEnabled",false},{"proposalIndex",index},{"authorizationRevision",rev},{"slot",change.slot},{"certificateFingerprint",expected.at("certificateFingerprint")}});
 }
+#if !defined(RAFTDB_WASI_PIPE)
+static ClientJson identity_proof_finish(const std::string& actor,const ClientJson& b,int rev,int term){
+ if(!node->enrollmentProofs)return client_error(503,"Proof service unavailable");
+ auto result=node->enrollmentProofs->execute(actor,b,node->identities,static_cast<unsigned>(get(20,0)),get(19,0)||get(21,0),rev);
+ if(result.stage&&result.status==200)return identity_stage_propose(actor,b.at("nonce").get<std::string>(),rev,term,result.change);
+ return client_result(result.status,std::move(result.body));
+}
+#else
+static ClientJson identity_stage_bridge(const ClientJson& j){
+ auto rev=node->proofStageRevision,term=node->proofStageTerm;
+ auto actor=std::move(node->proofStageActor),nonce=std::move(node->proofStageNonce);
+ node->proofStageRevision=node->proofStageTerm=0;
+ try{
+  if(!rev||j.at("revision")!=rev||j.at("term")!=term||j.at("actor")!=actor||j.at("nonce")!=nonce)return client_error(403,"Stage ticket unavailable");
+  auto raw=identity_bytes(j.at("command"),raft_identity::Command{}.size());
+  raft_identity::Command bytes{};if(raw.size()!=bytes.size())return client_error(400,"Invalid stage command");
+  std::memcpy(bytes.data(),raw.data(),bytes.size());raft_identity::Change change{};
+  if(!raft_identity::decode(bytes,change))return client_error(400,"Invalid stage command");
+  return identity_stage_propose(actor,nonce,rev,term,change);
+ }catch(...){if(node->fatal)throw;return client_error(400,"Invalid stage proposal");}
+}
+#endif
 #endif
 static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::vector<ClientOperation>& pending){
  using J=ClientJson;
@@ -573,7 +584,7 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
   if(b.contains("actor")||b.contains("ts")||b.contains("lc"))throw std::runtime_error("Reserved field");
   J cmd={{"actor",actor},{"ts",ts}};
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
-#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT) && !defined(RAFTDB_WASI_PIPE)
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
   if(identity_proof_request(b)){
    reading=true;cmd["op"]="secFence";cmd["identityIntent"]=identity_proof_intent(b);
   }else
@@ -604,7 +615,7 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
  if(!s.row())return J{{"pending",id}};
  I rev=s.number(0),at=s.number(2);auto outcome=s.str(1);
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
-#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT) && !defined(RAFTDB_WASI_PIPE)
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
  if(identity_proof_request(it->body)){
   auto finish=[&](ClientJson result){pending.erase(it);return result;};
   if(outcome!="applied")return finish(client_error(403,"Authorization denied"));
@@ -612,7 +623,16 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
    native_domain::Policy policy(node->db,rev,at,it->actor);
    if(!policy.admin())return finish(client_error(403,"Identity administration requires security-admin"));
    if(get(4,0)!=rev||get(5,0)!=rev||get(6,0)!=rev)return finish(client_error(409,"Authorization fence superseded"));
-   return finish(identity_proof_finish(it->actor,it->body,rev));
+#if defined(RAFTDB_WASI_PIPE)
+   if(it->body.at("op")=="identityStage"){
+    node->proofStageRevision=int(rev);node->proofStageTerm=it->term;
+    node->proofStageActor=it->actor;node->proofStageNonce=it->body.at("nonce").get<std::string>();
+   }
+   return finish(J{{"proofTicket",true},{"revision",rev},{"term",it->term},{"actor",it->actor},
+    {"voters",get(20,0)},{"joint",bool(get(19,0)||get(21,0))},{"registry",node->identities.snapshot()}});
+#else
+   return finish(identity_proof_finish(it->actor,it->body,int(rev),it->term));
+#endif
   }catch(...){if(node->fatal)throw;return finish(client_error(400,"Invalid identity proof operation"));}
  }
 #endif
@@ -782,6 +802,10 @@ int main(int argc,char** argv){
     auto j=ClientJson::parse(line.substr(11));auto r=client_begin(native_domain::sec_name(j.at("actor")),j.at("body"),native_query::instant(j.at("ts")),clientOperations);std::cout<<r.dump()<<"\n"<<std::flush;
    }else if(line.rfind("@api-poll ",0)==0||line.rfind("@api-cancel ",0)==0){
     bool cancel=line.rfind("@api-cancel ",0)==0;int id=int(integer(line.substr(cancel?12:10),1000000000,2147483646));std::cout<<client_poll(id,clientOperations,cancel).dump()<<"\n"<<std::flush;
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+   }else if(line.rfind("@identity-stage ",0)==0){
+    std::cout<<identity_stage_bridge(ClientJson::parse(line.substr(16))).dump()<<"\n"<<std::flush;
+#endif
    }else if(!line.empty()&&line[0]=='@')throw std::runtime_error("Unsupported bridge control");
    else {if(line.size()>2048)throw std::runtime_error("Operator command limit");command_line(line);}
    if(host.fatal)throw std::runtime_error("Faulted WASI Raft host");
@@ -818,9 +842,7 @@ int main(int argc,char** argv){
   Db db(argv[1]);db.init();db.exec("PRAGMA synchronous=FULL");NodeHost host(db,id,n,port);node=&host;if(argc>=10)host.tls=std::make_unique<NativeTlsTransport>(id,n,port,argv[6],argv[7],argv[8],argv[9]);else host.open();
 #endif
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
-  host.enrollmentChallenges=std::make_unique<raft_identity::ChallengeStore>(expected_cluster);
-  host.enrollmentTrust.reset(X509_STORE_new());
-  if(!host.enrollmentTrust||X509_STORE_load_locations(host.enrollmentTrust.get(),argv[6],nullptr)!=1)throw std::runtime_error("Enrollment CA unavailable");
+  host.enrollmentProofs=std::make_unique<raft_identity::ProofService>(expected_cluster,argv[6]);
 #endif
   host.configure();host.recover();if(argc==18)host.api=std::make_unique<NativeClientGateway>(int(integer(argv[11],1024,65535)),argv[12],argv[13],argv[14],argv[15],argv[16],argv[17]);
   std::cout<<"{\"ready\":"<<id<<"}\n"<<std::flush;
