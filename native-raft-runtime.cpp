@@ -251,7 +251,10 @@ extern "C" int host_snapshot_receive(int sender,int leaderTerm,int index,int ter
 }
 // Only a single validated temporal set/delete per Raft entry is enabled.
 static Host parse(Db& db,int request,const std::string& raw){return parse_command(db,request,raw,true);}
-extern "C" void host_event(int kind,int,int index,int,int request){
+extern "C" void host_event(int kind,int who,int index,int value,int request){
+#if defined(RAFTDB_BROWSER)
+ browser_event(kind,who,index,value,request);
+#endif
  if(kind==18)throw std::runtime_error("Raft invariant violation");
  if(kind!=10||request==0)return;
  const auto* p=reinterpret_cast<const char*>(payload_ptr(index));if(!p)throw std::runtime_error("Missing committed command");

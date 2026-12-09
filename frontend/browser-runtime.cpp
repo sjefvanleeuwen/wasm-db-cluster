@@ -4,6 +4,9 @@
 #include <deque>
 #include <cstring>
 #include <stdexcept>
+#include <cstdint>
+static std::deque<std::array<int,5>> browserEvents;
+static void browser_event(int kind,int who,int a,int b,int d){if(browserEvents.size()>=256)browserEvents.pop_front();browserEvents.push_back({kind,who,a,b,d});}
 static std::deque<std::array<unsigned char,552>> browserOut;
 static void browser_send(const void* bytes,int len){
  if(len!=552)throw std::runtime_error("Invalid browser frame");
@@ -19,10 +22,11 @@ static std::unique_ptr<NodeHost> browserNode;
 static std::string response;
 static bool faulted=false;
 static J drain(){J out=J::array();while(!browserOut.empty()){auto& f=browserOut.front();out.push_back({{"to",raft_pipe::field(f,2)},{"hex",raft_pipe::hex(f.data(),f.size())}});browserOut.pop_front();}return out;}
-static const char* reply(J value){response=J{{"result",std::move(value)},{"frames",drain()}}.dump();return response.c_str();}
+static J drain_events(){J out=J::array();while(!browserEvents.empty()){out.push_back(browserEvents.front());browserEvents.pop_front();}return out;}
+static const char* reply(J value){response=J{{"result",std::move(value)},{"frames",drain()},{"events",drain_events()}}.dump();return response.c_str();}
 static const char* failure(const char* msg){browserOut.clear();response=J{{"error",msg},{"fatal",faulted}}.dump();return response.c_str();}
 static I revision(const J& j,const char* key){const auto& v=j.at(key);native_query::require(v.is_number_integer()&&v.get<double>()>=0&&v.get<double>()<=SAFE,"Invalid revision");return v.get<I>();}
-static J status(){return {{"id",node->id},{"up",get(0,0)!=0},{"role",get(1,0)},{"term",get(2,0)},{"last",get(4,0)},{"commit",get(5,0)},{"applied",get(6,0)},{"base",get(16,0)},{"revision",native_domain::latest(node->db)},{"snapshotBytes",host_snapshot_size()},{"transport","browser-local"},{"runtime","unified-cpp-wasm"}};}
+static J status(){return {{"id",node->id},{"up",get(0,0)!=0},{"role",get(1,0)},{"term",get(2,0)},{"vote",get(3,0)},{"last",get(4,0)},{"commit",get(5,0)},{"applied",get(6,0)},{"base",get(16,0)},{"revision",native_domain::latest(node->db)},{"snapshotBytes",host_snapshot_size()},{"transport","browser-local"},{"runtime","unified-cpp-wasm"}};}
 static J receipt_json(int id){Statement s(node->db.db,"SELECT log_index,outcome FROM local_receipts WHERE request_id=?");s.integer(1,id);if(!s.row())return nullptr;return {{"revision",s.number(0)},{"outcome",s.str(1)}};}
 static J submit_json(int request,const J& command){
  native_query::require(get(1,0)==2,"Not leader");auto raw=command.dump();parse(node->db,request,raw);
@@ -33,9 +37,54 @@ static J submit_json(int request,const J& command){
  std::memcpy(reinterpret_cast<void*>(command_ptr()),raw.data(),raw.size());
  native_query::require(submit_command(request,int(raw.size()))==request,"Raft submit rejected");return {{"accepted",request}};
 }
+// Trusted local dashboard diagnostics; no arbitrary SQL against the journal.
+static J diagnostic_rows(const char* sql){
+ Statement s(node->db.db,sql);J out=J::array();while(s.row()){native_query::require(out.size()<10000,"Diagnostic row limit");J row=J::object();for(int i=0;i<sqlite3_column_count(s.s);++i)row[sqlite3_column_name(s.s,i)]=native_sql::sqlvalue(s.s,i);out.push_back(std::move(row));}return out;
+}
+static J temporal_facts(const J& j,bool history){
+ using namespace native_query;auto table=name(j.at("table"));validate_read_names(table,"_");std::string key;
+ if(j.contains("key")&&!j["key"].is_null()){key=j["key"].get<std::string>();validate_read_names(table,key);}
+ I rev=0,at=0;if(!history){
+  rev=revision(j,"revision");require(rev<=native_domain::latest(node->db),"Revision unavailable");at=instant(j.at("at"));
+ }
+ Statement s(node->db.db,history?
+  "SELECT entity_key,valid_from,valid_to,tx_from,tx_to,value_json FROM temporal_versions WHERE relation=? AND (?='' OR entity_key=?) ORDER BY entity_key,tx_from,valid_from,version_id":
+  "SELECT entity_key,valid_from,valid_to,tx_from,tx_to,value_json FROM temporal_versions WHERE relation=? AND (?='' OR entity_key=?) AND tx_from<=? AND (tx_to IS NULL OR tx_to>?) AND valid_from<=? AND (valid_to IS NULL OR valid_to>?) ORDER BY entity_key,valid_from");
+ s.text(1,table);s.text(2,key);s.text(3,key);if(!history){s.integer(4,rev);s.integer(5,rev);s.integer(6,at);s.integer(7,at);}
+ J out=J::array();while(s.row()){require(out.size()<10000,"Temporal diagnostic row limit");out.push_back({{"table",table},{"key",s.str(0)},{"validFrom",s.number(1)},{"validTo",s.null(2)?J():J(s.number(2))},{"txFrom",s.number(3)},{"txTo",!history||s.null(4)?J():J(s.number(4))},{"value",J::parse(s.str(5))}});}return out;
+}
+static J dashboard_inspect(){
+ J result=status(),logs=J::array();int base=get(16,0),last=get(4,0);
+ for(int k=base+1;k<=last;++k){const auto* p=reinterpret_cast<const char*>(payload_ptr(k));logs.push_back({{"index",k},{"term",get(11,k)},{"committed",k<=get(5,0)},{"payload",p?std::string(p):""}});}
+ result["log"]=std::move(logs);
+ I rev=native_domain::latest(node->db),at=native_domain::policy_time(node->db);
+ auto rows=temporal_facts(J{{"table","inventory"},{"revision",rev},{"at",at}},false);J inventory=J::array();for(auto& r:rows)inventory.push_back(r["value"]);
+ result["inventory"]=std::move(inventory);
+ // Noncryptographic diagnostic fingerprint of complete application state,
+ // not Raft metadata. Never use as an authorization or integrity boundary.
+ auto snap=capture(node->db,int(rev),0,0);std::uint64_t hash=14695981039346656037ull;
+ for(unsigned char b:snap.bytes){hash^=b;hash*=1099511628211ull;}
+ result["fingerprint"]=std::to_string(hash)+":"+std::to_string(snap.bytes.size());result["sqliteVersion"]=sqlite3_libversion();return result;
+}
 static J dispatch(const J& j){
  using namespace native_query;auto op=j.at("op").get<std::string>();
  if(op=="status")return status();
+ if(op=="inspect")return dashboard_inspect();
+ if(op=="facts"||op=="history")return temporal_facts(j,op=="history");
+ if(op=="timeline")return diagnostic_rows("SELECT tx,request_id AS requestId,recorded_at AS recordedAt,logical FROM temporal_transactions ORDER BY tx");
+ if(op=="resolve"){
+  if(j.contains("revision")&&j.contains("knownAt"))throw std::runtime_error("Choose one transaction-time selector");
+  if(j.contains("revision")){I rev=revision(j,"revision");require(rev<=native_domain::latest(node->db),"Revision unavailable");return rev;}
+  if(j.contains("knownAt")){Statement s(node->db.db,"SELECT COALESCE(MAX(tx),0) FROM temporal_transactions WHERE recorded_at<=?");s.integer(1,instant(j.at("knownAt")));s.row();return s.number(0);}
+  return native_domain::latest(node->db);
+ }
+ if(op=="explore"){
+  auto kind=j.at("kind").get<std::string>();auto rev=native_domain::latest(node->db),at=native_domain::policy_time(node->db);
+  if(kind=="inventory"||kind=="totals")return native_sql::query(node->db,rev,at,kind=="inventory"?"SELECT sku,label,quantity FROM inventory ORDER BY sku":"SELECT COUNT(*) AS items, COALESCE(SUM(quantity),0) AS total_quantity FROM inventory",J::array());
+  if(kind=="audit")return diagnostic_rows("SELECT request_id,log_index,command,outcome FROM local_receipts ORDER BY log_index");
+  if(kind=="schema")return diagnostic_rows("SELECT name,sql FROM sqlite_master WHERE type='table' ORDER BY name");
+  throw std::runtime_error("Unknown explorer query");
+ }
  if(op=="tick"){node->logicalTime=count(j.at("ms"),node->logicalTime,2000000000);tick(node->logicalTime);return nullptr;}
  if(op=="deliver"){auto f=raft_pipe::unhex(j.at("hex").get<std::string>());int from=raft_pipe::field(f,1),to=raft_pipe::field(f,2),kind=raft_pipe::field(f,0);
   require(from>=0&&from<node->n&&from!=node->id&&to==node->id&&kind>=1&&kind<=6,"Invalid browser frame");
@@ -78,7 +127,7 @@ extern "C" const char* br_open(int id,int peers){
  try{
   if(browserNode)throw std::runtime_error("Replica already open");
   if((peers!=3&&peers!=5&&peers!=7)||id<0||id>=peers)throw std::runtime_error("Invalid browser replica");
-  faulted=false;browserOut.clear();clientOperations.clear();
+  faulted=false;browserOut.clear();browserEvents.clear();clientOperations.clear();
   browserDb=std::make_unique<Db>("/raft.db");browserDb->init();browserDb->exec("PRAGMA journal_mode=DELETE;PRAGMA synchronous=FULL");
   browserNode=std::make_unique<NodeHost>(*browserDb,id,peers,12000);node=browserNode.get();node->configure();node->recover();return reply(status());
  }catch(const std::exception& e){faulted=true;node=nullptr;browserNode.reset();browserDb.reset();return failure(e.what());}

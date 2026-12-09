@@ -10,10 +10,11 @@
    const r=new Replica(id,count,module);const reply=JSON.parse(module.ccall('br_open','string',['number','number'],[id,count]));
    r.read(reply);return r;
   }
-  constructor(id,count,module){this.id=id;this.count=count;this.module=module;this.frames=[];this.up=true;}
-  read(reply){if(reply.error){if(reply.fatal)this.up=false;throw Error(reply.error);}this.frames.push(...reply.frames);return reply.result;}
+  constructor(id,count,module){this.id=id;this.count=count;this.module=module;this.frames=[];this.events=[];this.up=true;}
+  read(reply){if(reply.error){if(reply.fatal)this.up=false;throw Error(reply.error);}this.frames.push(...reply.frames);this.events.push(...(reply.events||[]));return reply.result;}
   call(request){if(!this.up)throw Error('Replica unavailable');return this.read(JSON.parse(this.module.ccall('br_call','string',['string'],[JSON.stringify(request)])));}
   take(){const frames=this.frames;this.frames=[];return frames;}
+  takeEvents(){const events=this.events;this.events=[];return events;}
   image(){this.call({op:'checkpoint'});return this.module.FS.readFile('/raft.db').slice();}
   close(){if(this.module){this.module.ccall('br_close',null,[],[]);this.module=null;}this.up=false;this.frames=[];}
  }
@@ -24,25 +25,33 @@
     c.step(1800);return c;
    }catch(e){c.close();throw e;}
   }
-  constructor(count){this.count=count;this.nodes=[];this.ms=0;this.blocked=new Set();this.queue=[];this.images=new Map();this.sequence=1;}
+  constructor(count){this.count=count;this.nodes=[];this.ms=0;this.blocked=new Set();this.queue=[];this.images=new Map();this.sequence=1;this.latency=0;this.loss=0;this.sent=0;this.dropped=0;this.events=[];this.pending=new Map();}
   statuses(){return this.nodes.map((n,id)=>n?.up?n.call({op:'status'}):{id,up:false});}
   leaders(){return this.statuses().filter(n=>n.up&&n.role===2).map(n=>n.id);}
   leader(){const leaders=this.leaders();if(leaders.length!==1)throw Error('No unique leader');return leaders[0];}
-  collect(){for(const n of this.nodes)if(n?.up)for(const f of n.take())if(this.queue.length<16384)this.queue.push({from:n.id,...f});}
+  event(e){this.events.push([this.ms,...e]);if(this.events.length>256)this.events.shift();}
+  network(latency,loss){if(!Number.isFinite(latency)||latency<0||latency>500||!Number.isFinite(loss)||loss<0||loss>100)throw Error('Invalid network settings');this.latency=latency;this.loss=loss;}
+  collect(){for(const n of this.nodes)if(n?.up){
+   for(const e of n.takeEvents())this.event(e);
+   for(const f of n.take()){this.sent++;if(this.queue.length>=16384||Math.random()*100<this.loss){this.dropped++;continue;}this.queue.push({from:n.id,due:this.ms+this.latency,...f});}
+  }}
   pump(){
    this.collect();let work=0;
-   while(this.queue.length&&work++<8192){
-    const f=this.queue.shift(),to=this.nodes[f.to];
-    if(!to?.up||!this.nodes[f.from]?.up||this.blocked.has(f.from)||this.blocked.has(f.to))continue;
+   while(this.queue.length&&work<8192){
+    const next=this.queue.findIndex(f=>f.due<=this.ms);if(next<0)break;++work;
+    const [f]=this.queue.splice(next,1),to=this.nodes[f.to];
+    if(!to?.up||!this.nodes[f.from]?.up||this.blocked.has(f.from)||this.blocked.has(f.to)){this.dropped++;continue;}
     to.call({op:'deliver',ms:this.ms,hex:f.hex});this.collect();
    }
-   if(this.queue.length)throw Error('Transport work limit');
+   if(work>=8192&&this.queue.some(f=>f.due<=this.ms))throw Error('Transport work limit');
   }
   step(duration=600){if(!Number.isInteger(duration)||duration<0||duration>30000)throw Error('Invalid clock step');const end=this.ms+duration;
    do{this.ms=Math.min(end,this.ms+20);for(const n of this.nodes)if(n?.up)n.call({op:'tick',ms:this.ms});this.pump();}while(this.ms<end);return this.statuses();}
   until(fn,max=6000){for(let elapsed=0;elapsed<=max;elapsed+=40){const result=fn();if(result!==null&&result!==undefined&&result!==false)return result;this.step(40);}throw Error('Quorum or response deadline');}
   call(id,request){const result=this.nodes[id].call(request);this.pump();return result;}
-  submit(id,command,requestId){return this.call(id,{op:'submit',id:requestId,command});}
+  nextId(){const id=Math.max(this.sequence,...this.nodes.filter(n=>n?.up).map(n=>n.call({op:'next-id'})));this.sequence=id+1;return id;}
+  submit(id,command,requestId=this.nextId()){const result=this.call(id,{op:'submit',id:requestId,command});this.pending.set(requestId,{node:id,text:JSON.stringify(command)});if(this.pending.size>256)this.pending.delete(this.pending.keys().next().value);return result;}
+  status(id){const receipts=this.nodes.flatMap((n,i)=>n?.up?[this.receipt(i,id)].filter(Boolean):[]);return {applied:receipts.length,outcome:receipts[0]?.outcome,revision:receipts[0]?.revision};}
   receipt(id,requestId){return this.call(id,{op:'receipt',id:requestId});}
   commit(command,requestId=null){
    const leader=this.leader();if(requestId===null){requestId=Math.max(this.sequence,...this.nodes.filter(n=>n?.up).map(n=>n.call({op:'next-id'})));this.sequence=requestId+1;}
@@ -54,10 +63,10 @@
    try{return this.until(()=>{const p=this.call(leader,{op:'client-poll',id});return p.pending?null:p;});}
    catch(e){if(this.nodes[leader]?.up)this.call(leader,{op:'client-cancel',id});return {status:503,body:{error:e.message}};}
   }
-  isolate(id){this.blocked.add(id);}
-  heal(id){this.blocked.delete(id);}
-  crash(id){const n=this.nodes[id];if(!n?.up)return;this.images.set(id,n.image());n.close();this.nodes[id]=null;this.queue=this.queue.filter(f=>f.from!==id&&f.to!==id);}
-  async restart(id){if(this.nodes[id]?.up)throw Error('Replica is already online');const image=this.images.get(id);if(!image)throw Error('No checkpoint');this.nodes[id]=await Replica.open(id,this.count,image);this.nodes[id].call({op:'tick',ms:this.ms});this.pump();}
+  isolate(id){this.blocked.add(id);this.event([14,id,0,0,0]);}
+  heal(id){if(id===undefined)this.blocked.clear();else this.blocked.delete(id);this.event([15,id??0,0,0,0]);}
+  crash(id){const n=this.nodes[id];if(!n?.up)return;this.images.set(id,n.image());n.close();this.nodes[id]=null;this.queue=this.queue.filter(f=>f.from!==id&&f.to!==id);this.event([12,id,0,0,0]);}
+  async restart(id){if(this.nodes[id]?.up)throw Error('Replica is already online');const image=this.images.get(id);if(!image)throw Error('No checkpoint');this.nodes[id]=await Replica.open(id,this.count,image);this.nodes[id].call({op:'tick',ms:this.ms});this.pump();this.event([13,id,0,0,0]);}
   checkpoint(){if(this.nodes.some(n=>!n?.up))throw Error('All replicas must be online to checkpoint');return this.nodes.map(n=>n.image());}
   close(){for(const n of this.nodes)n?.close();this.nodes=[];this.queue=[];}
  }

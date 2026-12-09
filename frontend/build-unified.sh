@@ -26,5 +26,6 @@ cp frontend/unified-host.js frontend/unified.html dist/
 
 # Promote the tested unified engine to the root dashboard. The legacy
 # browser-compatible modules remain on reference.html for regression tests.
-cp dist/unified.html dist/index.html
+python3 frontend/build-dashboard.py
+cp frontend/dashboard.js dist/
 touch dist/.nojekyll

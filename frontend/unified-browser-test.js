@@ -4,7 +4,7 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
 (async()=>{const browser=await chromium.launch({headless:true});try{
  const page=await browser.newPage(),errors=[],requests=[];page.on('pageerror',e=>errors.push(e.message));page.on('request',r=>requests.push(r.url()));
  await page.route('**/*',route=>route.request().url().startsWith(base)?route.continue():route.abort());
- await page.goto(base);
+ await page.goto(base+'unified.html');
  await page.waitForFunction(()=>document.querySelector('#unified-status')?.textContent==='UNIFIED C++ WASM ONLINE',{},{timeout:60000});
  // The default page must not instantiate the legacy JS engine.
  assert.equal(await page.evaluate(()=>typeof globalThis.DatabaseCluster==='undefined'&&typeof globalThis.SQLJsProvider==='undefined'&&typeof globalThis.installQueryKernel==='undefined'&&typeof globalThis.installStateMachine==='undefined'),true);
