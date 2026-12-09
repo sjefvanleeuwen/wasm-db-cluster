@@ -4,6 +4,7 @@
 #include <cassert>
 #include <functional>
 #include <fstream>
+#include <sys/wait.h>
 static void rejected(const std::function<void()>& f){
  bool failed=false;try{f();}catch(const std::exception&){failed=true;}assert(failed);
 }
@@ -64,10 +65,33 @@ int main(){
  {
   NativeIdentityFence f(db,0,3,20000,"genesis","native-test",true);
   rejected([&]{f.consume_recovery_nonce(nonce,std::string(64,'b'),103);});
-  auto fresh=f.issue_recovery_nonce(103,120);assert(fresh!=nonce);
+  auto fresh=f.issue_recovery_nonce(103,120);assert(fresh!=nonce);nonce=fresh;
  }
+ // Simulate process death after the independent records are fsynced but
+ // before the prepared database can be published. Never reopen the old floor.
+ pid_t child=fork();assert(child>=0);
+ if(!child){
+  try{
+   NativeIdentityFence f(db,0,3,20000,"genesis","native-test",true);
+   f.authorize_recovery_publication(nonce,std::string(64,'c'),104,{3,1,1,1,1,1,1},3,127,4,-1,4);
+   _exit(0);
+  }catch(...){_exit(1);}
+ }
+ int status=0;assert(waitpid(child,&status,0)==child&&WIFEXITED(status)&&WEXITSTATUS(status)==0);
  assert(!std::filesystem::exists(db));
+ {
+  NativeIdentityFence f(db,0,3,20000,"genesis","native-test",true);
+  auto floors=f.recovery_floors();assert(floors["hardState"]["commit"]==4&&floors["security"]["epochs"][0]=="3");
+  assert(f.recovery_challenge()["consumed"]==true);
+  rejected([&]{f.authorize_recovery_publication(nonce,std::string(64,'c'),105,{3,1,1,1,1,1,1},3,127,4,-1,4);});
+ }
+ rejected([&]{NativeIdentityFence f(db,0,3,20000,"genesis","native-test");});
  {std::ofstream out(db);out<<"test";}
+ {
+  NativeIdentityFence f(db,0,3,20000,"genesis","native-test");
+  rejected([&]{f.observe_hard_state(3,1,2);});
+  rejected([&]{f.observe_security_floor({1,1,1,1,1,1,1},0,127);});
+ }
  std::filesystem::remove(root+"/node0.hard-state");
  {
   NativeIdentityFence f(db,0,3,20000,"genesis","native-test");
