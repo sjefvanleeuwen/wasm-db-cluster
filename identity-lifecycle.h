@@ -23,6 +23,40 @@ class Registry {
  }
 public:
  const auto& records()const{return records_;}
+ // Canonical fixed-width snapshot, independent of host padding and endianness.
+ // Authenticity and cluster binding are the caller's responsibility.
+ using Snapshot=std::array<unsigned char,4+slots*73>;
+ Snapshot snapshot()const{
+  Snapshot out{};out[0]='I';out[1]='D';out[2]='R';out[3]=1;
+  unsigned p=4;
+  for(const auto& r:records_){
+   for(int k=7;k>=0;--k)out[p++]=static_cast<unsigned char>(r.epoch>>(8*k));
+   for(auto b:r.active)out[p++]=b;
+   for(auto b:r.staged)out[p++]=b;
+   out[p++]=r.revoked?1:0;
+  }
+  return out;
+ }
+ bool restore(const Snapshot& in){
+  if(in[0]!='I'||in[1]!='D'||in[2]!='R'||in[3]!=1)return false;
+  Registry next;unsigned p=4;
+  for(auto& r:next.records_){
+   for(unsigned k=0;k<8;++k)r.epoch=(r.epoch<<8)|in[p++];
+   for(auto& b:r.active)b=in[p++];
+   for(auto& b:r.staged)b=in[p++];
+   auto flag=in[p++];if(flag>1)return false;r.revoked=flag!=0;
+   if(!r.epoch){if(!empty(r.active)||!empty(r.staged)||r.revoked)return false;}
+   else if(empty(r.active)||(r.revoked&&!empty(r.staged))||
+           (!empty(r.staged)&&(r.epoch<2||r.staged==r.active))||
+           (r.revoked&&r.epoch<2))return false;
+  }
+  for(unsigned i=0;i<slots;++i)for(unsigned j=i+1;j<slots;++j){
+   const auto& a=next.records_[i];const auto& b=next.records_[j];
+   if((!empty(a.active)&&(a.active==b.active||a.active==b.staged))||
+      (!empty(a.staged)&&(a.staged==b.active||a.staged==b.staged)))return false;
+  }
+  records_=next.records_;return true;
+ }
  // Membership and proof of possession are external prerequisites.
  // Enrollment/revocation/activation are deliberately forbidden for a voter.
  // Stage does not authorize the staged credential.
