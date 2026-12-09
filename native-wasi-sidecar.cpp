@@ -3,6 +3,9 @@
 #include "native-tls-transport.h"
 #include "raft-pipe-codec.h"
 #include "native-client-gateway.h"
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+#include "identity-proof-service.h"
+#endif
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
 #include "native-identity-fence.h"
 #endif
@@ -125,6 +128,9 @@ int main(int argc,char** argv){
     return j;
    }throw std::runtime_error("Guest frame budget");
   };
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+  raft_identity::ProofService enrollmentProofs(raft_identity::proof_pin(cluster),argv[6]);
+#endif
   auto ready=exchange("",false,true);if(ready!=J{{"ready",id}})throw std::runtime_error("Guest not ready");
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
   auto membership=exchange("membership",false);if(!membership.is_object()||membership.value("slots",0)!=7||membership.value("bootstrap",0)!=integer(argv[3],3,7))throw std::runtime_error("Dynamic guest mismatch");
@@ -156,6 +162,30 @@ int main(int argc,char** argv){
      if(!expired)try{verified=api->verify(q->token)==q->actor;}catch(...){}
      auto r=exchange(std::string(expired||!verified?"@api-cancel ":"@api-poll ")+std::to_string(it->id),false);
      if(!expired&&!verified)r=J{{"status",401},{"body",{{"error","Unauthorized"}}}};
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+     if(!expired&&verified&&r.value("proofTicket",false)){
+      try{
+       using namespace raft_identity;
+       Registry::Snapshot bytes{};const auto& data=r.at("registry");
+       if(r.at("actor")!=q->actor||!data.is_array()||data.size()!=bytes.size())throw std::runtime_error("Invalid proof ticket");
+       for(unsigned k=0;k<bytes.size();++k){
+        if(!data[k].is_number_integer()||data[k].get<double>()<0||data[k].get<double>()>255)throw std::runtime_error("Invalid proof ticket registry");
+        bytes[k]=data[k].get<unsigned char>();
+       }
+       Registry registry;if(!registry.restore(bytes))throw std::runtime_error("Invalid proof ticket state");
+       int rev=r.at("revision").get<int>(),term=r.at("term").get<int>();
+       auto proof=enrollmentProofs.execute(q->actor,q->body,registry,r.at("voters").get<unsigned>(),r.at("joint").get<bool>(),rev);
+       bool authorized=false;try{authorized=api->verify(q->token)==q->actor;}catch(...){}
+       if(Clock::now()>=q->deadline)r=J{{"status",503},{"body",{{"error","Request expired"}}}};
+       else if(!authorized)r=J{{"status",401},{"body",{{"error","Unauthorized"}}}};
+       else if(proof.stage&&proof.status==200){
+        Command command{};if(!encode(proof.change,command))throw std::runtime_error("Invalid proof command");
+        auto stage=J{{"actor",q->actor},{"nonce",q->body.at("nonce")},{"revision",rev},{"term",term},{"command",raft_pipe::hex(command.data(),command.size())}};
+        r=exchange("@identity-stage "+stage.dump(),false);
+       }else r=J{{"status",proof.status},{"body",std::move(proof.body)}};
+      }catch(...){r=J{{"status",400},{"body",{{"error","Invalid identity proof operation"}}}};}
+     }
+#endif
      if(r.contains("pending"))++it;else{finish(q,r);it=clients.erase(it);}
     }
    }
