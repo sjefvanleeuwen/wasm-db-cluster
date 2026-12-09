@@ -42,7 +42,7 @@ jobs:
           mkdir -p build/workflow-web
           em++ workflow/extension_tests.cpp -std=c++17 -O2 -fexceptions -sEXIT_RUNTIME=1 -sENVIRONMENT=web -o build/workflow-web/extension_tests.js
           cp workflow/browser_smoke.html build/workflow-web/
-      - run: npm --prefix frontend ci
+      - run: npm --prefix frontend install --no-audit --no-fund
       - run: npm --prefix frontend exec -- playwright install --with-deps chromium
       - run: |
           python3 -m http.server 8765 --directory build/workflow-web > /tmp/workflow-http.log 2>&1 &
