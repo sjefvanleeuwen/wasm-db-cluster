@@ -343,7 +343,7 @@ with tempfile.TemporaryDirectory() as d:
                     'activeFingerprint':expected_records[retired]['activeFingerprint']}
             assert api(l,retire,alice_token)[0]==403
             assert api(l,retire,root_token)[0]==409 # still a voter
-            change(mask);stop(retired)
+            stop(retired);change(mask) # remove an offline voter via the surviving quorum
             l=until(leader)
             assert api(l,{**retire,'expectedEpoch':'0'},root_token)[0]==409
             code,retirement=api(l,retire,root_token)
@@ -365,7 +365,7 @@ with tempfile.TemporaryDirectory() as d:
             # its original pin; it must not receive fresh writes or rejoin.
             start(retired)
             old_status=call(retired,'status')
-            assert not call(retired,'membership')['voting']
+            assert call(retired,'membership')['voting'] # stale old configuration, no current quorum
             # Keep its stale process running while the current quorum commits.
             remaining=[i for i in nodes if i!=retired]
             l=until(lambda:next((i for i in remaining if call(i,'status')['role']==2),None))
@@ -374,6 +374,7 @@ with tempfile.TemporaryDirectory() as d:
             until(lambda:all(call(i,'receipt 105') is not None for i in remaining))
             assert call(retired,'receipt 105') is None
             assert call(retired,'status')['commit']==old_status['commit']
+            assert call(retired,'status')['role']!=2
             stop(retired)
             # A different preauthorized slot can catch up from a snapshot.
             for i in nodes:call(i,'compact')
