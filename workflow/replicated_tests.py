@@ -217,6 +217,7 @@ with tempfile.TemporaryDirectory() as d:
         for i in range(3): start(i)
         until(leader); assert until(lambda:all_receipts(104))['revision']==rev4
         for i in nodes: assert call(i,f'get products A {rev4} 150')[0]['value']=={'price':60}
+        wf_submit(610,wf('snapshot-timer','',0,600,graph,timer={**timer,'due':2000}))
         # Isolate a follower before the leader advances beyond the automatic
         # compaction threshold. Commit in bounded batches to exercise a
         # genuine retained-log gap, then explicitly compact at the boundary.
@@ -260,6 +261,12 @@ with tempfile.TemporaryDirectory() as d:
         for i in nodes:
             assert call(i,f'get products A {rev2} 150')[0]['value']=={'price':85}
             assert call(i,f'get products A {rev5} 150')[0]['value']=={'price':55}
+        for i in nodes:
+            assert [x['instance'] for x in call(i,'due-timers 2000 100')]==['snapshot-timer']
+        tf=wf_submit(611,wf('snapshot-timer','approve',1,2000,fire='deadline'))
+        for i in nodes:
+            assert call(i,'due-timers 2000 100')==[]
+            assert call(i,f'get workflow_events snapshot-timer:2 {tf} 2000')[0]['value']['to']=='approved'
         # Compare application tables, not node-specific Raft metadata.
         def canonical(path):
             with sqlite3.connect(path) as db:
