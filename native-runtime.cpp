@@ -11,6 +11,7 @@
 #include <memory>
 #include <cstring>
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include "state-machine.cpp"
 using I=sqlite3_int64;
 static constexpr I SAFE=9007199254740991LL, TIME=8640000000000000LL;
@@ -71,7 +72,7 @@ struct Host {
  nlohmann::json body;I previous=0,at=0,proposedLogical=0;int operation=2,securityOp=-1;
 };
 static Host* active=nullptr;
-static i32 domain_execute(Host&,i32);static i32 domain_integrity(Host&);static i32 domain_replay(Host&);
+static i32 domain_execute(Host&,i32);static i32 domain_integrity(Host&);static i32 domain_replay(Host&);static i32 sql_generic_guard(Host&);
 template<class F> static i32 guard(F fn){
  if(!active)return -1;
  try{return fn();}catch(const std::exception& e){active->error=e.what();return -1;}catch(...){active->error="Unknown native host error";return -1;}
@@ -114,7 +115,7 @@ extern "C" i32 host_tx_record(){return guard([]{
 extern "C" i32 host_tx_replay(){return guard([]{return domain_replay(h());});}
 extern "C" i32 host_tx_savepoint(i32 action){return guard([&]{if(action<0||action>2)return -1;h().db.exec(action==0?"SAVEPOINT integrity_guard":action==1?"RELEASE integrity_guard":"ROLLBACK TO integrity_guard");return 0;});}
 extern "C" i32 host_tx_execute(i32 op){
- auto& c=h();if(op!=2)return domain_execute(c,op);if(!c.changes.empty())return state_batch();
+ auto& c=h();if(op!=2)return domain_execute(c,op);int sql=sql_generic_guard(c);if(sql)return sql;if(!c.changes.empty())return state_batch();
  return state_replace(c.revision,c.change.from,c.change.to,c.change.set?1:0);
 }
 extern "C" i32 host_tx_integrity(){return guard([]{return domain_integrity(h());});}
@@ -128,10 +129,6 @@ extern "C" i32 host_tx_inventory_history(i32){return -1;}
 extern "C" i32 host_tx_inventory_reject(i32){return -1;}
 extern "C" i32 host_batch_count(){return static_cast<i32>(h().changes.size());}
 extern "C" i32 host_batch_apply(i32 row){return guard([&]{auto& c=h();c.change=c.changes.at(row);if(c.change.implicitFrom)c.change.from=c.at;return state_replace(c.revision,c.change.from,c.change.to,c.change.set?1:0);});}
-extern "C" i32 host_sql_savepoint(i32){return -1;}
-extern "C" i32 host_sql_mutate(){return -1;}
-extern "C" i32 host_sql_boundaries(){return -1;}
-extern "C" i32 host_sql_validate(i32){return -1;}
 static I integer(const std::string& s,I min,I max){
  I v=0;auto r=std::from_chars(s.data(),s.data()+s.size(),v);
  if(r.ec!=std::errc()||r.ptr!=s.data()+s.size()||v<min||v>max)throw std::runtime_error("Invalid integer: "+s);return v;
@@ -173,6 +170,7 @@ static Host parse_temporal(Db& db,I request,const std::string& raw,bool replicat
  Host c{db,request,0,recorded,0,raw,"applied",batch.front()};c.changes=std::move(batch);c.body=j;if(j.contains("lc")){require(j["lc"].is_number_integer()&&j["lc"].get<double>()>=0&&j["lc"].get<double>()<=SAFE,"Invalid logical clock");c.proposedLogical=j["lc"].get<I>();}return c;
 }
 #include "native-domain.h"
+#include "native-sql.h"
 static void mutate(Db& db,Host& c,bool emit=true){
  if(active)throw std::runtime_error("Reentrant native state");active=&c;
  try{if(state_apply(c.operation,0)!=0)throw std::runtime_error(c.error.empty()?"C++ state apply failed":c.error);active=nullptr;}
@@ -207,6 +205,15 @@ int main(int argc,char** argv){
   if(op=="secure-query"&&argc==8){auto subject=native_domain::sec_name(native_query::J(argv[3]));auto revision=integer(argv[4],0,SAFE),from=integer(argv[5],-TIME,TIME);double to=std::string(argv[6])=="null"?INF:double(integer(argv[6],-TIME,TIME));std::cout<<native_domain::secured_query(db,subject,revision,from,to,false,true,argv[7]).dump()<<"\n";return 0;}
   if(op=="secure-snapshot"&&argc==7){auto subject=native_domain::sec_name(native_query::J(argv[3]));auto revision=integer(argv[4],0,SAFE),at=integer(argv[5],-TIME,TIME);std::cout<<native_domain::secured_query(db,subject,revision,at,double(at)+1,true,true,argv[6]).dump()<<"\n";return 0;}
   if(op=="snapshot"&&argc==6){auto revision=integer(argv[3],0,SAFE),at=integer(argv[4],-TIME,TIME);std::cout<<native_query::query(db,revision,at,double(at)+1,true,argv[5]).dump()<<"\n";return 0;}
+  if(op=="sql-query"&&argc==7){
+   auto revision=integer(argv[3],0,SAFE),at=integer(argv[4],-TIME,TIME);
+   std::cout<<native_sql::query(db,revision,at,argv[5],native_query::parse(argv[6])).dump()<<"\n";return 0;
+  }
+  if(op=="sql-plan"&&argc==9){
+   auto revision=integer(argv[3],0,SAFE),at=integer(argv[4],-TIME,TIME),recorded=integer(argv[6],-TIME,TIME);
+   double to=std::string(argv[5])=="null"?INF:double(integer(argv[5],-TIME,TIME));
+   std::cout<<native_sql::plan(db,revision,at,to,recorded,argv[7],native_query::parse(argv[8])).dump()<<"\n";return 0;
+  }
   if(op=="get"&&argc==7){read(db,argv[3],argv[4],integer(argv[5],0,SAFE),integer(argv[6],-TIME,TIME),false);return 0;}
   if(op=="history"&&argc==5){read(db,argv[3],argv[4],0,0,true);return 0;}
   throw std::runtime_error("Unsupported local command");

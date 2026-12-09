@@ -162,10 +162,13 @@ static J security_body(const J& j){
 static std::string replay_key(J body){body.erase("ik");return key(body);}
 }
 using native_domain::IntegrityReject;
+static Host parse_sql_command(Db&,I,const std::string&,bool,const native_query::J&);
+static i32 sql_execute(Host&,bool);static int sql_managed(Host&,const std::string&);static bool sql_is_managed(Db&,I,I,const std::string&);
 static Host parse_command(Db& db,I request,const std::string& raw,bool replicated){
  using namespace native_query;using namespace native_domain;
  require(raw.size()<(replicated?512u:65537u),"Command size invalid");auto j=parse(raw);auto op=j.at("op").get<std::string>();
  if(op=="temporal")return parse_temporal(db,request,raw,replicated);
+ if(op=="sqlSchema"||op=="sqlPatch")return parse_sql_command(db,request,raw,replicated,j);
  const std::vector<std::string> ops={"secBootstrap","secFence","secConstraint","secIdentity","secPolicy","secWrite"};
  auto it=std::find(ops.begin(),ops.end(),op);require(it!=ops.end(),"Unsupported native domain command");auto body=security_body(j);
  Host c{db,request,0,instant(j.at("ts")),0,raw,"applied",{}};
@@ -188,7 +191,7 @@ static i32 domain_replay(Host& c){
 }
 static i32 domain_execute(Host& c,i32 op){
  using namespace native_domain;
- if(op!=0)return -1;SecContext context{c};if(sec)return -1;sec=&context;
+ if(op==1)return sql_execute(c,false);if(op!=0)return -1;SecContext context{c};if(sec)return -1;sec=&context;
  try{int rc=state_security(c.securityOp);sec=nullptr;return rc;}catch(...){sec=nullptr;throw;}
 }
 extern "C" i32 host_sec_bootstrapped(){return guard([]{Statement s(h().db.db,"SELECT 1 FROM temporal_versions WHERE relation='SecurityIdentity' LIMIT 1");return s.row()?1:0;});}
@@ -204,12 +207,12 @@ extern "C" i32 host_sec_metadata(i32 op){return guard([&]{
  return state_replace(c.revision,from,to,c.change.set?1:0);
 });}
 extern "C" i32 host_sec_count(){return static_cast<i32>(h().changes.size());}
-extern "C" i32 host_sec_managed(i32){return 0;} // managed SQL domain not yet exposed
+extern "C" i32 host_sec_managed(i32 i){return guard([&]{return sql_managed(h(),h().changes.at(i).relation);});}
 extern "C" i32 host_sec_before(i32 i){return guard([&]{using namespace native_domain;auto& c=h();const auto& ch=c.changes.at(i);sec->beforeTable=ch.relation;sec->before=facts(c.db,ch.relation,c.previous,ch.implicitFrom?c.at:ch.from,ch.to,ch.key);return static_cast<i32>(sec->before.size());});}
 extern "C" i32 host_sec_before_allowed(i32 i){return guard([&]{using namespace native_domain;return sec->policy->write(sec->beforeTable,sec->before.at(i).value)?1:0;});}
 extern "C" i32 host_sec_kind(i32 i){return h().changes.at(i).set?1:0;}
 extern "C" i32 host_sec_after_allowed(i32 i){return guard([&]{using namespace native_domain;const auto& ch=h().changes.at(i);return sec->policy->write(ch.relation,J::parse(ch.json))?1:0;});}
-extern "C" i32 host_sec_apply(i32 managed){return managed?-1:state_batch();}
+extern "C" i32 host_sec_apply(i32 managed){return managed?sql_execute(h(),true):state_batch();}
 extern "C" i32 host_sec_reject(i32 reason){h().outcome=reason==1?"rejected: security already initialized":reason==2?"rejected: mixed managed and generic writes":"rejected: authorization denied";return 1;}
 extern "C" i32 host_cascade_rules(){return static_cast<i32>(native_domain::cascade->rules.size());}
 extern "C" i32 host_cascade_prepare(i32 i){
@@ -221,7 +224,7 @@ extern "C" i32 host_cascade_child(i32 i){
  using namespace native_domain;auto& x=*cascade;x.child=x.children.at(i);auto k=tuple(x.child,x.rule["fields"],x.rule.value("tenantScoped",true));x.gaps.clear();if(k.is_null())return 0;
  x.work+=x.parents.size()+x.prior.size();if(x.work>1000000)throw IntegrityReject("Cascade work limit");
  x.gaps=gaps(x,x.parents,x.child,k);if(x.gaps.empty())return 0;auto table=x.rule["child"].get<std::string>();
- if(!gaps(x,x.prior,x.child,k).empty()||x.explicitChanges.count({table,x.child.entity})||(x.policy&&!x.policy->write(table,x.child.value)))throw IntegrityReject("Cascade not authorized or unsupported");
+ if(!gaps(x,x.prior,x.child,k).empty()||sql_is_managed(x.host.db,x.host.previous,x.host.at,table)||x.explicitChanges.count({table,x.child.entity})||(x.policy&&!x.policy->write(table,x.child.value)))throw IntegrityReject("Cascade not authorized or unsupported");
  return static_cast<i32>(x.gaps.size());
 }
 extern "C" i32 host_cascade_delete(i32 i){

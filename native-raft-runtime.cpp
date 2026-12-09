@@ -77,7 +77,7 @@ static void install_application(Db& db,const Snapshot& snap){
  for(auto q:inserts){Statement s(db.db,q);s.text(1,snap.bytes);s.done();}
  if(db.scalar("SELECT COALESCE(MAX(tx),0) FROM temporal_transactions")>snap.index||
     db.scalar("SELECT COUNT(*) FROM temporal_transactions WHERE tx<1 OR request_id<1 OR recorded_at NOT BETWEEN -8640000000000000 AND 8640000000000000 OR logical>9007199254740991")||
-    db.scalar("SELECT COUNT(*) FROM local_receipts r LEFT JOIN temporal_transactions t ON t.tx=r.log_index AND t.request_id=r.request_id WHERE t.tx IS NULL OR r.outcome NOT IN ('applied','rejected: authorization denied','rejected: security already initialized','rejected: temporal referential integrity','rejected: mixed managed and generic writes','rejected: idempotency key conflict')")||
+    db.scalar("SELECT COUNT(*) FROM local_receipts r LEFT JOIN temporal_transactions t ON t.tx=r.log_index AND t.request_id=r.request_id WHERE t.tx IS NULL OR r.outcome NOT IN ('applied','rejected: authorization denied','rejected: security already initialized','rejected: temporal referential integrity','rejected: mixed managed and generic writes','rejected: idempotency key conflict','rejected: stale SQL snapshot','rejected: temporal SQL schema or constraint violation','rejected: use temporal SQL for managed relations')")||
     db.scalar("SELECT COUNT(*) FROM temporal_transactions t LEFT JOIN local_receipts r ON r.log_index=t.tx AND r.request_id=t.request_id WHERE r.request_id IS NULL")||
     db.scalar("SELECT COUNT(*) FROM temporal_versions v LEFT JOIN temporal_transactions a ON a.tx=v.tx_from LEFT JOIN temporal_transactions b ON b.tx=v.tx_to WHERE a.tx IS NULL OR (v.tx_to IS NOT NULL AND b.tx IS NULL) OR v.valid_from NOT BETWEEN -8640000000000000 AND 8640000000000000 OR (v.valid_to IS NOT NULL AND v.valid_to NOT BETWEEN -8640000000000000 AND 8640000000000000) OR NOT json_valid(v.value_json)")||
     db.scalar("SELECT COUNT(*) FROM temporal_versions WHERE json_type(value_json)!='object'"))
@@ -249,6 +249,12 @@ static void command_line(const std::string& line){
   }else if(op=="receipt"){
    std::string id;input>>id;Statement s(node->db.db,"SELECT log_index,outcome FROM local_receipts WHERE request_id=?");s.integer(1,integer(id,1,2147483646));
    if(s.row())std::cout<<"{\"revision\":"<<s.number(0)<<",\"outcome\":"<<quote(s.str(1))<<"}\n";else std::cout<<"null\n";
+  }else if(op=="sql-query"||op=="sql-plan"){
+   std::string raw;std::getline(input,raw);auto j=native_query::parse(raw);
+   auto rev=j.at("revision").get<I>(),at=native_query::instant(j.at("at"));
+   if(op=="sql-query")std::cout<<native_sql::query(node->db,rev,at,j.at("sql").get<std::string>(),j.value("params",native_query::J::array())).dump()<<"\n";
+   else {double to=j.contains("to")&&!j["to"].is_null()?double(native_query::instant(j["to"])):INF;
+    std::cout<<native_sql::plan(node->db,rev,at,to,native_query::instant(j.at("ts")),j.at("sql").get<std::string>(),j.value("params",native_query::J::array())).dump()<<"\n";}
   }else if(op=="secure-query"||op=="secure-snapshot"){
    std::string actor,rev,from,end,plan;input>>actor>>rev>>from;if(op=="secure-query")input>>end;std::getline(input,plan);
    auto revision=integer(rev,0,SAFE),at=integer(from,-TIME,TIME);double to=op=="secure-snapshot"?double(at)+1:end=="null"?INF:double(integer(end,-TIME,TIME));
