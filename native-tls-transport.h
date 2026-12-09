@@ -26,6 +26,8 @@
 #include <netinet/tcp.h>
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
 #include "identity-transport-policy.h"
+#include "identity-genesis-config.h"
+#include "raft-pipe-codec.h"
 #include <cstdlib>
 #include <arpa/inet.h>
 #include "identity-peer-discovery.h"
@@ -316,20 +318,23 @@ private:
 public:
  NativeTlsTransport(int self,int count,int base,const std::string& ca,const std::string& cert,const std::string& key,const std::string& directory
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
- ,bool allowReplacement=false
+ ,bool allowReplacement=false,int initial=0
 #endif
  ):id(self),n(count),port(base){
   try{
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+   const auto emptySlots=raft_identity::configured_empty_slots(initial);
+#endif
    for(int i=0;i<n;++i){
     const auto path=directory+"/node"+std::to_string(i)+".pem";
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
-    Pin keyPin{};auto pin=readPin(path,keyPin);
-    for(const auto& old:keyPins)if(old==keyPin)throw std::runtime_error("Duplicate peer certificate public key");
+    Pin keyPin{};auto pin=(emptySlots&(1u<<i))?Pin{}:readPin(path,keyPin);
+    for(const auto& old:keyPins)if(keyPin!=Pin{}&&old==keyPin)throw std::runtime_error("Duplicate peer certificate public key");
     keyPins.push_back(keyPin);
 #else
     auto pin=readPin(path);
 #endif
-    for(const auto& old:pins)if(old==pin)throw std::runtime_error("Duplicate peer certificate pin");
+    for(const auto& old:pins)if(pin!=Pin{}&&old==pin)throw std::runtime_error("Duplicate peer certificate pin");
     pins.push_back(pin);
    }
    ctx=SSL_CTX_new(TLS_method());
@@ -352,6 +357,13 @@ public:
    const char* rotation=std::getenv("RAFTDB_ROTATION_EXPERIMENT");
    if(rotation&&std::string(rotation)!="1")throw std::runtime_error("Invalid rotation experiment mode");
    clusterProtocol=std::string(rotation?"raftdb/2/":"raftdb/1/")+cluster;
+   if(emptySlots){
+    const auto genesis=raft_identity::genesis_binding(initial,manifest(),key_manifest());
+    Pin fingerprint{};unsigned len=0;
+    if(EVP_Digest(genesis.data(),genesis.size(),fingerprint.data(),&len,EVP_sha256(),nullptr)!=1||len!=fingerprint.size())
+     throw std::runtime_error("Invalid TLS genesis digest");
+    clusterProtocol="raftdb/3/"+cluster+"/"+raft_pipe::hex(fingerprint.data(),fingerprint.size());
+   }
    alpnWire.push_back(static_cast<unsigned char>(clusterProtocol.size()));
    alpnWire.insert(alpnWire.end(),clusterProtocol.begin(),clusterProtocol.end());
    if(SSL_CTX_set_alpn_protos(ctx,alpnWire.data(),static_cast<unsigned>(alpnWire.size()))!=0)throw std::runtime_error("TLS cluster ALPN setup failed");

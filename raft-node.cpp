@@ -273,7 +273,7 @@ API int identity_recovery_journal(void* out,int capacity,int slot,int checkpoint
  if(!out||capacity<sizeFor(0)||slot<0||slot>=N||!validMask(voters)||(voters&(1<<slot))||
     checkpoint<=0||checkpoint>=2147483647||checkpointTerm<=0||term<checkpointTerm||term<floorTerm||
     floorTerm<0||floorVote< -1||floorVote>=N||(!floorTerm&&floorVote!=-1)||floorCommit<0||checkpoint<floorCommit||
-    configIndex<=0||configIndex>checkpoint)return 0;
+    configIndex<0||configIndex>checkpoint||(!configIndex&&voters!=initialMask))return 0;
  Node recovered{};recovered.magic=DYNAMIC_MAGIC;recovered.nodeId=slot;recovered.peers=N;recovered.up=1;
  recovered.role=0;recovered.term=term;recovered.vote=term==floorTerm?floorVote:-1;
  recovered.base=recovered.len=recovered.commit=recovered.applied=checkpoint;

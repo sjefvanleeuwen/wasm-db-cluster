@@ -84,7 +84,9 @@ jobs:
         env:
           RAFTDB_RECOVERY_IMPORTER: /tmp/raftdb-identity-experiment
           RAFTDB_RECOVERY_RUNTIME: native
-        run: python3 native-membership-tests.py /tmp/raftdb-identity-experiment --identity-experiment --rotation-experiment
+        run: |
+          python3 native-membership-tests.py /tmp/raftdb-identity-experiment --identity-experiment --rotation-experiment
+          python3 native-membership-tests.py /tmp/raftdb-identity-experiment --identity-experiment --rotation-experiment --enrollment
       - name: Verify experimental sidecar and guest proof protocol over real TLS
         env:
           RAFTDB_WASI_GUEST: /tmp/raftdb-identity-pipe-experiment
@@ -93,6 +95,7 @@ jobs:
         run: |
           python3 native-membership-tests.py /tmp/raftdb-identity-sidecar-experiment --identity-experiment
           python3 native-membership-tests.py /tmp/raftdb-identity-sidecar-experiment --identity-experiment --rotation-experiment
+          python3 native-membership-tests.py /tmp/raftdb-identity-sidecar-experiment --identity-experiment --rotation-experiment --enrollment
   identity-wasmer:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -130,7 +133,10 @@ jobs:
             "$SQLITE_SOURCE/libsqlite3.a" -lunwind -Wl,-z,stack-size=4194304 -o "$RUNNER_TEMP/identity-experiment.wasm"
           c++ -O2 -std=c++17 -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT native-wasi-sidecar.cpp -pthread -lssl -lcrypto -o "$RUNNER_TEMP/identity-sidecar"
           c++ -O1 -std=c++17 -DRAFTDB_LINKED_HOST -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT -DRAFTDB_RECOVERY_FAULT_TEST native-raft-runtime.cpp raft-node.cpp query-kernel.cpp -pthread -lsqlite3 -lssl -lcrypto -o "$RUNNER_TEMP/identity-importer"
-          RAFTDB_RECOVERY_IMPORTER="$RUNNER_TEMP/identity-importer" RAFTDB_RECOVERY_RUNTIME=wasmer RAFTDB_WASI_RAFT_MODULE="$RUNNER_TEMP/identity-experiment.wasm" RAFTDB_WASI_GUEST="$PWD/wasmer-dynamic-guest.sh" python3 native-membership-tests.py "$RUNNER_TEMP/identity-sidecar" --identity-experiment --rotation-experiment
+          export RAFTDB_RECOVERY_IMPORTER="$RUNNER_TEMP/identity-importer" RAFTDB_RECOVERY_RUNTIME=wasmer
+          export RAFTDB_WASI_RAFT_MODULE="$RUNNER_TEMP/identity-experiment.wasm" RAFTDB_WASI_GUEST="$PWD/wasmer-dynamic-guest.sh"
+          python3 native-membership-tests.py "$RUNNER_TEMP/identity-sidecar" --identity-experiment --rotation-experiment
+          python3 native-membership-tests.py "$RUNNER_TEMP/identity-sidecar" --identity-experiment --rotation-experiment --enrollment
   identity-network:
     runs-on: ubuntu-24.04
     timeout-minutes: 5

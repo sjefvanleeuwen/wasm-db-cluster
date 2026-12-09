@@ -41,8 +41,9 @@ static std::string cluster_id(){
 static int integer(const char* s,int lo,int hi){int v=0;auto end=s+std::strlen(s);auto r=std::from_chars(s,end,v);if(r.ec!=std::errc()||r.ptr!=end||v<lo||v>hi)throw std::runtime_error("Invalid integer");return v;}
 static void nonblock(int fd){int flags=fcntl(fd,F_GETFL,0);if(flags<0||fcntl(fd,F_SETFL,flags|O_NONBLOCK)<0)throw std::runtime_error("Nonblocking pipe failed");}
 static void cloexec(int fd){if(fcntl(fd,F_SETFD,FD_CLOEXEC)<0)throw std::runtime_error("Pipe close-on-exec failed");}
-static std::string manifest(const std::string& dir,int n,bool keys=false){
+static std::string manifest(const std::string& dir,int n,bool keys=false,unsigned emptySlots=0){
  std::string out="tls13:";for(int i=0;i<n;++i){
+  if(emptySlots&(1u<<i)){out+=std::string(64,'0')+":";continue;}
   auto path=dir+"/node"+std::to_string(i)+".pem";std::unique_ptr<FILE,decltype(&fclose)> f(fopen(path.c_str(),"rb"),&fclose);if(!f)throw std::runtime_error("Missing pin");
   std::unique_ptr<X509,decltype(&X509_free)> x(PEM_read_X509(f.get(),nullptr,nullptr,nullptr),&X509_free);unsigned char digest[32];unsigned len=0;
   if(!x||(keys?X509_pubkey_digest(x.get(),EVP_sha256(),digest,&len):X509_digest(x.get(),EVP_sha256(),digest,&len))!=1||len!=32)throw std::runtime_error("Invalid pin");out+=raft_pipe::hex(digest,32)+":";
@@ -101,7 +102,12 @@ int main(int argc,char** argv){
   if(n!=3&&n!=5&&n!=7)throw std::runtime_error("Invalid peers");
 #endif
   int id=integer(argv[2],0,n-1),port=integer(argv[4],1024,65535-n);
-  std::string pins=manifest(argv[9],n);
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+  const auto emptySlots=raft_identity::configured_empty_slots(integer(argv[3],3,7));
+  const auto pins=manifest(argv[9],n,false,emptySlots);
+#else
+  const auto pins=manifest(argv[9],n);
+#endif
   const char* env=std::getenv("RAFTDB_WASI_GUEST");std::string runner=env?env:
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
    "./wasmer-dynamic-guest.sh";
@@ -111,11 +117,12 @@ int main(int argc,char** argv){
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
   const auto cluster=cluster_id();
-  const auto keys=manifest(argv[9],n,true);const auto local=local_credential(argv[7]);
+  const auto keys=manifest(argv[9],n,true,emptySlots);const auto local=local_credential(argv[7]);
   const char* rotationEnv=std::getenv("RAFTDB_ROTATION_EXPERIMENT");
   if(rotationEnv&&std::string(rotationEnv)!="1")throw std::runtime_error("Invalid rotation experiment mode");
   bool rotation=rotationEnv!=nullptr;
-  if((!rotation||!std::getenv("RAFTDB_IDENTITY_MODE")||std::string(std::getenv("RAFTDB_IDENTITY_MODE"))!="resume")&&
+  const char* mode=std::getenv("RAFTDB_IDENTITY_MODE");
+  if((!rotation||(mode&&std::string(mode)!="resume"))&&
      (local.first!=pins.substr(6+65*id,64)||local.second!=keys.substr(6+65*id,64)))throw std::runtime_error("TLS configuration or local certificate pin mismatch");
   NativeIdentityFence fence(argv[1],id,integer(argv[3],3,7),port,pins+":"+keys+":"+cluster,rotation?"wasmer-rotation-experiment":"wasmer-identity-experiment");
 #else
@@ -131,7 +138,7 @@ int main(int argc,char** argv){
 #endif
   NativeTlsTransport tls(id,n,port,argv[6],argv[7],argv[8],argv[9]
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
-  ,rotation&&fence.mode()=="resume"
+  ,rotation&&fence.mode()=="resume",integer(argv[3],3,7)
 #endif
   );if(tls.manifest()!=pins)throw std::runtime_error("Pin manifest changed");
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
@@ -247,7 +254,7 @@ int main(int argc,char** argv){
        bool authorized=false;try{authorized=api->verify(q->token)==q->actor;}catch(...){}
        if(Clock::now()>=q->deadline)r=J{{"status",503},{"body",{{"error","Request expired"}}}};
        else if(!authorized)r=J{{"status",401},{"body",{{"error","Unauthorized"}}}};
-       else if(proof.stage&&proof.status==200){
+       else if(proof.propose&&proof.status==200){
         Command command{};if(!encode(proof.change,command))throw std::runtime_error("Invalid proof command");
         auto stage=J{{"actor",q->actor},{"nonce",q->body.at("nonce")},{"revision",rev},{"term",term},{"command",raft_pipe::hex(command.data(),command.size())}};
         r=exchange("@identity-stage "+stage.dump(),false);

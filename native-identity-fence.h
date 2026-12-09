@@ -24,7 +24,7 @@ class NativeIdentityFence {
  Fd directory,lease;
  std::string dbPath,tokenValue,modeValue;
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
- std::string securityRecord,hardStateRecord,recoveryRecord,pendingRecord;bool floorSeen=false,hardStateSeen=false,recoveryOnly=false,continuation=false;
+ std::string securityRecord,hardStateRecord,recoveryRecord,pendingRecord;bool floorSeen=false,hardStateSeen=false,recoveryOnly=false,continuation=false,enrollmentOnly=false,creatingFloors=false;
  int hardTerm=-1,hardVote=-1,hardCommit=-1;
 #endif
  static void fail(const char* msg){throw std::runtime_error(std::string("Identity fence: ")+msg);}
@@ -46,7 +46,7 @@ class NativeIdentityFence {
 public:
  NativeIdentityFence(const std::string& path,int id,int initial,int port,const std::string& pins,const std::string& runtime
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
- ,bool recoveryInspection=false,bool recoveryContinuation=false
+ ,bool recoveryInspection=false,bool recoveryContinuation=false,bool firstEnrollment=false,bool createEnrollment=false
 #endif
  ){
   namespace fs=std::filesystem;
@@ -56,7 +56,8 @@ public:
   if(modeValue!="new"&&modeValue!="adopt"&&modeValue!="resume")fail("invalid identity mode");
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
   if(modeValue=="adopt")fail("experimental security floor cannot be adopted");
-  recoveryOnly=recoveryInspection;continuation=recoveryContinuation;
+  recoveryOnly=recoveryInspection;continuation=recoveryContinuation;enrollmentOnly=firstEnrollment;
+  if((enrollmentOnly&&(!recoveryOnly||continuation))||(createEnrollment&&!enrollmentOnly))fail("invalid offline enrollment mode");
   if(continuation&&!recoveryOnly)fail("invalid recovery continuation mode");
   if(recoveryOnly&&modeValue!="resume")fail("recovery inspection requires existing enrollment");
 #endif
@@ -75,6 +76,16 @@ public:
   if(!exists&&errno!=ENOENT)fail("database stat failed");
   if(exists&&(!S_ISREG(st.st_mode)||st.st_nlink!=1||st.st_size<=0))fail("database must be a nonempty regular file");
   J binding={{"version",1},{"slot",id},{"initialVoters",initial},{"port",port},{"pins",pins},{"runtime",runtime},{"database",dbPath}};
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+  if(enrollmentOnly){
+   if(exists)fail("offline enrollment requires absent database");
+   for(const auto& floor:{securityRecord,hardStateRecord}){
+    struct stat status{};
+    if(fstatat(directory.v,floor.c_str(),&status,AT_SYMLINK_NOFOLLOW)==0||errno!=ENOENT)
+     fail("offline enrollment requires a slot without prior floors");
+   }
+  }
+#endif
   Fd existing(openat(directory.v,record.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC));
   if(existing.v>=0){
    private_file(existing.v);if(modeValue!="resume")fail("slot already enrolled; use resume");
@@ -92,6 +103,15 @@ public:
 #endif
   }else{
    if(errno!=ENOENT)fail("cannot read identity record");
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+   if(createEnrollment){
+    for(const auto& prior:{recoveryRecord,pendingRecord}){
+     struct stat status{};
+     if(fstatat(directory.v,prior.c_str(),&status,AT_SYMLINK_NOFOLLOW)==0||errno!=ENOENT)
+      fail("offline enrollment has records without a slot binding");
+    }
+   }else
+#endif
    if(modeValue=="resume")fail("slot not enrolled; explicit new or adopt required");
    if(modeValue=="new"&&exists)fail("new enrollment requires an absent database");
    if(modeValue=="adopt"&&!exists)fail("adoption requires the original database");
@@ -158,7 +178,7 @@ public:
   return J{{"security",security},{"hardState",hard}};
  }
  std::string issue_recovery_nonce(std::uint64_t now,unsigned ttl=120){
-  require_recovery_inspection();if(continuation)fail("pending publication cannot issue another challenge");(void)recovery_floors();
+  require_recovery_inspection();if(continuation)fail("pending publication cannot issue another challenge");if(!enrollmentOnly)(void)recovery_floors();
   if(!now||!ttl||ttl>300||now>UINT64_MAX-ttl)fail("invalid recovery challenge time");
   auto previous=read_recovery_record(recoveryRecord,true);
   if(!previous.is_null()){
@@ -201,20 +221,21 @@ public:
  // journal. On partial failure the nonce stays consumed; do not lower floors.
  void authorize_recovery_publication(const std::string& nonce,const std::string& digest,std::uint64_t now,
   const std::array<std::uint64_t,7>& epochs,int config,unsigned allowed,int term,int vote,int commit,
-  const std::array<std::string,7>& certificates={},const std::array<std::string,7>& keys={}){
+  const std::array<std::string,7>& certificates={},const std::array<std::string,7>& keys={},bool firstEnrollment=false){
   require_recovery_inspection();
+  if(firstEnrollment!=enrollmentOnly&&!continuation)fail("publication does not match offline enrollment mode");
   auto challenge=recovery_challenge();
   if(challenge.at("consumed").get<bool>()){
    if(!continuation||challenge.at("nonce")!=nonce||challenge.at("manifestDigest")!=digest||
       challenge.at("issued").get<std::uint64_t>()>now||challenge.at("expires").get<std::uint64_t>()<=now)
     fail("recovery challenge expired or consumed");
   }else consume_recovery_nonce(nonce,digest,now);
-  recoveryOnly=false;
+  recoveryOnly=false;creatingFloors=firstEnrollment;
   try{
    observe_hard_state(term,vote,commit);
    observe_security_floor(epochs,config,allowed,certificates,keys);
-  }catch(...){recoveryOnly=true;throw;}
-  recoveryOnly=true;
+  }catch(...){recoveryOnly=true;creatingFloors=false;throw;}
+  recoveryOnly=true;creatingFloors=false;
  }
  void consume_recovery_nonce(const std::string& nonce,const std::string& manifestDigest,std::uint64_t now){
   require_recovery_inspection();
@@ -252,7 +273,7 @@ public:
    if(!previousTerm&&previousVote!=-1)fail("invalid hard-state vote");
    compare(previousTerm,previousVote,previousCommit);
    if(old==next){hardStateSeen=true;hardTerm=term;hardVote=vote;hardCommit=commit;return;}
-  }else if(errno!=ENOENT||hardStateSeen||modeValue!="new")fail("hard-state floor missing; cannot resume");
+  }else if(errno!=ENOENT||hardStateSeen||(modeValue!="new"&&!creatingFloors))fail("hard-state floor missing; cannot resume");
   std::string temp=hardStateRecord+"."+random_token()+".tmp";
   Fd out(openat(directory.v,temp.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600));
   if(out.v<0)fail("hard-state floor creation failed");
@@ -276,7 +297,8 @@ public:
    for(unsigned i=0;i<7;++i){
     if(!valid_token(certificates[i])||!valid_token(keys[i])||
        (certificates[i]==std::string(64,'0'))!=(keys[i]==std::string(64,'0'))||
-       ((!epochs[i])!=(certificates[i]==std::string(64,'0'))))fail("invalid active credential floor");
+       ((!epochs[i])!=(certificates[i]==std::string(64,'0')))||(!epochs[i]&&(allowed&(1u<<i))))
+     fail("invalid active credential floor");
    }
    next["activeCertificates"]=certificates;next["activeKeys"]=keys;
   }else for(unsigned i=0;i<7;++i)if(!certificates[i].empty()||!keys[i].empty())fail("partial active credential floor");
@@ -286,7 +308,8 @@ public:
    if(!old.is_object()||(old.size()!=5&&old.size()!=7)||old.at("version")!=1||old.at("token")!=tokenValue||!old.at("epochs").is_array()||old.at("epochs").size()!=7||
       !old.at("configIndex").is_number_integer()||!old.at("allowed").is_number_integer())fail("invalid security floor record");
    auto revision=old.at("configIndex").get<long long>(),mask=old.at("allowed").get<long long>();
-   if(revision<0||revision>configIndex||mask<0||mask>=128||(allowed&~static_cast<unsigned>(mask)))fail("security floor rollback or pin reactivation");
+   if(revision<0||revision>configIndex||mask<0||mask>=128)fail("security floor rollback");
+   const auto added=allowed&~static_cast<unsigned>(mask);
    bool previousBound=old.size()==7;
    if(previousBound&&(!bound||!old.at("activeCertificates").is_array()||!old.at("activeKeys").is_array()||
      old.at("activeCertificates").size()!=7||old.at("activeKeys").size()!=7))fail("active credential floor missing or downgraded");
@@ -294,6 +317,7 @@ public:
     auto text=old.at("epochs")[i].get<std::string>();
     if(text.empty()||text.size()>20||text.find_first_not_of("0123456789")!=std::string::npos)fail("invalid security floor epoch");
     auto epoch=std::stoull(text);if(std::to_string(epoch)!=text||epoch>epochs[i])fail("security floor epoch rollback");
+    if((added&(1u<<i))&&(!bound||!previousBound||epoch||!epochs[i]))fail("security floor pin reactivation");
     if(bound&&!previousBound&&epoch>1)fail("legacy rotated security floor requires explicit migration");
     if(previousBound){
      auto cert=old.at("activeCertificates")[i].get<std::string>(),key=old.at("activeKeys")[i].get<std::string>();
@@ -303,7 +327,7 @@ public:
    }
    floorSeen=true;if(old==next)return;
   }else{
-   if(errno!=ENOENT||floorSeen||modeValue!="new")fail("security floor missing; cannot resume");
+   if(errno!=ENOENT||floorSeen||(modeValue!="new"&&!creatingFloors))fail("security floor missing; cannot resume");
   }
   std::string temp=securityRecord+"."+random_token()+".tmp";
   Fd out(openat(directory.v,temp.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600));

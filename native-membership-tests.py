@@ -1,11 +1,12 @@
 # Shared real-process test for the native dynamic host and Wasmer sidecar.
-# All seven TLS identities are pinned before bootstrap; only the initial
-# three voters are running. No JavaScript or simulated transport.
-import json, os, random, select, socket, subprocess, sys, tempfile, time, sqlite3, shutil, ssl as tls_ssl, http.client, base64
+# Only the initial three voters are running at bootstrap. The enrollment
+# scenario provisions the remaining slots with an explicit sparse genesis.
+import hashlib, json, os, random, select, socket, subprocess, sys, tempfile, time, sqlite3, shutil, ssl as tls_ssl, http.client, base64
 from pathlib import Path
 exe=str(Path(sys.argv[1]).resolve())
 experimental="--identity-experiment" in sys.argv[2:]
 rotation=experimental and "--rotation-experiment" in sys.argv[2:]
+enrollment=rotation and "--enrollment" in sys.argv[2:]
 cluster_id="1"*64
 def choose_port():
     slots=14
@@ -39,6 +40,7 @@ with tempfile.TemporaryDirectory() as d:
         result=dict(os.environ,RAFTDB_IDENTITY_DIR=str(directory),RAFTDB_IDENTITY_MODE=mode)
         if experimental:result['RAFTDB_CLUSTER_ID']=cluster_id
         if rotation:result['RAFTDB_ROTATION_EXPERIMENT']='1'
+        if enrollment:result['RAFTDB_GENESIS_EMPTY_MASK']='24'
         return result
     def ssl(*args):
         subprocess.run(['openssl',*map(str,args)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -47,6 +49,12 @@ with tempfile.TemporaryDirectory() as d:
         name=f'node{i}'
         ssl('req','-newkey','rsa:2048','-nodes','-subj','/CN='+name,'-keyout',certs/(name+'.key'),'-out',certs/(name+'.csr'))
         ssl('x509','-req','-in',certs/(name+'.csr'),'-CA',certs/'ca.pem','-CAkey',certs/'ca.key','-CAcreateserial','-days','2','-out',certs/(name+'.pem'))
+    pins=certs
+    if enrollment:
+        pins=root/'genesis'
+        pins.mkdir()
+        for i in (0,1,2,5,6):
+            shutil.copyfile(certs/f'node{i}.pem',pins/f'node{i}.pem')
     if experimental and os.getenv('RAFTDB_IDENTITY_TRANSPORT_TEST'):
         ssl('req','-newkey','rsa:2048','-nodes','-subj','/CN=Transport replacement','-keyout',certs/'transport-candidate.key','-out',certs/'transport-candidate.csr')
         ssl('x509','-req','-in',certs/'transport-candidate.csr','-CA',certs/'ca.pem','-CAkey',certs/'ca.key','-CAcreateserial','-days','2','-out',certs/'transport-candidate.pem')
@@ -68,7 +76,7 @@ with tempfile.TemporaryDirectory() as d:
     nodes={};peer_certificates={}
     def args(i,initial=3):
         name=peer_certificates.get(i,f'node{i}')
-        return [exe,str(root/f'node{i}.sqlite'),str(i),str(initial),str(port),'--tls',str(certs/'ca.pem'),str(certs/(name+'.pem')),str(certs/(name+'.key')),str(certs),'--api',str(port+7+i),str(certs/f'node{i}.pem'),str(certs/f'node{i}.key'),str(certs/'jwt.pem'),'membership-test','raftdb','membership']
+        return [exe,str(root/f'node{i}.sqlite'),str(i),str(initial),str(port),'--tls',str(certs/'ca.pem'),str(certs/(name+'.pem')),str(certs/(name+'.key')),str(pins),'--api',str(port+7+i),str(certs/f'node{i}.pem'),str(certs/f'node{i}.key'),str(certs/'jwt.pem'),'membership-test','raftdb','membership']
     def read(p,timeout=25):
         if not select.select([p.stdout],[],[],timeout)[0]:raise RuntimeError('Process response timeout')
         line=p.stdout.readline()
@@ -178,13 +186,150 @@ with tempfile.TemporaryDirectory() as d:
         assert api(l,{**status_request,'actor':'root'},alice_token)[0]==400
         assert api(next(i for i in nodes if i!=l),status_request,root_token)[0]==503
         code,config=api(l,status_request,root_token);assert code==200 and config['committedVoters']==7,(code,config)
+        if enrollment:
+            target=3
+            slot=1<<target
+            registry=config['identityRegistry']
+            assert registry['emptyGenesisMask']==24 and registry['activeAllowedMask']==103,registry
+            assert registry['records'][target]['epoch']=='0'
+            assert registry['records'][target]['activeFingerprint']=='0'*64
+            assert not (pins/'node3.pem').exists()
+            reject(args(target),'local certificate pin mismatch',mode='new')
+            assert not (root/'node3.sqlite').exists()
+            promotion={'op':'membershipPropose','targetMask':7|slot,'expectedMask':7,
+                       'expectedConfigIndex':config['committedConfigIndex']}
+            denied_on_leader(promotion,root_token,409)
+            name=f'node{target}'
+            def sign_enrollment(name,message):
+                return subprocess.run(['openssl','dgst','-sha256','-sign',str(certs/(name+'.key')),
+                                       '-sigopt','rsa_padding_mode:pss','-sigopt','rsa_pss_saltlen:digest'],
+                                      input=message,capture_output=True,check=True).stdout.hex()
+            der=subprocess.run(['openssl','x509','-in',str(certs/(name+'.pem')),'-outform','DER'],
+                               capture_output=True,check=True).stdout
+            fingerprint=hashlib.sha256(der).hexdigest()
+            request={'op':'identityChallenge','slot':target,'expectedEpoch':'0','action':'enroll',
+                     'certificateFingerprint':fingerprint}
+            def identity_request(body, expected):
+                def attempt():
+                    l=leader()
+                    if l is None:return None
+                    code,reply=api(l,body,root_token)
+                    if code==503:return None
+                    assert code==expected,(code,reply,body['op'])
+                    return reply
+                return until(attempt)
+            def signed_challenge(op, key=name):
+                challenge=identity_request(request,200)
+                signature=sign_enrollment(key,bytes.fromhex(challenge['message']))
+                return {'op':op,'nonce':challenge['nonce'],'certificateDer':der.hex(),'signature':signature}
+            denied_on_leader(request,alice_token,403)
+            denied_on_leader({**request,'slot':0},root_token,409)
+            verified=identity_request(signed_challenge('identityVerify'),200)
+            assert verified['proofVerified'] and not verified['admissionEnabled']
+            credential={'slot':target,'expectedEpoch':'0','certificateFingerprint':fingerprint,
+                        'publicKeyFingerprint':verified['publicKeyFingerprint']}
+            denied_on_leader({**signed_challenge('identityEnroll','node4'),**credential},root_token,403)
+            denied_on_leader({**signed_challenge('identityStage'),**credential},root_token,409)
+            enroll={**signed_challenge('identityEnroll'),**credential}
+            accepted=identity_request(enroll,202)
+            assert not accepted['committed'] and not accepted['admissionEnabled']
+            until(lambda:all(call(i,'membership')['identityRegistry']['records'][target]['activeFingerprint']==fingerprint
+                             for i in nodes))
+            denied_on_leader(request,root_token,409)
+            denied_on_leader(enroll,root_token,403)
+            denied_on_leader({**request,'slot':4},root_token,409)
+            reject(args(target),'slot not enrolled')
+            assert not (root/'node3.sqlite').exists()
+            commit(95,5)
+            db=root/'node3.sqlite'
+            importer=os.environ['RAFTDB_RECOVERY_IMPORTER']
+            runtime=os.getenv('RAFTDB_RECOVERY_RUNTIME','native')
+            offline_args=[db,target,3,port,runtime,pins]
+            def offline(op,*args,expected=0,interrupt=None):
+                settings=env()
+                if interrupt:settings['RAFTDB_TEST_RECOVERY_INTERRUPT']=interrupt
+                p=subprocess.run([importer,op,*map(str,args)],env=settings,capture_output=True,text=True,timeout=30)
+                assert p.returncode==expected,(op,p.returncode,p.stdout,p.stderr)
+                return json.loads(p.stdout) if expected==0 else p.stderr
+            challenge=offline('--enrollment-challenge',*offline_args)
+            assert 'outstanding' in offline('--enrollment-challenge',*offline_args,expected=1)
+            reject(args(target),'enrolled database missing')
+            assert not db.exists()
+            def matching_checkpoints():
+                exports=[call(i,'recovery-checkpoint') for i in range(3)]
+                if any('snapshot' not in e for e in exports):return None
+                if len({(e['snapshot'],e['currentTerm'],e['genesisBinding']) for e in exports})!=1:return None
+                return exports
+            exports=until(matching_checkpoints)
+            checkpoint_paths=[]
+            for e in exports:
+                path=root/f"enrollment-checkpoint-{e['sourceSlot']}.json"
+                path.touch(mode=0o600)
+                path.write_text(json.dumps(e))
+                checkpoint_paths.append(path)
+            generated=offline('--enrollment-manifest',checkpoint_paths[0],target,challenge['nonce'],
+                              challenge['issued'],challenge['expires'])
+            manifest=generated['manifest']
+            ssl('genpkey','-algorithm','RSA','-pkeyopt','rsa_keygen_bits:2048','-out',certs/'authority.key')
+            ssl('pkey','-in',certs/'authority.key','-pubout','-out',certs/'authority.pem')
+            endorsements=[offline('--recovery-endorse',checkpoint_paths[i],manifest,certs/f'node{i}.pem',certs/f'node{i}.key')
+                          for i in range(2)]
+            bundle={'checkpoint':exports[0],'manifest':manifest,'endorsements':endorsements,
+                    'authoritySignature':sign_enrollment('authority',bytes.fromhex(manifest))}
+            bundle_path=root/'enrollment.json'
+            bundle_path.touch(mode=0o600)
+            def write_enrollment(**changes):
+                bundle_path.write_text(json.dumps({**bundle,**changes}))
+            extra=[certs/'ca.pem',certs/'node3.pem',certs/'node3.key',certs/'authority.pem',bundle_path]
+            write_enrollment(endorsements=endorsements[:1])
+            assert 'authorization rejected' in offline('--enrollment-import',*offline_args,*extra,expected=1)
+            binding=exports[0]['genesisBinding']
+            wrong_genesis={**exports[0],'genesisBinding':binding[:-2]+('0' if binding[-2]!='0' else '1')+':'}
+            write_enrollment(checkpoint=wrong_genesis)
+            assert 'authorization rejected' in offline('--enrollment-import',*offline_args,*extra,expected=1)
+            write_enrollment()
+            wrong_key=[*extra[:2],certs/'node4.key',*extra[3:]]
+            assert 'authorization rejected' in offline('--enrollment-import',*offline_args,*wrong_key,expected=1)
+            assert not db.exists()
+            offline('--enrollment-import',*offline_args,*extra,expected=86,interrupt='after-marker')
+            reject(args(target),'pending recovery publication')
+            offline('--recovery-resume',*offline_args,expected=86,interrupt='after-floors')
+            reject(args(target),'pending recovery publication')
+            published=offline('--recovery-resume',*offline_args)
+            assert published=={'published':True,'slot':target,'checkpointIndex':generated['checkpointIndex'],
+                               'voting':False,'networkStarted':False},published
+            assert 'absent database' in offline('--enrollment-import',*offline_args,*extra,expected=1)
+            enrolled.add(target)
+            start(target)
+            state=call(target,'membership')
+            assert not state['voting'] and state['identityRegistry']['catchupOnly'],state
+            assert api(target,status_request,root_token)[0]==503
+            assert call(target,'receipt 95')['outcome']=='applied'
+            commit(96,6)
+            l=until(leader)
+            assert 'authenticated membership promotion' in call(l,'membership-propose 15')['error']
+            identity_request(promotion,202)
+            until(lambda:stable(15))
+            assert call(target,'membership')['voting']
+            assert not call(target,'membership')['identityRegistry']['catchupOnly']
+            commit(97,7)
+            stop(target)
+            saved=root/'enrolled.backup'
+            db.rename(saved)
+            assert 'prior floors' in offline('--enrollment-challenge',*offline_args,expected=1)
+            reject(args(target),'enrolled database missing')
+            saved.rename(db)
+            start(target)
+            until(lambda:stable(15))
+            assert call(target,'receipt 97')['outcome']=='applied'
+            print('PASS: unpinned slot proof, signed learner provisioning, interrupted publication, promotion and restart')
+            sys.exit(0)
         if experimental:
             registry=config['identityRegistry']
             assert registry['clusterId']==cluster_id and registry['experimental'] and not registry['transportEnforced']
             assert len(registry['records'])==7
             for i,record in enumerate(registry['records']):
                 fingerprint=subprocess.run(['openssl','x509','-in',str(certs/f'node{i}.pem'),'-outform','DER'],capture_output=True,check=True).stdout
-                import hashlib
                 assert record['slot']==i and record['epoch']=='1' and not record['revoked']
                 assert record['activeFingerprint']==hashlib.sha256(fingerprint).hexdigest()
         if experimental:
