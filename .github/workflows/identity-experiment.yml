@@ -39,6 +39,8 @@ jobs:
           /tmp/identity-hard-state-test
           clang++ -std=c++17 -O1 -g -fsanitize=address,undefined identity-rotation-policy-test.cpp -o /tmp/identity-rotation-policy-test
           /tmp/identity-rotation-policy-test
+          clang++ -std=c++17 -O1 -g -fsanitize=address,undefined identity-peer-discovery-test.cpp -o /tmp/identity-peer-discovery-test
+          /tmp/identity-peer-discovery-test
       - name: Compile experimental native host and sidecar
         run: |
           clang++ -O1 -std=c++17 -DRAFTDB_LINKED_HOST -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT native-raft-runtime.cpp raft-node.cpp query-kernel.cpp -pthread -lsqlite3 -lssl -lcrypto -o /tmp/raftdb-identity-experiment
