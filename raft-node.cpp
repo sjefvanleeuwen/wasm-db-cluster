@@ -263,6 +263,13 @@ API int membership_propose(int target){
 #endif
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
 // Experimental trusted-host entry point; no production caller is enabled.
+// A newly activated certificate is not entitled to replication progress
+// acknowledged by the previous certificate in the same slot.
+API void identity_reset_peer(int peer){
+ if(peer<0||peer>=n||peer==self)return;
+ auto& s=local;s.match[peer]=0;s.next[peer]=s.len+1;s.offset[peer]=0;
+ s.ballots&=~(1<<peer);
+}
 API int identity_propose(int size){
  auto& s=local;auto cfg=configAt(s.len);
  if(size!=int(raft_identity::Command{}.size())||!canSubmit(1)||cfg.newMask||
