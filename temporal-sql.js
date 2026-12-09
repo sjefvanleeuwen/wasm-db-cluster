@@ -80,6 +80,23 @@ function validateSqlCommand(c){
  return c;
 }
 function applySqlCommand(state,index,recordedAt,previous,c){
+ const machine=typeof currentStateMachine==='function'?currentStateMachine():null,kernel=typeof currentQueryKernel==='function'?currentQueryKernel():null;
+ if(machine&&kernel){
+  const d=state.db,t=state.temporal;let points=[];
+  return machine.managedSql(c.base,previous,{savepoint(action){d.exec(['SAVEPOINT temporal_sql','RELEASE temporal_sql','ROLLBACK TO temporal_sql'][action])},
+   mutate(){
+    if(c.op==='sqlSchema'){
+     const name=c.schema.name;if(t.relations().some(r=>r.toLowerCase()===name)||t.history(SQL_SCHEMA_RELATION,name).length)throw Error('Relation already exists');
+     t.replace(index,SQL_SCHEMA_RELATION,name,SQL_EPOCH_MIN,null,{ddl:c.schema.ddl});
+    }else{
+     const schemas=new Set(sqlSchemas(t,{validAt:recordedAt,asOf:index}).map(s=>s.name)),changes=temporalChanges(c.changes);
+     if(changes.some(ch=>!schemas.has(ch.table)))throw Error('Unmanaged SQL table');t.apply(index,recordedAt,changes);
+    }
+   },
+   boundaries(){const boundaries=d.all('SELECT valid_from AS t FROM temporal_versions WHERE tx_to IS NULL UNION SELECT valid_to AS t FROM temporal_versions WHERE tx_to IS NULL AND valid_to IS NOT NULL').map(r=>r.t);if(boundaries.length>512)throw Error('Too many validity boundaries for lab validation');points=[...new Set([recordedAt,...boundaries])];return points.length},
+   validate(i){const scratch=sqlMaterialize(state,{validAt:points[i],asOf:index});scratch.db.close()}
+  });
+ }
  if(c.base!==previous)return 'rejected: stale SQL snapshot';
  const d=state.db,t=state.temporal;d.exec('SAVEPOINT temporal_sql');
  try{

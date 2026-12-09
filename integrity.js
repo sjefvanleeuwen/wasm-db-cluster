@@ -46,6 +46,20 @@ function applyTemporalCascades(state,revision,previous,at,command){
   for(const [a,b] of parents){if(++work>1000000)throw new TemporalIntegrityError('Cascade work limit');if(b<=cursor)continue;if(a>=end)break;if(a>cursor)out.push([cursor,Math.min(a,end)]);cursor=Math.max(cursor,b);if(cursor>=end)break}
   if(cursor<end)out.push([cursor,end]);return out;
  };
+ const machine=typeof currentStateMachine==='function'?currentStateMachine():null;
+ if(machine&&kernel){
+  let rule,parents,prior,children,child,missing;
+  return machine.cascade({rules:rules.length,prepare(i){
+   rule=rules[i];parents=s.during({table:rule.parent,from:INTEGRITY_MIN,asOf:revision});prior=s.during({table:rule.parent,from:INTEGRITY_MIN,asOf:previous});children=s.during({table:rule.child,from:INTEGRITY_MIN,asOf:revision});
+   if(parents.length+prior.length+children.length>20000)throw new TemporalIntegrityError('Cascade scan limit');return children.length;
+  },child(i){
+   child=children[i];const key=integrityKey(child.value,rule.fields,rule.tenantScoped);missing=[];if(key===null)return 0;
+   work+=parents.length+prior.length;if(work>1000000)throw new TemporalIntegrityError('Cascade work limit');
+   missing=gaps(child.validFrom,child.validTo,spans(parents,rule,key));if(!missing.length)return 0;
+   if(gaps(child.validFrom,child.validTo,spans(prior,rule,key)).length||explicit.has(JSON.stringify([rule.child,child.key]))||managed.has(rule.child.toLowerCase())||rule.child.toLowerCase()==='inventory'||(policy&&!policy.canWrite(identity,rule.child,child.value)))throw new TemporalIntegrityError('Cascade not authorized or unsupported');
+   return missing.length;
+  },remove(i){const [from,to]=missing[i];s.replace(revision,rule.child,child.key,from,to===Infinity?null:to,undefined)}});
+ }
  for(let pass=0;pass<64;pass++){
   let changed=false;
   for(const c of rules){

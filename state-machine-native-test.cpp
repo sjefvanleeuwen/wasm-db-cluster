@@ -72,8 +72,18 @@ extern "C" i32 host_sec_reject(i32){return 1;}
 extern "C" i32 host_batch_count(){return 2;}
 extern "C" i32 host_batch_apply(i32){++batchApplied;return 0;}
 static i32 decode(const std::string& text){for(size_t i=0;i<text.size();++i)state_command_buffer()[i]=text[i];return state_decode(static_cast<i32>(text.size()));}
+static int cascadeRemaining=2,cascadeDeleted=0,sqlFail=0,sqlChecks=0;
+extern "C" i32 host_cascade_rules(){return 1;}
+extern "C" i32 host_cascade_prepare(i32){return 1;}
+extern "C" i32 host_cascade_child(i32){return cascadeRemaining?1:0;}
+extern "C" i32 host_cascade_delete(i32){--cascadeRemaining;++cascadeDeleted;return 0;}
+extern "C" i32 host_sql_savepoint(i32 action){exec(action==0?"SAVEPOINT temporal_sql":action==1?"RELEASE temporal_sql":"ROLLBACK TO temporal_sql");return 0;}
+extern "C" i32 host_sql_mutate(){exec("INSERT INTO effects VALUES(2)");return 0;}
+extern "C" i32 host_sql_boundaries(){return 3;}
+extern "C" i32 host_sql_validate(i32 i){++sqlChecks;return sqlFail&&i==1?1:0;}
+static i32 body(const std::string& text,double qty=0){i32 op=decode(text);return state_validate_body(static_cast<i32>(text.size()),op,qty);}
 int main(){
- assert(state_abi()==3&&sqlite3_open(":memory:",&db)==SQLITE_OK);
+ assert(state_abi()==4&&sqlite3_open(":memory:",&db)==SQLITE_OK);
  exec("CREATE TABLE v(id INTEGER PRIMARY KEY,vf INTEGER NOT NULL,vt INTEGER,tf INTEGER NOT NULL,tt INTEGER,j TEXT NOT NULL,CHECK(vt IS NULL OR vf<vt),CHECK(tt IS NULL OR tf<tt))");
  exec("BEGIN");apply(1,0,inf,"old");exec("COMMIT");
  exec("BEGIN");apply(2,100,200,"new");exec("COMMIT");
@@ -95,6 +105,14 @@ int main(){
  assert(state_security(0)==0&&secApplied==1);secMode=1;assert(state_security(0)==1&&secApplied==1);
  secMode=2;assert(state_security(5)==1&&secApplied==1);secMode=0;secAllowed=0;assert(state_security(5)==1&&secApplied==1);secAllowed=1;
  assert(state_security(5)==0&&secApplied==2);assert(state_batch()==0&&batchApplied==2);
+ assert(body("{\"op\":\"put\",\"sku\":\"ABC\",\"label\":\"X\",\"qty\":2}",2)==0);
+ assert(body("{\"op\":\"transfer\",\"sku\":\"ABC\",\"to\":\"ABC\",\"qty\":2}",2)==-1);
+ assert(body("{\"op\":\"temporal\",\"changes\":[{\"op\":\"set\",\"table\":\"r\",\"key\":\"a\",\"value\":{}}]}")==0);
+ assert(body("{\"op\":\"temporal\",\"changes\":[{\"op\":\"set\",\"table\":\"r\",\"key\":\"a\",\"value\":3}]}")==-1);
+ assert(state_cascade()==0&&cascadeDeleted==2);
+ int effects=count("effects");assert(state_sql(1,2)==2&&count("effects")==effects);
+ assert(state_sql(2,2)==0&&sqlChecks==3&&count("effects")==effects+1);
+ sqlFail=1;assert(state_sql(2,2)==1&&sqlChecks==5&&count("effects")==effects+1);
  assert(sqlite3_close(db)==SQLITE_OK);
  puts("PASS: native C++ temporal state sequencer with real SQLite, historical correction, same-revision changes, transaction receipts, replay, integrity rollback and inventory");
 }

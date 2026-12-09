@@ -222,6 +222,33 @@ function runQueryKernelTests(module,provider){
    same(x.status(id).outcome,'applied');same(x.databases[0].temporal.query({table:'records'}).map(r=>r.value.v),[1,2]);check(x.equal()&&m.batchCalls>before,'batch not active');
   }finally{x.close()}
  });
+ test('C++ command body structural validation rejects malformed typed envelopes',()=>{
+  const m=currentStateMachine(),valid={op:'transfer',sku:'A',to:'B',qty:4};
+  same(m.validateBody(JSON.stringify(valid),valid),12);
+  for(const c of [{...valid,to:'A'},{...valid,qty:-1},{...valid,sku:'bad sku'},{op:'temporal',changes:[]},{op:'temporal',changes:[{op:'set',table:'r',key:'a',value:1}]},{op:'secWrite',changes:[]},{op:'sqlPatch',base:'0',changes:[]}])throws(()=>m.validateBody(JSON.stringify(c),c));
+ });
+ test('C++ cascade convergence preserves recursive derived deletes and historical state',()=>{
+  const x=new DatabaseCluster(module,provider,42,()=>1000),m=currentStateMachine(),before=m.cascadeCalls;
+  try{x.step(3500);const ids=new StaticIdentityProvider();ids.register('admin-token','root');const g=new SecurityGateway(x,ids);g.bootstrap('root','A');
+   g.setConstraint('admin-token','fk1',{child:'children',parent:'parents',fields:['pid'],references:['id'],onDelete:'cascade'});
+   g.setConstraint('admin-token','fk2',{child:'leaves',parent:'children',fields:['pid'],references:['id'],onDelete:'cascade'});
+   const put=c=>{const id=x.submitTemporal(x.leaders()[0],c);x.step(3500);same(x.status(id).outcome,'applied')};
+   put([{op:'set',table:'parents',key:'p',from:0,value:{tenant:'A',id:1}},{op:'set',table:'children',key:'c',from:0,value:{tenant:'A',id:2,pid:1}},{op:'set',table:'leaves',key:'l',from:0,value:{tenant:'A',pid:2}}]);
+   const s=x.databases[0].temporal,rev=s.latest().tx;put([{op:'delete',table:'parents',key:'p',from:100,to:200}]);
+   same(s.query({table:'leaves',validAt:150}),[]);check(s.query({table:'leaves',validAt:150,asOf:rev}).length===1&&m.cascadeCalls>before&&x.equal(),'cascade parity');
+  }finally{x.close()}
+ });
+ test('C++ managed SQL sequencing preserves stale rejection and schema rollback',()=>{
+  const x=new DatabaseCluster(module,provider,42,()=>1000),m=currentStateMachine(),before=m.sqlCalls;
+  try{x.step(3500);
+   const submit=c=>{const id=x.submitCommand(x.leaders()[0],c);x.step(3500);return x.status(id).outcome};
+   const s=x.databases[0],base=s.temporal.latest().tx;
+   same(submit({op:'sqlSchema',base,schema:{name:'items',ddl:'CREATE TABLE items(id INTEGER PRIMARY KEY, qty INTEGER CHECK(qty >= 0))'}}),'applied');
+   same(submit({op:'sqlSchema',base,schema:{name:'other',ddl:'CREATE TABLE other(id INTEGER PRIMARY KEY)'}}),'rejected: stale SQL snapshot');
+   same(submit({op:'sqlPatch',base:s.temporal.latest().tx,changes:[{op:'set',table:'items',key:'[1]',from:0,value:{id:1,qty:-1}}]}),'rejected: temporal SQL schema or constraint violation');
+   same(s.temporal.query({table:'items'}),[]);check(m.sqlCalls>before&&x.equal(),'SQL sequencing not active');
+  }finally{x.close()}
+ });
  return results;
 }
 if(typeof module!=='undefined')module.exports=runQueryKernelTests;

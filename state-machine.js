@@ -3,12 +3,14 @@
  * The existing replicated SQL transaction/savepoint encloses each call. */
 class WasmStateMachine{
  constructor(module){
-  this.context=null;this.txContext=null;this.secContext=null;this.batchContext=null;this.calls=0;this.transactionCalls=0;this.securityCalls=0;this.batchCalls=0;
+  this.context=null;this.txContext=null;this.secContext=null;this.batchContext=null;this.cascadeContext=null;this.sqlContext=null;this.calls=0;this.transactionCalls=0;this.securityCalls=0;this.batchCalls=0;this.cascadeCalls=0;this.sqlCalls=0;
   const get=()=>{if(!this.context)throw Error('State machine host is not active');return this.context};
   const row=i=>{const c=get(),r=c.rows?.[i];if(!r)throw Error('Invalid state row');return r};
   const tx=()=>{if(!this.txContext)throw Error('Transaction host is not active');return this.txContext};
   const sec=()=>{if(!this.secContext)throw Error('Security host is not active');return this.secContext};
   const batch=()=>{if(!this.batchContext)throw Error('Batch host is not active');return this.batchContext};
+  const cascade=()=>{if(!this.cascadeContext)throw Error('Cascade host is not active');return this.cascadeContext};
+  const sql=()=>{if(!this.sqlContext)throw Error('SQL host is not active');return this.sqlContext};
   const item=(c,i)=>i===0?c.command.sku:c.command.to;
   const snapshot=(c,i)=>c.db.all('SELECT sku,label,quantity FROM inventory WHERE sku=?',item(c,i))[0];
   this.x=new WebAssembly.Instance(module,{sqlite_host:{
@@ -55,14 +57,37 @@ class WasmStateMachine{
    sec_apply:managed=>{const c=sec();if(managed)c.outcome=applySqlCommand(c.state,c.index,c.at,c.previous,{op:'sqlPatch',base:c.previous,changes:c.cmd.changes});else c.store.apply(c.index,c.at,c.cmd.changes);return c.outcome==='applied'?0:1},
    sec_reject:reason=>{sec().outcome=['rejected: authorization denied','rejected: security already initialized','rejected: mixed managed and generic writes'][reason];return 1},
    batch_count:()=>batch().changes.length,
-   batch_apply:i=>{const c=batch(),ch=c.changes[i];c.store.replace(c.index,ch.table,ch.key,ch.from??c.at,ch.to??null,ch.op==='set'?ch.value:undefined);return 0}
+   batch_apply:i=>{const c=batch(),ch=c.changes[i];c.store.replace(c.index,ch.table,ch.key,ch.from??c.at,ch.to??null,ch.op==='set'?ch.value:undefined);return 0},
+   cascade_rules:()=>cascade().rules,
+   cascade_prepare:i=>cascade().prepare(i),
+   cascade_child:i=>cascade().child(i),
+   cascade_delete:i=>{cascade().remove(i);return 0},
+   sql_savepoint:action=>{sql().savepoint(action);return 0},
+   sql_mutate:()=>{const c=sql();try{c.mutate();return 0}catch(e){c.error=e;return 1}},
+   sql_boundaries:()=>{const c=sql();try{return c.boundaries()}catch(e){c.error=e;return -1}},
+   sql_validate:i=>{const c=sql();try{c.validate(i);return 0}catch(e){c.error=e;return 1}}
   }}).exports;
-  if(this.x.state_abi()!==3)throw Error('Unsupported state machine ABI');
+  if(this.x.state_abi()!==4)throw Error('Unsupported state machine ABI');
  }
  decode(text){
   const bytes=new TextEncoder().encode(text);if(bytes.length>this.x.state_command_capacity())throw Error('Command exceeds 511 bytes');
   new Uint8Array(this.x.memory.buffer,this.x.state_command_buffer(),bytes.length).set(bytes);
   const code=this.x.state_decode(bytes.length);if(code<0)throw Error('Invalid C++ command envelope');return code;
+ }
+ validateBody(text,command){
+  const code=this.decode(text),length=new TextEncoder().encode(text).length;
+  if(this.x.state_validate_body(length,code,command.qty??0)!==0)throw Error('Invalid C++ command body');
+  return code;
+ }
+ cascade(operations){
+  if(this.cascadeContext)throw Error('Reentrant cascade');
+  this.cascadeContext=operations;
+  try{const rc=this.x.state_cascade();this.cascadeCalls++;if(rc!==0)throw new TemporalIntegrityError('Cascade mutation or depth limit')}finally{this.cascadeContext=null}
+ }
+ managedSql(base,previous,operations){
+  if(this.sqlContext)throw Error('Reentrant managed SQL command');
+  this.sqlContext=operations;
+  try{const rc=this.x.state_sql(base,previous);this.sqlCalls++;if(rc<0||rc>2)throw Error('C++ managed SQL sequencing failed');return rc===0?'applied':rc===2?'rejected: stale SQL snapshot':'rejected: temporal SQL schema or constraint violation'}finally{this.sqlContext=null}
  }
  security(state,index,at,previous,cmd){
   if(this.secContext)throw Error('Reentrant security command');
@@ -78,7 +103,7 @@ class WasmStateMachine{
  }
  apply(state,index,id,text,command){
   if(this.txContext)throw Error('Reentrant replicated transaction');
-  const code=this.decode(text),names=['secBootstrap','secFence','secConstraint','secIdentity','secPolicy','secWrite','sqlSchema','sqlPatch','temporal','put','delete','adjust','transfer'];
+  const code=this.validateBody(text,command),names=['secBootstrap','secFence','secConstraint','secIdentity','secPolicy','secWrite','sqlSchema','sqlPatch','temporal','put','delete','adjust','transfer'];
   if(names[code]!==command.op)throw Error('Command decoder mismatch');
   const op=code<=5?0:code<=7?1:code-6;
   const c={state,db:state.db,index,id,text,command,op,client:op===0?securityClientRequest(command):null,outcome:'applied',open:false};

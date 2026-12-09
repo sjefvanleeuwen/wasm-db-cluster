@@ -42,6 +42,15 @@ struct JsonEnvelope {
   if(c=='['){++i;if(take(']'))return true;do{if(!value(depth+1))return false;}while(take(','));return take(']');}
   if(c=='t')return literal("true");if(c=='f')return literal("false");if(c=='n')return literal("null");return number();
  }
+ // Locate a last-occurring named field in a bounded JSON object. The
+ // source remains unchanged; spans can be used to parse nested objects.
+ bool field(const char* name,i32& begin,i32& end){
+  begin=end=-1;i=0;tokens=0;
+  if(!take('{'))return false;if(take('}'))return true;
+  do{char key[64];if(!string(key,64)||!take(':'))return false;ws();i32 start=i;
+   if(!value(1))return false;if(eq(key,name)){begin=start;end=i;}
+  }while(take(','));return take('}');
+ }
  i32 decode(){
   if(!take('{')||take('}'))return -1;i32 op=-1;
   do{char key[32];if(!string(key,32)||!take(':'))return -1;
@@ -54,10 +63,55 @@ struct JsonEnvelope {
   if(!take('}'))return -1;ws();return i==n?op:-1;
  }
 };
+// Structural validation of command bodies. Host schema checks still
+// validate canonical values, temporal identifiers, policies and SQL DDL.
+static bool field_type(const unsigned char* p,i32 n,const char* key,unsigned char type,bool optional=false){
+ JsonEnvelope j{p,n};i32 a,b;if(!j.field(key,a,b))return false;if(a<0)return optional;
+ if(type=='#')return p[a]=='-'||(p[a]>='0'&&p[a]<='9');
+ if(type=='?')return true;
+ return p[a]==type;
+}
+static bool field_string(const unsigned char* p,i32 n,const char* key,char* out,i32 cap){
+ JsonEnvelope j{p,n};i32 a,b;if(!j.field(key,a,b)||a<0||p[a]!='"')return false;
+ JsonEnvelope s{p+a,b-a};return s.string(out,cap);
+}
+static bool sku(const char* s){i32 n=0;for(;*s;++s,++n){char c=*s;if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='-'||c=='_'))return false;}return n>=1&&n<=24;}
+static bool body_changes(const unsigned char* p,i32 n){
+ JsonEnvelope j{p,n};i32 a,b;if(!j.field("changes",a,b)||a<0||p[a]!='[')return false;
+ JsonEnvelope list{p+a,b-a};if(!list.take('[')||list.take(']'))return false;i32 count=0;
+ do{list.ws();i32 start=list.i;if(!list.value(1)||++count>8)return false;
+  const unsigned char* c=list.p+start;i32 size=list.i-start;char op[16];
+  if(!field_string(c,size,"op",op,16)||!field_type(c,size,"table",'"')||!field_type(c,size,"key",'"'))return false;
+  if(JsonEnvelope::eq(op,"set")){if(!field_type(c,size,"value",'{'))return false;}
+  else if(!JsonEnvelope::eq(op,"delete"))return false;
+ }while(list.take(','));return list.take(']');
+}
 extern "C" {
 unsigned char* state_command_buffer(){return commandBytes;}
 i32 state_command_capacity(){return 511;}
 i32 state_decode(i32 n){if(n<1||n>511)return -1;JsonEnvelope j{commandBytes,n};return j.decode();}
+i32 state_validate_body(i32 n,i32 op,double qty){
+ if(n<1||n>511||op<0||op>12)return -1;
+ JsonEnvelope j{commandBytes,n};if(j.decode()!=op)return -1;
+ const auto* p=commandBytes;
+ if(op==0)return field_type(p,n,"subject",'"')&&field_type(p,n,"tenant",'"')?0:-1;
+ if(op>=1&&op<=5){
+  if(!field_type(p,n,"actor",'"'))return -1;
+  if(op==1)return 0;
+  if(op==5)return body_changes(p,n)?0:-1;
+  // Metadata values may be absent (equivalent to revocation) or null/object.
+  return field_type(p,n,op==3?"subject":"key",'"')?0:-1;
+ }
+ if(op==6)return field_type(p,n,"base",'#')&&field_type(p,n,"schema",'{')?0:-1;
+ if(op==7)return field_type(p,n,"base",'#')&&body_changes(p,n)?0:-1;
+ if(op==8)return body_changes(p,n)?0:-1;
+ char source[26],target[26];if(!field_string(p,n,"sku",source,26)||!sku(source))return -1;
+ if(op==10)return 0;
+ if(!field_type(p,n,"qty",'#')||!(qty>=-1000000.0&&qty<=1000000.0)||double(static_cast<i32>(qty))!=qty)return -1;
+ if(op==9)return qty>=0&&field_type(p,n,"label",'"')?0:-1;
+ if(op==11)return 0;
+ return qty>0&&field_string(p,n,"to",target,26)&&sku(target)&&!JsonEnvelope::eq(source,target)?0:-1;
+}
 IMPORT(scan) i32 host_scan();
 IMPORT(row_from) double host_row_from(i32 row);
 IMPORT(row_to) double host_row_to(i32 row);
@@ -96,7 +150,15 @@ IMPORT(sec_apply) i32 host_sec_apply(i32 managed);
 IMPORT(sec_reject) i32 host_sec_reject(i32 reason);
 IMPORT(batch_count) i32 host_batch_count();
 IMPORT(batch_apply) i32 host_batch_apply(i32 row);
-i32 state_abi(){return 3;}
+IMPORT(cascade_rules) i32 host_cascade_rules();
+IMPORT(cascade_prepare) i32 host_cascade_prepare(i32 rule);
+IMPORT(cascade_child) i32 host_cascade_child(i32 child);
+IMPORT(cascade_delete) i32 host_cascade_delete(i32 gap);
+IMPORT(sql_savepoint) i32 host_sql_savepoint(i32 action);
+IMPORT(sql_mutate) i32 host_sql_mutate();
+IMPORT(sql_boundaries) i32 host_sql_boundaries();
+IMPORT(sql_validate) i32 host_sql_validate(i32 boundary);
+i32 state_abi(){return 4;}
 // to = +infinity means open-ended; tx is an exact safe integer.
 // The host preserves the original rows while mutations occur.
 i32 state_replace(double tx,double from,double to,i32 replacement){
@@ -183,5 +245,37 @@ i32 state_batch(){
  const i32 n=host_batch_count();if(n<1||n>8)return -1;
  for(i32 i=0;i<n;++i)if(host_batch_apply(i)!=0)return -2;
  return 0;
+}
+// Recursive cascade convergence is deterministic and bounded. Host prepares
+// a stable rule/child view, checks coverage and authorizes each derived delete.
+// Return 1 for a domain rejection; caller rolls back integrity savepoint.
+i32 state_cascade(){
+ const i32 rules=host_cascade_rules();if(rules<0||rules>64)return 1;
+ i32 mutations=0;
+ for(i32 pass=0;pass<64;++pass){
+  bool changed=false;
+  for(i32 r=0;r<rules;++r){
+   i32 children=host_cascade_prepare(r);if(children<0||children>20000)return 1;
+   for(i32 c=0;c<children;++c){
+    i32 gaps=host_cascade_child(c);if(gaps<0)return 1;
+    for(i32 g=0;g<gaps;++g){if(++mutations>256)return 1;if(host_cascade_delete(g)!=0)return 1;changed=true;}
+   }
+  }
+  if(!changed)return 0;
+ }return 1;
+}
+// Managed SQL maintains its own savepoint. Rejected schemas/patches must
+// roll back their mutations while preserving the outer Raft receipt.
+i32 state_sql(double base,double previous){
+ if(base!=previous)return 2;
+ if(host_sql_savepoint(0)!=0)return -1;
+ i32 rc=host_sql_mutate();
+ if(rc==0){
+  i32 n=host_sql_boundaries();if(n<0||n>513)rc=1;
+  else for(i32 i=0;i<n;++i)if(host_sql_validate(i)!=0){rc=1;break;}
+ }
+ if(rc!=0&&host_sql_savepoint(2)!=0)return -1;
+ if(host_sql_savepoint(1)!=0)return -1;
+ return rc==0?0:1;
 }
 }
