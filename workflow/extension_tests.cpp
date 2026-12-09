@@ -7,6 +7,18 @@
 #include <cstdlib>
 using namespace raftdb::workflow;
 void check(bool v){if(!v)std::abort();}
+struct MemoryJournal : Store {
+ std::vector<Record> rows;
+ std::vector<Record> load(const std::string& id) override {
+  std::vector<Record> out;for(const auto& r:rows)if(r.instance==id)out.push_back(r);return out;
+ }
+ Status commit(const Record& r,std::uint64_t expected) override {
+  auto old=load(r.instance);
+  for(const auto& v:old)if(v.command==r.command)return Status::duplicate;
+  if(old.size()!=expected)return Status::conflict;
+  rows.push_back(r);return Status::applied;
+ }
+};
 struct Mock : WorkerTransport {
  bool accepted=false,finished=false;std::int64_t fence=17;
  std::optional<Lease> claim_committed(const Work&) override {return accepted?std::optional<Lease>{{fence}}:std::nullopt;}
@@ -16,6 +28,13 @@ int main(){
  Definition branch{"branch","1","wait",{{"wait",{false,{{"done","end"}}}},{"end",{true,{}}}}};
  auto p=parallel("parallel","1",{branch,branch});
  check(p.steps.size()==4);
+ MemoryJournal journal;Engine engine(p,journal);
+ check(engine.start("a","start").status==Status::applied);
+ check(engine.signal({"a","first","b1_done",1}).status==Status::applied);
+ check(engine.signal({"a","first","b1_done",1}).status==Status::duplicate);
+ Engine recovered(p,journal);
+ check(recovered.signal({"a","second","b0_done",2}).record->terminal);
+ check(journal.rows.size()==3);
  auto a=simulate(p,p.initial,{"b0_done","b1_done"}),b=simulate(p,p.initial,{"b1_done","b0_done"});
  check(a.terminal&&b.terminal&&a.state==b.state&&a.applied==2);
  check(!simulate(p,p.initial,{"b0_done"}).terminal);
