@@ -158,6 +158,26 @@ public:
   publish_recovery_record(J{{"version",1},{"token",tokenValue},{"nonce",nonce},{"issued",now},{"expires",now+ttl},{"consumed",false},{"manifestDigest",""}});
   return nonce;
  }
+ J recovery_challenge(){
+  require_recovery_inspection();
+  auto j=read_recovery_record(recoveryRecord);
+  if(j.size()!=7||!j.at("issued").is_number_unsigned()||!j.at("expires").is_number_unsigned()||
+     !j.at("consumed").is_boolean()||!valid_token(j.at("nonce").get<std::string>()))fail("invalid recovery challenge");
+  j.erase("token");return j;
+ }
+ // Only after full bundle verification and durable preparation of the new
+ // journal. On partial failure the nonce stays consumed; do not lower floors.
+ void authorize_recovery_publication(const std::string& nonce,const std::string& digest,std::uint64_t now,
+  const std::array<std::uint64_t,7>& epochs,int config,unsigned allowed,int term,int vote,int commit){
+  require_recovery_inspection();
+  consume_recovery_nonce(nonce,digest,now);
+  recoveryOnly=false;
+  try{
+   observe_hard_state(term,vote,commit);
+   observe_security_floor(epochs,config,allowed);
+  }catch(...){recoveryOnly=true;throw;}
+  recoveryOnly=true;
+ }
  void consume_recovery_nonce(const std::string& nonce,const std::string& manifestDigest,std::uint64_t now){
   require_recovery_inspection();
   if(!valid_token(nonce)||!valid_token(manifestDigest)||nonce==std::string(64,'0')||manifestDigest==std::string(64,'0'))fail("invalid recovery challenge proof binding");
