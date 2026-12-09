@@ -1,0 +1,42 @@
+name: Experimental identity verification
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'identity-*.h'
+      - 'identity-*-test.cpp'
+      - 'raft-node.cpp'
+      - 'native-raft-runtime.cpp'
+      - 'native-wasi-sidecar.cpp'
+      - 'native-tls-transport.h'
+      - 'native-identity-fence.h'
+      - 'wasmer-dynamic-guest.sh'
+      - 'native-runtime.cpp'
+      - 'native-*.h'
+      - 'query-kernel.cpp'
+      - 'raft-pipe-codec.h'
+      - '.github/workflows/identity-experiment.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  identity:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install existing C++ dependencies
+        run: sudo apt-get update && sudo apt-get install -y clang libsqlite3-dev libssl-dev nlohmann-json3-dev
+      - name: Compile and execute identity tests
+        run: |
+          clang++ -std=c++17 -O1 -g -fsanitize=address,undefined identity-lifecycle-test.cpp -o /tmp/identity-lifecycle-test
+          /tmp/identity-lifecycle-test
+          clang++ -std=c++17 -O1 -g -fsanitize=address,undefined identity-raft-kernel-test.cpp -o /tmp/identity-raft-kernel-test
+          /tmp/identity-raft-kernel-test
+      - name: Compile experimental native host and sidecar
+        run: |
+          clang++ -O1 -std=c++17 -DRAFTDB_LINKED_HOST -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT native-raft-runtime.cpp raft-node.cpp query-kernel.cpp -pthread -lsqlite3 -lssl -lcrypto -o /tmp/raftdb-identity-experiment
+          clang++ -O1 -std=c++17 -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT native-wasi-sidecar.cpp -pthread -lssl -lcrypto -o /tmp/raftdb-identity-sidecar-experiment
+      - name: Compile shared WASI pipe host on native toolchain
+        run: |
+          clang++ -O1 -std=c++17 -DRAFTDB_LINKED_HOST -DRAFTDB_WASI_PIPE -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT native-raft-runtime.cpp raft-node.cpp query-kernel.cpp -lsqlite3 -o /tmp/raftdb-identity-pipe-experiment
+          bash -n wasmer-dynamic-guest.sh
