@@ -2,7 +2,8 @@
 // reference, browser-compatible WASM modules, and standalone C++/WASI CLI.
 // Node is a test driver only; not a dependency of the standalone engine.
 const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),{spawnSync}=require('node:child_process');
-Object.assign(global,require('./runtime'),require('./providers'),require('./temporal'),require('./durability'),require('./clock'),require('./temporal-sql'),require('./security'),require('./algebra'),require('./integrity'),require('./secure-sql'),require('./query-compiler'),require('./database'));
+Object.assign(global,require('./runtime'),require('./providers'),require('./temporal'),require('./durability'),require('./clock'),require('./temporal-sql'),require('./security'),require('./algebra'),require('./integrity'),require('./secure-sql'),require('./query-compiler'));
+Object.assign(global,require('./database'));
 const exe=path.resolve(process.argv[2]||'core-dist/raftdb-local');
 const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
 const rowKey=r=>JSON.stringify(canonical(r));
