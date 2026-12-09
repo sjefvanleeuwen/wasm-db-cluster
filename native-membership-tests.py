@@ -335,6 +335,53 @@ with tempfile.TemporaryDirectory() as d:
             start(0)
             until(lambda:call(0,'membership')['identityRegistry']['records']==expected_records)
             print('PASS: independent local security floor denies stale backup and missing floor before enabling transport')
+            # Conservative recovery: permanently retire an excluded slot,
+            # then add a separate pre-pinned learner with an unused key.
+            l=until(leader);retired=next(i for i in (4,2,1) if i!=l)
+            mask=31&~(1<<retired)
+            retire={'op':'identityRetire','slot':retired,'expectedEpoch':expected_records[retired]['epoch'],
+                    'activeFingerprint':expected_records[retired]['activeFingerprint']}
+            assert api(l,retire,alice_token)[0]==403
+            assert api(l,retire,root_token)[0]==409 # still a voter
+            change(mask);stop(retired)
+            l=until(leader)
+            assert api(l,{**retire,'expectedEpoch':'0'},root_token)[0]==409
+            code,retirement=api(l,retire,root_token)
+            assert code==202 and retirement['accepted'] and not retirement['committed'],(code,retirement)
+            expected_records[retired].update(epoch=str(int(retire['expectedEpoch'])+1),revoked=True,stagedFingerprint='0'*64,stagedPublicKeyFingerprint='0'*64)
+            allowed=127&~(1<<retired)
+            def all_retired():
+                for i in nodes:
+                    state=call(i,'membership')['identityRegistry']
+                    if state['records']!=expected_records or state['fixedAllowedMask']!=allowed:return False
+                return True
+            until(all_retired)
+            l=until(leader)
+            current=call(l,'membership')
+            promote={'op':'membershipPropose','targetMask':31,'expectedMask':mask,'expectedConfigIndex':current['committedConfigIndex']}
+            assert api(l,promote,root_token)[0]==409
+            assert 'error' in call(l,'membership-propose 31')
+            # Old process has not observed retirement. Up-to-date peers deny
+            # its original pin; it must not receive fresh writes or rejoin.
+            start(retired)
+            old_status=call(retired,'status')
+            assert not call(retired,'membership')['voting']
+            # Keep its stale process running while the current quorum commits.
+            remaining=[i for i in nodes if i!=retired]
+            l=until(lambda:next((i for i in remaining if call(i,'status')['role']==2),None))
+            raw=command(5,1105)
+            assert call(l,'submit 105 '+raw)=={'accepted':105}
+            until(lambda:all(call(i,'receipt 105') is not None for i in remaining))
+            assert call(retired,'receipt 105') is None
+            assert call(retired,'status')['commit']==old_status['commit']
+            stop(retired)
+            # A different preauthorized slot can catch up from a snapshot.
+            for i in nodes:call(i,'compact')
+            start(5);change(mask|(1<<5),5)
+            until(lambda:receipt_all(105))
+            until(all_retired)
+            print('PASS: removed-slot retirement, stale process isolation, forbidden re-promotion and replacement through a distinct pre-pinned learner')
+
         print('PASS: authenticated dynamic Raft processes, learner snapshot, 3→4→5 voters, minority rejection, failover, removal/rejoin, persisted membership, bootstrap mismatch and historical recovery')
     finally:
         for i in list(nodes):stop(i)
