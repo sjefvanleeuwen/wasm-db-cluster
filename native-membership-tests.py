@@ -324,7 +324,7 @@ with tempfile.TemporaryDirectory() as d:
                 if path.exists():
                     saved_path=Path(str(path)+'.current');path.rename(saved_path);saved_files.append((path,saved_path))
             shutil.copy2(stale,original)
-            reject(args(0),'security floor epoch rollback')
+            reject(args(0),'hard-state floor rollback')
             for suffix in ('','-wal','-shm'):
                 path=Path(str(original)+suffix)
                 if path.exists():path.unlink()
@@ -332,9 +332,31 @@ with tempfile.TemporaryDirectory() as d:
             floor=identity/'node0.security-floor';floor_saved=identity/'node0.security-floor.saved';floor.rename(floor_saved)
             reject(args(0),'security floor missing')
             floor_saved.rename(floor)
+            hard=identity/'node0.hard-state';hard_saved=identity/'node0.hard-state.saved';hard.rename(hard_saved)
+            reject(args(0),'hard-state floor missing')
+            hard_saved.rename(hard)
             start(0)
             until(lambda:call(0,'membership')['identityRegistry']['records']==expected_records)
-            print('PASS: independent local security floor denies stale backup and missing floor before enabling transport')
+            # Keep security metadata constant while rolling back an ordinary
+            # committed write. The hard-state floor must independently deny it.
+            ordinary_backup=root/'node0-before-ordinary.sqlite'
+            with sqlite3.connect(root/'node0.sqlite') as src, sqlite3.connect(ordinary_backup) as dst:src.backup(dst)
+            commit(106,6)
+            stop(0)
+            original=root/'node0.sqlite';saved_files=[]
+            for suffix in ('','-wal','-shm'):
+                path=Path(str(original)+suffix)
+                if path.exists():
+                    saved_path=Path(str(path)+'.current');path.rename(saved_path);saved_files.append((path,saved_path))
+            shutil.copy2(ordinary_backup,original)
+            reject(args(0),'hard-state floor rollback')
+            for suffix in ('','-wal','-shm'):
+                path=Path(str(original)+suffix)
+                if path.exists():path.unlink()
+            for path,saved_path in saved_files:saved_path.rename(path)
+            start(0)
+            until(lambda:receipt_all(106))
+            print('PASS: independent local security and hard-state floors deny stale backup, ordinary commit rollback and missing floor before transport')
             # Conservative recovery: permanently retire an excluded slot,
             # then add a separate pre-pinned learner with an unused key.
             l=until(leader);retired=next(i for i in (4,2,1) if i!=l)
