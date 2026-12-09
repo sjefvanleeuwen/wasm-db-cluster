@@ -262,6 +262,8 @@ static void command_line(const std::string& line){
   std::istringstream input(line);std::string op;input>>op;
   if(op=="status"){
    std::cout<<"{\"id\":"<<node->id<<",\"role\":"<<get(1,0)<<",\"term\":"<<get(2,0)<<",\"last\":"<<get(4,0)<<",\"commit\":"<<get(5,0)<<",\"applied\":"<<get(6,0)<<",\"base\":"<<get(16,0)<<",\"snapshotBytes\":"<<host_snapshot_size()<<",\"transport\":"<<quote(node->tls?"mtls13":"udp-lab")<<",\"tlsReceived\":"<<(node->tls?node->tls->received():0)<<",\"tlsRejected\":"<<(node->tls?node->tls->denied():0)<<",\"tlsDropped\":"<<(node->tls?node->tls->lost():0)<<",\"revision\":"<<node->db.scalar("SELECT COALESCE(MAX(tx),0) FROM temporal_transactions")<<"}\n";
+  }else if(op=="workflow-simulate"){
+   std::string instance,rev,at,event;input>>instance>>rev>>at;std::vector<std::string> events;while(input>>event){if(events.size()>=100)throw std::runtime_error("Simulation event limit");workflow_replication::name(event);events.push_back(event);}workflow_simulate(node->db,instance,integer(rev,0,SAFE),integer(at,-TIME,TIME),events);
   }else if(op=="workflow-metrics"){
    std::string id,version,rev,at;input>>id>>version>>rev>>at;workflow_metrics(node->db,id,version,integer(rev,0,SAFE),integer(at,-TIME,TIME));
   }else if(op=="scheduler-tick"){
