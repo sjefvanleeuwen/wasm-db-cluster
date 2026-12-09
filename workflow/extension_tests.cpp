@@ -1,6 +1,7 @@
 #include "composition.hpp"
 #include "analytics.hpp"
 #include "governance.hpp"
+#include "worker_transport.hpp"
 #include "activity.hpp"
 #include <iostream>
 #include <cstdlib>
@@ -36,6 +37,12 @@ int main(){
  Mock m;int calls=0;Work work{"order","send","email"};
  Handler h=[&](const Work&,const std::string& id,std::int64_t fence){++calls;return id=="order:send"&&fence==17;};
  check(!dispatch(m,work,h)&&calls==0);m.accepted=true;check(dispatch(m,work,h)&&calls==1&&m.finished);
+ std::vector<std::string> submitted;
+ OperatorTransport adapter([&](const std::string& raw)->std::optional<CommandReceipt>{
+  submitted.push_back(raw);return CommandReceipt{true,17};
+ },[]{return 123;}, "worker",100);
+ check(dispatch(adapter,work,h));
+ check(submitted.size()==2&&submitted[0].find("\"duration\":100")!=std::string::npos&&submitted[1].find("\"fence\":17")!=std::string::npos);
  std::vector<Observation> rows={{"a","","wait",1,100,1,false},{"a","wait","end",2,150,3,true},{"b","","wait",1,110,2,false},{"b","wait","end",2,200,4,true}};
  auto old=mine(rows,2,1000);check(old.instances==2&&old.completed==0);
  auto latest=mine(rows,4,1000);check(latest.completed==2&&latest.transitions==2&&latest.edges.at({"wait","end"}).total_dwell_ms==140);
