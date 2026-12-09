@@ -5,14 +5,13 @@
   "dependencies": {
     "sql.js": "1.13.0"
   },
-  "devDependencies": {
-    "playwright": "1.51.1"
-  },
   "scripts": {
     "test": "node run-provider-tests.js sqljs",
     "test:native": "node run-provider-tests.js native",
     "test:official": "node run-provider-tests.js official",
     "build": "bash build.sh",
-    "test:browser": "node browser-test.js"
+    "test:browser": "npm --prefix frontend test",
+    "build:core": "bash build-core.sh",
+    "build:frontend": "bash frontend/build.sh"
   }
 }

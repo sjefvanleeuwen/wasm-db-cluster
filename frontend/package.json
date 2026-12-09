@@ -1,0 +1,12 @@
+{
+  "name": "raftdb-dashboard",
+  "version": "0.2.0",
+  "private": true,
+  "devDependencies": {
+    "playwright": "1.51.1"
+  },
+  "scripts": {
+    "test": "node browser-test.js",
+    "build": "bash build.sh"
+  }
+}

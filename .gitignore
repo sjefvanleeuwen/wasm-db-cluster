@@ -1,4 +1,6 @@
 node_modules/
 dist/
+core-dist/
+.site/
 index.html
 raft-node.wasm

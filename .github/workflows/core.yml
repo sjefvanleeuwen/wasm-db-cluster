@@ -1,0 +1,62 @@
+name: RaftDB Core CI
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'raft-node.cpp'
+      - 'runtime.js'
+      - 'database.js'
+      - 'providers.js'
+      - 'native-provider.js'
+      - 'tests.js'
+      - 'db-tests.js'
+      - 'provider-tests.js'
+      - 'run-provider-tests.js'
+      - 'build-core.sh'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/actions/core/**'
+      - '.github/workflows/core.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'raft-node.cpp'
+      - 'runtime.js'
+      - 'database.js'
+      - 'providers.js'
+      - 'native-provider.js'
+      - 'tests.js'
+      - 'db-tests.js'
+      - 'provider-tests.js'
+      - 'run-provider-tests.js'
+      - 'build-core.sh'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/actions/core/**'
+      - '.github/workflows/core.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: raftdb-core-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  core:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build and verify core
+        id: core
+        uses: ./.github/actions/core
+        with:
+          force-tests: 'true'
+      - name: Publish versioned core build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.core.outputs.key }}
+          path: core-dist/
+          if-no-files-found: error
+          retention-days: 30

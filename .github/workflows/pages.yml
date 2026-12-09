@@ -1,41 +1,55 @@
-name: Build, test and deploy RaftDB
+name: RaftDB Frontend CI and Pages
 on:
   push:
     branches: [main]
+    paths:
+      - 'frontend/**'
+      - '.github/workflows/pages.yml'
   pull_request:
+    branches: [main]
+    paths:
+      - 'frontend/**'
+      - '.github/workflows/pages.yml'
+  workflow_run:
+    workflows: ["RaftDB Core CI"]
+    types: [completed]
     branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: pages-${{ github.ref }}
+  group: raftdb-frontend-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  build:
+  frontend:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Install WASM compiler
-        run: sudo apt-get update && sudo apt-get install -y clang lld
-      - name: Install pinned SQL.js and browser test dependencies
-        run: npm install --no-audit --no-fund
-      - name: Compile C++ Raft and bundle local WASM assets
-        run: npm run build
-      - name: Test native SQLite
-        run: npm run test:native
-      - name: Test SQL.js WASM
-        run: npm test
-      - name: Install Chromium
-        run: npx playwright install --with-deps chromium
-      - name: Test actual browser dashboard
+      - name: Consume verified core build (rebuild only on cache miss)
+        id: core
+        uses: ./.github/actions/core
+      - name: Install frontend-only dependencies
         run: |
-          python3 -m http.server 8080 --bind 127.0.0.1 --directory dist > /tmp/raftdb-http.log 2>&1 &
+          if [ -f frontend/package-lock.json ]; then npm --prefix frontend ci --no-audit --no-fund; else npm --prefix frontend install --no-audit --no-fund; fi
+      - name: Package dashboard with tested WASM assets
+        run: npm run build:frontend
+      - name: Install Chromium
+        run: npm --prefix frontend exec -- playwright install --with-deps chromium
+      - name: Browser integration and UI tests
+        env:
+          RAFTDB_BASE_URL: http://127.0.0.1:8080/wasm-db-cluster/
+          RAFTDB_FULL_BROWSER_TESTS: ${{ (github.event_name == 'workflow_run' || steps.core.outputs.cache-hit != 'true') && '1' || '0' }}
+        run: |
+          mkdir -p .site
+          ln -s "$PWD/dist" .site/wasm-db-cluster
+          python3 -m http.server 8080 --bind 127.0.0.1 --directory .site > /tmp/raftdb-http.log 2>&1 &
           SERVER=$!
           trap 'kill "$SERVER" || true' EXIT
-          for i in {1..20}; do curl -fsS http://127.0.0.1:8080/ >/dev/null && break; sleep 1; done
+          for i in {1..20}; do curl -fsS "$RAFTDB_BASE_URL" >/dev/null && break; sleep 1; done
           npm run test:browser
       - name: Upload Pages artifact
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
@@ -44,7 +58,7 @@ jobs:
           path: dist
   deploy:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    needs: build
+    needs: frontend
     runs-on: ubuntu-24.04
     permissions:
       contents: read

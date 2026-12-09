@@ -1,0 +1,64 @@
+name: Verified RaftDB core assets
+description: Restore exact tested core WASM assets or build and test them on a cache miss
+inputs:
+  force-tests:
+    description: Recompile and run core tests even on a cache hit
+    default: 'false'
+outputs:
+  cache-hit:
+    description: Whether exact core assets were restored
+    value: ${{ steps.restore.outputs.cache-hit }}
+  key:
+    description: Content-addressed core build key
+    value: ${{ steps.key.outputs.value }}
+runs:
+  using: composite
+  steps:
+    - name: Compute core version
+      id: key
+      shell: bash
+      run: echo "value=raftdb-core-v1-ubuntu24-${{ runner.arch }}-${{ hashFiles('raft-node.cpp', 'runtime.js', 'database.js', 'providers.js', 'native-provider.js', 'tests.js', 'db-tests.js', 'provider-tests.js', 'run-provider-tests.js', 'build-core.sh', 'package.json', 'package-lock.json', '.github/actions/core/action.yml') }}" >> "$GITHUB_OUTPUT"
+    - name: Restore exact verified core assets
+      id: restore
+      uses: actions/cache/restore@v4
+      with:
+        path: core-dist
+        key: ${{ steps.key.outputs.value }}
+    - name: Install WASM compiler
+      if: steps.restore.outputs.cache-hit != 'true' || inputs.force-tests == 'true'
+      shell: bash
+      run: sudo apt-get update && sudo apt-get install -y clang lld
+    - name: Install core dependencies
+      if: steps.restore.outputs.cache-hit != 'true' || inputs.force-tests == 'true'
+      shell: bash
+      run: |
+        if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
+    - name: Compile core WASM and vendor SQL.js
+      if: steps.restore.outputs.cache-hit != 'true' || inputs.force-tests == 'true'
+      shell: bash
+      run: npm run build:core
+    - name: Full native SQLite suite
+      if: steps.restore.outputs.cache-hit != 'true' || inputs.force-tests == 'true'
+      shell: bash
+      run: npm run test:native
+    - name: Full SQL.js WASM suite
+      if: steps.restore.outputs.cache-hit != 'true' || inputs.force-tests == 'true'
+      shell: bash
+      run: npm test
+    - name: Record verified core version
+      if: steps.restore.outputs.cache-hit != 'true' || inputs.force-tests == 'true'
+      shell: bash
+      run: printf '%s\n' '${{ steps.key.outputs.value }}' > core-dist/core-version.txt
+    - name: Save tested core assets
+      if: steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: core-dist
+        key: ${{ steps.key.outputs.value }}
+    - name: Validate core bundle
+      shell: bash
+      run: |
+        test -s core-dist/raft-node.wasm
+        test -s core-dist/vendor/sqljs/sql-wasm.wasm
+        test -s core-dist/vendor/sqljs/sql-wasm.js
+        test "$(cat core-dist/core-version.txt)" = "${{ steps.key.outputs.value }}"

@@ -1,32 +1,50 @@
 # RaftDB — pluggable SQLite providers
 
-Three independent C++ Raft WASM instances communicate through the existing virtual WebSocket network. Each node has a separate logical SQLite database. SQL.js and official SQLite adapters implement the same contract; the replicated state machine has no dependency on either engine. A separate native Node.js SQLite provider is supplied for headless tests and future host integration.
+[Live dashboard](https://sjefvanleeuwen.github.io/wasm-db-cluster/)
 
-## Browser
-Open index.html in a browser with access to cdn.jsdelivr.net. SQL.js 1.13.0 is selected by default; if it fails to load, choose another provider and retry. Provider choice is at initialization, not a live state migration. The dashboard includes sample inventory, replicated insert/update/delete/transfer operations, local read-only query explorer, per-replica SQLite export, protocol trace, pause/step, crash/recovery and partition demo. A write is applied only once the Raft log is committed. A local replica read may be stale.
+Three independent C++ Raft WASM instances communicate through a virtual WebSocket network. Each node has a separate logical SQLite database. SQL.js and official SQLite adapters implement the same contract; the replicated state machine has no dependency on either engine. A native Node.js SQLite provider is supplied for headless tests and future host integration.
 
-For offline use, install npm dependencies and copy the pinned SQL.js artifacts:
+## Independent pipelines
 
-```
+- **RaftDB Core CI**: changes to consensus, transport, state machine, database adapters, core tests, or core dependencies trigger the core workflow. Builds C++ WASM, runs all 37 tests with native SQLite and all 37 with SQL.js WASM, then publishes a versioned core artifact and exact-content cache.
+- **RaftDB Frontend CI and Pages**: changes under `frontend/` trigger UI CI, not core CI. The dashboard consumes the exact content-hashed tested core assets from the cache. It packages the page and tests startup, local WASM assets, three replica views, data replication and partition recovery in Chromium. It publishes only after tests pass.
+- A successful main-branch core run also triggers frontend integration and deployment, including all 37 in-browser tests.
+- On a cache miss (first build, eviction, or changed core source), the frontend workflow builds and runs both core suites before saving and using the assets. No stale-key fallback. This can duplicate work if core and frontend workflows start simultaneously, but it never publishes untested core binaries.
+- Pull requests test without deploying. Both workflows can be dispatched manually. The runner is pinned to Ubuntu 24.04 for Chromium compatibility.
+
+## Source boundaries
+
+| Area | Source |
+|---|---|
+| Raft consensus | `raft-node.cpp` |
+| Virtual network / host | `runtime.js` |
+| Replicated state machine | `database.js` |
+| Database providers | `providers.js`, `native-provider.js` |
+| Core tests | `tests.js`, `db-tests.js`, `provider-tests.js` |
+| Dashboard and browser tests | `frontend/` |
+| Core artifact | `core-dist/` (generated) |
+| Published website | `dist/` (generated) |
+
+## Local development
+
+Requires Node.js 22.16+, Clang, LLD and Python 3.
+
+```bash
 npm install
-mkdir -p vendor/sqljs
-cp node_modules/sql.js/dist/sql-wasm.js node_modules/sql.js/dist/sql-wasm.wasm vendor/sqljs/
-python -m http.server 8000
+npm --prefix frontend install
+npm run build:core
+npm run test:native
+npm test
+npm run build:frontend
+python3 -m http.server 8080 --directory dist
 ```
 
-Open http://localhost:8000. For the official adapter, obtain the official SQLite WASM distribution from https://www.sqlite.org/download.html and extract its jswasm directory into vendor/official (including sqlite3.js and sqlite3.wasm); the loader prefers those files when served over HTTP. The vendor binaries are NOT bundled because downloads were blocked. For a different official version ensure its API is compatible.
+Open http://localhost:8080. After changing only UI code, run `npm run build:frontend` again; no C++ compilation is needed. To run browser tests, install Chromium with `npm --prefix frontend exec -- playwright install --with-deps chromium`, then use `npm run test:browser` with the server running. Set `RAFTDB_FULL_BROWSER_TESTS=1` to additionally run the 37 core tests in Chromium. `npm run build` builds both core and frontend.
 
-## Contract
-`DatabaseProvider` has `name` and `create(nodeId)`, returning a synchronous `DatabaseConnection`: `exec(sql)`, `run(sql,...params)`, `all(sql,...params)`, `export(): Uint8Array`, `close()`. Initialization of WASM libraries happens outside the provider. See providers.js and native-provider.js. `database.js` owns the deterministic inventory transaction logic, audit/deduplication and Raft commit event handling. The adapters never see Raft RPCs. Existing network provider and WASM binary are unchanged.
+The SQL.js dependency is vendored in the published site; no CDN is needed for the default provider. The optional official SQLite provider requires a compatible distribution under `dist/vendor/official/` or network access to its CDN. Its actual WASM integration has not been verified. Provider selection is at initialization, not live migration.
 
-## Tests
-`npm run test:native` (Node.js 22.16+) runs 37 tests against native SQLite + real Raft WASM, without dependencies. Verified 37/37. `npm test` executes the same suite using SQL.js WASM after npm install. `npm run test:official` executes it using the optional official WASM dependency. Those two dependency-specific suites and live browser operation could not be verified in this environment because the WASM dependencies were unavailable. The HTML JavaScript syntax was checked with Node. The browser has a Run all 37 tests button. `test-results-native.txt` contains actual results; `test-results-sqljs.txt` records the missing dependency error, not a failed consensus test.
+## Contract and limitations
 
-## Limits
-Three logical databases share the loaded SQLite WASM engine instance in the browser, but not database contents. Each Raft node has its own WASM instance/memory. Native provider creates separate temporary SQLite files and removes them on close; crash/recovery in the lab preserves process memory. No durable Raft state, snapshots, arbitrary SQL writes, linearizable reads, live provider migration, or unlimited log (256 entries). A native production adapter requires persistence, error recovery and a real network host. SQL.js and official SQLite browser integration are implemented but unverified.
+`DatabaseProvider` has `name` and `create(nodeId)`, returning a synchronous `DatabaseConnection`: `exec(sql)`, `run(sql,...params)`, `all(sql,...params)`, `export(): Uint8Array`, `close()`. Initialization happens outside the provider. The adapters never see Raft RPCs. The state machine applies deterministic inventory commands only after quorum commit, with audit/deduplication. Local replica reads may be stale.
 
-## GitHub Pages
-The Actions workflow builds and tests the project and publishes the dashboard. In Settings → Pages select GitHub Actions as the source.
-
-### CI and deployment
-Run `npm install`, `npm run build`, `npm test` and `npm run test:native`. The generated `dist/` contains the dashboard and locally hosted SQL.js WASM artifacts. The CI browser test blocks all external requests, tests sample data, partition recovery, and the 37 in-browser tests. The official SQLite provider remains available; to test it locally install a compatible `@sqlite.org/sqlite-wasm` version separately. The Pages site is a public in-browser demo, not a hosted persistent database service.
+Three logical databases share the loaded SQLite WASM engine instance in the browser, but not database contents. Each Raft node has its own WASM instance/memory. Native provider creates separate temporary SQLite files and removes them on close; crash/recovery in the lab preserves process memory. No durable Raft state, snapshots, arbitrary SQL writes, linearizable reads, live provider migration, or unlimited log (256 entries). A native production adapter requires persistence, error recovery and a real network host. GitHub Pages serves a client-side simulation, not a hosted persistent database service.
