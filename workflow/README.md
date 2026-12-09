@@ -6,7 +6,7 @@ This module is independent of database migration track M. It uses portable C++17
 |---|---|---|
 | W1 | Deterministic version-pinned state machine, start/signal, optimistic revision, command deduplication, independent tests | Verified: native CI run 48232327193 |
 | W2 | Native temporal store adapter, replicated atomic transitions, historical valid/transaction-time queries | Local adapter verified in CI run 48232956242; W2b native replicated adapter verified in CI run 48233437506 |
-| W3 | Durable timers, activities, retries, transactional outbox, fencing and recovery | Planned |
+| W3 | Durable timers, activities, retries, transactional outbox, fencing and recovery | W3a durable timer journal implemented; CI pending; activities/outbox remain |
 | W4 | Parallel tokens, joins, compensation and subflows | Planned |
 | W5 | BPMN/DMN import and validation, human tasks, authorization and AI activities | Planned |
 | W6 | Browser WASM and WASI host integration, process mining, simulation and benchmarks | Planned |
@@ -46,3 +46,13 @@ The same portable C++ interpreter runs only on committed commands. SQLite transa
 This branch incorporates the native mTLS host and peer transport from main at 2f8b078; main itself has not been changed. The native cluster remains a trusted loopback operator interface with no client authorization or quorum-fenced reads. The workflow path currently uses full-history scans and direct SQLite statements inside the committed application callback, not the general native transaction sequencer. No atomic business-data mutation, outbox, timers, parallel tokens, production security or browser/WASI integration is claimed. The small command envelope limits definition size; a separate replicated definition registry is future work.
 
 Independent CTest builds the actual native Raft cluster and runs the existing three-process temporal regression scenario extended with workflow version, stale/invalid/terminal outcomes, historical reads, duplicate requests, reserved relation, failover, minority isolation, automatic snapshot catch-up and restart assertions on both UDP and mTLS. Native build and all four CTest suites passed in CI run 48233437506 (kernel, local temporal, UDP Raft, mTLS Raft). Full main-branch integration and browser/WASI verification remain outstanding.
+
+## W3a — durable revision-bound timers
+
+A successful workflow start or signal can optionally include a timer object {id,event,due}. The event must be an outgoing edge of the newly reached step, the timer ID must not have been used in that instance, and due must be no earlier than the transition's effective valid time. A savepoint rolls back the workflow event if timer creation is invalid; the rejection receipt still commits. Creation and transition are atomic. Timers use append-only bitemporal workflow_timers records keyed instance:id:1 (pending) and instance:id:2 (fired or stale). The generic cluster temporal write interface reserves the relation case-insensitively.
+
+The local diagnostic command due-timers NOW LIMIT (1..100) lists pending due timers in deterministic due/key order. An external trusted scheduler submits a normal workflow signal carrying fire:timer-id, the original expected workflow revision and configured event. Both explicit proposed time and effective valid time must be at least due. The committed transition and fired marker share a transaction; repeated, early, incorrect or superseded fires cannot perform another transition. A due timer whose original workflow revision was superseded records a stale marker on a correctly formed fire attempt. The caller must provide trustworthy times and unique positive Raft request IDs. No OS wall clock is read on replicas.
+
+Snapshots and retained-log recovery preserve pending and final timer records. The UDP and mTLS integration suites exercise atomic rejection, historical queries, early/wrong event rejection, stale revisions, duplicate fire attempts, failover, pending timers through compaction and whole-cluster restart. CI pending.
+
+This is a durable timer protocol, not yet an automatic production timer service. Discovery is a local diagnostic query, not quorum-fenced. A stale read may propose unnecessary commands but the committed application validates them. The external scheduler, activity leasing, retries/backoff, timeout policies, transactional outbox and worker fencing remain W3b/W3c. No external effects execute inside the Raft callback. Browser/WASI and production authentication remain outstanding.
