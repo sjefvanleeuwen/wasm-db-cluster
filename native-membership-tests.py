@@ -322,10 +322,11 @@ with tempfile.TemporaryDirectory() as d:
             offline_args=[db,target,3,port,runtime,pins]
             floor_mirror.mkdir(mode=0o700)
             mirrored.add(target)
-            def offline(op,*args,expected=0,interrupt=None,now=None):
+            def offline(op,*args,expected=0,interrupt=None,now=None,clock_step=None):
                 settings=env(slot=target)
                 if interrupt:settings['RAFTDB_TEST_RECOVERY_INTERRUPT']=interrupt
                 if now is not None:settings['RAFTDB_TEST_RECOVERY_TIME']=str(now)
+                if clock_step:settings['RAFTDB_TEST_RECOVERY_CLOCK_STEP']=clock_step
                 p=subprocess.run([importer,op,*map(str,args)],env=settings,capture_output=True,text=True,timeout=30)
                 assert p.returncode==expected,(op,p.returncode,p.stdout,p.stderr)
                 return json.loads(p.stdout) if expected==0 else p.stderr
@@ -378,6 +379,11 @@ with tempfile.TemporaryDirectory() as d:
             (identity/binding_name).unlink()
             reject(args(target),'pending recovery publication')
             assert (identity/binding_name).read_bytes()==before_floors
+            expired=challenge['expires']
+            assert 'authorization expired' in offline('--recovery-resume',*offline_args,expected=1,now=expired-1,
+                                                       clock_step=f'after-file-verification:{expired}')
+            assert not db.exists() and not read_mirrored_registry(target)['challenge']['consumed']
+            assert (identity/binding_name).read_bytes()==before_floors
             offline('--recovery-resume',*offline_args,expected=86,interrupt='after-floors')
             # A crash can leave the primary one generation behind the mirror.
             # The next start must preserve the newer, consumed challenge.
@@ -385,9 +391,17 @@ with tempfile.TemporaryDirectory() as d:
             reject(args(target),'pending recovery publication')
             assert read_mirrored_registry(target)['challenge']['consumed']
             assert read_mirrored_registry(target)==read_mirrored_registry(target,floor_mirror)
-            expired=challenge['expires']
             assert 'Only expired' in offline('--recovery-renew-challenge',*offline_args,expected=1,now=expired-1)
             assert not db.exists()
+            pending=read_mirrored_registry(target)['pending']
+            staged_db=Path(pending['scratch'])
+            staged_digest=hashlib.sha256(staged_db.read_bytes()).hexdigest()
+            assert 'authorization expired' in offline('--recovery-resume',*offline_args,expected=1,now=expired-1,
+                                                       clock_step=f'after-floors:{expired}')
+            assert not db.exists() and hashlib.sha256(staged_db.read_bytes()).hexdigest()==staged_digest
+            assert read_mirrored_registry(target)['pending']==pending
+            reject(args(target),'pending recovery publication')
+            print('PASS: expiry after file verification or floor sync keeps the exact scratch file fenced')
             assert 'authorization expired' in offline('--recovery-resume',*offline_args,expected=1,now=expired)
             renewal=offline('--recovery-renew-challenge',*offline_args,now=expired)
             assert renewal['firstEnrollment'] and renewal['nonce']!=challenge['nonce']
@@ -930,8 +944,10 @@ with tempfile.TemporaryDirectory() as d:
                         reject(args(lost),'enrolled database missing')
                         runtime=os.getenv('RAFTDB_RECOVERY_RUNTIME','native')
                         recovery_args=[str(lost_db),str(lost),'3',str(port),runtime,str(certs)]
-                        def offline(op,extra=(),ok=True,now=None):
-                            p=subprocess.run([importer,op,*recovery_args,*map(str,extra)],env=offline_env(now),capture_output=True,text=True,timeout=30)
+                        def offline(op,extra=(),ok=True,now=None,clock_step=None):
+                            settings=offline_env(now)
+                            if clock_step:settings['RAFTDB_TEST_RECOVERY_CLOCK_STEP']=clock_step
+                            p=subprocess.run([importer,op,*recovery_args,*map(str,extra)],env=settings,capture_output=True,text=True,timeout=30)
                             if ok:
                                 assert p.returncode==0,(p.returncode,p.stdout,p.stderr)
                                 return json.loads(p.stdout)
@@ -1039,6 +1055,13 @@ with tempfile.TemporaryDirectory() as d:
                             f.seek(100);f.write(original_byte)
                         if cycle==0:
                             prepared.unlink()
+                        else:
+                            assert 'authorization expired' in offline('--recovery-resume',ok=False,now=rebuild_time-1,
+                                                                       clock_step=f'after-directory-sync:{rebuild_time}')
+                            assert lost_db.read_bytes()==saved_publication
+                            assert read_mirrored_registry(lost)['pending']==pending
+                            reject(args(lost),'pending recovery publication')
+                            print('PASS: expiry after destination sync keeps the installed database fenced')
                         replacement_challenge=offline('--recovery-rebuild-challenge',now=rebuild_time)
                         assert not replacement_challenge['firstEnrollment']
                         fresh=offline_tool('--recovery-manifest',private_checkpoint(checkpoint),lost,
