@@ -255,12 +255,15 @@ static void receive_frames(){
  }
 }
 #include "workflow/native_scheduler.inc"
+#include "workflow/native_metrics.inc"
 static bool automatic_scheduler=false;
 static void command_line(const std::string& line){
  try{
   std::istringstream input(line);std::string op;input>>op;
   if(op=="status"){
    std::cout<<"{\"id\":"<<node->id<<",\"role\":"<<get(1,0)<<",\"term\":"<<get(2,0)<<",\"last\":"<<get(4,0)<<",\"commit\":"<<get(5,0)<<",\"applied\":"<<get(6,0)<<",\"base\":"<<get(16,0)<<",\"snapshotBytes\":"<<host_snapshot_size()<<",\"transport\":"<<quote(node->tls?"mtls13":"udp-lab")<<",\"tlsReceived\":"<<(node->tls?node->tls->received():0)<<",\"tlsRejected\":"<<(node->tls?node->tls->denied():0)<<",\"tlsDropped\":"<<(node->tls?node->tls->lost():0)<<",\"revision\":"<<node->db.scalar("SELECT COALESCE(MAX(tx),0) FROM temporal_transactions")<<"}\n";
+  }else if(op=="workflow-metrics"){
+   std::string id,version,rev,at;input>>id>>version>>rev>>at;workflow_metrics(node->db,id,version,integer(rev,0,SAFE),integer(at,-TIME,TIME));
   }else if(op=="scheduler-tick"){
    std::string now;input>>now;int id=scheduler_tick(integer(now,-TIME,TIME));std::cout<<"{\"accepted\":"<<id<<"}\n";
   }else if(op=="scheduler-on"||op=="scheduler-off"){
