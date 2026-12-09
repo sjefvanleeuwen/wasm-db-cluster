@@ -64,7 +64,7 @@ class TemporalStore {
   for(let i=0;i<old.length;i++){const r=old[i];if(r.tx_from===tx)d.run('DELETE FROM temporal_versions WHERE version_id=?',r.version_id);else d.run('UPDATE temporal_versions SET tx_to=? WHERE version_id=?',tx,r.version_id);if(flags[i]&1)this.insert(table,key,r.valid_from,from,tx,r.value_json);if(flags[i]&2)this.insert(table,key,to,r.valid_to,tx,r.value_json);}
   if(value!==undefined)this.insert(table,key,from,to,tx,JSON.stringify(temporalJSON(value)));
  }
- apply(tx,recordedAt,changes){for(const c of temporalChanges(changes))this.replace(tx,c.table,c.key,c.from??recordedAt,c.to??null,c.op==='set'?c.value:undefined);}
+ apply(tx,recordedAt,changes){const normalized=temporalChanges(changes),machine=typeof currentStateMachine==='function'?currentStateMachine():null;if(machine&&(typeof currentQueryKernel!=='function'||currentQueryKernel()))return machine.batch(this,tx,recordedAt,normalized);for(const c of normalized)this.replace(tx,c.table,c.key,c.from??recordedAt,c.to??null,c.op==='set'?c.value:undefined);}
  resolve(o={}){
   const latest=this.latest();if([o.asOf,o.knownAt,o.knownHlc].filter(v=>v!==undefined).length>1)throw Error('Choose one transaction-time selector');
   let tx=latest.tx;

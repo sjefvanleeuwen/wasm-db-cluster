@@ -196,6 +196,32 @@ function runQueryKernelTests(module,provider){
    const s=x.databases[0];same(s.clientReceipt('root','request-123').id,a.id);same(s.temporal.query({table:'records'}).map(r=>r.value.v),[1]);check(m.transactionCalls>0&&x.equal(),'receipt parity failed');
   }finally{x.close()}
  });
+ test('C++ command envelope decoder handles escaped keys, nested operations and JSON syntax',()=>{
+  const m=currentStateMachine();
+  same(m.decode('{"nested":{"op":"delete"},"\\u006fp":"tr\\u0061nsfer","x":[true,false,null,1e-2]}'),12);
+  same(m.decode('{"op":"secWrite","changes":[{"op":"set","value":{"op":"delete"}}]}'),5);
+  for(const s of ['{"op":"bogus"}','{"op":"put","x":01}','{"op":"put"} garbage','{"op":"put","x":[1,]}','{"op":5}'])throws(()=>m.decode(s));
+  throws(()=>m.decode(JSON.stringify({op:'put',x:'x'.repeat(512)})));
+ });
+ test('C++ security dispatch preflights every child write before applying any mutation',()=>{
+  const x=new DatabaseCluster(module,provider,42,()=>1000),m=currentStateMachine(),before=m.securityCalls;
+  try{x.step(3500);const ids=new StaticIdentityProvider();ids.register('admin-token','root');ids.register('alice-token','alice');const g=new SecurityGateway(x,ids);
+   g.bootstrap('root','A');g.setIdentity('admin-token','alice',{tenant:'A',roles:['writer'],attrs:{}});
+   g.setPolicy('admin-token','write',{effect:'allow',action:'write',role:'writer',table:'records'});
+   const put=c=>{const id=x.submitTemporal(x.leaders()[0],c);x.step(3500);same(x.status(id).outcome,'applied')};
+   put([{op:'set',table:'records',key:'a',from:0,value:{tenant:'A',v:1}},{op:'set',table:'records',key:'b',from:0,value:{tenant:'B',v:2}}]);
+   throws(()=>g.write('alice-token',[{op:'set',table:'records',key:'a',from:0,value:{tenant:'A',v:3}},{op:'set',table:'records',key:'b',from:0,value:{tenant:'A',v:4}}]));
+   x.step(3500);same(x.databases[0].temporal.query({table:'records',key:'a'}).map(r=>r.value.v),[1]);
+   g.write('alice-token',[{op:'set',table:'records',key:'a',from:0,value:{tenant:'A',v:3}}]);x.step(3500);
+   same(x.databases[0].temporal.query({table:'records',key:'a'}).map(r=>r.value.v),[3]);check(x.equal()&&m.securityCalls>before,'security dispatch not active');
+  }finally{x.close()}
+ });
+ test('C++ temporal batch dispatch uses validated changes and preserves both records',()=>{
+  const x=new DatabaseCluster(module,provider,42,()=>1000),m=currentStateMachine(),before=m.batchCalls;
+  try{x.step(3500);const id=x.submitTemporal(x.leaders()[0],[{op:'set',table:'records',key:'a',from:0,value:{v:1}},{op:'set',table:'records',key:'b',from:0,value:{v:2}}]);x.step(3500);
+   same(x.status(id).outcome,'applied');same(x.databases[0].temporal.query({table:'records'}).map(r=>r.value.v),[1,2]);check(x.equal()&&m.batchCalls>before,'batch not active');
+  }finally{x.close()}
+ });
  return results;
 }
 if(typeof module!=='undefined')module.exports=runQueryKernelTests;

@@ -3,10 +3,12 @@
  * The existing replicated SQL transaction/savepoint encloses each call. */
 class WasmStateMachine{
  constructor(module){
-  this.context=null;this.txContext=null;this.calls=0;this.transactionCalls=0;
+  this.context=null;this.txContext=null;this.secContext=null;this.batchContext=null;this.calls=0;this.transactionCalls=0;this.securityCalls=0;this.batchCalls=0;
   const get=()=>{if(!this.context)throw Error('State machine host is not active');return this.context};
   const row=i=>{const c=get(),r=c.rows?.[i];if(!r)throw Error('Invalid state row');return r};
   const tx=()=>{if(!this.txContext)throw Error('Transaction host is not active');return this.txContext};
+  const sec=()=>{if(!this.secContext)throw Error('Security host is not active');return this.secContext};
+  const batch=()=>{if(!this.batchContext)throw Error('Batch host is not active');return this.batchContext};
   const item=(c,i)=>i===0?c.command.sku:c.command.to;
   const snapshot=(c,i)=>c.db.all('SELECT sku,label,quantity FROM inventory WHERE sku=?',item(c,i))[0];
   this.x=new WebAssembly.Instance(module,{sqlite_host:{
@@ -35,13 +37,50 @@ class WasmStateMachine{
    tx_inventory_get:i=>{const c=tx();return c.db.all('SELECT quantity FROM inventory WHERE sku=?',item(c,i))[0]?.quantity??-1},
    tx_inventory_write:(i,action,qty)=>{const c=tx(),sku=item(c,i);if(action===0)c.db.run('INSERT INTO inventory(sku,label,quantity) VALUES(?,?,?) ON CONFLICT(sku) DO UPDATE SET label=excluded.label, quantity=excluded.quantity',sku,c.command.label,qty);else if(action===1)c.db.run('DELETE FROM inventory WHERE sku=?',sku);else c.db.run('UPDATE inventory SET quantity=quantity+? WHERE sku=?',qty,sku);return 0},
    tx_inventory_history:n=>{const c=tx();for(let i=0;i<n;i++){const after=snapshot(c,i);if(JSON.stringify(c.before[i])!==JSON.stringify(after))c.state.temporal.replace(c.index,'inventory',item(c,i),c.at,null,after)}return 0},
-   tx_inventory_reject:reason=>{tx().outcome=reason===0?'rejected: missing item or quantity out of range':'rejected: invalid transfer';return 1}
+   tx_inventory_reject:reason=>{tx().outcome=reason===0?'rejected: missing item or quantity out of range':'rejected: invalid transfer';return 1},
+   sec_bootstrapped:()=>sec().store.history(SECURITY_IDENTITIES).length?1:0,
+   sec_identity:()=>{const c=sec();c.identity=c.policy.identity(c.cmd.actor);return c.identity?1:0},
+   sec_admin:()=>sec().policy.admin(sec().cmd.actor)?1:0,
+   sec_metadata:op=>{const c=sec(),cmd=c.cmd,t=c.store;
+    if(op===0)t.replace(c.index,SECURITY_IDENTITIES,cmd.subject,c.at,null,{tenant:cmd.tenant,roles:['security-admin'],attrs:{}});
+    else if(op===2)t.replace(c.index,INTEGRITY_RELATION,cmd.key,INTEGRITY_MIN,null,cmd.value??undefined);
+    else t.replace(c.index,op===3?SECURITY_IDENTITIES:SECURITY_POLICIES,op===3?cmd.subject:cmd.key,cmd.from??c.at,cmd.to??null,cmd.value??undefined);
+    return 0},
+   sec_count:()=>sec().cmd.changes.length,
+   sec_managed:i=>{const c=sec(),table=c.cmd.changes[i].table;if(!c.managed)c.managed=new Set(sqlSchemas(c.store,{validAt:c.at,asOf:c.previous}).map(s=>s.name));return c.managed.has(table)?1:c.managed.has(table.toLowerCase())?2:0},
+   sec_before:i=>{const c=sec(),ch=c.cmd.changes[i];if(securityReserved(ch.table))return -2;c.beforeTable=ch.table;c.before=c.store.during({table:ch.table,key:ch.key,from:ch.from??c.at,to:ch.to??null,asOf:c.previous});return c.before.length},
+   sec_before_allowed:i=>{const c=sec();return c.policy.canWrite(c.identity,c.beforeTable,c.before[i].value)?1:0},
+   sec_kind:i=>sec().cmd.changes[i].op==='delete'?0:1,
+   sec_after_allowed:i=>{const c=sec(),ch=c.cmd.changes[i];return c.policy.canWrite(c.identity,ch.table,ch.value)?1:0},
+   sec_apply:managed=>{const c=sec();if(managed)c.outcome=applySqlCommand(c.state,c.index,c.at,c.previous,{op:'sqlPatch',base:c.previous,changes:c.cmd.changes});else c.store.apply(c.index,c.at,c.cmd.changes);return c.outcome==='applied'?0:1},
+   sec_reject:reason=>{sec().outcome=['rejected: authorization denied','rejected: security already initialized','rejected: mixed managed and generic writes'][reason];return 1},
+   batch_count:()=>batch().changes.length,
+   batch_apply:i=>{const c=batch(),ch=c.changes[i];c.store.replace(c.index,ch.table,ch.key,ch.from??c.at,ch.to??null,ch.op==='set'?ch.value:undefined);return 0}
   }}).exports;
-  if(this.x.state_abi()!==2)throw Error('Unsupported state machine ABI');
+  if(this.x.state_abi()!==3)throw Error('Unsupported state machine ABI');
+ }
+ decode(text){
+  const bytes=new TextEncoder().encode(text);if(bytes.length>this.x.state_command_capacity())throw Error('Command exceeds 511 bytes');
+  new Uint8Array(this.x.memory.buffer,this.x.state_command_buffer(),bytes.length).set(bytes);
+  const code=this.x.state_decode(bytes.length);if(code<0)throw Error('Invalid C++ command envelope');return code;
+ }
+ security(state,index,at,previous,cmd){
+  if(this.secContext)throw Error('Reentrant security command');
+  const code=['secBootstrap','secFence','secConstraint','secIdentity','secPolicy','secWrite'].indexOf(cmd.op);
+  const c={state,index,at,previous,cmd,store:state.temporal,policy:new TemporalPolicyEngine(state.temporal,at,previous),outcome:'applied'};
+  this.secContext=c;
+  try{const rc=this.x.state_security(code);if(rc<0||rc>1)throw Error('C++ security dispatch failed');this.securityCalls++;return c.outcome}finally{this.secContext=null}
+ }
+ batch(store,index,at,changes){
+  if(this.batchContext)throw Error('Reentrant temporal batch');
+  this.batchContext={store,index,at,changes};
+  try{if(this.x.state_batch()!==0)throw Error('C++ temporal batch failed');this.batchCalls++}finally{this.batchContext=null}
  }
  apply(state,index,id,text,command){
   if(this.txContext)throw Error('Reentrant replicated transaction');
-  const op=command.op.startsWith('sec')?0:['sqlSchema','sqlPatch'].includes(command.op)?1:command.op==='temporal'?2:({put:3,delete:4,adjust:5,transfer:6})[command.op];
+  const code=this.decode(text),names=['secBootstrap','secFence','secConstraint','secIdentity','secPolicy','secWrite','sqlSchema','sqlPatch','temporal','put','delete','adjust','transfer'];
+  if(names[code]!==command.op)throw Error('Command decoder mismatch');
+  const op=code<=5?0:code<=7?1:code-6;
   const c={state,db:state.db,index,id,text,command,op,client:op===0?securityClientRequest(command):null,outcome:'applied',open:false};
   this.txContext=c;
   try{const rc=this.x.state_apply(op,command.qty??0);if(rc!==0)throw Error('C++ transaction rejected: '+rc);this.transactionCalls++;return c.outcome}

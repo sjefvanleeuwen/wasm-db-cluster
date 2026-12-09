@@ -56,8 +56,24 @@ extern "C" i32 host_tx_inventory_write(i32 i,i32 action,double q){if(action==0)q
 extern "C" i32 host_tx_inventory_history(i32){return 0;}
 extern "C" i32 host_tx_inventory_reject(i32){outcome=1;return 1;}
 static int count(const char* table){std::string q="SELECT COUNT(*) FROM ";q+=table;auto* s=prep(q.c_str());assert(sqlite3_step(s)==SQLITE_ROW);int n=sqlite3_column_int(s,0);sqlite3_finalize(s);return n;}
+static int secMode=0,secAllowed=1,secApplied=0,batchApplied=0;
+extern "C" i32 host_sec_bootstrapped(){return secMode;}
+extern "C" i32 host_sec_identity(){return 1;}
+extern "C" i32 host_sec_admin(){return secAllowed;}
+extern "C" i32 host_sec_metadata(i32){++secApplied;return 0;}
+extern "C" i32 host_sec_count(){return 2;}
+extern "C" i32 host_sec_managed(i32 i){return secMode==2?i:0;}
+extern "C" i32 host_sec_before(i32){return 1;}
+extern "C" i32 host_sec_before_allowed(i32){return secAllowed;}
+extern "C" i32 host_sec_kind(i32){return 1;}
+extern "C" i32 host_sec_after_allowed(i32){return secAllowed;}
+extern "C" i32 host_sec_apply(i32){++secApplied;return 0;}
+extern "C" i32 host_sec_reject(i32){return 1;}
+extern "C" i32 host_batch_count(){return 2;}
+extern "C" i32 host_batch_apply(i32){++batchApplied;return 0;}
+static i32 decode(const std::string& text){for(size_t i=0;i<text.size();++i)state_command_buffer()[i]=text[i];return state_decode(static_cast<i32>(text.size()));}
 int main(){
- assert(state_abi()==2&&sqlite3_open(":memory:",&db)==SQLITE_OK);
+ assert(state_abi()==3&&sqlite3_open(":memory:",&db)==SQLITE_OK);
  exec("CREATE TABLE v(id INTEGER PRIMARY KEY,vf INTEGER NOT NULL,vt INTEGER,tf INTEGER NOT NULL,tt INTEGER,j TEXT NOT NULL,CHECK(vt IS NULL OR vf<vt),CHECK(tt IS NULL OR tf<tt))");
  exec("BEGIN");apply(1,0,inf,"old");exec("COMMIT");
  exec("BEGIN");apply(2,100,200,"new");exec("COMMIT");
@@ -72,6 +88,13 @@ int main(){
  integrityFail=1;assert(state_apply(2,0)==0&&outcome==1&&count("journal")==3&&count("effects")==1&&count("receipts")==3);integrityFail=0;outcome=0;
  assert(state_apply(3,10)==0&&quantities[0]==10);quantities[1]=5;assert(state_apply(6,4)==0&&quantities[0]==6&&quantities[1]==9);
  assert(state_apply(6,99)==0&&outcome==1&&quantities[0]==6&&quantities[1]==9);
+ assert(decode("{\"op\":\"secWrite\",\"changes\":[{\"op\":\"set\",\"v\":{\"op\":\"delete\"}}]}")==5);
+ assert(decode("{\"nested\":{\"op\":\"delete\"},\"\\u006fp\":\"tr\\u0061nsfer\"}")==12);
+ assert(decode("{\"op\":\"temporal\",\"x\":[1e-2,true,false,null]}")==8);
+ assert(decode("{\"op\":\"put\",\"x\":01}")==-1&&decode("{\"op\":\"unknown\"}")==-1);
+ assert(state_security(0)==0&&secApplied==1);secMode=1;assert(state_security(0)==1&&secApplied==1);
+ secMode=2;assert(state_security(5)==1&&secApplied==1);secMode=0;secAllowed=0;assert(state_security(5)==1&&secApplied==1);secAllowed=1;
+ assert(state_security(5)==0&&secApplied==2);assert(state_batch()==0&&batchApplied==2);
  assert(sqlite3_close(db)==SQLITE_OK);
  puts("PASS: native C++ temporal state sequencer with real SQLite, historical correction, same-revision changes, transaction receipts, replay, integrity rollback and inventory");
 }

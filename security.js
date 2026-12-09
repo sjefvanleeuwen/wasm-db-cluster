@@ -91,6 +91,7 @@ class TemporalPolicyEngine {
 }
 function applySecurityCommand(state,index,at,previous,c){
  const t=state.temporal,cmd=validateSecurityCommand(c),op=cmd.op,policy=new TemporalPolicyEngine(t,at,previous);
+ const machine=typeof currentStateMachine==='function'?currentStateMachine():null;if(machine&&(typeof currentQueryKernel!=='function'||currentQueryKernel()))return machine.security(state,index,at,previous,cmd);
  if(op==='secBootstrap'){
   if(t.history(SECURITY_IDENTITIES).length)return 'rejected: security already initialized';
   t.replace(index,SECURITY_IDENTITIES,cmd.subject,at,null,{tenant:cmd.tenant,roles:['security-admin'],attrs:{}});return 'applied';
