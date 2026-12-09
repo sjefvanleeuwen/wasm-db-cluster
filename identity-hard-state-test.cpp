@@ -137,5 +137,19 @@ int main(){
   assert(f.pending_recovery_publication()["test"]=="pending");
   rejected([&]{f.issue_recovery_nonce(200);});
  }
+ // Losing the identity binding must not allow a new token to be minted
+ // over the surviving records, even with no local database.
+ const auto binding=root+"/node1.identity";
+ const auto savedBinding=binding+".saved";
+ std::filesystem::rename(binding,savedBinding);
+ assert(setenv("RAFTDB_IDENTITY_MODE","new",1)==0);
+ rejected([&]{NativeIdentityFence f(bound,1,3,20000,"genesis","native-test");});
+ assert(!std::filesystem::exists(binding));
+ std::filesystem::rename(savedBinding,binding);
+ assert(setenv("RAFTDB_IDENTITY_MODE","resume",1)==0);
+ {
+  NativeIdentityFence f(bound,1,3,20000,"genesis","native-test",true,true);
+  assert(f.pending_recovery_publication()["test"]=="pending");
+ }
  std::filesystem::remove_all(root);
 }

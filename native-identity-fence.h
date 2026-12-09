@@ -104,11 +104,13 @@ public:
   }else{
    if(errno!=ENOENT)fail("cannot read identity record");
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
-   if(createEnrollment){
-    for(const auto& prior:{recoveryRecord,pendingRecord}){
+   if(createEnrollment||modeValue=="new"){
+    // A surviving record proves this is not a blank registry for this slot.
+    // Leave it intact rather than minting a new token that cannot match it.
+    for(const auto& prior:{securityRecord,hardStateRecord,recoveryRecord,pendingRecord}){
      struct stat status{};
      if(fstatat(directory.v,prior.c_str(),&status,AT_SYMLINK_NOFOLLOW)==0||errno!=ENOENT)
-      fail("offline enrollment has records without a slot binding");
+      fail("identity records exist without a slot binding");
     }
    }else
 #endif
@@ -124,7 +126,7 @@ public:
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
 private:
  J read_recovery_record(const std::string& name,bool optional=false){
-  Fd fd(openat(directory.v,name.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC));
+  Fd fd(openat(directory.v,name.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK));
   if(fd.v<0){if(optional&&errno==ENOENT)return J();fail("recovery record unavailable");}
   private_file(fd.v);auto j=J::parse(read_all(fd.v));
   if(!j.is_object()||j.at("version")!=1||j.at("token")!=tokenValue)fail("invalid token-bound recovery record");
@@ -182,7 +184,10 @@ public:
   if(continuation!=!expiredPublicationNonce.empty())fail("pending publication requires explicit renewal");
   if(!continuation&&!enrollmentOnly)(void)recovery_floors();
   if(!now||!ttl||ttl>300||now>UINT64_MAX-ttl)fail("invalid recovery challenge time");
-  auto previous=read_recovery_record(recoveryRecord,!continuation);
+  // The importer only requests a renewal after checking the expired pending
+  // manifest and its exact file. A lost challenge can be replaced there, but
+  // publication still requires fresh signatures, a new nonce and the floors.
+  auto previous=read_recovery_record(recoveryRecord,true);
   if(!previous.is_null()){
    if(previous.size()!=7||!previous.at("consumed").is_boolean()||!previous.at("expires").is_number_unsigned()||!previous.at("issued").is_number_unsigned()||
       !valid_token(previous.at("nonce").get<std::string>()))fail("invalid recovery challenge");
