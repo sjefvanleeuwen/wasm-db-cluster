@@ -2,6 +2,7 @@
 // Offline tooling for trusted local checkpoint exports. A donor export is
 // NOT a quorum certificate and must not be used as an authority attestation.
 #include "identity-recovery-proof.h"
+#include "raft-pipe-codec.h"
 #include <nlohmann/json.hpp>
 #include <string>
 namespace raft_identity {
@@ -10,19 +11,27 @@ struct RecoveryCheckpoint {
  std::uint32_t index=0,term=0,currentTerm=0,configIndex=0;
  int state=0;
  Registry registry;
- std::string snapshot;
+ std::string snapshot,genesisBinding;
 };
 inline bool parse_recovery_checkpoint(const std::string& raw,RecoveryCheckpoint& out){
  using J=nlohmann::json;
  try{
   if(raw.empty()||raw.size()>4u*1024u*1024u)return false;
   auto j=J::parse(raw);
-  if(!j.is_object()||j.size()!=4||j.at("format")!="raftdb-recovery-checkpoint-v1")return false;
+  if(!j.is_object()||j.size()!=(j.contains("genesisBinding")?5:4)||j.at("format")!="raftdb-recovery-checkpoint-v1")return false;
   auto bounded=[](const J& v,int lo,int hi){
    if(!v.is_number_integer()||v.get<double>()<lo||v.get<double>()>hi)throw std::runtime_error("Checkpoint integer range");
    return v.get<int>();
   };
   RecoveryCheckpoint c{};
+  if(j.contains("genesisBinding")){
+   c.genesisBinding=j.at("genesisBinding").get<std::string>();
+   constexpr std::size_t manifestSize=6+65*slots;
+   const auto& binding=c.genesisBinding;
+   if(binding.size()!=3+2*manifestSize||binding[0]<'3'||binding[0]>'7'||binding[1]!=':'||binding[2+manifestSize]!=':'||
+      !raft_pipe::valid_manifest(binding.substr(2,manifestSize),slots)||
+      !raft_pipe::valid_manifest(binding.substr(3+manifestSize),slots))return false;
+  }
   c.source=bounded(j.at("sourceSlot"),0,6);c.currentTerm=bounded(j.at("currentTerm"),1,2147483647);
   c.snapshot=j.at("snapshot").get<std::string>();
   if(c.snapshot.empty()||c.snapshot.size()>1024u*1024u)return false;
@@ -41,8 +50,13 @@ inline bool parse_recovery_checkpoint(const std::string& raw,RecoveryCheckpoint&
   out=std::move(c);return true;
  }catch(const std::exception&){return false;}
 }
+// Sparse deployments bind the signed snapshot digest to the exact genesis.
+inline std::string checkpoint_payload(const RecoveryCheckpoint& c){
+ return c.genesisBinding.empty()?c.snapshot:c.genesisBinding+":"+c.snapshot;
+}
 inline bool checkpoint_manifest(const RecoveryCheckpoint& c,unsigned target,const Pin& nonce,std::uint64_t issued,std::uint64_t expires,RecoveryManifest& out,bool firstEnrollment=false){
- if(target>=slots||c.source>=slots||!(c.voters&(1u<<c.source))||(c.voters&(1u<<target)))return false;
+ if(target>=slots||c.source>=slots||!(c.voters&(1u<<c.source))||(c.voters&(1u<<target))||
+    (firstEnrollment&&c.genesisBinding.empty()))return false;
  const auto& r=c.registry.records()[target];
  if(!r.epoch||r.revoked||r.staged!=Pin{})return false;
  RecoveryManifest m{};m.firstEnrollment=firstEnrollment;m.cluster=c.registry.cluster();m.nonce=nonce;m.slot=target;m.voters=c.voters;
@@ -50,7 +64,8 @@ inline bool checkpoint_manifest(const RecoveryCheckpoint& c,unsigned target,cons
  m.configIndex=c.configIndex;m.checkpointIndex=c.index;m.checkpointTerm=c.term;m.currentTerm=c.currentTerm;
  m.issued=issued;m.expires=expires;
  auto registry=c.registry.snapshot();
- if(!recovery_digest(c.snapshot.data(),c.snapshot.size(),m.snapshotDigest)||
+ const auto payload=checkpoint_payload(c);
+ if(!recovery_digest(payload.data(),payload.size(),m.snapshotDigest)||
     !recovery_digest(registry.data(),registry.size(),m.registryDigest))return false;
  RecoveryMessage encoded{};if(!recovery_message(m,encoded))return false;
  out=m;return true;

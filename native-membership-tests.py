@@ -258,7 +258,7 @@ with tempfile.TemporaryDirectory() as d:
             def matching_checkpoints():
                 exports=[call(i,'recovery-checkpoint') for i in range(3)]
                 if any('snapshot' not in e for e in exports):return None
-                if len({(e['snapshot'],e['currentTerm']) for e in exports})!=1:return None
+                if len({(e['snapshot'],e['currentTerm'],e['genesisBinding']) for e in exports})!=1:return None
                 return exports
             exports=until(matching_checkpoints)
             checkpoint_paths=[]
@@ -283,11 +283,16 @@ with tempfile.TemporaryDirectory() as d:
             extra=[certs/'ca.pem',certs/'node3.pem',certs/'node3.key',certs/'authority.pem',bundle_path]
             write_enrollment(endorsements=endorsements[:1])
             assert 'authorization rejected' in offline('--enrollment-import',*offline_args,*extra,expected=1)
+            wrong_genesis={**exports[0],'genesisBinding':'4'+exports[0]['genesisBinding'][1:]}
+            write_enrollment(checkpoint=wrong_genesis)
+            assert 'authorization rejected' in offline('--enrollment-import',*offline_args,*extra,expected=1)
             write_enrollment()
             wrong_key=[*extra[:2],certs/'node4.key',*extra[3:]]
             assert 'authorization rejected' in offline('--enrollment-import',*offline_args,*wrong_key,expected=1)
             assert not db.exists()
             offline('--enrollment-import',*offline_args,*extra,expected=86,interrupt='after-marker')
+            reject(args(target),'pending recovery publication')
+            offline('--recovery-resume',*offline_args,expected=86,interrupt='after-floors')
             reject(args(target),'pending recovery publication')
             published=offline('--recovery-resume',*offline_args)
             assert published=={'published':True,'slot':target,'checkpointIndex':generated['checkpointIndex'],

@@ -30,6 +30,7 @@
 #error Identity log experiment requires a non-browser dynamic host
 #endif
 #include "identity-lifecycle.h"
+#include "identity-genesis-config.h"
 #include "identity-admin-input.h"
 #include "identity-rotation-policy.h"
 #if !defined(RAFTDB_WASI_PIPE)
@@ -182,17 +183,19 @@ static void stage_verified_recovery(Db& db,const std::string& exported,
  const raft_identity::RecoveryManifest& manifest,const raft_identity::RecoveryFloor& floor,int floorVote,
  const raft_identity::Registry& genesis,EVP_PKEY* authority,const std::vector<unsigned char>& authoritySignature,
  X509_STORE* trust,const std::vector<raft_identity::RecoveryEndorsement>& endorsements,
- X509* localCert,EVP_PKEY* localKey,std::uint64_t now){
+ X509* localCert,EVP_PKEY* localKey,std::uint64_t now,const std::string& genesisBinding={}){
  using namespace raft_identity;
  RecoveryCheckpoint c{};RecoveryManifest expected{};RecoveryMessage actual{},canonical{};
  VerifiedCredential local{};
- if(!parse_recovery_checkpoint(exported,c)||!c.registry.extends(genesis)||manifest.slot>=slots||
+ if(!parse_recovery_checkpoint(exported,c)||c.genesisBinding!=genesisBinding||!c.registry.extends(genesis)||manifest.slot>=slots||
     (manifest.firstEnrollment&&genesis.records()[manifest.slot].epoch)||
     !checkpoint_manifest(c,manifest.slot,manifest.nonce,manifest.issued,manifest.expires,expected,manifest.firstEnrollment)||
     !recovery_message(expected,canonical)||!recovery_message(manifest,actual)||canonical!=actual||
     !localCert||!localKey||X509_check_private_key(localCert,localKey)!=1||
-    !credential_fingerprints(localCert,local)||local.certificate!=manifest.certificate||local.publicKey!=manifest.publicKey||
-    !verify_recovery_bundle(manifest,floor,c.registry,c.snapshot.data(),c.snapshot.size(),authority,authoritySignature,trust,endorsements,now))
+    !credential_fingerprints(localCert,local)||local.certificate!=manifest.certificate||local.publicKey!=manifest.publicKey)
+  throw std::runtime_error("Recovery checkpoint authorization rejected");
+ auto payload=checkpoint_payload(c);
+ if(!verify_recovery_bundle(manifest,floor,c.registry,payload.data(),payload.size(),authority,authoritySignature,trust,endorsements,now))
   throw std::runtime_error("Recovery checkpoint authorization rejected");
  // Validate the replacement leaf against both TLS purposes at trusted time.
  for(int purpose:{X509_PURPOSE_SSL_CLIENT,X509_PURPOSE_SSL_SERVER}){
@@ -281,6 +284,7 @@ struct NodeHost {
  MaterializedReads materializedReads;
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
  raft_identity::Registry identities;
+ std::string genesisBinding;
  unsigned emptyGenesisSlots=0;
  bool identityRecovery=true,rotationMode=false,localEnabled=false,catchupOnly=false;int publishedConfig=-1;unsigned fixedAllowed=0,activeAllowed=0;
  raft_identity::Pin localCertificate{},localPublicKey{};
@@ -403,6 +407,13 @@ struct NodeHost {
    identities=identity_genesis(tls->manifest(),tls->key_manifest(),dynamic_initial_peers,rotationMode);
 #endif
    emptyGenesisSlots=127u&~raft_identity::active_mask(identities);
+   if(emptyGenesisSlots){
+#if defined(RAFTDB_WASI_PIPE)
+    genesisBinding=raft_identity::genesis_binding(dynamic_initial_peers,pipeManifest,pipeKeyManifest);
+#else
+    genesisBinding=raft_identity::genesis_binding(dynamic_initial_peers,tls->manifest(),tls->key_manifest());
+#endif
+   }
 #else
    const auto& boundManifest=manifest;
 #endif
@@ -1059,7 +1070,9 @@ static void command_line(const std::string& line){
    payload["membership"]={voters,0,config};payload["identityRegistry"]=node->identities.snapshot();
    snap.bytes=payload.dump();snapshot_header(node->db,snap);
    if(snap.bytes.size()>1024*1024)throw std::runtime_error("Recovery checkpoint export limit");
-   auto exported=ClientJson{{"format","raftdb-recovery-checkpoint-v1"},{"sourceSlot",node->id},{"currentTerm",current},{"snapshot",snap.bytes}}.dump();
+   ClientJson checkpoint={{"format","raftdb-recovery-checkpoint-v1"},{"sourceSlot",node->id},{"currentTerm",current},{"snapshot",snap.bytes}};
+   if(!node->genesisBinding.empty())checkpoint["genesisBinding"]=node->genesisBinding;
+   auto exported=checkpoint.dump();
    if(exported.size()>4*1024*1024)throw std::runtime_error("Recovery checkpoint bridge limit");
    std::cout<<exported<<"\n";
 #endif
@@ -1069,7 +1082,7 @@ static void command_line(const std::string& line){
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
    if(static_cast<unsigned>(target)&~node->activeAllowed)throw std::runtime_error("Membership contains a retired or unauthorized credential");
    if(node->rotationMode&&(static_cast<unsigned>(target)&~static_cast<unsigned>(get(20,0))&~node->fixedAllowed))
-    throw std::runtime_error("Rotated learners require authenticated membership promotion");
+    throw std::runtime_error("Learners using credentials outside genesis require authenticated membership promotion");
 #endif
    int index=membership_propose(target);
    if(!index)throw std::runtime_error("Membership change not ready: stable leader, committed log and caught-up learner required");

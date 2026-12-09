@@ -358,7 +358,7 @@ public:
    if(rotation&&std::string(rotation)!="1")throw std::runtime_error("Invalid rotation experiment mode");
    clusterProtocol=std::string(rotation?"raftdb/2/":"raftdb/1/")+cluster;
    if(emptySlots){
-    const auto genesis=std::to_string(initial)+":"+manifest()+key_manifest();
+    const auto genesis=raft_identity::genesis_binding(initial,manifest(),key_manifest());
     Pin fingerprint{};unsigned len=0;
     if(EVP_Digest(genesis.data(),genesis.size(),fingerprint.data(),&len,EVP_sha256(),nullptr)!=1||len!=fingerprint.size())
      throw std::runtime_error("Invalid TLS genesis digest");

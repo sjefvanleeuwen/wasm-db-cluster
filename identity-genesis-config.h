@@ -3,9 +3,13 @@
 #include <charconv>
 #include <cstdlib>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 
 namespace raft_identity {
+inline std::string genesis_binding(int initial,const std::string& certificates,const std::string& keys){
+ return std::to_string(initial)+":"+certificates+":"+keys;
+}
 inline unsigned configured_empty_slots(int initial){
  const char* configured=std::getenv("RAFTDB_GENESIS_EMPTY_MASK");
  if(!configured)return 0;
