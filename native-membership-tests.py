@@ -215,7 +215,7 @@ with tempfile.TemporaryDirectory() as d:
             return receipt
         def completion_on_disk(slot,index):
             with sqlite3.connect(root/f'node{slot}.sqlite') as conn:
-                return conn.execute('SELECT 1 FROM native_raft_identity_completions WHERE proposal_index=?',(index,)).fetchone()==(1,)
+                return conn.execute('SELECT 1 FROM identity_operation_completions WHERE proposal_index=?',(index,)).fetchone()==(1,)
         l=until(leader)
         denied_on_leader(status_request,alice_token,403)
         denied_on_leader(status_request,revoked_token,403)
