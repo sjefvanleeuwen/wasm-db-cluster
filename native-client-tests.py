@@ -110,6 +110,25 @@ with tempfile.TemporaryDirectory() as d:
         assert api(l,{**w,'changes':[change('a','A',4)]},tok)[0]==409
         assert api(l,{'op':'secWrite','ik':'client-0002','changes':[change('b','A',4)]},tok)[0]==403
         assert api(l,q,tok)[1]['rows'][0]['values']['v']==3
+        def fact(table,key,tenant,**values):
+            return {'op':'set','table':table,'key':key,'from':0,'value':{'tenant':tenant,**values}}
+        for table in ('assertedTypes','subclasses'):
+            submit('secPolicy',actor='root',key='read-'+table,value={
+                'effect':'allow','action':'read','role':'writer','table':table,'columns':'*'})
+        submit('temporal',changes=[
+            fact('assertedTypes','car','A',entity='car',type='EV'),
+            fact('assertedTypes','truck','B',entity='truck',type='EV'),
+            fact('subclasses','vehicle','A',child='EV',parent='Vehicle'),
+            fact('subclasses','private','B',child='Vehicle',parent='PrivateAsset'),
+        ])
+        ontology={'op':'ontologyClosure','kind':'type','input':{'op':'scan','table':'assertedTypes'},
+                  'hierarchy':{'op':'scan','table':'subclasses'}}
+        code,r=api(l,{'op':'query','plan':ontology},tok)
+        assert code==200 and [x['values'] for x in r['rows']]==[
+            {'entity':'car','type':'EV'},{'entity':'car','type':'Vehicle'}],(code,r)
+        submit('secPolicy',actor='root',key='deny-parent',value={
+            'effect':'deny','action':'read','role':'writer','table':'subclasses','columns':['parent']})
+        assert api(l,{'op':'query','plan':ontology},tok)[0]==400
         assert api(next(i for i in nodes if i!=l),q,tok)[0]==503
         stop(l);l=until(leader);assert api(l,q,tok)[0]==200
         other=next(i for i in nodes if i!=l);stop(other)

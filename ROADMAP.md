@@ -11,7 +11,7 @@ Security-first, provider-neutral, temporal-by-default architecture. Keep core an
 | R | Dynamic Raft membership: learners, replicated joint consensus, dynamic dashboard, durable configuration and snapshot recovery | R1/R2 browser membership verified (48290306405); R3 interrupted transition recovery verified (48296378444); R4a pre-pinned native/WASI dynamic deployment verified; R4b.1 local identity registry native verification passed; R4b.2 guarded membership API implemented, CI pending |
 | R4c | Distributed Key Vault and Secrets Management: encrypted versioned secrets, cryptographic operations, key providers, temporal authorization and audit | Planned — after R4b.3 distributed identity and transport verification; no vault implemented yet |
 | 4 | C++ analytical provider, columnar temporal OLAP, vectorized execution, windows and materialized views | ACTIVE — columnar snapshot and interval aggregation, snapshot windows and standalone revision-pinned materialized views implemented |
-| 5 | Temporal ontology engine, semantic relationships and inference | Planned |
+| 5 | Temporal ontology engine, semantic relationships and inference | ACTIVE — bitemporal subclass and subproperty inference available through shared C++ query plans |
 | 6 | Extended GraphQL and Prisma-style typed nested SDK | Planned |
 | 7 | Governed AI agents, tool access, decision provenance and temporal context | Planned |
 | Optional | SPARQL/RDF interoperability adapter | Planned |
@@ -307,3 +307,11 @@ Reproduce the native aggregation comparison with `python3 analytics-benchmark.py
 The standalone trusted operator supports persistent snapshot and interval materialized views with explicit revision reads and atomic, monotonic refresh. Tests use separate processes to exercise refresh, stale revision rejection, conflicting definitions and removal. The SQLite/Raft store remains the source of temporal data.
 
 Remaining acceptance gates include materialized views for authenticated distributed queries, additional window frames, and comparative profiling on browser, Wasmer and distributed hosts.
+
+## Phase 5 — Temporal ontology
+
+The `ontologyClosure` operator reads asserted types or relationships and hierarchy rules as ordinary bitemporal query inputs. It follows subclass and subproperty edges, includes the direct assertions, and returns coalesced half-open validity intervals. Both inputs use the same transaction revision and validity context. In authenticated queries, tenant, row and column policies apply before a rule or assertion can contribute to the closure. The number of intermediate facts and inference work are bounded.
+
+Native tests cover transitive rules, temporal corrections, cycles, alternate derivations, and historical snapshots. The real HTTPS tests verify tenant and column restrictions on both inputs. Chromium and Wasmer use the same C++ operator.
+
+Open work includes a versioned ontology schema and rule catalog, richer inference, per-derivation provenance, incremental indexing and the typed query bindings in Phase 6.

@@ -148,6 +148,35 @@ with tempfile.TemporaryDirectory() as d:
         run('snapshot',2,50,json.dumps(invalid),expected=1)
     print('PASS: snapshot windows, stable ties, partitions, running aggregates, null ordering and validation')
 
+    ontology_revision=apply(4,
+        set_('assertedTypes','car',{'entity':'car','type':'ElectricVehicle'},0,100),
+        set_('subclasses','evVehicle',{'child':'ElectricVehicle','parent':'Vehicle'},10,70),
+        set_('subclasses','vehicleAsset',{'child':'Vehicle','parent':'Asset'},20,80),
+        set_('subclasses','evAsset',{'child':'ElectricVehicle','parent':'Asset'},60,90),
+        set_('subclasses','cycle',{'child':'Asset','parent':'ElectricVehicle'}),
+        set_('assertedRelations','charger',{'source':'charger','predicate':'smartCharges','target':'car'}),
+        set_('subproperties','smartCharges',{'child':'smartCharges','parent':'charges'},20,40),
+        set_('subproperties','charges',{'child':'charges','parent':'interactsWith'},30,50),
+    )
+    types={'op':'ontologyClosure','kind':'type','input':scan('assertedTypes'),'hierarchy':scan('subclasses')}
+    assert sorted((r['values']['type'],r['validFrom'],r['validTo']) for r in query(types,rev=ontology_revision))==[
+        ('Asset',20,90),('ElectricVehicle',0,100),('Vehicle',10,70),
+    ]
+    assert {v['type'] for v in values(snap(types,rev=ontology_revision,at=70))}=={'Asset','ElectricVehicle'}
+    relationships={'op':'ontologyClosure','kind':'relationship','input':scan('assertedRelations'),'hierarchy':scan('subproperties')}
+    relations=query(relationships,rev=ontology_revision)
+    assert sorted((r['values']['predicate'],r['validFrom'],r['validTo']) for r in relations)==[
+        ('charges',20,40),('interactsWith',30,40),('smartCharges',0,100),
+    ]
+    assert all(r['values']['source']=='charger' and r['values']['target']=='car' for r in relations)
+    corrected=apply(5,set_('subclasses','evVehicle',{'child':'ElectricVehicle','parent':'Equipment'},35,45))
+    assert {v['type'] for v in values(snap(types,rev=ontology_revision,at=40))}=={'Asset','ElectricVehicle','Vehicle'}
+    assert {v['type'] for v in values(snap(types,rev=corrected,at=40))}=={'ElectricVehicle','Equipment'}
+    assert not query(types,rev=2)
+    run('snapshot',corrected,40,json.dumps({**types,'kind':'unknown'}),expected=1)
+    run('snapshot',corrected,40,json.dumps({**types,'hierarchy':scan('products')}),expected=1)
+    print('PASS: bitemporal ontology closure, subclass and subproperty inference, cycles and policy-compatible inputs')
+
     # The scratch path is opt-in and trusted local only. Do not silently use
     # plaintext scratch for authenticated queries.
     import os

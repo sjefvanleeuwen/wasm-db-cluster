@@ -10,6 +10,7 @@
 #include <functional>
 #include <cmath>
 #include <numeric>
+#include <tuple>
 #include "query-aggregate.h"
 extern "C" {
  int qk_capacity(); int qk_abi();
@@ -91,6 +92,65 @@ static Rows coalesce(const Rows& rows){
  int n=qk_coalesce(rows.size());check(n);Rows out;for(int i=0;i<n;++i)out.push_back({rows[qk_out_left()[i]].values,qk_out_from()[i],qk_out_to()[i]});return out;
 }
 struct Context {I revision;double from,to;bool snapshot;};
+
+// Apply subclass or subproperty rules only where both the assertion and
+// every rule in the derivation are valid. Both inputs are ordinary plans
+// and have already passed the caller's scan policy.
+static Rows ontology_closure(const Rows& assertions,const Rows& hierarchy,bool relationships){
+ Dict terms;
+ auto term=[&](const Row& row,const std::string& field){
+  const auto& value=get(row,field);
+  require(value.is_string(),"Expected an ontology term");
+  const auto& text=value.get_ref<const std::string&>();
+  require(!text.empty()&&text.size()<=256,"Invalid ontology term length");
+  return terms.id(value);
+ };
+
+ struct Edge {int parent;double from,to;};
+ std::map<int,std::vector<Edge>> parents;
+ for(const auto& row:hierarchy){
+  auto child=term(row,"child");
+  auto parent=term(row,"parent");
+  parents[child].push_back({parent,row.from,row.to});
+ }
+
+ struct Fact {int source,predicate,target;double from,to;};
+ std::vector<Fact> closure;
+ std::set<std::tuple<int,int,int,double,double>> seen;
+ auto accept=[&](Fact fact){
+  if(seen.emplace(fact.source,fact.predicate,fact.target,fact.from,fact.to).second){
+   require(closure.size()<CAP,"Ontology result limit exceeded");
+   closure.push_back(fact);
+  }
+ };
+ for(const auto& row:assertions){
+  if(relationships)accept({term(row,"source"),term(row,"predicate"),term(row,"target"),row.from,row.to});
+  else accept({term(row,"entity"),term(row,"type"),0,row.from,row.to});
+ }
+
+ int work=0;
+ for(std::size_t next=0;next<closure.size();++next){
+  const auto fact=closure[next];
+  auto edges=parents.find(fact.predicate);
+  if(edges==parents.end())continue;
+  for(const auto& edge:edges->second){
+   require(++work<=1000000,"Ontology inference work limit exceeded");
+   auto from=std::max(fact.from,edge.from),to=std::min(fact.to,edge.to);
+   if(from<to)accept({fact.source,edge.parent,fact.target,from,to});
+  }
+ }
+
+ Rows result;
+ result.reserve(closure.size());
+ for(const auto& fact:closure){
+  const auto& source=terms.vals[fact.source];
+  const auto& predicate=terms.vals[fact.predicate];
+  J values=relationships?J{{"source",source},{"predicate",predicate},{"target",terms.vals[fact.target]}}
+                        :J{{"entity",source},{"type",predicate}};
+  result.push_back({std::move(values),fact.from,fact.to});
+ }
+ return coalesce(result);
+}
 
 struct Measure {std::string as,field;int fn;};
 static Measure aggregate_measure(const J& measure,std::string alias){
@@ -651,6 +711,13 @@ class Engine {
   if(op=="window"){
    require(context.snapshot,"Window functions require a snapshot query");
    return window(eval(p.at("input"),depth+1),p);
+  }
+  if(op=="ontologyClosure"){
+   const auto& kind=p.at("kind");
+   require(p.size()==4&&(kind=="type"||kind=="relationship"),"Invalid ontology query");
+   auto assertions=eval(p.at("input"),depth+1);
+   auto hierarchy=eval(p.at("hierarchy"),depth+1);
+   return ontology_closure(assertions,hierarchy,kind=="relationship");
   }
   if(external&&(op=="sort"||op=="group"||op=="join"||op=="joinGraph")){Rows out;auto yield=[&](Row r){out.push_back(std::move(r));cap(out);return true;};if(op=="sort")spill_sort(p,depth,yield);else if(op=="group")spill_group(p,depth,yield);else if(op=="join")spill_join(p,depth,yield);else spill_graph(p,depth,yield);return out;}
   if(op=="join"||op=="leftJoin"||op=="antiJoin"||op=="semiJoin"||op=="intersect"||op=="difference"||op=="union"){

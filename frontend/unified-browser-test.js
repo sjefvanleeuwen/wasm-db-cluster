@@ -44,6 +44,14 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
   check(query(b,150,window)[0].running===135,'window ordering and running sum');
   const securedWindow=c.client('alice',{...analytics,plan:window},1300);
   check(securedWindow.status===200&&securedWindow.body.rows.length===1&&securedWindow.body.rows[0].values.running===55,'secured window');
+  const ontologyRev=apply('temporal',1350,{changes:[
+   set('types','car',{entity:'car',type:'EV'}),
+   set('subclasses','vehicle',{child:'EV',parent:'Vehicle'},100,200),
+   set('subclasses','asset',{child:'Vehicle',parent:'Asset'},140,180),
+  ]});
+  const ontology={op:'ontologyClosure',kind:'type',input:scan('types'),hierarchy:scan('subclasses')};
+  check(query(ontologyRev,150,ontology).map(r=>r.type).sort().join(',')==='Asset,EV,Vehicle','transitive ontology closure');
+  check(query(ontologyRev,180,ontology).map(r=>r.type).sort().join(',')==='EV,Vehicle','ontology half-open validity');
   check(c.client('alice',{...q,select:'SELECT secret FROM products'},1301).status===400,'denied column');
   const write={op:'secWrite',ik:'browser-0001',changes:[set('products','A',{id:1,price:40,tenant:'A',secret:99},125,175)]};
   check(c.client('alice',write,1302).status===200,'secured write');
