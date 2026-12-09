@@ -29,7 +29,7 @@ function compileTemporalSelect(sql,params=[]){
   const args=[];do{
    const f=field();let pred;
    if(accept('IS')){const neg=accept('NOT');need('NULL');pred={op:'isNull',field:f};if(neg)pred={op:'not',arg:pred}}
-   else{const op={'=':'eq','!=':'ne','<>':'ne','<':'lt','<=':'le','>':'gt','>=':'ge'}[tokens[pos++]];if(!op)throw Error('Expected comparison');need('?');if(pi>=params.length)throw Error('Missing bound value');const value=params[pi++];if(value!==null&&!['string','number','boolean'].includes(typeof value)||typeof value==='number'&&!Number.isFinite(value))throw Error('Invalid bound value');pred={op,field:f,value}}
+   else{const op={'=':'eq','!=':'ne','<>':'ne','<':'lt','<=':'le','>':'gt','>=':'ge'}[tokens[pos++]];if(typeof op!=='string')throw Error('Expected comparison');need('?');if(pi>=params.length)throw Error('Missing bound value');const value=params[pi++];if(value!==null&&!['string','number','boolean'].includes(typeof value)||typeof value==='number'&&!Number.isFinite(value))throw Error('Invalid bound value');pred={op,field:f,value}}
    args.push(pred);if(args.length>32)throw Error('Predicate limit')
   }while(accept('AND'));
   plan={op:'filter',input:plan,where:args.length===1?args[0]:{op:'and',args}}

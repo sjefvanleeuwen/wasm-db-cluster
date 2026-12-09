@@ -6,7 +6,7 @@ function runPlanningIncrementTests(module,provider){
   x=new DatabaseCluster(module,provider,42,()=>1000);x.step(3500);
   const put=changes=>{let id=x.submitTemporal(x.leaders()[0],changes);x.step(3500);check(x.status(id).outcome==='applied','not committed');return x.databases[0].temporal.latest().tx};
   const engine=(o={},iterator)=>{const s=x.databases[0].temporal,c=algebraContext(s,o);return new TemporalAlgebra((t,a,k)=>algebraScan(s,c,t,a,undefined,k),c,iterator||((t,a,k)=>algebraScanRows(s,c,t,a,undefined,k)))};
-  fn({x,put,engine});check(x.equal()&&!x.viol&&!x.fatal,'replica mismatch');results.push({name:'Planning: '+name,pass:true})
+  fn({x,put,engine});x.step(3500);check(x.equal()&&!x.viol&&!x.fatal,'replica mismatch');results.push({name:'Planning: '+name,pass:true})
  }catch(e){results.push({name:'Planning: '+name,pass:false,error:e.message})}finally{x?.close()}};
  test('Current and historical scans use different predicates without leaking later corrections',({x,put})=>{
   const first=put([fact('a','1',{v:1},0)]);put([fact('a','1',{v:2},0)]);const s=x.databases[0].temporal;

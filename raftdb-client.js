@@ -1,5 +1,6 @@
 'use strict';
 const https=require('node:https'),{performance}=require('node:perf_hooks'),{setTimeout:delay}=require('node:timers/promises');
+const {compileTemporalSelect}=require('./query-compiler');
 const MUTATIONS=new Set(['/write','/identity','/policy','/constraint']);
 const ROUTES=new Set([...MUTATIONS,'/query','/sql','/export','/audit','/policy-history']);
 const RETRY_CODES=new Set(['ECONNREFUSED','ECONNRESET','ETIMEDOUT','EPIPE','EHOSTUNREACH','ENETUNREACH','ERR_STREAM_PREMATURE_CLOSE']);
@@ -52,6 +53,7 @@ class RaftDBClient{
   throw new RaftDBClientError('No available leader',{statusCode:503,requestKey:key,uncertain,cause:last});
  }
  query(plan,options={}){return this.request('/query',{plan,options})}
+ select(sql,params=[],options={}){return this.query(compileTemporalSelect(sql,params),options)}
  sql(request,options={}){return this.request('/sql',{request,options})}
  write(changes,key){return this.request('/write',{changes},key)}
  export(plan,options={}){return this.request('/export',{plan,options})}
