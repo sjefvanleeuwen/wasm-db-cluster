@@ -1,5 +1,7 @@
 // Proof of possession regression tests using real OpenSSL signatures and CA.
-#include "identity-enrollment.h"
+#include "identity-challenge.h"
+#include <thread>
+#include <atomic>
 #include <cassert>
 #include <openssl/ec.h>
 using namespace raft_identity;
@@ -61,4 +63,26 @@ int main(){
  changed=c;changed.expires=now+301;assert(!verify(changed,sign(leafKey.get(),changed)));
  assert(!verify_enrollment(empty.get(),leaf.get(),c.cluster,c,proof,now,verified));
  assert(!verify_enrollment(trust.get(),reissued.get(),c.cluster,c,proof,now,verified));
+ ChallengeStore challenges(c.cluster);
+ EnrollmentChallenge issued{},consumed{};
+ assert(challenges.issue("admin",3,0,Action::enroll,fp.certificate,now,issued));
+ auto signedChallenge=sign(leafKey.get(),issued);
+ assert(!challenges.verify_once("other",issued.nonce,trust.get(),leaf.get(),signedChallenge,now,consumed,verified));
+ assert(challenges.verify_once("admin",issued.nonce,trust.get(),leaf.get(),signedChallenge,now,consumed,verified));
+ assert(!challenges.verify_once("admin",issued.nonce,trust.get(),leaf.get(),signedChallenge,now,consumed,verified));
+ assert(challenges.issue("admin",3,0,Action::enroll,fp.certificate,now,issued));
+ assert(!challenges.verify_once("admin",issued.nonce,trust.get(),leaf.get(),sign(otherKey.get(),issued),now,consumed,verified));
+ assert(!challenges.verify_once("admin",issued.nonce,trust.get(),leaf.get(),sign(leafKey.get(),issued),now,consumed,verified));
+ assert(challenges.issue("admin",3,0,Action::enroll,fp.certificate,now,issued,1));
+ assert(!challenges.consume("admin",issued.nonce,now+1,consumed));
+ assert(!challenges.issue("admin",3,0,Action::enroll,fp.certificate,now,issued,301));
+ assert(challenges.issue("admin",3,0,Action::stage,fp.certificate,now,issued));
+ std::atomic<int> wins{0};
+ auto attempt=[&]{EnrollmentChallenge local{};if(challenges.consume("admin",issued.nonce,now,local))++wins;};
+ std::thread a(attempt),b(attempt);a.join();b.join();assert(wins==1);
+ for(unsigned i=0;i<256;++i)assert(challenges.issue("admin",3,0,Action::stage,fp.certificate,now,issued));
+ assert(!challenges.issue("admin",3,0,Action::stage,fp.certificate,now,issued));
+ assert(challenges.issue("admin",3,0,Action::stage,fp.certificate,now+120,issued));
+ ChallengeStore restarted(c.cluster);
+ assert(!restarted.consume("admin",issued.nonce,now+120,consumed));
 }
