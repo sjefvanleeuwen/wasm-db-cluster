@@ -87,11 +87,18 @@ static int offline_recovery_main(int argc,char** argv){
  const auto floors=fence.recovery_floors();const auto& sec=floors.at("security");const auto& hard=floors.at("hardState");
  RecoveryFloor floor{};floor.cluster=expected_cluster;floor.slot=slot;floor.allowed=sec.at("allowed").get<unsigned>();
  for(unsigned i=0;i<slots;++i)floor.epochs[i]=std::stoull(sec.at("epochs")[i].get<std::string>());
- // The older independent record stores epochs, not the last active pin.
- // Restrict initial recovery to slots whose last observed epoch is genesis.
- // Repeated lost-disk recovery requires a future independent active-map floor.
- if(floor.epochs[slot]!=1||!(floor.allowed&(1u<<slot)))throw std::runtime_error("Offline recovery requires a last-observed genesis credential");
- floor.previousCertificate=genesis.records()[slot].active;floor.previousPublicKey=genesis.public_key(floor.previousCertificate);
+ if(!floor.epochs[slot]||!(floor.allowed&(1u<<slot)))throw std::runtime_error("Offline recovery requires an eligible previous active credential");
+ if(sec.contains("activeCertificates")){
+  floor.previousCertificate=identity_pin(sec.at("activeCertificates")[slot].get<std::string>());
+  floor.previousPublicKey=identity_pin(sec.at("activeKeys")[slot].get<std::string>());
+  for(unsigned i=0;i<slots;++i)if(floor.epochs[i]){
+   floor.certificates[i]=identity_pin(sec.at("activeCertificates")[i].get<std::string>());
+   floor.keys[i]=identity_pin(sec.at("activeKeys")[i].get<std::string>());
+  }
+ }else{
+  for(auto epoch:floor.epochs)if(epoch>1)throw std::runtime_error("Legacy rotated security floor requires explicit migration");
+  floor.previousCertificate=genesis.records()[slot].active;floor.previousPublicKey=genesis.public_key(floor.previousCertificate);
+ }
  floor.configIndex=sec.at("configIndex").get<unsigned>();floor.commit=hard.at("commit").get<unsigned>();floor.term=hard.at("term").get<unsigned>();
  int floorVote=hard.at("vote").get<int>();
  auto destination=fence.path();
@@ -150,7 +157,13 @@ static int offline_recovery_main(int argc,char** argv){
  std::array<std::uint64_t,slots> epochs{};for(unsigned i=0;i<slots;++i)epochs[i]=checkpoint.registry.records()[i].epoch;
  int vote=m.currentTerm==floor.term?floorVote:-1;
  now=recovery_now();if(now<m.issued||now>=m.expires)throw std::runtime_error("Recovery bundle expired before publication");
- fence.authorize_recovery_publication(recovery_hex(m.nonce.data(),32),recovery_hex(digest.data(),32),now,epochs,m.configIndex,active_mask(checkpoint.registry),m.currentTerm,vote,m.checkpointIndex);
+ std::array<std::string,slots> committedCertificates{},committedKeys{};
+ for(unsigned i=0;i<slots;++i){
+  const auto& r=checkpoint.registry.records()[i];
+  committedCertificates[i]=recovery_hex(r.active.data(),32);
+  committedKeys[i]=recovery_hex(checkpoint.registry.public_key(r.active).data(),32);
+ }
+ fence.authorize_recovery_publication(recovery_hex(m.nonce.data(),32),recovery_hex(digest.data(),32),now,epochs,m.configIndex,active_mask(checkpoint.registry),m.currentTerm,vote,m.checkpointIndex,committedCertificates,committedKeys);
  // Linux no-replace rename: no window with an overwritten live database or
  // duplicate hard link. If unavailable, fail closed; no unsafe fallback.
 #if defined(SYS_renameat2)
