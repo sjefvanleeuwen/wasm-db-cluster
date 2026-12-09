@@ -123,6 +123,9 @@ int main(int argc,char** argv){
   auto exchange=[&](const std::string& line,bool bridge,bool first=false){
    auto deadline=Clock::now()+std::chrono::seconds(first?20:5);if(!first)child.write_line(line,deadline);
    for(int i=0;i<1024;++i){auto s=child.read_line(deadline);
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+    if(s.rfind("@identity-policy ",0)==0){tls.publish_policy(static_cast<unsigned>(integer(s.c_str()+17,0,127)));continue;}
+#endif
     if(s.rfind("@send ",0)==0){auto f=raft_pipe::unhex(s.substr(6));int from=raft_pipe::field(f,1),to=raft_pipe::field(f,2);if(from!=id||to<0||to>=n||to==id)throw std::runtime_error("Guest sender mismatch");tls.send(f.data(),f.size(),to);continue;}
     auto j=J::parse(s);if(bridge&&(!j.is_object()||j.value("bridgeAck",false)!=true))throw std::runtime_error("Guest bridge protocol failure");
     return j;
