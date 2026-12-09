@@ -85,6 +85,9 @@ with tempfile.TemporaryDirectory() as d:
     with sqlite3.connect(db) as fixture:
         fixture.executemany("INSERT INTO temporal_versions(relation,entity_key,valid_from,valid_to,tx_from,tx_to,value_json) VALUES('big',?,0,NULL,2,NULL,?)",
             [(f'{i:05}',json.dumps({'id':i,'v':i})) for i in range(12000)])
+        ranks=[('a','X',20),('b','X',10),('c','X',20),('d','Y',3),('e','X',None)]
+        fixture.executemany("INSERT INTO temporal_versions(relation,entity_key,valid_from,valid_to,tx_from,tx_to,value_json) VALUES('ranking',?,0,NULL,2,NULL,?)",
+            [(k,json.dumps({'id':k,'region':region,'score':score})) for k,region,score in ranks])
     run('snapshot',2,50,json.dumps(scan('big')),expected=1)
     stream={'op':'limit','count':3,'input':{'op':'project','fields':['id'],'input':{'op':'filter','where':{'op':'ge','field':'v','value':11000},'input':scan('big')}}}
     assert values(snap(stream))==[{'id':11000},{'id':11001},{'id':11002}]
@@ -99,6 +102,25 @@ with tempfile.TemporaryDirectory() as d:
     assert values(snap({**big_group,'input':big_filter}))==[{'n':1000,'total':11499500}]
     run('snapshot',2,50,json.dumps({**big_group,'by':['id']}),expected=1)
     print('PASS: snapshot columnar grouping, history, aggregate parity, nulls and group budgets')
+
+    window={'op':'window','input':scan('ranking'),'partitionBy':['region'],
+            'orderBy':[{'field':'score','direction':'desc','nulls':'last'}],
+            'measures':[{'fn':'row_number','as':'position'},{'fn':'rank','as':'r'},
+                        {'fn':'dense_rank','as':'dense'},{'fn':'sum','field':'score','as':'running'},
+                        {'fn':'count','field':'score','as':'scored'}]}
+    assert [(v['id'],v['position'],v['r'],v['dense'],v['running'],v['scored']) for v in values(snap(window))]==[
+        ('a',1,1,1,20,1),('b',3,3,2,50,3),('c',2,1,1,40,2),('d',1,1,1,3,1),('e',4,4,3,50,3),
+    ]
+    assert not snap(window,rev=1)
+    run('query',2,0,100,json.dumps(window),expected=1)
+    for invalid in [
+        {**window,'partitionBy':['region','region']},
+        {**window,'orderBy':[]},
+        {**window,'measures':[{'fn':'rank','as':'id'}]},
+        {**window,'measures':[{'fn':'rank','as':'r'},{'fn':'sum','field':'r','as':'running'}]},
+    ]:
+        run('snapshot',2,50,json.dumps(invalid),expected=1)
+    print('PASS: snapshot windows, stable ties, partitions, running aggregates, null ordering and validation')
 
     # The scratch path is opt-in and trusted local only. Do not silently use
     # plaintext scratch for authenticated queries.

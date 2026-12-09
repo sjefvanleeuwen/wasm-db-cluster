@@ -93,18 +93,28 @@ static Rows coalesce(const Rows& rows){
 struct Context {I revision;double from,to;bool snapshot;};
 
 struct Measure {std::string as,field;int fn;};
+static Measure aggregate_measure(const J& measure,std::string alias){
+ static const std::array<std::string,5> functions={"count","sum","avg","min","max"};
+ auto fn=std::find(functions.begin(),functions.end(),measure.at("fn").get<std::string>());
+ require(fn!=functions.end(),"Invalid aggregate");
+ auto field=fn==functions.begin()&&!measure.contains("field")?std::string{}:name(measure.at("field"),true);
+ return {std::move(alias),std::move(field),static_cast<int>(fn-functions.begin())};
+}
 static std::vector<Measure> group_measures(const J& measures,std::set<std::string>& names){
  require(measures.is_array()&&!measures.empty()&&measures.size()<=16,"Invalid grouping");
- const std::array<std::string,5> functions={"count","sum","avg","min","max"};
  std::vector<Measure> result;
  for(const auto& m:measures){
   auto alias=name(m.at("as"),true);
-  auto fn=std::find(functions.begin(),functions.end(),m.at("fn").get<std::string>());
-  require(fn!=functions.end()&&names.insert(alias).second,"Invalid aggregate");
-  auto field=fn==functions.begin()&&!m.contains("field")?std::string{}:name(m.at("field"),true);
-  result.push_back({std::move(alias),std::move(field),static_cast<int>(fn-functions.begin())});
+  require(names.insert(alias).second,"Invalid aggregate");
+  result.push_back(aggregate_measure(m,std::move(alias)));
  }
  return result;
+}
+static J aggregate_output(const raftdb_aggregate::Acc& accumulator,int fn){
+ if(fn!=0&&accumulator.count==0)return nullptr;
+ auto value=raftdb_aggregate::acc_value(accumulator,fn);
+ require(std::isfinite(value),"Nonfinite aggregate");
+ return value;
 }
 
 class ColumnarGroups {
@@ -182,15 +192,7 @@ public:
   for(std::size_t id=0;id<groups.size();++id){
    auto values=std::move(groups[id]);
    for(const auto& column:columns){
-    const auto& accumulator=column.accumulators[id];
-    auto function=column.measure.fn;
-    J value;
-    if(function==0||accumulator.count){
-     auto aggregate=raftdb_aggregate::acc_value(accumulator,function);
-     require(std::isfinite(aggregate),"Nonfinite columnar aggregate");
-     value=aggregate;
-    }
-    values[column.measure.as]=std::move(value);
+    values[column.measure.as]=aggregate_output(column.accumulators[id],column.measure.fn);
    }
    result.push_back({std::move(values),context.from,context.to});
   }
@@ -269,7 +271,7 @@ class Engine {
   }
   return whole?coalesce(out):out;
  }
- static Rows sort(const Rows& rows,const J& by){
+ static std::vector<int> sort_order(const Rows& rows,const J& by){
   require(by.is_array()&&!by.empty()&&by.size()<=16,"Invalid sort keys");
   for(int j=0;j<int(by.size());++j){
    auto f=name(by[j].at("field"),true),direction=by[j].value("direction","asc"),nulls=by[j].value("nulls","last");
@@ -280,7 +282,93 @@ class Engine {
     if(x.is_null()||y.is_null()){if(x.is_null()&&y.is_null())return 0;return (x.is_null()?-1:1)*(nulls=="first"?1:-1);}int c=cmp(x,y);return direction=="desc"?-c:c;
    };std::stable_sort(order.begin(),order.end(),[&](int a,int b){return compare(a,b)<0;});
    int rank=0;for(int i=0;i<int(order.size());++i){if(i&&compare(order[i-1],order[i]))++rank;qk_sort_ranks()[j*CAP+order[i]]=rank;}qk_sort_directions()[j]=1;
-  }int n=qk_sort(rows.size(),by.size());check(n);Rows out;for(int i=0;i<n;++i)out.push_back(rows[qk_index()[i]]);return out;
+  }int n=qk_sort(rows.size(),by.size());check(n);return {qk_index(),qk_index()+n};
+ }
+ static Rows sort(const Rows& rows,const J& by){
+  Rows result;
+  for(auto index:sort_order(rows,by))result.push_back(rows[index]);
+  return result;
+ }
+ static Rows window(Rows rows,const J& plan){
+  const auto& partitionBy=plan.at("partitionBy");
+  const auto& orderBy=plan.at("orderBy");
+  const auto& measures=plan.at("measures");
+  require(partitionBy.is_array()&&partitionBy.size()<=16&&measures.is_array()&&
+          !measures.empty()&&measures.size()<=16,"Invalid window specification");
+
+  std::set<std::string> partitionNames,outputNames;
+  std::vector<std::string> partitionFields,orderFields;
+  for(const auto& field:partitionBy){
+   auto fieldName=name(field,true);
+   require(partitionNames.insert(fieldName).second,"Duplicate window partition field");
+   partitionFields.push_back(std::move(fieldName));
+  }
+  auto order=sort_order(rows,orderBy);
+  for(const auto& rule:orderBy)orderFields.push_back(name(rule.at("field"),true));
+
+  enum class Kind {rowNumber,rank,denseRank,aggregate};
+  struct WindowMeasure {Kind kind;Measure measure;};
+  std::vector<WindowMeasure> operations;
+  for(const auto& measure:measures){
+   auto alias=name(measure.at("as"),true);
+   require(outputNames.insert(alias).second,"Duplicate window output");
+   auto fn=measure.at("fn").get<std::string>();
+   if(fn=="row_number"||fn=="rank"||fn=="dense_rank"){
+    require(!measure.contains("field"),"Ranking function does not take a field");
+    auto kind=fn=="row_number"?Kind::rowNumber:fn=="rank"?Kind::rank:Kind::denseRank;
+    operations.push_back({kind,{std::move(alias),{},0}});
+   }else{
+    operations.push_back({Kind::aggregate,aggregate_measure(measure,std::move(alias))});
+   }
+  }
+  struct Partition {
+   int previous=-1,position=0,rank=0,denseRank=0;
+   std::array<raftdb_aggregate::Acc,16> aggregates{};
+  };
+  std::map<std::string,Partition> partitions;
+  std::size_t partitionBytes=0;
+  for(auto index:order){
+   auto& row=rows[index];
+   J partitionTuple=J::array();
+   for(const auto& field:partitionFields){
+    const auto& value=get(row,field);
+    require(scalar(value),"Window partition field must be scalar");
+    partitionTuple.push_back(value);
+   }
+   auto [it,inserted]=partitions.try_emplace(key(partitionTuple));
+   if(inserted){
+    partitionBytes+=it->first.size();
+    require(partitionBytes<=4*1024*1024,"Window partition key budget exceeded");
+   }
+   auto& partition=it->second;
+   ++partition.position;
+   if(partition.previous<0||std::any_of(orderFields.begin(),orderFields.end(),[&](const auto& field){
+    return cmp(get(row,field),get(rows[partition.previous],field))!=0;
+   })){
+    partition.rank=partition.position;
+    ++partition.denseRank;
+   }
+   partition.previous=index;
+   J result=row.values;
+   for(std::size_t i=0;i<operations.size();++i){
+    const auto& [kind,measure]=operations[i];
+    require(!row.values.contains(measure.as),"Window output overlaps an input field");
+    if(kind==Kind::rowNumber)result[measure.as]=partition.position;
+    else if(kind==Kind::rank)result[measure.as]=partition.rank;
+    else if(kind==Kind::denseRank)result[measure.as]=partition.denseRank;
+    else{
+     auto& accumulator=partition.aggregates[i];
+     if(measure.field.empty())raftdb_aggregate::acc_add(accumulator,1,measure.fn);
+     else{
+      const auto& value=get(row,measure.field);
+      if(!value.is_null())raftdb_aggregate::acc_add(accumulator,measure.fn==0?1:num(value),measure.fn);
+     }
+     result[measure.as]=aggregate_output(accumulator,measure.fn);
+    }
+   }
+   row.values=std::move(result);
+  }
+  return rows;
  }
  Rows group(const Rows& rows,const J& by,const J& measures){
   require(by.is_array()&&by.size()<=16,"Invalid grouping");
@@ -498,6 +586,10 @@ class Engine {
    ColumnarGroups groups(p.at("by"),p.at("measures"));
    input_each(p.at("input"),depth+1,[&](Row row){groups.add(row);return true;});
    return groups.finish(context);
+  }
+  if(op=="window"){
+   require(context.snapshot,"Window functions require a snapshot query");
+   return window(eval(p.at("input"),depth+1),p);
   }
   if(external&&(op=="sort"||op=="group"||op=="join"||op=="joinGraph")){Rows out;auto yield=[&](Row r){out.push_back(std::move(r));cap(out);return true;};if(op=="sort")spill_sort(p,depth,yield);else if(op=="group")spill_group(p,depth,yield);else if(op=="join")spill_join(p,depth,yield);else spill_graph(p,depth,yield);return out;}
   if(op=="join"||op=="leftJoin"||op=="antiJoin"||op=="semiJoin"||op=="intersect"||op=="difference"||op=="union"){

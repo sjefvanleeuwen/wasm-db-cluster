@@ -37,6 +37,11 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
   check(aggregate.status===200&&aggregate.body.rows[0].values.n===1&&aggregate.body.rows[0].values.total===55,'secured columnar grouping');
   const hidden={...grouped,measures:[{fn:'sum',field:'secret',as:'total'}]};
   check(c.client('alice',{...analytics,plan:hidden},1300).status===400,'denied columnar measure');
+  const window={op:'window',input:scan('products'),partitionBy:[],orderBy:[{field:'price',direction:'desc'}],
+    measures:[{fn:'row_number',as:'n'},{fn:'sum',field:'price',as:'running'}]};
+  check(query(b,150,window)[0].running===135,'window ordering and running sum');
+  const securedWindow=c.client('alice',{...analytics,plan:window},1300);
+  check(securedWindow.status===200&&securedWindow.body.rows.length===1&&securedWindow.body.rows[0].values.running===55,'secured window');
   check(c.client('alice',{...q,select:'SELECT secret FROM products'},1301).status===400,'denied column');
   const write={op:'secWrite',ik:'browser-0001',changes:[set('products','A',{id:1,price:40,tenant:'A',secret:99},125,175)]};
   check(c.client('alice',write,1302).status===200,'secured write');

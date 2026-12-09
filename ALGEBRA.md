@@ -39,6 +39,25 @@ Use the shared C++ plan operator `columnarGroup` with a snapshot query in the na
 
 `by` may be empty for a global aggregate. Use up to 16 group fields and 16 measures. Supported measures are `count`, `sum`, `avg`, `min` and `max`. Field-based measures skip nulls. `count` without a field counts rows. Groups appear in first-input order. Use `sort` to choose another output order. The operator accepts up to 50,000 input rows, 10,000 groups and 4 MiB of encoded distinct group keys. Other plan limits, such as the raw scan budget, still apply. Use the existing `group` operator for valid-time interval queries.
 
+## Snapshot window functions
+
+The shared C++ `window` operator appends fields to authorized snapshot rows. Give `partitionBy` zero to 16 scalar field names, `orderBy` one to 16 keys in the existing sort format, and `measures` one to 16 unique output aliases.
+
+```json
+{
+  "op": "window",
+  "input": {"op": "scan", "table": "sales"},
+  "partitionBy": ["region"],
+  "orderBy": [{"field": "saleTime", "direction": "asc"}],
+  "measures": [
+    {"fn": "row_number", "as": "sequence"},
+    {"fn": "sum", "field": "amount", "as": "runningTotal"}
+  ]
+}
+```
+
+Ranking supports `row_number`, `rank` and `dense_rank`. Ties follow stable input order for `row_number`. `rank` and `dense_rank` give tied rows the same rank. Aggregate functions use the fixed frame from the first row in the partition through the current ordered row. Window ordering controls the calculation and the output retains input order. Use an outer `sort` to order the result. The operator accepts up to 10,000 input rows and 4 MiB of encoded distinct partition keys.
+
 
 ## Phase 3 extensions
 Left outer temporal join and anti join preserve unmatched portions of the left interval; outer join requires an explicit list of right-side fields for NULL extension. Comparisons with NULL yield unknown; NOT and boolean combinations preserve three-valued logic, and filtering retains true only. Inner equijoins choose the smaller input as their hash build side; output ordering is unspecified. The conservative plan optimizer removes duplicate coalescing without pushing predicates across authorization boundaries. This is initial cost-aware execution, not a full cost-based optimizer.
