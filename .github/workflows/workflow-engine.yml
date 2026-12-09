@@ -30,6 +30,7 @@ jobs:
       - run: cmake -S workflow -B build/workflow -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build/workflow --parallel
       - run: ctest --test-dir build/workflow --output-on-failure
+      - run: build/workflow/workflow_benchmark
 
   browser-wasm:
     runs-on: ubuntu-24.04
