@@ -1,0 +1,131 @@
+#pragma once
+// Included only by the experimental native executable, after the database
+// and staging helpers. Offline tooling for either native or Wasmer journals.
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <fstream>
+static std::string recovery_hex(const unsigned char* p,std::size_t n){return raft_pipe::hex(p,n);}
+static std::uint64_t recovery_now(){auto t=std::time(nullptr);if(t<=0)throw std::runtime_error("Recovery clock unavailable");return static_cast<std::uint64_t>(t);}
+static std::string recovery_read_private(const char* path){
+ int fd=open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+ if(fd<0)throw std::runtime_error("Cannot open recovery bundle");
+ struct Guard{int fd;~Guard(){close(fd);}} g{fd};
+ struct stat st{};if(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_uid!=geteuid()||(st.st_mode&0077)||st.st_size<=0||st.st_size>8*1024*1024)throw std::runtime_error("Recovery bundle must be a private regular file within size limit");
+ std::string result;char b[8192];for(;;){auto n=read(fd,b,sizeof b);if(n<0&&errno==EINTR)continue;if(n<0)throw std::runtime_error("Recovery bundle read failed");if(!n)break;result.append(b,n);if(result.size()>8*1024*1024)throw std::runtime_error("Recovery bundle size limit");}
+ return result;
+}
+static std::vector<unsigned char> recovery_unhex(const nlohmann::json& j,std::size_t max){
+ auto s=j.get<std::string>();if(s.empty()||s.size()%2||s.size()/2>max||s.find_first_not_of("0123456789abcdef")!=std::string::npos)throw std::runtime_error("Invalid recovery hex");
+ std::vector<unsigned char> b(s.size()/2);for(std::size_t i=0;i<b.size();++i)b[i]=static_cast<unsigned char>(16*raft_pipe::nibble(s[2*i])+raft_pipe::nibble(s[2*i+1]));return b;
+}
+static auto recovery_cert_file(const std::string& path){
+ std::unique_ptr<FILE,decltype(&fclose)> f(fopen(path.c_str(),"rb"),&fclose);
+ std::unique_ptr<X509,decltype(&X509_free)> x(f?PEM_read_X509(f.get(),nullptr,nullptr,nullptr):nullptr,X509_free);
+ if(!x)throw std::runtime_error("Cannot read recovery certificate");return x;
+}
+static auto recovery_key_file(const std::string& path,bool privateKey){
+ std::unique_ptr<FILE,decltype(&fclose)> f(fopen(path.c_str(),"rb"),&fclose);
+ auto noPassword=[](char*,int,int,void*)->int{return 0;};
+ std::unique_ptr<EVP_PKEY,decltype(&EVP_PKEY_free)> k(f?(privateKey?PEM_read_PrivateKey(f.get(),nullptr,noPassword,nullptr):PEM_read_PUBKEY(f.get(),nullptr,nullptr,nullptr)):nullptr,EVP_PKEY_free);
+ if(!k)throw std::runtime_error("Cannot read recovery key");return k;
+}
+static std::pair<std::string,std::string> recovery_genesis_manifests(const std::string& dir){
+ std::string pins="tls13:",keys="tls13:";
+ for(int i=0;i<7;++i){
+  auto cert=recovery_cert_file(dir+"/node"+std::to_string(i)+".pem");raft_identity::VerifiedCredential p{};
+  if(!raft_identity::credential_fingerprints(cert.get(),p))throw std::runtime_error("Invalid genesis certificate");
+  pins+=recovery_hex(p.certificate.data(),32)+":";keys+=recovery_hex(p.publicKey.data(),32)+":";
+ }
+ return {pins,keys};
+}
+static void recovery_absent(const std::string& path){
+ struct stat st{};if(lstat(path.c_str(),&st)==0||errno!=ENOENT)throw std::runtime_error("Recovery destination or sidecar exists");
+}
+static int offline_recovery_main(int argc,char** argv){
+ using namespace raft_identity;using J=nlohmann::json;
+ bool challenge=std::string(argv[1])=="--recovery-challenge";
+ if(argc!=(challenge?8:13))throw std::runtime_error("Usage: --recovery-challenge DB SLOT INITIAL PORT native|wasmer PIN_DIR; --recovery-import DB SLOT INITIAL PORT native|wasmer PIN_DIR CA REPLACEMENT_CERT REPLACEMENT_KEY AUTHORITY_PUBLIC_KEY BUNDLE");
+ const char* rotation=std::getenv("RAFTDB_ROTATION_EXPERIMENT"),*cluster=std::getenv("RAFTDB_CLUSTER_ID");
+ if(!rotation||std::string(rotation)!="1"||!cluster)throw std::runtime_error("Offline recovery requires explicit rotation experiment and cluster");
+ expected_cluster=identity_pin(cluster);
+ int slot=static_cast<int>(integer(argv[3],0,6)),initial=static_cast<int>(integer(argv[4],3,7)),port=static_cast<int>(integer(argv[5],1024,65528));
+ std::string runtime=argv[6];if(runtime!="native"&&runtime!="wasmer")throw std::runtime_error("Invalid recovery runtime");
+ auto manifests=recovery_genesis_manifests(argv[7]);auto genesis=identity_genesis(manifests.first,manifests.second,initial);
+ NativeIdentityFence fence(argv[2],slot,initial,port,manifests.first+":"+manifests.second+":"+cluster,runtime+"-rotation-experiment",true);
+ const auto floors=fence.recovery_floors();const auto& sec=floors.at("security");const auto& hard=floors.at("hardState");
+ RecoveryFloor floor{};floor.cluster=expected_cluster;floor.slot=slot;floor.allowed=sec.at("allowed").get<unsigned>();
+ for(unsigned i=0;i<slots;++i)floor.epochs[i]=std::stoull(sec.at("epochs")[i].get<std::string>());
+ // The older independent record stores epochs, not the last active pin.
+ // Restrict initial recovery to slots whose last observed epoch is genesis.
+ // Repeated lost-disk recovery requires a future independent active-map floor.
+ if(floor.epochs[slot]!=1||!(floor.allowed&(1u<<slot)))throw std::runtime_error("Offline recovery requires a last-observed genesis credential");
+ floor.previousCertificate=genesis.records()[slot].active;floor.previousPublicKey=genesis.public_key(floor.previousCertificate);
+ floor.configIndex=sec.at("configIndex").get<unsigned>();floor.commit=hard.at("commit").get<unsigned>();floor.term=hard.at("term").get<unsigned>();
+ int floorVote=hard.at("vote").get<int>();
+ auto destination=fence.path();
+ for(const char* suffix:{"","-wal","-shm","-journal"})recovery_absent(destination+suffix);
+ auto now=recovery_now();
+ if(challenge){
+  auto nonce=fence.issue_recovery_nonce(now,300);
+  std::cout<<J{{"nonce",nonce},{"issued",now},{"expires",now+300},{"slot",slot},{"floors",floors}}.dump()<<"\n";return 0;
+ }
+ auto nonce=fence.recovery_challenge();
+ if(nonce.at("consumed").get<bool>())throw std::runtime_error("Recovery challenge already consumed");
+ floor.nonce=identity_pin(nonce.at("nonce").get<std::string>());
+ auto bundle=J::parse(recovery_read_private(argv[12]));
+ if(!bundle.is_object()||bundle.size()!=4)throw std::runtime_error("Invalid recovery bundle");
+ auto encoded=recovery_unhex(bundle.at("manifest"),RecoveryMessage{}.size());
+ RecoveryMessage wire{};if(encoded.size()!=wire.size())throw std::runtime_error("Invalid recovery manifest length");
+ std::copy(encoded.begin(),encoded.end(),wire.begin());
+ RecoveryManifest m{};if(!decode_recovery_message(wire,m)||m.slot!=static_cast<unsigned>(slot)||
+   m.issued<nonce.at("issued").get<std::uint64_t>()||m.expires>nonce.at("expires").get<std::uint64_t>())throw std::runtime_error("Recovery manifest outside local challenge");
+ auto authority=recovery_key_file(argv[11],false),key=recovery_key_file(argv[10],true);auto cert=recovery_cert_file(argv[9]);
+ std::unique_ptr<X509_STORE,decltype(&X509_STORE_free)> trust(X509_STORE_new(),X509_STORE_free);
+ if(!trust||X509_STORE_load_locations(trust.get(),argv[8],nullptr)!=1)throw std::runtime_error("Recovery CA unavailable");
+ const auto& endorsements=bundle.at("endorsements");if(!endorsements.is_array()||endorsements.size()>slots)throw std::runtime_error("Invalid recovery endorsements");
+ std::vector<std::unique_ptr<X509,decltype(&X509_free)>> voterCertificates;std::vector<RecoveryEndorsement> votes;
+ for(const auto& item:endorsements){
+  if(!item.is_object()||item.size()!=3||!item.at("slot").is_number_integer()||item.at("slot").get<double>()<0||item.at("slot").get<double>()>=slots)throw std::runtime_error("Invalid recovery signer");
+  auto der=recovery_unhex(item.at("certificateDer"),16384);const unsigned char* p=der.data();
+  std::unique_ptr<X509,decltype(&X509_free)> x(d2i_X509(nullptr,&p,static_cast<long>(der.size())),X509_free);
+  if(!x||p!=der.data()+der.size())throw std::runtime_error("Invalid recovery signer certificate");
+  votes.push_back({item.at("slot").get<unsigned>(),x.get(),recovery_unhex(item.at("signature"),8192)});voterCertificates.push_back(std::move(x));
+ }
+ auto exported=bundle.at("checkpoint").dump();RecoveryCheckpoint checkpoint{};
+ if(!parse_recovery_checkpoint(exported,checkpoint))throw std::runtime_error("Invalid recovery checkpoint");
+ auto sig=recovery_unhex(bundle.at("authoritySignature"),8192);
+ namespace fs=std::filesystem;
+ auto parent=fs::path(destination).parent_path().string();
+ int directory=open(parent.c_str(),O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+ if(directory<0)throw std::runtime_error("Recovery destination directory unavailable");
+ struct Dir{int fd;~Dir(){close(fd);}} guard{directory};
+ struct stat ds{};if(fstat(directory,&ds)||ds.st_uid!=geteuid()||(ds.st_mode&0022))throw std::runtime_error("Recovery destination requires an owner-controlled directory");
+ std::string pattern=destination+".recover-XXXXXX";std::vector<char> temp(pattern.begin(),pattern.end());temp.push_back(0);
+ int fd=mkstemp(temp.data());if(fd<0)throw std::runtime_error("Recovery scratch creation failed");close(fd);
+ std::string scratch=temp.data();
+ struct Scratch{std::string path;~Scratch(){if(!path.empty()){unlink(path.c_str());unlink((path+"-journal").c_str());unlink((path+"-wal").c_str());unlink((path+"-shm").c_str());}}} cleanup{scratch};
+ {
+  Db db(scratch);db.init();db.exec("PRAGMA journal_mode=DELETE;PRAGMA synchronous=FULL");
+  stage_verified_recovery(db,exported,m,floor,floorVote,genesis,authority.get(),sig,trust.get(),votes,cert.get(),key.get(),now);
+  auto binding=std::string("identity-rotation-v1:")+cluster+":"+(runtime=="native"?"native-dynamic-v1:":"wasi-dynamic-v1:")+std::to_string(initial)+":"+manifests.first+":"+manifests.second;
+  prepare_live_recovery(db,m,checkpoint.state,port,binding,fence.token());
+ }
+ fd=open(scratch.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC);if(fd<0)throw std::runtime_error("Recovery scratch reopen failed");
+ int sync=fsync(fd);close(fd);if(sync||fsync(directory))throw std::runtime_error("Recovery scratch sync failed");
+ for(const char* suffix:{"-wal","-shm","-journal"})recovery_absent(scratch+suffix);
+ for(const char* suffix:{"","-wal","-shm","-journal"})recovery_absent(destination+suffix);
+ Pin digest{};if(!recovery_digest(wire.data(),wire.size(),digest))throw std::runtime_error("Recovery manifest digest failed");
+ std::array<std::uint64_t,slots> epochs{};for(unsigned i=0;i<slots;++i)epochs[i]=checkpoint.registry.records()[i].epoch;
+ int vote=m.currentTerm==floor.term?floorVote:-1;
+ now=recovery_now();if(now<m.issued||now>=m.expires)throw std::runtime_error("Recovery bundle expired before publication");
+ fence.authorize_recovery_publication(recovery_hex(m.nonce.data(),32),recovery_hex(digest.data(),32),now,epochs,m.configIndex,active_mask(checkpoint.registry),m.currentTerm,vote,m.checkpointIndex);
+ // Linux no-replace rename: no window with an overwritten live database or
+ // duplicate hard link. If unavailable, fail closed; no unsafe fallback.
+#if defined(SYS_renameat2)
+ if(syscall(SYS_renameat2,AT_FDCWD,scratch.c_str(),AT_FDCWD,destination.c_str(),1u)!=0)throw std::runtime_error("Atomic no-replace recovery publication failed");
+#else
+ throw std::runtime_error("Atomic no-replace recovery publication unsupported");
+#endif
+ cleanup.path.clear();if(fsync(directory))throw std::runtime_error("Recovery destination sync failed");
+ std::cout<<J{{"published",true},{"slot",slot},{"checkpointIndex",m.checkpointIndex},{"voting",false},{"networkStarted",false}}.dump()<<"\n";return 0;
+}
