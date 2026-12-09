@@ -4,9 +4,9 @@ Security-first, provider-neutral, temporal-by-default architecture. Keep core an
 
 | Phase | Deliverable | Status |
 |---|---|---|
-| 1 | Stabilize Raft, SQLite, persistence, snapshots and temporal SQL; verify native, WASM and browser pipelines | Core and cross-process persistence passed (baseline 71 tests/provider); browser revalidation pending |
-| 2 | Identity provider, RBAC, ABAC, row/column and tenant policies, temporal grants, audit, secure execution boundary; authenticated transport and production host | Initial gateway and replicated policy engine implemented; CI pending |
-| 3 | Language-neutral temporal relational algebra: selection, projection, interval joins, union/difference, grouping, graph traversal, integrity, planner | Initial temporal AST and operators implemented; CI pending |
+| 1 | Stabilize Raft, SQLite, persistence, snapshots and temporal SQL; verify native, WASM and browser pipelines | Core and cross-process persistence passed (94 tests/provider); latest browser verification pending |
+| 2 | Identity provider, RBAC, ABAC, row/column and tenant policies, temporal grants, audit, secure execution boundary; authenticated transport and production host | Initial gateway passed baseline CI; secured SQL/export, managed writes, native JWT/audit/HTTPS/mTLS adapters added; verification pending |
+| 3 | Language-neutral temporal relational algebra: selection, projection, interval joins, union/difference, grouping, graph traversal, integrity, planner | Initial operators passed baseline CI; temporal FK coverage, outer/anti joins, NULL semantics and cost-aware joins added; verification pending |
 | 4 | Analytical provider, temporal OLAP, window functions, cubes/materialized views, forecasting and scenario analysis | Planned |
 | 5 | Temporal SPARQL and ontology engine, semantic relationships and inference | Planned |
 | 6 | Governed AI agents, tool access, decision provenance and temporal context | Planned |
