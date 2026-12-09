@@ -451,7 +451,21 @@ static int client_id(){
 static int voter_count(int mask){int count=0;while(mask){count+=mask&1;mask>>=1;}return count;}
 static ClientJson membership_status(){
  using J=ClientJson;J match=J::array();for(int i=0;i<node->n;++i)match.push_back(get(14,i));
- return {{"id",node->id},{"voting",get(29,0)!=0},{"voters",get(18,0)},{"jointVoters",get(19,0)},{"committedVoters",get(20,0)},{"committedJoint",get(21,0)},{"configIndex",get(22,0)},{"committedConfigIndex",get(23,0)},{"match",match},{"last",get(4,0)},{"commit",get(5,0)},{"bootstrap",dynamic_initial_peers},{"slots",node->n}};
+ J result={{"id",node->id},{"voting",get(29,0)!=0},{"voters",get(18,0)},{"jointVoters",get(19,0)},{"committedVoters",get(20,0)},{"committedJoint",get(21,0)},{"configIndex",get(22,0)},{"committedConfigIndex",get(23,0)},{"match",match},{"last",get(4,0)},{"commit",get(5,0)},{"bootstrap",dynamic_initial_peers},{"slots",node->n}};
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+ J identities=J::array();unsigned slot=0;
+ for(const auto& record:node->identities.records()){
+  identities.push_back(J{{"slot",slot++},{"epoch",std::to_string(record.epoch)},
+   {"activeFingerprint",raft_pipe::hex(record.active.data(),record.active.size())},
+   {"stagedFingerprint",raft_pipe::hex(record.staged.data(),record.staged.size())},
+   {"revoked",record.revoked}});
+ }
+ const auto& cluster=node->identities.cluster();
+ result["identityRegistry"]={{"clusterId",raft_pipe::hex(cluster.data(),cluster.size())},
+  {"records",std::move(identities)},{"appliedIndex",get(6,0)},
+  {"transportEnforced",false},{"experimental",true}};
+#endif
+ return result;
 }
 // A membership operation uses a replicated security fence, not caller roles
 // or transport claims. The expected config is a compare-and-set precondition.
