@@ -531,7 +531,7 @@ static ClientJson membership_intent(const ClientJson& b){
 #endif
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
 static bool identity_proof_request(const ClientJson& b){
- auto op=b.at("op").get<std::string>();return op=="identityChallenge"||op=="identityVerify"||op=="identityStage";
+ auto op=b.at("op").get<std::string>();return op=="identityChallenge"||op=="identityVerify"||op=="identityStage"||op=="identityCancelStage";
 }
 static std::vector<unsigned char> identity_bytes(const ClientJson& j,std::size_t limit){
  auto text=j.get<std::string>();
@@ -546,8 +546,8 @@ static std::vector<unsigned char> identity_bytes(const ClientJson& j,std::size_t
 }
 static ClientJson identity_proof_intent(const ClientJson& b){
  auto op=b.at("op").get<std::string>();
- if(op=="identityChallenge"){
-  native_query::require(b.size()==5,"Invalid challenge fields");
+ if(op=="identityChallenge"||op=="identityCancelStage"){
+  native_query::require(b.size()==(op=="identityChallenge"?5:4),"Invalid credential intent fields");
   return b;
  }
  native_query::require((op=="identityVerify"&&b.size()==4)||(op=="identityStage"&&b.size()==8),"Invalid proof fields");
@@ -576,6 +576,24 @@ static ClientJson identity_stage_propose(const std::string& actor,const std::str
  int index=identity_propose(int(bytes.size()));
  if(!index)return client_error(409,"Identity proposal rejected");
  return client_result(202,J{{"accepted",true},{"committed",false},{"admissionEnabled",false},{"proposalIndex",index},{"authorizationRevision",rev},{"slot",change.slot},{"certificateFingerprint",expected.at("certificateFingerprint")}});
+}
+// Cancelling an inert stage does not change the active certificate or voter
+// identity. The retired candidate remains in the historical key registry.
+static ClientJson identity_cancel_stage(const ClientJson& b,int rev){
+ using namespace raft_identity;using J=ClientJson;
+ if(get(19,0)||get(21,0))return client_error(409,"Membership transition in progress");
+ auto slot=b.at("slot").get<unsigned>();
+ if(slot>=slots)return client_error(400,"Invalid slot");
+ const auto& record=node->identities.records()[slot];
+ auto epoch=std::stoull(b.at("expectedEpoch").get<std::string>());
+ auto expected=identity_pin(b.at("stagedFingerprint").get<std::string>());
+ if(record.epoch!=epoch||record.staged!=expected)return client_error(409,"Staged credential changed");
+ Change change{slot,epoch,Action::cancel,{},{}};auto copy=node->identities;Command bytes{};
+ if(!copy.apply(change,static_cast<unsigned>(get(20,0)))||!encode(change,bytes))return client_error(409,"Stage cancellation rejected");
+ std::memcpy(reinterpret_cast<void*>(command_ptr()),bytes.data(),bytes.size());
+ int index=identity_propose(int(bytes.size()));
+ if(!index)return client_error(409,"Identity proposal rejected");
+ return client_result(202,J{{"accepted",true},{"committed",false},{"admissionEnabled",false},{"proposalIndex",index},{"authorizationRevision",rev},{"slot",slot}});
 }
 #if !defined(RAFTDB_WASI_PIPE)
 static ClientJson identity_proof_finish(const std::string& actor,const ClientJson& b,int rev,int term){
@@ -647,6 +665,7 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
    native_domain::Policy policy(node->db,rev,at,it->actor);
    if(!policy.admin())return finish(client_error(403,"Identity administration requires security-admin"));
    if(get(4,0)!=rev||get(5,0)!=rev||get(6,0)!=rev)return finish(client_error(409,"Authorization fence superseded"));
+   if(it->body.at("op")=="identityCancelStage")return finish(identity_cancel_stage(it->body,int(rev)));
 #if defined(RAFTDB_WASI_PIPE)
    if(it->body.at("op")=="identityStage"){
     node->proofStageRevision=int(rev);node->proofStageTerm=it->term;
