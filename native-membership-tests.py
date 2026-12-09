@@ -339,14 +339,16 @@ with tempfile.TemporaryDirectory() as d:
             (floor_mirror/binding_name).unlink()
             reject(args(target),'pending recovery publication')
             rebuild_time=renewal['expires']
-            assert 'both the pending file and destination' in offline('--recovery-rebuild-challenge',*offline_args,expected=1,now=rebuild_time)
-            lost_scratch=Path(read_mirrored_registry(target)['pending']['scratch'])
-            lost_scratch.unlink()
+            damaged_scratch=Path(read_mirrored_registry(target)['pending']['scratch'])
+            with damaged_scratch.open('r+b') as f:
+                f.seek(100);original=f.read(1);f.seek(100);f.write(bytes([original[0]^1]))
+            damaged_bytes=damaged_scratch.read_bytes()
             reject(args(target),'pending recovery publication')
-            assert 'Pending recovery file missing' in offline('--recovery-resume',*offline_args,expected=1,now=expired)
+            assert 'Pending recovery file missing, ambiguous or changed' in offline('--recovery-resume',*offline_args,expected=1,now=expired)
             assert 'challenge is for a different operation' in offline('--recovery-rebuild',*offline_args,*extra,expected=1,now=rebuild_time)
             rebuild=offline('--recovery-rebuild-challenge',*offline_args,now=rebuild_time)
             assert rebuild['firstEnrollment'] and rebuild['nonce']!=renewal['nonce']
+            assert rebuild['retainedPath']==str(damaged_scratch)
             assert 'outside local challenge' in offline('--recovery-rebuild',*offline_args,*extra,expected=1,now=rebuild_time)
             for path,export in zip(checkpoint_paths,older_exports):path.write_text(json.dumps(export))
             stale=offline('--enrollment-manifest',checkpoint_paths[0],target,rebuild['nonce'],
@@ -371,8 +373,10 @@ with tempfile.TemporaryDirectory() as d:
             assert 'authorization rejected' in offline('--recovery-rebuild',*offline_args,*extra,expected=1,now=rebuild_time)
             write_enrollment()
             offline('--recovery-rebuild',*offline_args,*extra,expected=86,interrupt='after-marker',now=rebuild_time)
+            assert read_mirrored_registry(target)['pending']['scratch']!=str(damaged_scratch)
             reject(args(target),'pending recovery publication')
             published=offline('--recovery-resume',*offline_args,now=rebuild_time)
+            assert damaged_scratch.read_bytes()==damaged_bytes
             for suffix in ('hard-state','security-floor'):
                 floor=f'node{target}.{suffix}'
                 assert (identity/floor).read_bytes()==(floor_mirror/floor).read_bytes()
@@ -405,7 +409,7 @@ with tempfile.TemporaryDirectory() as d:
             start(target)
             until(lambda:stable(15))
             assert call(target,'receipt 98')['outcome']=='applied'
-            print('PASS: signed learner provisioning rebuilt from a newer checkpoint, promotion and restart')
+            print('PASS: preserved damaged scratch and rebuilt learner provisioning from a newer checkpoint')
             sys.exit(0)
         if experimental:
             registry=config['identityRegistry']
@@ -933,33 +937,52 @@ with tempfile.TemporaryDirectory() as d:
                             reject(args(lost),'pending recovery publication')
                         pending=read_mirrored_registry(lost)['pending']
                         prepared=lost_db if lost_db.exists() else Path(pending['scratch'])
+                        rebuild_time=challenge['expires']
+                        saved_publication=prepared.read_bytes() if cycle==1 else None
                         # Alter one byte and confirm continuation rejects the
                         # changed file without removing the startup fence.
                         with prepared.open('r+b') as f:
                             f.seek(100);original_byte=f.read(1);f.seek(100);f.write(bytes([original_byte[0]^1]))
                         assert 'changed' in offline('--recovery-resume',ok=False)
+                        if cycle==1:
+                            damaged=lost_db.read_bytes()
+                            assert 'cannot move an ambiguous or changed destination' in offline('--recovery-rebuild-challenge',ok=False,now=rebuild_time)
+                            assert lost_db.read_bytes()==damaged and not Path(pending['scratch']).exists()
                         with prepared.open('r+b') as f:
                             f.seek(100);f.write(original_byte)
                         if cycle==0:
                             prepared.unlink()
-                            rebuild_time=challenge['expires']
-                            replacement_challenge=offline('--recovery-rebuild-challenge',now=rebuild_time)
-                            assert not replacement_challenge['firstEnrollment']
-                            fresh=offline_tool('--recovery-manifest',private_checkpoint(checkpoint),lost,
-                                               replacement_challenge['nonce'],replacement_challenge['issued'],
-                                               replacement_challenge['expires'],now=rebuild_time)['manifest']
-                            fresh_votes=[]
-                            for e in exports:
-                                signer=e['sourceSlot'];name=peer_certificates.get(signer,f'node{signer}')
-                                fresh_votes.append(offline_tool('--recovery-endorse',private_checkpoint(e),fresh,
-                                                                 certs/(name+'.pem'),certs/(name+'.key'),now=rebuild_time))
-                            write_bundle({**bundle,'manifest':fresh,'endorsements':fresh_votes,
-                                          'authoritySignature':sign_bytes('recovery-authority',bytes.fromhex(fresh))})
-                            result=offline('--recovery-rebuild',extra,now=rebuild_time)
-                            recovery_time=rebuild_time
-                            print('PASS: rebuilt an enrolled slot after its prepared database was lost')
+                        replacement_challenge=offline('--recovery-rebuild-challenge',now=rebuild_time)
+                        assert not replacement_challenge['firstEnrollment']
+                        fresh=offline_tool('--recovery-manifest',private_checkpoint(checkpoint),lost,
+                                           replacement_challenge['nonce'],replacement_challenge['issued'],
+                                           replacement_challenge['expires'],now=rebuild_time)['manifest']
+                        fresh_votes=[]
+                        for e in exports:
+                            signer=e['sourceSlot'];name=peer_certificates.get(signer,f'node{signer}')
+                            fresh_votes.append(offline_tool('--recovery-endorse',private_checkpoint(e),fresh,
+                                                             certs/(name+'.pem'),certs/(name+'.key'),now=rebuild_time))
+                        write_bundle({**bundle,'manifest':fresh,'endorsements':fresh_votes,
+                                      'authoritySignature':sign_bytes('recovery-authority',bytes.fromhex(fresh))})
+                        if cycle==1:
+                            retained=Path(pending['scratch'])
+                            assert replacement_challenge['retainedPath']==str(retained)
+                            interrupted=subprocess.run([importer,'--recovery-rebuild',*recovery_args,*map(str,extra)],
+                                                       env=dict(offline_env(rebuild_time),RAFTDB_TEST_RECOVERY_INTERRUPT='after-retain'),
+                                                       capture_output=True,text=True,timeout=30)
+                            assert interrupted.returncode==86,(interrupted.returncode,interrupted.stdout,interrupted.stderr)
+                            assert not lost_db.exists() and retained.read_bytes()==saved_publication
+                            assert read_mirrored_registry(lost)['pending']==pending
+                            assert not read_mirrored_registry(lost)['challenge']['consumed']
+                            reject(args(lost),'pending recovery publication')
+                        result=offline('--recovery-rebuild',extra,now=rebuild_time)
+                        recovery_time=rebuild_time
+                        if cycle==1:
+                            assert retained.read_bytes()==saved_publication
+                            print('PASS: retained an exact previously published file across an interrupted rebuild')
                         else:
-                            result=offline('--recovery-resume')
+                            assert 'retainedPath' not in replacement_challenge
+                            print('PASS: rebuilt an enrolled slot after its prepared database was lost')
                         assert read_mirrored_registry(lost)['pending'] is None
                         assert read_mirrored_registry(lost)==read_mirrored_registry(lost,floor_mirror)
                         assert all((identity/name).read_bytes()==(floor_mirror/name).read_bytes() for name in floor_names)

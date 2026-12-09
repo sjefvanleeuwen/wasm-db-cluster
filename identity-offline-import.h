@@ -113,10 +113,35 @@ static bool check_recovery_publication(const std::string& destination,const nloh
   throw std::runtime_error("Pending recovery file missing, ambiguous or changed");
  return published;
 }
-static void require_lost_publication(const std::string& destination,const nlohmann::json& pending){
+struct RebuildFiles {
+ std::string retainedPath;
+ bool published=false;
+};
+static RebuildFiles inspect_rebuild_files(const std::string& destination,const nlohmann::json& pending){
  auto scratch=check_recovery_paths(destination,pending);
- if(recovery_exists(destination)||recovery_exists(scratch))
-  throw std::runtime_error("Rebuild requires both the pending file and destination to be absent");
+ if(recovery_exists(destination)){
+  if(recovery_exists(scratch)||pending.at("fileDigest")!=recovery_file_digest(destination))
+   throw std::runtime_error("Rebuild cannot move an ambiguous or changed destination");
+  return {scratch,true};
+ }
+ // The superseded scratch need not be readable as SQLite. Preserve its bytes
+ // in place, and reject paths that are not private files owned by the operator.
+ struct stat st{};
+ if(lstat(scratch.c_str(),&st)==0){
+  if(!S_ISREG(st.st_mode)||st.st_uid!=geteuid()||st.st_nlink!=1||(st.st_mode&0077))
+   throw std::runtime_error("Invalid private recovery scratch file");
+  return {scratch,false};
+ }
+ if(errno!=ENOENT)throw std::runtime_error("Recovery scratch stat failed");
+ return {};
+}
+static void recovery_rename_noreplace(const std::string& from,const std::string& to){
+#if defined(SYS_renameat2)
+ if(syscall(SYS_renameat2,AT_FDCWD,from.c_str(),AT_FDCWD,to.c_str(),1u)!=0)
+  throw std::runtime_error("Atomic no-replace recovery rename failed");
+#else
+ throw std::runtime_error("Atomic no-replace recovery rename unsupported");
+#endif
 }
 static void recovery_complete_publication(NativeIdentityFence& fence,const nlohmann::json& pending,int slot,const raft_identity::Pin& cluster){
  using namespace raft_identity;using J=nlohmann::json;namespace fs=std::filesystem;
@@ -147,13 +172,7 @@ static void recovery_complete_publication(NativeIdentityFence& fence,const nlohm
  Pin manifestDigest{};if(!recovery_digest(wire.data(),wire.size(),manifestDigest))throw std::runtime_error("Recovery manifest digest failed");
  fence.authorize_recovery_publication(recovery_hex(m.nonce.data(),32),recovery_hex(manifestDigest.data(),32),now,epochs,m.configIndex,allowed,m.currentTerm,vote,m.checkpointIndex,certs,keys,m.firstEnrollment);
  recovery_test_interrupt("after-floors");
- if(!published){
-#if defined(SYS_renameat2)
-  if(syscall(SYS_renameat2,AT_FDCWD,scratch.c_str(),AT_FDCWD,destination.c_str(),1u)!=0)throw std::runtime_error("Atomic no-replace recovery publication failed");
-#else
-  throw std::runtime_error("Atomic no-replace recovery publication unsupported");
-#endif
- }
+ if(!published)recovery_rename_noreplace(scratch,destination);
  recovery_test_interrupt("after-rename");
  if(fsync(directory))throw std::runtime_error("Recovery destination sync failed");
  fence.finish_recovery_publication();
@@ -309,12 +328,12 @@ static int offline_recovery_main(int argc,char** argv){
   runtime+"-rotation-experiment",true,resume||continuing,firstEnrollment,firstEnrollment&&challenge);
  if(resume){recovery_complete_publication(fence,fence.pending_recovery_publication(),slot,expected_cluster);return 0;}
  const auto now=recovery_now();
- RecoveryManifest prior{};J priorPublication;
+ RecoveryManifest prior{};J priorPublication;RebuildFiles rebuildFiles;
  if(continuing){
   priorPublication=fence.pending_recovery_publication();
   prior=pending_recovery_manifest(priorPublication,slot,expected_cluster);
   if(now<prior.expires)throw std::runtime_error("Only expired pending publications can be renewed or rebuilt");
-  if(rebuild)require_lost_publication(fence.path(),priorPublication);
+  if(rebuild)rebuildFiles=inspect_rebuild_files(fence.path(),priorPublication);
   else check_recovery_publication(fence.path(),priorPublication);
  }
  RecoveryFloor floor{};floor.cluster=expected_cluster;floor.slot=slot;floor.firstEnrollment=firstEnrollment;
@@ -337,12 +356,13 @@ static int offline_recovery_main(int argc,char** argv){
  }
  if(rebuild)floors=fence.rebuild_floors(prior.firstEnrollment);
  auto destination=fence.path();
- if(!renew)for(const char* suffix:{"","-wal","-shm","-journal"})recovery_absent(destination+suffix);
+ if(!continuing)for(const char* suffix:{"","-wal","-shm","-journal"})recovery_absent(destination+suffix);
  if(challenge){
   auto nonce=fence.issue_recovery_nonce(now,300,continuing?recovery_hex(prior.nonce.data(),32):std::string{},rebuild);
   J result={{"nonce",nonce},{"issued",now},{"expires",now+300},{"slot",slot}};
   if(continuing)result["firstEnrollment"]=prior.firstEnrollment;
   else if(!firstEnrollment)result["floors"]=floors;
+  if(!rebuildFiles.retainedPath.empty())result["retainedPath"]=rebuildFiles.retainedPath;
   std::cout<<result.dump()<<"\n";return 0;
  }
  auto nonce=fence.recovery_challenge();
@@ -389,6 +409,17 @@ static int offline_recovery_main(int argc,char** argv){
  if(directory<0)throw std::runtime_error("Recovery destination directory unavailable");
  struct Dir{int fd;~Dir(){close(fd);}} guard{directory};
  struct stat ds{};if(fstat(directory,&ds)||ds.st_uid!=geteuid()||(ds.st_mode&0022))throw std::runtime_error("Recovery destination requires an owner-controlled directory");
+ if(rebuild){
+  rebuildFiles=inspect_rebuild_files(destination,priorPublication);
+  if(rebuildFiles.published){
+   if(recovery_now()>=m.expires)throw std::runtime_error("Recovery rebuild authorization expired before retaining the previous file");
+   // The old record remains valid with the same bytes at its scratch path.
+   // An interruption here therefore leaves the slot fenced and retryable.
+   recovery_rename_noreplace(destination,rebuildFiles.retainedPath);
+   if(fsync(directory))throw std::runtime_error("Retained recovery file directory sync failed");
+   recovery_test_interrupt("after-retain");
+  }
+ }
  std::string pattern=destination+".recover-XXXXXX";std::vector<char> temp(pattern.begin(),pattern.end());temp.push_back(0);
  int fd=mkstemp(temp.data());if(fd<0)throw std::runtime_error("Recovery scratch creation failed");close(fd);
  std::string scratch=temp.data();
@@ -420,7 +451,8 @@ static int offline_recovery_main(int argc,char** argv){
  for(auto epoch:epochs)pending["epochs"].push_back(std::to_string(epoch));
  // The pending record is the authorization to resume this exact file only.
  // Keep scratch on any failure after attempting durable marker publication.
- if(rebuild)require_lost_publication(destination,priorPublication);
+ if(rebuild&&inspect_rebuild_files(destination,priorPublication).published)
+  throw std::runtime_error("Recovery destination appeared during rebuild");
  cleanup.path.clear();
  if(rebuild)fence.replace_recovery_publication(priorPublication.at("manifest").get<std::string>(),pending);
  else fence.begin_recovery_publication(pending);
