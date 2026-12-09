@@ -29,6 +29,7 @@
 #error Identity log experiment requires a non-browser dynamic host
 #endif
 #include "identity-lifecycle.h"
+#include "identity-rotation-policy.h"
 #if !defined(RAFTDB_WASI_PIPE)
 #include "identity-proof-service.h"
 #endif
@@ -164,7 +165,8 @@ struct NodeHost {
  Snapshot snapshot;Stage stage;I nextClient=0;
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
  raft_identity::Registry identities;
- bool identityRecovery=true;int publishedConfig=-1;unsigned fixedAllowed=0;
+ bool identityRecovery=true,rotationMode=false,localEnabled=false,catchupOnly=false;int publishedConfig=-1;unsigned fixedAllowed=0,activeAllowed=0;
+ raft_identity::Pin localCertificate{},localPublicKey{};
  int hardTerm=-1,hardVote=-1,hardCommit=-1;
 #if !defined(RAFTDB_WASI_PIPE)
  NativeIdentityFence* securityFence=nullptr;
@@ -230,7 +232,7 @@ struct NodeHost {
  raft_identity::Registry validated_identity_snapshot(const std::string& raw,int index)const{
   auto candidate=identity_from_snapshot(raw);auto cfg=membership_snapshot(raw,index);
   if(!candidate.extends(identities))throw std::runtime_error("Identity snapshot history rollback");
-  if(static_cast<unsigned>(cfg[0]|cfg[1])&~fixed_mask(candidate))throw std::runtime_error("Identity snapshot contains unauthorized voter");
+  if(static_cast<unsigned>(cfg[0]|cfg[1])&~(rotationMode?raft_identity::active_mask(candidate):fixed_mask(candidate)))throw std::runtime_error("Identity snapshot contains unauthorized voter");
   return candidate;
  }
 #endif
@@ -272,7 +274,7 @@ struct NodeHost {
 #endif
    Statement mode(db.db,"SELECT manifest FROM native_raft_transport WHERE singleton=1");
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
-   const auto boundManifest="identity-experiment-v3:"+raft_pipe::hex(expected_cluster.data(),expected_cluster.size())+":"+manifest+
+   const auto boundManifest=std::string(rotationMode?"identity-rotation-v1:":"identity-experiment-v3:")+raft_pipe::hex(expected_cluster.data(),expected_cluster.size())+":"+manifest+
 #if defined(RAFTDB_WASI_PIPE)
     ":"+pipeKeyManifest;
 #else
@@ -361,7 +363,12 @@ static void publish_hard_state(){
 }
 static void publish_identity_transport(){
  auto& c=*node;if(c.identityRecovery)return;
- unsigned allowed=c.fixed_mask(c.identities);std::array<std::uint64_t,7> epochs{};
+ unsigned fixed=c.fixed_mask(c.identities),allowed=c.rotationMode?raft_identity::active_mask(c.identities):fixed;
+ auto view=raft_identity::rotation_view(c.identities,c.id,c.localCertificate,c.localPublicKey,
+  static_cast<unsigned>(get(20,0)),static_cast<unsigned>(get(21,0)),static_cast<unsigned>(get(18,0)),static_cast<unsigned>(get(19,0)));
+ if(c.rotationMode){c.localEnabled=view.localEnabled;c.catchupOnly=view.catchupOnly;}
+ else {c.localEnabled=(fixed&(1u<<c.id))!=0;c.catchupOnly=false;}
+ std::array<std::uint64_t,7> epochs{};
  for(unsigned i=0;i<raft_identity::slots;++i)epochs[i]=c.identities.records()[i].epoch;
  if(static_cast<unsigned>(get(20,0)|get(21,0))&~allowed){
 #if !defined(RAFTDB_WASI_PIPE)
@@ -371,21 +378,47 @@ static void publish_identity_transport(){
  }
 #if defined(RAFTDB_WASI_PIPE)
  nlohmann::json values=nlohmann::json::array();for(auto epoch:epochs)values.push_back(std::to_string(epoch));
- std::cout<<"@identity-policy "<<nlohmann::json{{"allowed",allowed},{"configIndex",get(23,0)},{"epochs",values}}.dump()<<"\n"<<std::flush;
+ nlohmann::json policy={{"allowed",allowed},{"configIndex",get(23,0)},{"epochs",values}};
+ if(c.rotationMode){
+  policy["certificates"]=nlohmann::json::array();policy["keys"]=nlohmann::json::array();
+  for(unsigned i=0;i<raft_identity::slots;++i){
+   policy["certificates"].push_back(raft_pipe::hex(view.certificates[i].data(),32));
+   policy["keys"].push_back(raft_pipe::hex(view.keys[i].data(),32));
+  }
+  policy["localEnabled"]=c.localEnabled;
+ }
+ std::cout<<"@identity-policy "<<policy.dump()<<"\n"<<std::flush;
 #else
  try{
   if(!c.securityFence)throw std::runtime_error("Security floor unavailable");
   c.securityFence->observe_security_floor(epochs,get(23,0),allowed);
-  c.tls->publish_policy(allowed);
+  if(c.rotationMode)c.tls->publish_credentials(c.localEnabled?allowed:0,
+   std::vector<raft_identity::Pin>(view.certificates.begin(),view.certificates.end()),
+   std::vector<raft_identity::Pin>(view.keys.begin(),view.keys.end()));
+  else c.tls->publish_policy(allowed);
  }catch(...){c.tls->publish_policy(0);c.fatal=true;throw;}
 #endif
- c.publishedConfig=get(23,0);c.fixedAllowed=allowed;
+ c.publishedConfig=get(23,0);c.fixedAllowed=fixed;c.activeAllowed=allowed;
 }
 #endif
 static int field(const void* bytes,int i){int v;std::memcpy(&v,static_cast<const unsigned char*>(bytes)+i*4,4);return v;}
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+static bool allow_inbound(int kind,int from){
+ if(!node->rotationMode)return true;
+ return raft_identity::catchup_inbound(node->localEnabled,node->catchupOnly,kind,from,static_cast<unsigned>(get(20,0)));
+}
+static bool allow_outbound(int kind,int to){
+ if(!node->rotationMode)return true;
+ return raft_identity::catchup_outbound(node->localEnabled,node->catchupOnly,kind,to,static_cast<unsigned>(get(20,0)));
+}
+static bool allow_tick(){return !node->rotationMode||(node->localEnabled&&!node->catchupOnly);}
+#endif
 extern "C" void host_send(const void* bytes,int len){
  if(!node||len!=FRAME||field(bytes,1)!=node->id)throw std::runtime_error("Invalid outgoing Raft frame");
  int to=field(bytes,2);if(to<0||to>=node->n||to==node->id)throw std::runtime_error("Invalid outgoing peer");
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+ if(!allow_outbound(field(bytes,0),to))return;
+#endif
  #if defined(RAFTDB_BROWSER)
  browser_send(bytes,len);
  #elif defined(RAFTDB_WASI_PIPE)
@@ -510,7 +543,11 @@ extern "C" void host_event(int kind,int who,int index,int value,int request){
 }
 #if !defined(RAFTDB_WASI_PIPE)
 static void receive_frames(){
- if(node->tls){NativeTlsTransport::Frame frame{};for(int i=0;i<256&&node->tls->receive(frame);++i){std::memcpy(reinterpret_cast<void*>(inbox_ptr()),frame.data(),FRAME);deliver(node->now(),FRAME);}return;}
+ if(node->tls){NativeTlsTransport::Frame frame{};for(int i=0;i<256&&node->tls->receive(frame);++i){
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+ if(!allow_inbound(field(frame.data(),0),field(frame.data(),1)))continue;
+#endif
+ std::memcpy(reinterpret_cast<void*>(inbox_ptr()),frame.data(),FRAME);deliver(node->now(),FRAME);}return;}
  for(int i=0;i<256;++i){
   std::array<unsigned char,FRAME+1> frame{};sockaddr_in a{};socklen_t n=sizeof a;
   auto size=recvfrom(node->fd,frame.data(),frame.size(),0,reinterpret_cast<sockaddr*>(&a),&n);
@@ -552,7 +589,7 @@ static ClientJson membership_status(){
  const auto& cluster=node->identities.cluster();
  result["identityRegistry"]={{"clusterId",raft_pipe::hex(cluster.data(),cluster.size())},
   {"records",std::move(identities)},{"appliedIndex",get(6,0)},
-  {"transportEnforced",false},{"fixedPinPolicyEnforced",true},{"clusterTlsBinding",true},{"localSecurityFloor",true},{"localHardStateFloor",true},{"fixedAllowedMask",node->fixedAllowed},{"experimental",true}};
+  {"transportEnforced",false},{"fixedPinPolicyEnforced",true},{"clusterTlsBinding",true},{"localSecurityFloor",true},{"localHardStateFloor",true},{"fixedAllowedMask",node->fixedAllowed},{"activeAllowedMask",node->activeAllowed},{"rotationExperiment",node->rotationMode},{"localCredentialEnabled",node->localEnabled},{"catchupOnly",node->catchupOnly},{"experimental",true}};
 #endif
  return result;
 }
@@ -575,7 +612,7 @@ static ClientJson membership_intent(const ClientJson& b){
 #endif
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
 static bool identity_proof_request(const ClientJson& b){
- auto op=b.at("op").get<std::string>();return op=="identityChallenge"||op=="identityVerify"||op=="identityStage"||op=="identityCancelStage"||op=="identityRetire";
+ auto op=b.at("op").get<std::string>();return op=="identityChallenge"||op=="identityVerify"||op=="identityStage"||op=="identityCancelStage"||op=="identityRetire"||op=="identityActivate";
 }
 static std::vector<unsigned char> identity_bytes(const ClientJson& j,std::size_t limit){
  auto text=j.get<std::string>();
@@ -590,7 +627,7 @@ static std::vector<unsigned char> identity_bytes(const ClientJson& j,std::size_t
 }
 static ClientJson identity_proof_intent(const ClientJson& b){
  auto op=b.at("op").get<std::string>();
- if(op=="identityChallenge"||op=="identityCancelStage"||op=="identityRetire"){
+ if(op=="identityChallenge"||op=="identityCancelStage"||op=="identityRetire"||op=="identityActivate"){
   native_query::require(b.size()==(op=="identityChallenge"?5:4),"Invalid credential intent fields");
   return b;
  }
@@ -630,11 +667,12 @@ static ClientJson identity_cancel_stage(const ClientJson& b,int rev){
  if(slot>=slots)return client_error(400,"Invalid slot");
  const auto& record=node->identities.records()[slot];
  auto epoch=std::stoull(b.at("expectedEpoch").get<std::string>());
- bool retire=b.at("op")=="identityRetire";
+ bool retire=b.at("op")=="identityRetire",activate=b.at("op")=="identityActivate";
+ if(activate&&!node->rotationMode)return client_error(409,"Rotation experiment disabled");
  auto expected=identity_pin(b.at(retire?"activeFingerprint":"stagedFingerprint").get<std::string>());
  if(record.epoch!=epoch||(retire?record.active:record.staged)!=expected)return client_error(409,"Credential changed");
- if(retire&&(get(20,0)&(1<<slot)))return client_error(409,"Remove voter through committed joint consensus before retirement");
- raft_identity::Change change{slot,epoch,retire?Action::revoke:Action::cancel,{},{}};auto copy=node->identities;Command bytes{};
+ if((retire||activate)&&(get(20,0)&(1<<slot)))return client_error(409,"Remove voter through committed joint consensus first");
+ raft_identity::Change change{slot,epoch,retire?Action::revoke:activate?Action::activate:Action::cancel,activate?expected:Pin{},{}};auto copy=node->identities;Command bytes{};
  if(!copy.apply(change,static_cast<unsigned>(get(20,0)))||!encode(change,bytes))return client_error(409,"Credential operation rejected");
  std::memcpy(reinterpret_cast<void*>(command_ptr()),bytes.data(),bytes.size());
  int index=identity_propose(int(bytes.size()));
@@ -667,6 +705,9 @@ static ClientJson identity_stage_bridge(const ClientJson& j){
 static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::vector<ClientOperation>& pending){
  using J=ClientJson;
  if(get(1,0)!=2||pending.size()>=8)return client_error(503,"Leader/quorum unavailable");
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+ if(!allow_tick())return client_error(503,"Local credential is not an active voter");
+#endif
  try{
   native_domain::sec_name(J(actor));auto op=b.at("op").get<std::string>();bool reading=op=="query"||op=="export";
   if(b.contains("actor")||b.contains("ts")||b.contains("lc"))throw std::runtime_error("Reserved field");
@@ -711,7 +752,7 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
    native_domain::Policy policy(node->db,rev,at,it->actor);
    if(!policy.admin())return finish(client_error(403,"Identity administration requires security-admin"));
    if(get(4,0)!=rev||get(5,0)!=rev||get(6,0)!=rev)return finish(client_error(409,"Authorization fence superseded"));
-   if(it->body.at("op")=="identityCancelStage"||it->body.at("op")=="identityRetire")return finish(identity_cancel_stage(it->body,int(rev)));
+   if(it->body.at("op")=="identityCancelStage"||it->body.at("op")=="identityRetire"||it->body.at("op")=="identityActivate")return finish(identity_cancel_stage(it->body,int(rev)));
 #if defined(RAFTDB_WASI_PIPE)
    if(it->body.at("op")=="identityStage"){
     node->proofStageRevision=int(rev);node->proofStageTerm=it->term;
@@ -741,7 +782,7 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
    if(get(20,0)!=old||get(23,0)!=index||get(19,0)||get(21,0)||get(22,0)!=index)return finish(client_error(409,"Membership configuration changed or transition in progress"));
    if(!(target&(1<<node->id)))return finish(client_error(409,"Serving leader removal is not supported"));
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
-   if(static_cast<unsigned>(target)&~node->fixedAllowed)return finish(client_error(409,"Membership contains a retired or unauthorized credential"));
+   if(static_cast<unsigned>(target)&~node->activeAllowed)return finish(client_error(409,"Membership contains a retired or unauthorized credential"));
 #endif
    for(int j=0;j<node->n;++j)if((target&~old&(1<<j))&&get(14,j)<rev)return J{{"pending",id}};
    int proposal=membership_propose(target);
@@ -805,7 +846,7 @@ static void command_line(const std::string& line){
    std::string raw,extra;input>>raw;if(input>>extra)throw std::runtime_error("Expected one target voter mask");
    int target=int(integer(raw,1,127));
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
-   if(static_cast<unsigned>(target)&~node->fixedAllowed)throw std::runtime_error("Membership contains a retired or unauthorized credential");
+   if(static_cast<unsigned>(target)&~node->activeAllowed)throw std::runtime_error("Membership contains a retired or unauthorized credential");
 #endif
    int index=membership_propose(target);
    if(!index)throw std::runtime_error("Membership change not ready: stable leader, committed log and caught-up learner required");
@@ -865,7 +906,7 @@ int main(int argc,char** argv){
  try{
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
-  if(argc!=10)throw std::runtime_error("Experimental guest requires explicit cluster ID and public-key manifest");
+  if(argc!=13)throw std::runtime_error("Experimental guest requires cluster ID, manifests, local credential and rotation mode");
   expected_cluster=identity_pin(argv[8]);
 #else
   if(argc!=8)throw std::runtime_error("Dynamic guest requires identity mode and token from its sidecar");
@@ -885,19 +926,37 @@ int main(int argc,char** argv){
   host.pipeManifest=argv[5];if(!raft_pipe::valid_manifest(host.pipeManifest,n))throw std::runtime_error("Invalid TLS pin manifest");
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
   host.pipeKeyManifest=argv[9];if(!raft_pipe::valid_manifest(host.pipeKeyManifest,n))throw std::runtime_error("Invalid TLS key manifest");
+  host.localCertificate=identity_pin(argv[10]);host.localPublicKey=identity_pin(argv[11]);
+  if(std::string(argv[12])!="0"&&std::string(argv[12])!="1")throw std::runtime_error("Invalid rotation mode");host.rotationMode=std::string(argv[12])=="1";
 #endif
   host.configure();host.recover();
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
   host.identityRecovery=false;publish_hard_state();publish_identity_transport();
+  if(host.rotationMode&&!host.localEnabled){
+#if defined(RAFTDB_WASI_PIPE)
+   const auto original=identity_pin(host.pipeManifest.substr(6+65*id,64));
+#else
+   const auto original=identity_pin(host.tls->manifest().substr(6+65*id,64));
+#endif
+   if(host.localCertificate!=original)throw std::runtime_error("Local replacement credential is neither active nor an eligible staged learner");
+  }
 #endif
   std::cout<<"{\"ready\":"<<id<<"}\n"<<std::flush;
   std::string line;
   while(std::getline(std::cin,line)){
    if(line.size()>131072)throw std::runtime_error("Bridge line limit");
-   if(line.rfind("@tick ",0)==0){host.logicalTime=int(integer(line.substr(6),host.logicalTime,2000000000));tick(host.logicalTime);std::cout<<"{\"bridgeAck\":true}\n"<<std::flush;}
+   if(line.rfind("@tick ",0)==0){host.logicalTime=int(integer(line.substr(6),host.logicalTime,2000000000));
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+    if(allow_tick())
+#endif
+    tick(host.logicalTime);std::cout<<"{\"bridgeAck\":true}\n"<<std::flush;}
    else if(line.rfind("@frame ",0)==0){auto frame=raft_pipe::unhex(line.substr(7));int from=raft_pipe::field(frame,1),to=raft_pipe::field(frame,2),kind=raft_pipe::field(frame,0);
     if(from<0||from>=n||from==id||to!=id||kind<1||kind>6)throw std::runtime_error("Invalid inbound bridge frame");
-    std::memcpy(reinterpret_cast<void*>(inbox_ptr()),frame.data(),FRAME);deliver(host.logicalTime,FRAME);std::cout<<"{\"bridgeAck\":true}\n"<<std::flush;
+
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+    if(allow_inbound(kind,from))
+#endif
+    {std::memcpy(reinterpret_cast<void*>(inbox_ptr()),frame.data(),FRAME);deliver(host.logicalTime,FRAME);}std::cout<<"{\"bridgeAck\":true}\n"<<std::flush;
    }else if(line.rfind("@api-start ",0)==0){
     auto j=ClientJson::parse(line.substr(11));auto r=client_begin(native_domain::sec_name(j.at("actor")),j.at("body"),native_query::instant(j.at("ts")),clientOperations);std::cout<<r.dump()<<"\n"<<std::flush;
    }else if(line.rfind("@api-poll ",0)==0||line.rfind("@api-cancel ",0)==0){
@@ -926,13 +985,17 @@ int main(int argc,char** argv){
 #endif
   int id=static_cast<int>(integer(argv[2],0,n-1)),port=static_cast<int>(integer(argv[4],1024,65535-n));
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
-  auto tls=std::make_unique<NativeTlsTransport>(id,n,port,argv[6],argv[7],argv[8],argv[9]);
+  auto tls=std::make_unique<NativeTlsTransport>(id,n,port,argv[6],argv[7],argv[8],argv[9]
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+   ,std::getenv("RAFTDB_ROTATION_EXPERIMENT")&&std::getenv("RAFTDB_IDENTITY_MODE")&&std::string(std::getenv("RAFTDB_IDENTITY_MODE"))=="resume"
+#endif
+  );
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
   const char* cluster=std::getenv("RAFTDB_CLUSTER_ID");
   if(!cluster)throw std::runtime_error("RAFTDB_CLUSTER_ID required");
   expected_cluster=identity_pin(cluster);
   identity_genesis(tls->manifest(),tls->key_manifest(),dynamic_initial_peers);
-  NativeIdentityFence fence(argv[1],id,dynamic_initial_peers,port,tls->manifest()+":"+tls->key_manifest()+":"+cluster,"native-identity-experiment");
+  NativeIdentityFence fence(argv[1],id,dynamic_initial_peers,port,tls->manifest()+":"+tls->key_manifest()+":"+cluster,std::getenv("RAFTDB_ROTATION_EXPERIMENT")?"native-rotation-experiment":"native-identity-experiment");
 #else
   NativeIdentityFence fence(argv[1],id,dynamic_initial_peers,port,tls->manifest(),"native");
 #endif
@@ -942,12 +1005,21 @@ int main(int argc,char** argv){
   Db db(argv[1]);db.init();db.exec("PRAGMA synchronous=FULL");NodeHost host(db,id,n,port);node=&host;if(argc>=10)host.tls=std::make_unique<NativeTlsTransport>(id,n,port,argv[6],argv[7],argv[8],argv[9]);else host.open();
 #endif
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
-  host.securityFence=&fence;
+  host.securityFence=&fence;host.rotationMode=std::getenv("RAFTDB_ROTATION_EXPERIMENT")!=nullptr;
+  host.localCertificate=host.tls->local_certificate();host.localPublicKey=host.tls->local_public_key();
   host.enrollmentProofs=std::make_unique<raft_identity::ProofService>(expected_cluster,argv[6]);
 #endif
   host.configure();host.recover();
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
   host.identityRecovery=false;publish_hard_state();publish_identity_transport();
+  if(host.rotationMode&&!host.localEnabled){
+#if defined(RAFTDB_WASI_PIPE)
+   const auto original=identity_pin(host.pipeManifest.substr(6+65*id,64));
+#else
+   const auto original=identity_pin(host.tls->manifest().substr(6+65*id,64));
+#endif
+   if(host.localCertificate!=original)throw std::runtime_error("Local replacement credential is neither active nor an eligible staged learner");
+  }
 #endif
   if(argc==18)host.api=std::make_unique<NativeClientGateway>(int(integer(argv[11],1024,65535)),argv[12],argv[13],argv[14],argv[15],argv[16],argv[17]);
   std::cout<<"{\"ready\":"<<id<<"}\n"<<std::flush;
@@ -956,6 +1028,10 @@ int main(int argc,char** argv){
    pollfd fds[2]={{host.fd,POLLIN,0},{STDIN_FILENO,POLLIN,0}};
    int rc=poll(fds,2,10);if(rc<0&&errno!=EINTR)throw std::runtime_error("poll failed");
    if(host.tls||(rc>0&&fds[0].revents&POLLIN))receive_frames();
+
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+   if(allow_tick())
+#endif
    tick(host.now());if(host.api)service_api();
    if(rc>0&&fds[1].revents&(POLLIN|POLLHUP)){
     char bytes[2048];auto count=::read(STDIN_FILENO,bytes,sizeof bytes);
