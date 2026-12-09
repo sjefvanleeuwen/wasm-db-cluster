@@ -110,6 +110,8 @@ struct Scratch {Db db{":memory:"};std::vector<Info> infos;};
 static std::unique_ptr<Scratch> materialize(Db& source,I revision,I at){
  auto out=std::make_unique<Scratch>();auto& db=out->db;db.exec("PRAGMA trusted_schema=OFF");
  sqlite3_db_config(db.db,SQLITE_DBCONFIG_DEFENSIVE,1,nullptr);sqlite3_set_authorizer(db.db,authorize,nullptr);
+ db.exec("CREATE TABLE inventory(sku TEXT PRIMARY KEY,label TEXT NOT NULL,quantity INTEGER NOT NULL)");
+ auto inventory=info(db,"inventory");for(auto& r:facts(source,"inventory",revision,at,double(at)+1))insert_fact(db,inventory,r.value);out->infos.push_back(std::move(inventory));
  for(const auto& p:schemas(source,revision,at)){
   db.exec(p.second.c_str());auto i=info(db,p.first);
   auto expected=facts(source,p.first,revision,at,double(at)+1);
@@ -148,7 +150,7 @@ static J plan(Db& db,I revision,I at,double to,I recorded,const std::string& tex
   auto& info=scratch->infos[i];auto after=rows(scratch->db,info);std::set<std::string> keys;
   for(auto& p:before[i])keys.insert(p.first);for(auto& p:after)keys.insert(p.first);
   for(auto& k:keys){auto a=before[i].find(k),b=after.find(k);if(a!=before[i].end()&&b!=after.end()&&key(a->second)==key(b->second))continue;
-   J c={{"op",b==after.end()?"delete":"set"},{"table",info.table},{"key",k},{"from",at}};if(to!=INF)c["to"]=static_cast<I>(to);if(b!=after.end())c["value"]=b->second;changes.push_back(c);require(changes.size()<=8,"SQL patch exceeds 8 changes");
+   require(info.table!="inventory","Use inventory API for legacy inventory mutations");J c={{"op",b==after.end()?"delete":"set"},{"table",info.table},{"key",k},{"from",at}};if(to!=INF)c["to"]=static_cast<I>(to);if(b!=after.end())c["value"]=b->second;changes.push_back(c);require(changes.size()<=8,"SQL patch exceeds 8 changes");
   }
  }
  if(changes.empty())return nullptr;return {{"op","sqlPatch"},{"ts",recorded},{"base",revision},{"changes",changes}};

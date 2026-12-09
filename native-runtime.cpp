@@ -70,6 +70,7 @@ struct Host {
  Db& db;I request,revision=0,proposed,logical=0;std::string canonical,outcome="applied";Change change;
  std::vector<Version> rows;std::string error;bool open=false;I forcedRevision=0;std::vector<Change> changes;
  nlohmann::json body;I previous=0,at=0,proposedLogical=0;int operation=2,securityOp=-1;
+ nlohmann::json inventoryBefore=nlohmann::json::array(),inventoryAfter=nlohmann::json::array();
 };
 static Host* active=nullptr;
 static i32 domain_execute(Host&,i32);static i32 domain_integrity(Host&);static i32 domain_replay(Host&);static i32 sql_generic_guard(Host&);
@@ -113,7 +114,13 @@ extern "C" i32 host_tx_record(){return guard([]{
  Statement w(c.db.db,"INSERT INTO temporal_transactions VALUES(?,?,?,?)");w.integer(1,c.revision);w.integer(2,c.request);w.integer(3,physical);w.integer(4,l);w.done();return 0;
 });}
 extern "C" i32 host_tx_replay(){return guard([]{return domain_replay(h());});}
-extern "C" i32 host_tx_savepoint(i32 action){return guard([&]{if(action<0||action>2)return -1;h().db.exec(action==0?"SAVEPOINT integrity_guard":action==1?"RELEASE integrity_guard":"ROLLBACK TO integrity_guard");return 0;});}
+static std::string inventory_key(Host& c,int i){return c.body.at(i==0?"sku":"to").get<std::string>();}
+static nlohmann::json inventory_row(Host& c,int i){
+ Statement s(c.db.db,"SELECT value_json FROM temporal_versions WHERE relation='inventory' AND entity_key=? AND tx_to IS NULL AND valid_from<=? AND (valid_to IS NULL OR valid_to>?)");
+ s.text(1,inventory_key(c,i));s.integer(2,c.at);s.integer(3,c.at);if(!s.row())return nullptr;
+ auto v=nlohmann::json::parse(s.str(0));if(s.row())throw std::runtime_error("Overlapping inventory facts");return v;
+}
+extern "C" i32 host_tx_savepoint(i32 action){return guard([&]{if(action<0||action>2)return -1;auto& c=h();c.db.exec(action==0?"SAVEPOINT integrity_guard":action==1?"RELEASE integrity_guard":"ROLLBACK TO integrity_guard");if(action==0&&c.operation>=3){for(int i=0;i<(c.operation==6?2:1);++i)c.inventoryBefore.push_back(inventory_row(c,i));c.inventoryAfter=c.inventoryBefore;}return 0;});}
 extern "C" i32 host_tx_execute(i32 op){
  auto& c=h();if(op!=2)return domain_execute(c,op);int sql=sql_generic_guard(c);if(sql)return sql;if(!c.changes.empty())return state_batch();
  return state_replace(c.revision,c.change.from,c.change.to,c.change.set?1:0);
@@ -121,12 +128,23 @@ extern "C" i32 host_tx_execute(i32 op){
 extern "C" i32 host_tx_integrity(){return guard([]{return domain_integrity(h());});}
 extern "C" i32 host_tx_reject_integrity(){h().outcome="rejected: temporal referential integrity";return 0;}
 extern "C" i32 host_tx_receipt(i32){return guard([]{auto& c=h();Statement s(c.db.db,"INSERT INTO local_receipts VALUES(?,?,?,?)");s.integer(1,c.request);s.integer(2,c.revision);s.text(3,c.canonical);s.text(4,c.outcome);s.done();return 0;});}
-// Unsupported domains fail closed. These bindings exist to link the shared
-// state module; the CLI exposes no raw SQL, security or distributed endpoints.
-extern "C" double host_tx_inventory_get(i32){return -1;}
-extern "C" i32 host_tx_inventory_write(i32,i32,double){return -1;}
-extern "C" i32 host_tx_inventory_history(i32){return -1;}
-extern "C" i32 host_tx_inventory_reject(i32){return -1;}
+// Inventory's current state is derived from its authoritative temporal
+// facts. Stage both affected rows, then persist history within the savepoint.
+extern "C" double host_tx_inventory_get(i32 i){const auto& v=h().inventoryAfter.at(i);return v.is_null()?-1:v.at("quantity").get<double>();}
+extern "C" i32 host_tx_inventory_write(i32 i,i32 action,double qty){return guard([&]{
+ auto& c=h();auto& v=c.inventoryAfter.at(i);
+ if(action==0)v={{"sku",inventory_key(c,i)},{"label",c.body.at("label")},{"quantity",static_cast<I>(qty)}};
+ else if(action==1)v=nullptr;
+ else if(action==2&&!v.is_null())v["quantity"]=v["quantity"].get<I>()+static_cast<I>(qty);
+ else return -1;return 0;
+});}
+extern "C" i32 host_tx_inventory_history(i32 n){return guard([&]{
+ auto& c=h();for(int i=0;i<n;++i){const auto& v=c.inventoryAfter.at(i);if(v==c.inventoryBefore.at(i))continue;
+  c.change={"inventory",inventory_key(c,i),v.is_null()?"":v.dump(),c.at,INF,!v.is_null()};
+  if(state_replace(c.revision,c.at,INF,c.change.set?1:0)!=0)return -1;
+ }return 0;
+});}
+extern "C" i32 host_tx_inventory_reject(i32 reason){h().outcome=reason==0?"rejected: missing item or quantity out of range":"rejected: invalid transfer";return 1;}
 extern "C" i32 host_batch_count(){return static_cast<i32>(h().changes.size());}
 extern "C" i32 host_batch_apply(i32 row){return guard([&]{auto& c=h();c.change=c.changes.at(row);if(c.change.implicitFrom)c.change.from=c.at;return state_replace(c.revision,c.change.from,c.change.to,c.change.set?1:0);});}
 static I integer(const std::string& s,I min,I max){
@@ -140,6 +158,10 @@ static void validate_names(const std::string& relation,const std::string& key){
  for(char c:relation){if(!letter(c)&&!(c>='0'&&c<='9')&&c!='_')throw std::runtime_error("Invalid relation");lower+=c>='A'&&c<='Z'?c+32:c;}
  if(lower=="inventory"||lower=="securityidentity"||lower=="securitypolicy"||lower=="temporalconstraint"||lower=="sqlschema")throw std::runtime_error("Reserved relation");
  if(key.empty()||key.size()>100)throw std::runtime_error("Invalid key (1-100 UTF-8 bytes)");
+}
+static void validate_read_names(const std::string& relation,const std::string& key){
+ if(relation=="inventory"){if(key.empty()||key.size()>100||key.find('\0')!=std::string::npos)throw std::runtime_error("Invalid key");return;}
+ validate_names(relation,key);
 }
 static std::string quote(const std::string& s){
  std::string r="\"";const char* hex="0123456789abcdef";
@@ -173,12 +195,12 @@ static Host parse_temporal(Db& db,I request,const std::string& raw,bool replicat
 #include "native-sql.h"
 static void mutate(Db& db,Host& c,bool emit=true){
  if(active)throw std::runtime_error("Reentrant native state");active=&c;
- try{if(state_apply(c.operation,0)!=0)throw std::runtime_error(c.error.empty()?"C++ state apply failed":c.error);active=nullptr;}
+ try{if(state_apply(c.operation,c.operation>=3?c.body.value("qty",0.0):0.0)!=0)throw std::runtime_error(c.error.empty()?"C++ state apply failed":c.error);active=nullptr;}
  catch(...){if(c.open){try{db.exec("ROLLBACK");}catch(...){}}active=nullptr;throw;}
  if(emit)std::cout<<"{\"revision\":"<<c.revision<<",\"outcome\":"<<quote(c.outcome)<<"}\n";
 }
 static void read(Db& db,const std::string& relation,const std::string& key,I revision,I at,bool history){
- validate_names(relation,key);
+ validate_read_names(relation,key);
  if(!history&&revision>db.scalar("SELECT COALESCE(MAX(tx),0) FROM temporal_transactions"))throw std::runtime_error("Revision unavailable");
  Statement s(db.db,history?"SELECT valid_from,valid_to,tx_from,tx_to,value_json FROM temporal_versions WHERE relation=? AND entity_key=? ORDER BY tx_from,valid_from,version_id":"SELECT valid_from,valid_to,tx_from,tx_to,value_json FROM temporal_versions WHERE relation=? AND entity_key=? AND tx_from<=? AND (tx_to IS NULL OR tx_to>?) AND valid_from<=? AND (valid_to IS NULL OR valid_to>?) ORDER BY valid_from");
  s.text(1,relation);s.text(2,key);if(!history){s.integer(3,revision);s.integer(4,revision);s.integer(5,at);s.integer(6,at);}

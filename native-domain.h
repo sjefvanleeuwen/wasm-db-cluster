@@ -19,7 +19,7 @@ static std::string sec_name(const J& v){
  require(v.is_string(),"Invalid security identifier");auto s=v.get<std::string>();require(!s.empty()&&s.size()<=48,"Invalid security identifier");
  auto alnum=[](char c){return letter(c)||(c>='0'&&c<='9');};require(alnum(s[0]),"Invalid security identifier");for(char c:s)require(alnum(c)||c=='_'||c=='-',"Invalid security identifier");return s;
 }
-static std::string relation(const J& v){auto s=name(v);validate_names(s,"_");return s;}
+static std::string relation(const J& v){auto s=name(v);validate_read_names(s,"_");return s;}
 static J fields(const J& a,int max,bool empty=false){
  require(a.is_array()&&(empty||!a.empty())&&a.size()<=std::size_t(max),"Invalid field list");
  std::set<std::string> seen;J out=J::array();for(const auto& v:a){auto f=name(v);require(seen.insert(f).second,"Duplicate field");out.push_back(f);}return out;
@@ -71,7 +71,7 @@ public:
  bool admin()const{if(!present())return false;for(const auto& r:ident.at("roles"))if(r=="security-admin")return true;return false;}
  std::set<std::string> columns(const std::string& table,const std::string& action,const J& row)const{
   std::set<std::string> out;if(!present()||!row.is_object()||!row.contains("tenant")||row["tenant"]!=ident["tenant"])return out;
-  validate_names(table,"_");require(row.size()<=10000,"Policy column count limit");
+  validate_read_names(table,"_");require(row.size()<=10000,"Policy column count limit");
   Dict d;int act=d.id(action),tab=d.id(table),sub=d.id(subject),tenant=d.id(ident["tenant"]),rowTenant=d.id(row["tenant"]);
   const auto& roles=ident["roles"];for(int i=0;i<int(roles.size());++i)qk_policy_roles()[i]=d.id(roles[i]);
   for(int i=0;i<int(rules.size());++i){const auto& p=rules[i];qk_policy_action()[i]=d.id(p["action"]);qk_policy_table()[i]=p["table"]=="*"?0:d.id(p["table"]);qk_policy_subject()[i]=p.contains("subject")?d.id(p["subject"]):0;qk_policy_role()[i]=p.contains("role")?d.id(p["role"]):0;
@@ -169,6 +169,17 @@ static Host parse_command(Db& db,I request,const std::string& raw,bool replicate
  require(raw.size()<(replicated?512u:65537u),"Command size invalid");auto j=parse(raw);auto op=j.at("op").get<std::string>();
  if(op=="temporal")return parse_temporal(db,request,raw,replicated);
  if(op=="sqlSchema"||op=="sqlPatch")return parse_sql_command(db,request,raw,replicated,j);
+ const std::vector<std::string> inventory={"put","delete","adjust","transfer"};
+ auto inv=std::find(inventory.begin(),inventory.end(),op);
+ if(inv!=inventory.end()){
+  auto sku=[](const J& j){require(j.is_string(),"Invalid SKU");auto s=j.get<std::string>();require(!s.empty()&&s.size()<=24,"Invalid SKU");for(char a:s)require(letter(a)||(a>='0'&&a<='9')||a=='-'||a=='_',"Invalid SKU");return s;};
+  auto k=sku(j.at("sku"));if(op!="delete"){int qty=count(j.at("qty"),op=="adjust"?-1000000:op=="transfer"?1:0,1000000);(void)qty;}
+  if(op=="transfer")require(sku(j.at("to"))!=k,"Invalid transfer");
+  if(op=="put"){auto label=j.at("label").get<std::string>();require(utf16(label).size()<=60&&label.find_first_not_of(" \t\r\n")!=std::string::npos,"Invalid inventory label");}
+  Host c{db,request,0,instant(j.at("ts")),0,raw,"applied",{}};
+  if(j.contains("lc")){require(j["lc"].is_number_integer()&&j["lc"].get<double>()>=0&&j["lc"].get<double>()<=SAFE,"Invalid logical clock");c.proposedLogical=j["lc"].get<I>();}
+  c.operation=3+int(inv-inventory.begin());c.body=j;return c;
+ }
  const std::vector<std::string> ops={"secBootstrap","secFence","secConstraint","secIdentity","secPolicy","secWrite"};
  auto it=std::find(ops.begin(),ops.end(),op);require(it!=ops.end(),"Unsupported native domain command");auto body=security_body(j);
  Host c{db,request,0,instant(j.at("ts")),0,raw,"applied",{}};
@@ -224,7 +235,7 @@ extern "C" i32 host_cascade_child(i32 i){
  using namespace native_domain;auto& x=*cascade;x.child=x.children.at(i);auto k=tuple(x.child,x.rule["fields"],x.rule.value("tenantScoped",true));x.gaps.clear();if(k.is_null())return 0;
  x.work+=x.parents.size()+x.prior.size();if(x.work>1000000)throw IntegrityReject("Cascade work limit");
  x.gaps=gaps(x,x.parents,x.child,k);if(x.gaps.empty())return 0;auto table=x.rule["child"].get<std::string>();
- if(!gaps(x,x.prior,x.child,k).empty()||sql_is_managed(x.host.db,x.host.previous,x.host.at,table)||x.explicitChanges.count({table,x.child.entity})||(x.policy&&!x.policy->write(table,x.child.value)))throw IntegrityReject("Cascade not authorized or unsupported");
+ if(table=="inventory"||!gaps(x,x.prior,x.child,k).empty()||sql_is_managed(x.host.db,x.host.previous,x.host.at,table)||x.explicitChanges.count({table,x.child.entity})||(x.policy&&!x.policy->write(table,x.child.value)))throw IntegrityReject("Cascade not authorized or unsupported");
  return static_cast<i32>(x.gaps.size());
 }
 extern "C" i32 host_cascade_delete(i32 i){

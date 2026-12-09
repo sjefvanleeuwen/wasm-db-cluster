@@ -94,9 +94,9 @@ class Engine {
  std::map<std::string,Rows> cache;
  using Yield=std::function<bool(Row)>;
  bool scan_each(const J& p,const Yield& yield){
-  auto table=name(p.at("table"));validate_names(table,"_");
+  auto table=name(p.at("table"));validate_read_names(table,"_");
   std::string alias=p.contains("alias")?name(p.at("alias")):"",entity;
-  if(p.contains("key")){require(p["key"].is_string(),"Invalid entity key");entity=p["key"].get<std::string>();validate_names(table,entity);}
+  if(p.contains("key")){require(p["key"].is_string(),"Invalid entity key");entity=p["key"].get<std::string>();validate_read_names(table,entity);}
   std::string attr;J expected;
   if(p.contains("attribute")){attr=name(p.at("attribute").at("field"));expected=p.at("attribute").at("equals");require(scalar(expected),"Invalid attribute selector");}
   Statement s(db.db,context.snapshot?

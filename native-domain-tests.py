@@ -55,3 +55,17 @@ with tempfile.TemporaryDirectory() as d:
     assert run('get','leaves','l',good,150)[0]['value']['pid']==2
     assert run('get','leaves','l',rev,250)[0]['value']['pid']==2
     print('PASS: native temporal identity/policy, deny/ABAC/tenant masking, atomic secured writes, client idempotency, history revocation, unique/FK and recursive cascades')
+
+    stocked=send('put',sku='A',label='Alpha',qty=10)
+    send('put',sku='B',label='Beta',qty=5)
+    moved=send('transfer',sku='A',to='B',qty=4)
+    send('adjust',sku='A',qty=-20,expected='rejected: missing item or quantity out of range')
+    send('transfer',sku='A',to='B',qty=99,expected='rejected: invalid transfer')
+    send('adjust',sku='A',qty=2)
+    send('delete',sku='B')
+    assert run('get','inventory','A',stocked,1000+stocked)[0]['value']['quantity']==10
+    assert run('get','inventory','A',moved,1000+moved)[0]['value']['quantity']==6
+    assert run('get','inventory','A',request,1000+request)[0]['value']['quantity']==8
+    assert run('get','inventory','B',request,1000+request)==[]
+    assert run('sql-query',request,1000+request,'SELECT sku,quantity FROM inventory','[]')==[{'sku':'A','quantity':8}]
+    print('PASS: native inventory put/delete/adjust/transfer, rejection receipts, temporal history and SQL snapshot')

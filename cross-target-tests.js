@@ -65,6 +65,15 @@ async function main(){
   apply({op:'temporal',changes:[set('parents','q',{tenant:'A',id:1})]},'rejected: temporal referential integrity');
   apply({op:'temporal',changes:[del('parents','p',25,75)]});
   query(scan('children'));query(scan('children'),{revision:old});
+  const stocked=apply({op:'put',sku:'A',label:'Alpha',qty:10});
+  apply({op:'put',sku:'B',label:'Beta',qty:5});
+  const moved=apply({op:'transfer',sku:'A',to:'B',qty:4});
+  apply({op:'adjust',sku:'A',qty:-20},'rejected: missing item or quantity out of range');
+  apply({op:'transfer',sku:'A',to:'B',qty:99},'rejected: invalid transfer');
+  apply({op:'adjust',sku:'A',qty:2});apply({op:'delete',sku:'B'});
+  query(scan('inventory'),{at:1000+stocked,revision:stocked});
+  query(scan('inventory'),{at:1000+moved,revision:moved});
+  query(scan('inventory'),{at:1000+rev});
   let base=rev;apply({op:'sqlSchema',base,schema:{name:'items',ddl:'CREATE TABLE items(id INTEGER PRIMARY KEY, qty INTEGER CHECK(qty>=0))'}});
   base=rev;apply({op:'sqlPatch',base,changes:[set('items','[1]',{id:1,qty:4})]});
   base=rev;apply({op:'sqlPatch',base,changes:[set('items','[1]',{id:1,qty:-1})]},'rejected: temporal SQL schema or constraint violation');
