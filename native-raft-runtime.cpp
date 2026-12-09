@@ -453,7 +453,14 @@ static void publish_identity_transport(){
  if(c.rotationMode){c.localEnabled=view.localEnabled;c.catchupOnly=view.catchupOnly;}
  else {c.localEnabled=(fixed&(1u<<c.id))!=0;c.catchupOnly=false;}
  std::array<std::uint64_t,7> epochs{};
- for(unsigned i=0;i<raft_identity::slots;++i)epochs[i]=c.identities.records()[i].epoch;
+ std::array<std::string,7> committedCertificates{},committedKeys{};
+ for(unsigned i=0;i<raft_identity::slots;++i){
+  const auto& r=c.identities.records()[i];epochs[i]=r.epoch;
+  if(c.rotationMode){
+   committedCertificates[i]=raft_pipe::hex(r.active.data(),32);
+   committedKeys[i]=raft_pipe::hex(c.identities.public_key(r.active).data(),32);
+  }
+ }
  if(static_cast<unsigned>(get(20,0)|get(21,0))&~allowed){
 #if !defined(RAFTDB_WASI_PIPE)
   c.tls->publish_policy(0);
@@ -470,12 +477,15 @@ static void publish_identity_transport(){
    policy["keys"].push_back(raft_pipe::hex(view.keys[i].data(),32));
   }
   policy["localEnabled"]=c.localEnabled;
+  // Do not persist the local staged-key catch-up override as committed.
+  policy["committedCertificates"]=committedCertificates;
+  policy["committedKeys"]=committedKeys;
  }
  std::cout<<"@identity-policy "<<policy.dump()<<"\n"<<std::flush;
 #else
  try{
   if(!c.securityFence)throw std::runtime_error("Security floor unavailable");
-  c.securityFence->observe_security_floor(epochs,get(23,0),allowed);
+  c.securityFence->observe_security_floor(epochs,get(23,0),allowed,committedCertificates,committedKeys);
   if(c.rotationMode)c.tls->publish_credentials(c.localEnabled?allowed:0,
    std::vector<raft_identity::Pin>(view.certificates.begin(),view.certificates.end()),
    std::vector<raft_identity::Pin>(view.keys.begin(),view.keys.end()));
