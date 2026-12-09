@@ -22,3 +22,20 @@ if(WORKFLOW_LOCAL_SQLITE)
       -DDB=${CMAKE_CURRENT_BINARY_DIR}/workflow-test.sqlite
       -P ${CMAKE_CURRENT_SOURCE_DIR}/temporal_test.cmake)
 endif()
+
+option(WORKFLOW_REPLICATED "Build native Raft workflow integration" ON)
+if(WORKFLOW_REPLICATED AND WORKFLOW_LOCAL_SQLITE)
+  find_package(OpenSSL REQUIRED)
+  find_package(Threads REQUIRED)
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_executable(workflow_raftdb_cluster ../native-raft-runtime.cpp ../raft-node.cpp)
+  target_compile_features(workflow_raftdb_cluster PRIVATE cxx_std_17)
+  target_link_libraries(workflow_raftdb_cluster PRIVATE SQLite::SQLite3 OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
+  add_test(NAME workflow_raft_udp COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/replicated_tests.py
+    $<TARGET_FILE:workflow_raftdb_cluster> $<TARGET_FILE:workflow_raftdb_local>)
+  add_test(NAME workflow_raft_mtls COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/replicated_tests.py
+    $<TARGET_FILE:workflow_raftdb_cluster> $<TARGET_FILE:workflow_raftdb_local> --tls)
+  set_tests_properties(workflow_raft_udp workflow_raft_mtls PROPERTIES TIMEOUT 240)
+endif()
