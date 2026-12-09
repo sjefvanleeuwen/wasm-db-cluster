@@ -13,10 +13,18 @@ int main(int argc,char** argv){
  assert(argc==3);std::signal(SIGPIPE,SIG_IGN);
  std::string dir=argv[1];int port=std::stoi(argv[2]);
  std::string endpoints;
- for(int i=0;i<7;++i){if(i)endpoints+=",";endpoints+="127.0.0."+std::to_string(i+1)+":"+std::to_string(port);}
+ for(int i=0;i<7;++i){
+  if(i)endpoints+=",";
+  // Slot 0 uses DNS; slot 4 deliberately routes to slot 0's address.
+  // Correct certificate identity must still be checked for slot 4.
+  auto host=i==0?std::string("localhost"):i==4?std::string("127.0.0.1"):"127.0.0."+std::to_string(i+1);
+  endpoints+=host+":"+std::to_string(port);
+ }
  assert(setenv("RAFTDB_PEER_ENDPOINTS",endpoints.c_str(),1)==0);
  auto make=[&](int i,char cluster,bool replacement=false){
   assert(setenv("RAFTDB_CLUSTER_ID",std::string(64,cluster).c_str(),1)==0);
+  auto bind="127.0.0."+std::to_string(i+1)+":"+std::to_string(port);
+  assert(setenv("RAFTDB_PEER_BIND",bind.c_str(),1)==0);
   auto prefix=dir+(replacement?"/transport-candidate":"/node"+std::to_string(i));
   return std::make_unique<NativeTlsTransport>(i,7,port,dir+"/ca.pem",prefix+".pem",prefix+".key",dir,replacement);
  };
@@ -36,6 +44,10 @@ int main(int argc,char** argv){
  auto rejected=a->denied();
  assert(until([&]{a->send(ac.data(),ac.size(),2);return a->denied()>rejected;}));
  assert(!foreign->receive(received));
+ // DNS/numeric alias points at a valid peer with the wrong slot identity.
+ auto wrong=frame(1,4);auto wrongRejected=b->denied();
+ assert(until([&]{b->send(wrong.data(),wrong.size(),4);return b->denied()>wrongRejected;}));
+ assert(!a->receive(received));
  // A queued frame is not authorized solely because it was received earlier.
  auto count=b->received();
  assert(until([&]{a->send(ab.data(),ab.size(),1);return b->received()>count;}));
