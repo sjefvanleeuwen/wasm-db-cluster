@@ -164,7 +164,7 @@ struct NodeHost {
  Snapshot snapshot;Stage stage;I nextClient=0;
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
  raft_identity::Registry identities;
- bool identityRecovery=true;int publishedConfig=-1;
+ bool identityRecovery=true;int publishedConfig=-1;unsigned fixedAllowed=0;
 #if !defined(RAFTDB_WASI_PIPE)
  NativeIdentityFence* securityFence=nullptr;
  std::unique_ptr<raft_identity::ProofService> enrollmentProofs;
@@ -345,7 +345,7 @@ static void publish_identity_transport(){
   c.tls->publish_policy(allowed);
  }catch(...){c.tls->publish_policy(0);c.fatal=true;throw;}
 #endif
- c.publishedConfig=get(23,0);
+ c.publishedConfig=get(23,0);c.fixedAllowed=allowed;
 }
 #endif
 static int field(const void* bytes,int i){int v;std::memcpy(&v,static_cast<const unsigned char*>(bytes)+i*4,4);return v;}
@@ -517,7 +517,7 @@ static ClientJson membership_status(){
  const auto& cluster=node->identities.cluster();
  result["identityRegistry"]={{"clusterId",raft_pipe::hex(cluster.data(),cluster.size())},
   {"records",std::move(identities)},{"appliedIndex",get(6,0)},
-  {"transportEnforced",false},{"fixedPinPolicyEnforced",true},{"clusterTlsBinding",true},{"localSecurityFloor",true},{"experimental",true}};
+  {"transportEnforced",false},{"fixedPinPolicyEnforced",true},{"clusterTlsBinding",true},{"localSecurityFloor",true},{"fixedAllowedMask",node->fixedAllowed},{"experimental",true}};
 #endif
  return result;
 }
@@ -540,7 +540,7 @@ static ClientJson membership_intent(const ClientJson& b){
 #endif
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
 static bool identity_proof_request(const ClientJson& b){
- auto op=b.at("op").get<std::string>();return op=="identityChallenge"||op=="identityVerify"||op=="identityStage"||op=="identityCancelStage";
+ auto op=b.at("op").get<std::string>();return op=="identityChallenge"||op=="identityVerify"||op=="identityStage"||op=="identityCancelStage"||op=="identityRetire";
 }
 static std::vector<unsigned char> identity_bytes(const ClientJson& j,std::size_t limit){
  auto text=j.get<std::string>();
@@ -555,7 +555,7 @@ static std::vector<unsigned char> identity_bytes(const ClientJson& j,std::size_t
 }
 static ClientJson identity_proof_intent(const ClientJson& b){
  auto op=b.at("op").get<std::string>();
- if(op=="identityChallenge"||op=="identityCancelStage"){
+ if(op=="identityChallenge"||op=="identityCancelStage"||op=="identityRetire"){
   native_query::require(b.size()==(op=="identityChallenge"?5:4),"Invalid credential intent fields");
   return b;
  }
@@ -595,10 +595,12 @@ static ClientJson identity_cancel_stage(const ClientJson& b,int rev){
  if(slot>=slots)return client_error(400,"Invalid slot");
  const auto& record=node->identities.records()[slot];
  auto epoch=std::stoull(b.at("expectedEpoch").get<std::string>());
- auto expected=identity_pin(b.at("stagedFingerprint").get<std::string>());
- if(record.epoch!=epoch||record.staged!=expected)return client_error(409,"Staged credential changed");
- raft_identity::Change change{slot,epoch,Action::cancel,{},{}};auto copy=node->identities;Command bytes{};
- if(!copy.apply(change,static_cast<unsigned>(get(20,0)))||!encode(change,bytes))return client_error(409,"Stage cancellation rejected");
+ bool retire=b.at("op")=="identityRetire";
+ auto expected=identity_pin(b.at(retire?"activeFingerprint":"stagedFingerprint").get<std::string>());
+ if(record.epoch!=epoch||(retire?record.active:record.staged)!=expected)return client_error(409,"Credential changed");
+ if(retire&&(get(20,0)&(1<<slot)))return client_error(409,"Remove voter through committed joint consensus before retirement");
+ raft_identity::Change change{slot,epoch,retire?Action::revoke:Action::cancel,{},{}};auto copy=node->identities;Command bytes{};
+ if(!copy.apply(change,static_cast<unsigned>(get(20,0)))||!encode(change,bytes))return client_error(409,"Credential operation rejected");
  std::memcpy(reinterpret_cast<void*>(command_ptr()),bytes.data(),bytes.size());
  int index=identity_propose(int(bytes.size()));
  if(!index)return client_error(409,"Identity proposal rejected");
@@ -674,7 +676,7 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
    native_domain::Policy policy(node->db,rev,at,it->actor);
    if(!policy.admin())return finish(client_error(403,"Identity administration requires security-admin"));
    if(get(4,0)!=rev||get(5,0)!=rev||get(6,0)!=rev)return finish(client_error(409,"Authorization fence superseded"));
-   if(it->body.at("op")=="identityCancelStage")return finish(identity_cancel_stage(it->body,int(rev)));
+   if(it->body.at("op")=="identityCancelStage"||it->body.at("op")=="identityRetire")return finish(identity_cancel_stage(it->body,int(rev)));
 #if defined(RAFTDB_WASI_PIPE)
    if(it->body.at("op")=="identityStage"){
     node->proofStageRevision=int(rev);node->proofStageTerm=it->term;
@@ -703,6 +705,9 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
    int target=b.at("targetMask").get<int>(),old=b.at("expectedMask").get<int>(),index=b.at("expectedConfigIndex").get<int>();
    if(get(20,0)!=old||get(23,0)!=index||get(19,0)||get(21,0)||get(22,0)!=index)return finish(client_error(409,"Membership configuration changed or transition in progress"));
    if(!(target&(1<<node->id)))return finish(client_error(409,"Serving leader removal is not supported"));
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+   if(static_cast<unsigned>(target)&~node->fixedAllowed)return finish(client_error(409,"Membership contains a retired or unauthorized credential"));
+#endif
    for(int j=0;j<node->n;++j)if((target&~old&(1<<j))&&get(14,j)<rev)return J{{"pending",id}};
    int proposal=membership_propose(target);
    if(!proposal)return finish(client_error(409,"Membership proposal rejected"));
@@ -763,7 +768,11 @@ static void command_line(const std::string& line){
    std::cout<<membership_status().dump()<<"\n";
   }else if(op=="membership-propose"){
    std::string raw,extra;input>>raw;if(input>>extra)throw std::runtime_error("Expected one target voter mask");
-   int target=int(integer(raw,1,127)),index=membership_propose(target);
+   int target=int(integer(raw,1,127));
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+   if(static_cast<unsigned>(target)&~node->fixedAllowed)throw std::runtime_error("Membership contains a retired or unauthorized credential");
+#endif
+   int index=membership_propose(target);
    if(!index)throw std::runtime_error("Membership change not ready: stable leader, committed log and caught-up learner required");
    std::cout<<native_query::J{{"index",index}}.dump()<<"\n";
   }
