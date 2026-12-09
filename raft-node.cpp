@@ -1,5 +1,11 @@
 // Raft v2: absolute log indexes, durable state, bounded retained suffix,
 // and chunked InstallSnapshot. Host owns storage and application snapshots.
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+#if !defined(RAFTDB_DYNAMIC_MEMBERSHIP) || !defined(RAFTDB_LINKED_HOST)
+#error Identity log experiment requires linked dynamic membership host
+#endif
+#include "identity-lifecycle.h"
+#endif
 using U=unsigned;
 const int N=7,L=256,PAYLOAD=512,MAX_SNAPSHOT=16*1024*1024,MAGIC=0x52414632;
 struct Entry{int term,value,id;char payload[PAYLOAD];};
@@ -77,6 +83,19 @@ static int members(Config c){return c.oldMask|c.newMask;}
 static bool quorum(Config c,int votes){
  return c.oldMask&&count(votes&c.oldMask)>count(c.oldMask)/2&&(!c.newMask||count(votes&c.newMask)>count(c.newMask)/2);
 }
+// Reserved outside the joint/final membership encodings.
+static constexpr int IDENTITY_TAG=-30000;
+static bool identityEntry(const Entry& e){return e.id==0&&e.value==IDENTITY_TAG;}
+static bool validIdentityEntry(const Entry& e){
+ if(!identityEntry(e))return true;
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+ raft_identity::Command bytes{};memcpy(bytes.data(),e.payload,bytes.size());
+ for(unsigned i=bytes.size();i<PAYLOAD;++i)if(e.payload[i])return false;
+ raft_identity::Change c{};return raft_identity::decode(bytes,c);
+#else
+ return false;
+#endif
+}
 static int sizeFor(int count){return __builtin_offsetof(Node,log)+(count+1)*sizeof(Entry);}
 static void save(){host_persist(&local,sizeFor(local.len-local.base));}
 static void event(int k,int a,int b=0,int c=0,int d=0){host_event(k,a,b,c,d);}
@@ -99,7 +118,11 @@ static bool compact(){
  save();event(19,self,k,remaining,t);return true;
 }
 static void apply(int i,bool autoCompact=true){
- auto&s=local;while(s.applied<s.commit){int k=++s.applied;auto x=at(k);bool duplicate=x.id&&host_seen(x.id);if(!duplicate&&!configEntry(x)){s.state+=x.value;if(x.id)host_mark(x.id);}event(10,i,k,s.state,x.id);}
+ auto&s=local;while(s.applied<s.commit){int k=++s.applied;auto x=at(k);bool duplicate=x.id&&host_seen(x.id);if(!duplicate&&!configEntry(x)&&!identityEntry(x)){s.state+=x.value;if(x.id)host_mark(x.id);}event(10,i,k,s.state,x.id);
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+ if(identityEntry(x))event(23,i,k,members(configAt(k)),0);
+#endif
+}
  if(autoCompact&&s.applied-s.base>=128)compact();
 }
 static void sendSnapshot(int i,int j){
@@ -151,6 +174,8 @@ static void receive(Msg m){
   if(m.d){if(k==2147483647)return;k++;if(k-s.base>L){send(4,i,j,s.term,0,m.a);return;}
    if(k<=s.len&&termAt(k)!=m.d){if(k<=s.commit){bad(4,i,k);return;}event(11,i,k,s.len,j);s.len=k-1;dirty=true;}
    if(k>s.len){
+   Entry candidate={m.d,m.e,m.f};memcpy(candidate.payload,m.payload,PAYLOAD);
+   if(!validIdentityEntry(candidate)){bad(8,i,k);return;}
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
     Entry incoming={m.d,m.e,m.f};auto cfg=configAt(k-1);if(!nextConfig(cfg,incoming,k)){bad(6,i,k);return;}
 #endif
@@ -206,7 +231,7 @@ API int restore(int time,int bytes){
  if(s.magic!=MAGIC)return 0;
 #endif
  if(s.nodeId!=self||s.peers!=n||s.term<0||s.vote< -1||s.vote>=n||s.base<0||s.baseTerm<0||s.baseTerm>s.term||s.len<s.base||s.len-s.base>L||s.commit<s.base||s.commit>s.len||bytes!=sizeFor(s.len-s.base)||s.log[0].term!=s.baseTerm)return 0;
- for(int k=s.base+1;k<=s.len;k++)if(termAt(k)<termAt(k-1)||termAt(k)>s.term)return 0;
+ for(int k=s.base+1;k<=s.len;k++)if(termAt(k)<termAt(k-1)||termAt(k)>s.term||!validIdentityEntry(at(k)))return 0;
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
  if(!validConfig(configAt(s.len))||!validConfig(configAt(s.commit)))return 0;
  if(!s.baseConfigIndex&&(s.baseOld!=initialMask||s.baseNew))return 0;
@@ -234,6 +259,17 @@ API int membership_propose(int target){
  if(count(cfg.oldMask^target)!=1||!(target&(1<<self)))return 0;
  int added=target&~cfg.oldMask;for(int j=0;j<n;j++)if((added&(1<<j))&&s.match[j]<s.commit)return 0;
  s.log[++s.len-s.base]={s.term,JOINT_TAG-((cfg.oldMask<<7)|target),0};save();event(21,self,s.len,cfg.oldMask,target);broadcast(self);return s.len;
+}
+#endif
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+// Experimental trusted-host entry point; no production caller is enabled.
+API int identity_propose(int size){
+ auto& s=local;auto cfg=configAt(s.len);
+ if(size!=int(raft_identity::Command{}.size())||!canSubmit(1)||cfg.newMask||
+    s.commit!=s.len||s.applied!=s.commit||termAt(s.commit)!=s.term)return 0;
+ Entry e={s.term,IDENTITY_TAG,0};memcpy(e.payload,command,size);
+ if(!validIdentityEntry(e))return 0;
+ at(++s.len)=e;save();broadcast(self);return s.len;
 }
 #endif
 API void force_timeout(){if(local.up&&local.role!=2)local.deadline=now;}
