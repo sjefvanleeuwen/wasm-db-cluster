@@ -16,6 +16,19 @@ Security-first, provider-neutral, temporal-by-default architecture. Keep core an
 | 7 | Governed AI agents, tool access, decision provenance and temporal context | Planned |
 | Optional | SPARQL/RDF interoperability adapter | Planned |
 
+## Engine preview verification
+
+Source revision `a38792f2806e3bc38ff06e2003ef4bafd39de538` passed the local Ubuntu 24.04 regression run on native C++, Chromium and Wasmer. The preview archives and coordinated upgrade procedure are described in [PREVIEW.md](PREVIEW.md).
+
+| Area | Verified evidence |
+|---|---|
+| Core and portable query engine | 186 of 186 tests on each SQLite provider. The native runtime also matched 100 command and query assertions against the WASM core and 100 against the JavaScript reference. Native tests covered filesystem persistence, historical queries, constraints, security, and analytical materialized views. |
+| Chromium | Unified C++/SQLite WASM passed 100 cross-target assertions, analytical profiles, partition recovery, interrupted joint consensus, and IndexedDB restore. A separate browser fixture verified the authenticated identity dashboard against live native nodes. |
+| Native and Wasmer identity | Verified credential proof, enrollment and rotation, exclusion before replacement, signed recovery, and startup fencing after approval expiry. Native transport tests exercised idle session invalidation and expired queued frames. Completion receipts survived compaction, snapshot transfer, restart, and recovery. |
+| Packages and upgrade | The `60b1482` identity archive passed signed enrollment, promotion and restart using both extracted runtimes. Native and Wasmer three-node clusters upgraded from `6898062` to that archive with historical reads, retained identity operations and independent election records intact. |
+
+The published baseline is `6898062` on `main`. The later preview candidate and its verification are local. Physical multi-host and power-loss validation are parked. Native database-level encryption remains deferred and R4c Key Vault is planned separately. Ontology stays in [PR #3](https://github.com/sjefvanleeuwen/wasm-db-cluster/pull/3). [Identity dashboard merge](https://github.com/sjefvanleeuwen/wasm-db-cluster/pull/14)
+
 ## Rules
 - Authorization is evaluated at current policy time and policy revision, independently of historical data query time. Auditors may inspect old policies only under current authorization.
 - Deny by default, explicit deny overrides allow. No unfiltered SQL, analytics or exports through secured execution paths.
@@ -115,7 +128,7 @@ R4b.1 native identity and dynamic membership tests passed in core run 4830028125
 
 #### R4b.3a–g — Distributed identity and certificate lifecycle acceptance gates
 
-Status: planned; no distributed identity enforcement is enabled by this document.
+See the engine preview verification above for the current experimental software evidence. The following entries preserve the development and acceptance history.
 
 - **R4b.3a:** stable cluster/slot identity, monotonically increasing replicated credential epoch, compare-and-set transitions, snapshot and journal replay. Do not equate an epoch counter with fencing. A stale voter must be unable to form or contribute to a quorum after replacement.
 - **R4b.3b:** authenticated enrollment of non-voting learners; proof of possession, cluster-bound certificate and unique key, committed authorization before admission.
