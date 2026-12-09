@@ -112,9 +112,11 @@ with tempfile.TemporaryDirectory() as d:
             print('PASS: native TLS 1.3 mutual peer authentication, missing/unpinned certificate and forged sender rejection')
         # Workflow commands are interpreted only after Raft commit.
         graph={'id':'purchase','version':'1','initial':'review','steps':{'review':{'approve':'approved','reject':'rejected'},'approved':{},'rejected':{}}}
-        def wf(instance,event,expected,at,definition=None):
+        def wf(instance,event,expected,at,definition=None,timer=None,fire=None):
             data={'op':'workflow','ts':1000+at,'at':at,'instance':instance,'expected':expected,'event':event}
             if definition is not None:data['definition']=definition
+            if timer is not None:data['timer']=timer
+            if fire is not None:data['fire']=fire
             return json.dumps(data,separators=(',',':'))
         def wf_submit(request,raw,outcome='applied'):
             current=until(leader)
@@ -122,6 +124,18 @@ with tempfile.TemporaryDirectory() as d:
             receipt=until(lambda:all_receipts(request))
             assert receipt['outcome']==outcome,receipt
             return receipt['revision']
+        timer={'id':'deadline','event':'approve','due':500}
+        t1=wf_submit(601,wf('timed','',0,100,graph,timer=timer))
+        wf_submit(602,wf('timed','approve',1,499,fire='deadline'),'workflow-invalid')
+        wf_submit(603,wf('timed','reject',1,500,fire='deadline'),'workflow-invalid')
+        wf_submit(604,wf('bad-timer','',0,100,graph,timer={**timer,'event':'bogus'}),'workflow-invalid')
+        wf_submit(605,wf('stale-timer','',0,100,graph,timer=timer))
+        wf_submit(606,wf('stale-timer','reject',1,200))
+        wf_submit(607,wf('stale-timer','approve',1,500,fire='deadline'),'workflow-conflict')
+        for i in nodes:
+            assert call(i,'due-timers 499 100')==[]
+            assert [x['instance'] for x in call(i,'due-timers 500 100')]==['timed']
+            assert call(i,f'get workflow_events bad-timer:1 {t1} 999')==[]
         w1=wf_submit(501,wf('order','',0,100,graph))
         w2=wf_submit(502,wf('order','approve',1,200))
         w3=wf_submit(503,wf('order','reject',1,201),'workflow-conflict')
@@ -158,6 +172,13 @@ with tempfile.TemporaryDirectory() as d:
         assert call(leader2,'submit 103 '+cmd(75,125,175,1100))=={'accepted':103}
         rev3=until(lambda: all_receipts(103))['revision']
         wf_submit(511,wf('second','reject',1,300))
+        t2=wf_submit(608,wf('timed','approve',1,500,fire='deadline'))
+        wf_submit(609,wf('timed','approve',1,501,fire='deadline'),'workflow-invalid')
+        for i in nodes:
+            assert call(i,'due-timers 999 100')==[]
+            assert call(i,f'get workflow_timers timed:deadline:1 {t1} 100')[0]['value']['status']=='pending'
+            assert call(i,f'get workflow_timers timed:deadline:2 {t2} 500')[0]['value']['status']=='fired'
+            assert call(i,f'get workflow_events timed:2 {t2} 500')[0]['value']['to']=='approved'
         start(l)
         assert until(lambda: all_receipts(103))['revision']==rev3
         # A lone leader cannot commit; restore quorum and verify log replay.
@@ -254,6 +275,12 @@ with tempfile.TemporaryDirectory() as d:
             assert call(i,f'get workflow_events order:2 {w2} 200')[0]['value']['to']=='approved'
             assert call(i,f'get workflow_events second:2 {rev5} 300')[0]['value']['to']=='rejected'
             assert call(i,f'get workflow_events order:3 {rev5} 999')==[]
+        for i in nodes:
+            assert call(i,'due-timers 999 100')==[]
+            assert call(i,f'get workflow_timers timed:deadline:2 {rev5} 500')[0]['value']['status']=='fired'
+            assert call(i,f'get workflow_timers stale-timer:deadline:2 {rev5} 500')[0]['value']['status']=='stale'
+            assert call(i,f'get workflow_events bad-timer:1 {rev5} 999')==[]
+        print('PASS: durable timers, atomic schedule and fire, early/wrong event rejection, stale fencing, leader failover and snapshot recovery')
         print('PASS: committed workflow transitions, immutable definitions, rejected receipts, historical reads, failover, minority isolation and compacted snapshot recovery')
         print('PASS: native snapshot auto-compaction, chunked catch-up beyond retained log, historical equality, atomic durable snapshot recovery and retained suffix replay')
         assert subprocess.run([local,paths[0],'init'],capture_output=True).returncode!=0
