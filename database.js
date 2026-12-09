@@ -21,7 +21,7 @@ class SQLiteState {
  clientRequests(){return this.db.all('SELECT * FROM client_requests ORDER BY actor,client_key');}
  rows(){return this.db.all('SELECT sku,label,quantity FROM inventory ORDER BY sku');}
  audit(){return this.db.all('SELECT request_id,log_index,command,outcome FROM applied ORDER BY log_index');}
- apply(index,id,text){const d=this.db,c=validate(JSON.parse(text));d.exec('BEGIN');try{const prior=d.all('SELECT outcome FROM applied WHERE request_id=?',id)[0];if(prior){d.exec('COMMIT');return prior.outcome;}const previous=this.temporal.latest().tx;const recordedAt=this.temporal.record(index,id,c.ts,c.lc??0);
+ apply(index,id,text){const d=this.db,c=validate(JSON.parse(text));const machine=typeof currentStateMachine==='function'?currentStateMachine():null;if(machine&&(typeof currentQueryKernel!=='function'||currentQueryKernel()))return machine.apply(this,index,id,text,c);d.exec('BEGIN');try{const prior=d.all('SELECT outcome FROM applied WHERE request_id=?',id)[0];if(prior){d.exec('COMMIT');return prior.outcome;}const previous=this.temporal.latest().tx;const recordedAt=this.temporal.record(index,id,c.ts,c.lc??0);
  const client=c.op.startsWith('sec')?securityClientRequest(c):null;
  if(client){
   const existing=d.all('SELECT canonical,outcome FROM client_requests WHERE actor=? AND client_key=?',client.actor,client.key)[0];

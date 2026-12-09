@@ -39,8 +39,25 @@ static std::string read(double revision,double at){
  sqlite3_bind_double(s,1,revision);sqlite3_bind_double(s,2,revision);sqlite3_bind_double(s,3,at);sqlite3_bind_double(s,4,at);
  std::string value;if(sqlite3_step(s)==SQLITE_ROW){value=reinterpret_cast<const char*>(sqlite3_column_text(s,0));assert(sqlite3_step(s)==SQLITE_DONE);}sqlite3_finalize(s);return value;
 }
+static int outcome=0,prior=0,replay=0,integrityFail=0,receipts=0,clientReceipts=0;
+static double quantities[2]={-1,-1};
+extern "C" i32 host_tx_begin(){exec("BEGIN");return 0;}
+extern "C" i32 host_tx_finish(i32 commit){exec(commit?"COMMIT":"ROLLBACK");return 0;}
+extern "C" i32 host_tx_prior(){return prior;}
+extern "C" i32 host_tx_record(){exec("INSERT INTO journal VALUES(1)");return 0;}
+extern "C" i32 host_tx_replay(){return replay;}
+extern "C" i32 host_tx_savepoint(i32 action){exec(action==0?"SAVEPOINT integrity_guard":action==1?"RELEASE integrity_guard":"ROLLBACK TO integrity_guard");return 0;}
+extern "C" i32 host_tx_execute(i32){exec("INSERT INTO effects VALUES(1)");return outcome;}
+extern "C" i32 host_tx_integrity(){return integrityFail;}
+extern "C" i32 host_tx_receipt(i32 client){++receipts;if(client)++clientReceipts;exec("INSERT INTO receipts VALUES(1)");return 0;}
+extern "C" i32 host_tx_reject_integrity(){outcome=1;return 0;}
+extern "C" double host_tx_inventory_get(i32 i){return quantities[i];}
+extern "C" i32 host_tx_inventory_write(i32 i,i32 action,double q){if(action==0)quantities[i]=q;else if(action==1)quantities[i]=-1;else quantities[i]+=q;return 0;}
+extern "C" i32 host_tx_inventory_history(i32){return 0;}
+extern "C" i32 host_tx_inventory_reject(i32){outcome=1;return 1;}
+static int count(const char* table){std::string q="SELECT COUNT(*) FROM ";q+=table;auto* s=prep(q.c_str());assert(sqlite3_step(s)==SQLITE_ROW);int n=sqlite3_column_int(s,0);sqlite3_finalize(s);return n;}
 int main(){
- assert(state_abi()==1&&sqlite3_open(":memory:",&db)==SQLITE_OK);
+ assert(state_abi()==2&&sqlite3_open(":memory:",&db)==SQLITE_OK);
  exec("CREATE TABLE v(id INTEGER PRIMARY KEY,vf INTEGER NOT NULL,vt INTEGER,tf INTEGER NOT NULL,tt INTEGER,j TEXT NOT NULL,CHECK(vt IS NULL OR vf<vt),CHECK(tt IS NULL OR tf<tt))");
  exec("BEGIN");apply(1,0,inf,"old");exec("COMMIT");
  exec("BEGIN");apply(2,100,200,"new");exec("COMMIT");
@@ -48,6 +65,13 @@ int main(){
  exec("BEGIN");apply(3,120,180,nullptr);apply(3,130,140,"same");exec("COMMIT");
  assert(read(2,150)=="new"&&read(3,125).empty()&&read(3,135)=="same"&&read(3,190)=="new");
  exec("BEGIN");apply(4,0,inf,nullptr);exec("ROLLBACK");assert(read(3,135)=="same");
+ exec("CREATE TABLE journal(x);CREATE TABLE effects(x);CREATE TABLE receipts(x)");
+ assert(state_apply(2,0)==0&&count("journal")==1&&count("effects")==1&&count("receipts")==1);
+ prior=1;assert(state_apply(2,0)==0&&count("journal")==1&&count("receipts")==1);prior=0;
+ replay=1;assert(state_apply(0,0)==0&&count("journal")==2&&count("effects")==1&&count("receipts")==2);replay=0;
+ integrityFail=1;assert(state_apply(2,0)==0&&outcome==1&&count("journal")==3&&count("effects")==1&&count("receipts")==3);integrityFail=0;outcome=0;
+ assert(state_apply(3,10)==0&&quantities[0]==10);quantities[1]=5;assert(state_apply(6,4)==0&&quantities[0]==6&&quantities[1]==9);
+ assert(state_apply(6,99)==0&&outcome==1&&quantities[0]==6&&quantities[1]==9);
  assert(sqlite3_close(db)==SQLITE_OK);
- puts("PASS: native C++ temporal state sequencer with real SQLite, historical correction, same-revision changes and rollback");
+ puts("PASS: native C++ temporal state sequencer with real SQLite, historical correction, same-revision changes, transaction receipts, replay, integrity rollback and inventory");
 }

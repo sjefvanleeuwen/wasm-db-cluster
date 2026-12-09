@@ -176,6 +176,26 @@ function runQueryKernelTests(module,provider){
    check(machine.calls>before&&x.equal(),'state sequencer not active or replicas diverged');
   }finally{x.close()}
  });
+ test('C++ transaction sequencing preserves replicated inventory and reference receipts',()=>{
+  const x=new DatabaseCluster(module,provider,42,()=>1000),y=new DatabaseCluster(module,provider,42,()=>1000),m=currentStateMachine(),before=m.transactionCalls;
+  const run=c=>{c.step(3500);const outcomes=[];
+   for(const cmd of [{op:'put',sku:'A',label:'Alpha',qty:10},{op:'put',sku:'B',label:'Beta',qty:5},{op:'transfer',sku:'A',to:'B',qty:4},{op:'adjust',sku:'A',qty:-20},{op:'adjust',sku:'A',qty:2},{op:'delete',sku:'B'}]){
+    const id=c.submitCommand(c.leaders()[0],cmd);c.step(3500);outcomes.push(c.status(id).outcome);
+   }return {outcomes,rows:c.databases[0].rows(),history:c.databases[0].temporal.canonical(),audit:c.databases[0].audit()};
+  };
+  try{same(run(x),withReferenceQueryKernel(()=>run(y)));check(x.equal()&&y.equal()&&m.transactionCalls>before,'transaction parity failed')}finally{x.close();y.close()}
+ });
+ test('C++ transaction sequencing retains idempotency receipts and conflict outcomes',()=>{
+  const x=new DatabaseCluster(module,provider,42,()=>1000),m=currentStateMachine();
+  try{x.step(3500);const ids=new StaticIdentityProvider();ids.register('admin-token','root');const g=new SecurityGateway(x,ids);g.bootstrap('root','A');
+   g.setPolicy('admin-token','write',{effect:'allow',action:'write',role:'security-admin',table:'records'});x.step(3500);
+   const cmd={op:'secWrite',actor:'root',ik:'request-123',changes:[{op:'set',table:'records',key:'a',from:0,value:{tenant:'A',v:1}}]};
+   const submit=c=>{const id=x.submitCommand(x.leaders()[0],c);x.step(3500);return {id,outcome:x.status(id).outcome}};
+   const a=submit(cmd),b=submit(cmd),c=submit({...cmd,changes:[{...cmd.changes[0],value:{tenant:'A',v:2}}]});
+   same([a.outcome,b.outcome,c.outcome],['applied','applied','rejected: idempotency key conflict']);
+   const s=x.databases[0];same(s.clientReceipt('root','request-123').id,a.id);same(s.temporal.query({table:'records'}).map(r=>r.value.v),[1]);check(m.transactionCalls>0&&x.equal(),'receipt parity failed');
+  }finally{x.close()}
+ });
  return results;
 }
 if(typeof module!=='undefined')module.exports=runQueryKernelTests;
