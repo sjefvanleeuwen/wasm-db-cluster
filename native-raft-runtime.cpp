@@ -223,7 +223,7 @@ static Host parse(Db& db,int request,const std::string& raw){
  double to=INF;if(s.str(14)=="integer"){I t=s.number(15);if(t<-TIME||t>TIME)throw std::runtime_error("Timestamp out of range");to=double(t);}else if(!s.null(14)&&s.str(14)!="null")throw std::runtime_error("Invalid end time");
  if(!(from<to))throw std::runtime_error("Invalid span");
  std::string relation=s.str(9),key=s.str(11),op=s.str(7),json;validate_names(relation,key);
- std::string lower;for(char ch:relation)lower+=ch>='A'&&ch<='Z'?ch+32:ch;if(lower=="workflow_events")throw std::runtime_error("Reserved workflow relation");
+ std::string lower;for(char ch:relation)lower+=ch>='A'&&ch<='Z'?ch+32:ch;if(lower=="workflow_events"||lower=="workflow_timers")throw std::runtime_error("Reserved workflow relation");
  if(key.find('\0')!=std::string::npos||relation.find('\0')!=std::string::npos)throw std::runtime_error("NUL in identifier");
  bool set=op=="set";if(!set&&op!="delete")throw std::runtime_error("Invalid operation");
  if(set){if(s.str(16)!="object")throw std::runtime_error("Expected object");json=canonical_json(db,s.str(17));}
@@ -258,6 +258,8 @@ static void command_line(const std::string& line){
   std::istringstream input(line);std::string op;input>>op;
   if(op=="status"){
    std::cout<<"{\"id\":"<<node->id<<",\"role\":"<<get(1,0)<<",\"term\":"<<get(2,0)<<",\"last\":"<<get(4,0)<<",\"commit\":"<<get(5,0)<<",\"applied\":"<<get(6,0)<<",\"base\":"<<get(16,0)<<",\"snapshotBytes\":"<<host_snapshot_size()<<",\"transport\":"<<quote(node->tls?"mtls13":"udp-lab")<<",\"tlsReceived\":"<<(node->tls?node->tls->received():0)<<",\"tlsRejected\":"<<(node->tls?node->tls->denied():0)<<",\"tlsDropped\":"<<(node->tls?node->tls->lost():0)<<",\"revision\":"<<node->db.scalar("SELECT COALESCE(MAX(tx),0) FROM temporal_transactions")<<"}\n";
+  }else if(op=="due-timers"){
+   std::string at,limit;input>>at>>limit;workflow_replication::due_timers(node->db,integer(at,-TIME,TIME),integer(limit,1,100));
   }else if(op=="compact"){
    const int ok=compact_log();std::cout<<"{\"compacted\":"<<(ok?"true":"false")<<",\"base\":"<<get(16,0)<<"}\n";
   }else if(op=="submit"){
