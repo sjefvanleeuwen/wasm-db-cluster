@@ -5,6 +5,7 @@ import json, os, select, socket, subprocess, sys, tempfile, time, sqlite3, shuti
 from pathlib import Path
 exe=str(Path(sys.argv[1]).resolve())
 experimental="--identity-experiment" in sys.argv[2:]
+rotation=experimental and "--rotation-experiment" in sys.argv[2:]
 cluster_id="1"*64
 def choose_port():
     for _ in range(100):
@@ -26,6 +27,7 @@ with tempfile.TemporaryDirectory() as d:
     def env(mode='resume',directory=identity):
         result=dict(os.environ,RAFTDB_IDENTITY_DIR=str(directory),RAFTDB_IDENTITY_MODE=mode)
         if experimental:result['RAFTDB_CLUSTER_ID']=cluster_id
+        if rotation:result['RAFTDB_ROTATION_EXPERIMENT']='1'
         return result
     def ssl(*args):
         subprocess.run(['openssl',*map(str,args)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -52,9 +54,10 @@ with tempfile.TemporaryDirectory() as d:
             c.request('POST','/v1/execute',json.dumps(body),{'Authorization':'Bearer '+tok,'Content-Type':'application/json'})
             r=c.getresponse();return r.status,json.loads(r.read())
         finally:c.close()
-    nodes={}
+    nodes={};peer_certificates={}
     def args(i,initial=3):
-        return [exe,str(root/f'node{i}.sqlite'),str(i),str(initial),str(port),'--tls',str(certs/'ca.pem'),str(certs/f'node{i}.pem'),str(certs/f'node{i}.key'),str(certs),'--api',str(port+7+i),str(certs/f'node{i}.pem'),str(certs/f'node{i}.key'),str(certs/'jwt.pem'),'membership-test','raftdb','membership']
+        name=peer_certificates.get(i,f'node{i}')
+        return [exe,str(root/f'node{i}.sqlite'),str(i),str(initial),str(port),'--tls',str(certs/'ca.pem'),str(certs/(name+'.pem')),str(certs/(name+'.key')),str(certs),'--api',str(port+7+i),str(certs/f'node{i}.pem'),str(certs/f'node{i}.key'),str(certs/'jwt.pem'),'membership-test','raftdb','membership']
     def read(p,timeout=25):
         if not select.select([p.stdout],[],[],timeout)[0]:raise RuntimeError('Process response timeout')
         line=p.stdout.readline()
@@ -406,6 +409,76 @@ with tempfile.TemporaryDirectory() as d:
             until(lambda:receipt_all(105))
             until(all_retired)
             print('PASS: removed-slot retirement, stale process isolation, forbidden re-promotion and replacement through a distinct pre-pinned learner')
+            if rotation:
+                l=until(leader)
+                rotating=next(i for i in (3,5,2,4,1,0) if i in nodes and i!=l)
+                full=mask|(1<<5);without=full&~(1<<rotating)
+                assert call(l,'membership')['committedVoters']==full
+                ssl('req','-newkey','rsa:2048','-nodes','-subj','/CN=Rotated node','-keyout',certs/'rotated.key','-out',certs/'rotated.csr')
+                ssl('x509','-req','-in',certs/'rotated.csr','-CA',certs/'ca.pem','-CAkey',certs/'ca.key','-CAcreateserial','-days','2','-out',certs/'rotated.pem')
+                new_der=subprocess.run(['openssl','x509','-in',str(certs/'rotated.pem'),'-outform','DER'],capture_output=True,check=True).stdout
+                new_fp=hashlib.sha256(new_der).hexdigest()
+                epoch=expected_records[rotating]['epoch']
+                challenge_request={'op':'identityChallenge','slot':rotating,'expectedEpoch':epoch,'action':'stage','certificateFingerprint':new_fp}
+                def proof(op):
+                    code,c=api(l,challenge_request,root_token);assert code==200,(code,c)
+                    sig=subprocess.run(['openssl','dgst','-sha256','-sign',str(certs/'rotated.key'),'-sigopt','rsa_padding_mode:pss','-sigopt','rsa_pss_saltlen:digest'],input=bytes.fromhex(c['message']),capture_output=True,check=True).stdout
+                    return {'op':op,'nonce':c['nonce'],'certificateDer':new_der.hex(),'signature':sig.hex()}
+                code,p=api(l,proof('identityVerify'),root_token);assert code==200,(code,p)
+                new_key=p['publicKeyFingerprint']
+                stage=proof('identityStage')
+                stage.update(slot=rotating,expectedEpoch=epoch,certificateFingerprint=new_fp,publicKeyFingerprint=new_key)
+                code,p=api(l,stage,root_token);assert code==202,(code,p)
+                staged_epoch=str(int(epoch)+1)
+                expected_records[rotating].update(epoch=staged_epoch,stagedFingerprint=new_fp,stagedPublicKeyFingerprint=new_key)
+                until(lambda:all(call(i,'membership')['identityRegistry']['records']==expected_records for i in nodes))
+                activate={'op':'identityActivate','slot':rotating,'expectedEpoch':staged_epoch,'stagedFingerprint':new_fp}
+                assert api(l,activate,alice_token)[0]==403
+                assert api(l,activate,root_token)[0]==409 # cannot activate a voting slot
+                change(without)
+                assert not call(rotating,'membership')['voting']
+                stop(rotating);l=until(leader)
+                assert api(l,{**activate,'expectedEpoch':epoch},root_token)[0]==409
+                code,p=api(l,activate,root_token);assert code==202 and not p['committed'],(code,p)
+                expected_records[rotating].update(epoch=str(int(staged_epoch)+1),activeFingerprint=new_fp,activePublicKeyFingerprint=new_key,stagedFingerprint='0'*64,stagedPublicKeyFingerprint='0'*64)
+                until(lambda:all(call(i,'membership')['identityRegistry']['records']==expected_records for i in nodes))
+                assert call(l,'membership')['identityRegistry']['activeAllowedMask']==allowed
+                assert call(l,'membership')['identityRegistry']['fixedAllowedMask']==allowed&~(1<<rotating)
+                assert api(l,activate,root_token)[0]==409
+                start(rotating) # old certificate still sees a stale learner journal
+                old=call(rotating,'status')['commit']
+                remaining=[i for i in nodes if i!=rotating]
+                l=until(lambda:next((i for i in remaining if call(i,'status')['role']==2),None))
+                assert call(l,'submit 107 '+command(7,1107))=={'accepted':107}
+                until(lambda:all(call(i,'receipt 107') is not None for i in remaining))
+                assert call(rotating,'receipt 107') is None and call(rotating,'status')['commit']==old
+                stop(rotating)
+                # The replacement has the intact excluded journal and the
+                # staged key. An unrelated certificate must not start.
+                peer_certificates[rotating]='candidate'
+                reject(args(rotating),'neither active nor an eligible staged learner')
+                peer_certificates[rotating]='rotated'
+                for i in nodes:call(i,'compact')
+                start(rotating)
+                until(lambda:call(rotating,'membership')['identityRegistry']['records']==expected_records)
+                assert not call(rotating,'membership')['voting']
+                assert not call(rotating,'membership')['identityRegistry']['catchupOnly']
+                until(lambda:receipt_all(107))
+                change(full,rotating)
+                commit(108,8)
+                stop(rotating);start(rotating)
+                until(lambda:receipt_all(108))
+                assert call(rotating,'membership')['identityRegistry']['localCredentialEnabled']
+                # Once the new active credential has been persisted locally,
+                # restarting with the old certificate cannot participate.
+                stop(rotating);peer_certificates.pop(rotating)
+                start(rotating)
+                assert not call(rotating,'membership')['identityRegistry']['localCredentialEnabled']
+                assert api(rotating,status_request,root_token)[0]==503
+                stop(rotating);peer_certificates[rotating]='rotated';start(rotating)
+                until(lambda:stable(full));until(lambda:receipt_all(108))
+                print('PASS: controlled same-slot certificate activation, stale old credential isolation, retained-journal learner catch-up and explicit re-promotion')
+
 
         print('PASS: authenticated dynamic Raft processes, learner snapshot, 3→4→5 voters, minority rejection, failover, removal/rejoin, persisted membership, bootstrap mismatch and historical recovery')
     finally:
