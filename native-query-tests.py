@@ -30,6 +30,32 @@ with tempfile.TemporaryDirectory() as d:
     group={'op':'group','input':scan('products'),'by':[],'measures':[{'fn':'count','as':'n'},{'fn':'sum','field':'price','as':'total'},{'fn':'avg','field':'price','as':'avg'}]}
     assert sorted((r['validFrom'],r['validTo'],r['values']['total']) for r in query(group))==[(0,25,30),(25,75,35),(75,100,30)]
     assert values(snap(group))==[{'n':2,'total':35,'avg':17.5}]
+    columnar={**group,'op':'columnarGroup'}
+    assert snap(columnar)==snap(group)
+    assert snap(columnar,rev=1)==snap(group,rev=1)
+    assert snap(columnar,at=75)==snap(group,at=75)
+    run('query',2,0,100,json.dumps(columnar),expected=1)
+    all_measures=[
+        {'fn':'count','field':'v','as':'present'},
+        {'fn':'min','field':'v','as':'lowest'},
+        {'fn':'max','field':'v','as':'highest'},
+        {'fn':'sum','field':'v','as':'total'},
+        {'fn':'avg','field':'v','as':'mean'},
+    ]
+    nullable={**columnar,'by':['id'],'measures':all_measures}
+    assert values(snap(nullable))==[
+        {'id':1,'present':0,'lowest':None,'highest':None,'total':None,'mean':None},
+        {'id':2,'present':1,'lowest':1,'highest':1,'total':1,'mean':1},
+    ]
+    empty={**columnar,'input':scan('missing')}
+    assert values(snap(empty))==[{'n':0,'total':None,'avg':None}]
+    assert not snap({**empty,'by':['id']})
+    for invalid in [
+        {**nullable,'by':['id','id']},
+        {**nullable,'measures':[{'fn':'sum','as':'x','field':'name'}]},
+        {**nullable,'measures':[{'fn':'count','as':'id'}]},
+    ]:
+        run('snapshot',2,50,json.dumps(invalid),expected=1)
     assert values(snap({'op':'sort','input':scan('products'),'by':[{'field':'price','direction':'desc'}]}))[0]['id']==2
     assert len(query({'op':'traverse','input':scan('edges'),'fromField':'a','toField':'b','start':1}))==2
     assert len(query({'op':'joinGraph','inputs':[scan('products','p'),scan('orders','o')],'edges':j['on']}))==4
@@ -65,6 +91,14 @@ with tempfile.TemporaryDirectory() as d:
     limited_join={'op':'limit','count':1,'input':{'op':'join','left':scan('big','b'),'right':scan('products','p'),'on':[{'left':'b.id','right':'p.id'}]}}
     assert values(snap(limited_join))[0]['b.id']==1
     print('PASS: native streaming scan/filter/project/limit and hash-probe join over 12000 rows')
+    big_group={**columnar,'input':scan('big'),'measures':[
+        {'fn':'count','as':'n'},{'fn':'sum','field':'v','as':'total'},
+    ]}
+    assert values(snap(big_group))==[{'n':12000,'total':71994000}]
+    big_filter={'op':'filter','where':{'op':'ge','field':'v','value':11000},'input':scan('big')}
+    assert values(snap({**big_group,'input':big_filter}))==[{'n':1000,'total':11499500}]
+    run('snapshot',2,50,json.dumps({**big_group,'by':['id']}),expected=1)
+    print('PASS: snapshot columnar grouping, history, aggregate parity, nulls and group budgets')
 
     # The scratch path is opt-in and trusted local only. Do not silently use
     # plaintext scratch for authenticated queries.

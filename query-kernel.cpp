@@ -1,5 +1,9 @@
 // Portable freestanding C++17 execution kernels. Same source for native and WASM.
 // Host supplies bounded typed arrays, never raw pointers into the database.
+#include "query-aggregate.h"
+using raftdb_aggregate::Acc;
+using raftdb_aggregate::acc_add;
+using raftdb_aggregate::acc_value;
 using u32=unsigned int;using i32=int;using u64=unsigned long long;
 #if defined(__wasm__) && !defined(RAFTDB_LINKED_HOST)
 extern "C" void* memset(void* ptr,int value,__SIZE_TYPE__ n){
@@ -22,7 +26,6 @@ static double planResult[3];
 static double groupValues[N*MAX_KEYS],groupResults[N*MAX_KEYS],eventTimes[2*N],accInput[MAX_KEYS],accOutput[MAX_KEYS];
 static i32 groupPresent[N*MAX_KEYS],groupFns[MAX_KEYS],groupResultPresent[N*MAX_KEYS],eventOrder[2*N],eventScratch[2*N],accPresent[MAX_KEYS],accOutputPresent[MAX_KEYS];
 static u32 activeBits[(N+31)/32];
-struct Acc { double sum,min,max; i32 count; };
 static Acc accum[MAX_KEYS];
 static i32 accMeasures=0,groupWork=0;
 static i32 polAction[N],polTable[N],polSubject[N],polRole[N],polActual[N],polExpected[N],polCondition[N],polRoles[16];
@@ -31,11 +34,6 @@ constexpr i32 IN=20000;
 static double intFrom[IN],intTo[IN],intGapFrom[IN+1],intGapTo[IN+1];
 static i32 intKeys[IN],intOrder[IN],intScratch[IN],intWork=0;
 static bool finite(double x){return x==x&&x<=1.7976931348623157e308&&x>=-1.7976931348623157e308;}
-static void acc_add(Acc& a,double x,i32 fn){
- if(!a.count){a.min=x;a.max=x;}else{if(x<a.min)a.min=x;if(x>a.max)a.max=x;}
- if(fn==1||fn==2)a.sum+=x;++a.count;
-}
-static double acc_value(const Acc& a,i32 fn){return fn==0?a.count:fn==1?a.sum:fn==2?(a.count?a.sum/a.count:0):fn==3?a.min:a.max;}
 template<class Less> static void order_indices(i32* order,i32* tmp,i32 n,Less less){
  for(i32 width=1;width<n;width*=2){
   for(i32 start=0;start<n;start+=2*width){

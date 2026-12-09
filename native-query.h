@@ -4,11 +4,13 @@
 // Operator-only until a trusted authorization gateway is connected.
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <array>
 #include <map>
 #include <set>
 #include <functional>
 #include <cmath>
 #include <numeric>
+#include "query-aggregate.h"
 extern "C" {
  int qk_capacity(); int qk_abi();
  double* qk_lhs(); double* qk_rhs(); int* qk_kinds(); int* qk_index();
@@ -89,6 +91,113 @@ static Rows coalesce(const Rows& rows){
  int n=qk_coalesce(rows.size());check(n);Rows out;for(int i=0;i<n;++i)out.push_back({rows[qk_out_left()[i]].values,qk_out_from()[i],qk_out_to()[i]});return out;
 }
 struct Context {I revision;double from,to;bool snapshot;};
+
+struct Measure {std::string as,field;int fn;};
+static std::vector<Measure> group_measures(const J& measures,std::set<std::string>& names){
+ require(measures.is_array()&&!measures.empty()&&measures.size()<=16,"Invalid grouping");
+ const std::array<std::string,5> functions={"count","sum","avg","min","max"};
+ std::vector<Measure> result;
+ for(const auto& m:measures){
+  auto alias=name(m.at("as"),true);
+  auto fn=std::find(functions.begin(),functions.end(),m.at("fn").get<std::string>());
+  require(fn!=functions.end()&&names.insert(alias).second,"Invalid aggregate");
+  auto field=fn==functions.begin()&&!m.contains("field")?std::string{}:name(m.at("field"),true);
+  result.push_back({std::move(alias),std::move(field),static_cast<int>(fn-functions.begin())});
+ }
+ return result;
+}
+
+class ColumnarGroups {
+ static constexpr std::size_t batchSize=256,inputLimit=50000,keyBudget=4*1024*1024;
+ struct Column {
+  Measure measure;
+  std::array<double,batchSize> values{};
+  std::array<bool,batchSize> present{};
+  std::vector<raftdb_aggregate::Acc> accumulators;
+  explicit Column(Measure m):measure(std::move(m)){}
+ };
+ std::vector<std::string> fields;
+ std::vector<Column> columns;
+ std::map<std::string,std::size_t> groupIds;
+ std::vector<J> groups;
+ std::array<std::size_t,batchSize> batchGroups{};
+ std::size_t pending=0,consumed=0,keyBytes=0;
+
+ std::size_t group_id(J values){
+  auto keyText=key(values);
+  auto existing=groupIds.find(keyText);
+  if(existing!=groupIds.end())return existing->second;
+  require(groups.size()<CAP&&keyText.size()<=keyBudget-keyBytes,"Columnar group budget exceeded");
+  auto id=groups.size();
+  keyBytes+=keyText.size();
+  groupIds.emplace(std::move(keyText),id);
+  groups.push_back(std::move(values));
+  for(auto& column:columns)column.accumulators.emplace_back();
+  return id;
+ }
+ void flush(){
+  for(auto& column:columns){
+   for(std::size_t i=0;i<pending;++i){
+    if(column.present[i]){
+     raftdb_aggregate::acc_add(column.accumulators[batchGroups[i]],column.values[i],column.measure.fn);
+    }
+   }
+  }
+  pending=0;
+ }
+public:
+ ColumnarGroups(const J& by,const J& measures){
+  require(by.is_array()&&by.size()<=16,"Invalid grouping");
+  std::set<std::string> names;
+  for(const auto& field:by){
+   auto fieldName=name(field,true);
+   require(names.insert(fieldName).second,"Duplicate group field");
+   fields.push_back(std::move(fieldName));
+  }
+  for(auto& measure:group_measures(measures,names))columns.emplace_back(std::move(measure));
+  if(fields.empty())group_id(J::object());
+ }
+ void add(const Row& row){
+  require(++consumed<=inputLimit,"Columnar group input budget exceeded");
+  J groupValues=J::object();
+  for(const auto& field:fields)groupValues[field]=get(row,field);
+  batchGroups[pending]=group_id(std::move(groupValues));
+  for(auto& column:columns){
+   const auto& measure=column.measure;
+   if(measure.field.empty()){
+    column.present[pending]=true;
+    column.values[pending]=1;
+    continue;
+   }
+   const auto& value=get(row,measure.field);
+   column.present[pending]=!value.is_null();
+   if(column.present[pending])column.values[pending]=measure.fn==0?1:num(value);
+  }
+  if(++pending==batchSize)flush();
+ }
+ Rows finish(const Context& context){
+  flush();
+  Rows result;
+  result.reserve(groups.size());
+  for(std::size_t id=0;id<groups.size();++id){
+   auto values=std::move(groups[id]);
+   for(const auto& column:columns){
+    const auto& accumulator=column.accumulators[id];
+    auto function=column.measure.fn;
+    J value;
+    if(function==0||accumulator.count){
+     auto aggregate=raftdb_aggregate::acc_value(accumulator,function);
+     require(std::isfinite(aggregate),"Nonfinite columnar aggregate");
+     value=aggregate;
+    }
+    values[column.measure.as]=std::move(value);
+   }
+   result.push_back({std::move(values),context.from,context.to});
+  }
+  return result;
+ }
+};
+
 class Engine {
  Db& db;Context context;ScanFilter filter;bool external=false;int nodes=0,scans=0,predicates=0;long long planning=0;
  std::map<std::string,Rows> cache;
@@ -174,11 +283,9 @@ class Engine {
   }int n=qk_sort(rows.size(),by.size());check(n);Rows out;for(int i=0;i<n;++i)out.push_back(rows[qk_index()[i]]);return out;
  }
  Rows group(const Rows& rows,const J& by,const J& measures){
-  require(by.is_array()&&by.size()<=16&&measures.is_array()&&!measures.empty()&&measures.size()<=16,"Invalid grouping");
+  require(by.is_array()&&by.size()<=16,"Invalid grouping");
   std::set<std::string> names;std::vector<std::string> fields;for(const auto& x:by){auto f=name(x,true);names.insert(f);fields.push_back(f);}
-  struct Measure {std::string as,field;int fn;};std::vector<Measure> ms;
-  const std::vector<std::string> fns={"count","sum","avg","min","max"};
-  for(const auto& m:measures){auto as=name(m.at("as"),true);auto fn=m.at("fn").get<std::string>();auto it=std::find(fns.begin(),fns.end(),fn);require(it!=fns.end()&&names.insert(as).second,"Invalid aggregate");ms.push_back({as,m.contains("field")?name(m.at("field"),true):fn=="count"?"":name(m.at("field"),true),static_cast<int>(it-fns.begin())});}
+  auto ms=group_measures(measures,names);
   struct Group{J values;Rows rows;};std::vector<Group> groups;std::map<std::string,int> idx;
   for(const auto& r:rows){J v=J::object();for(const auto& f:fields)v[f]=get(r,f);auto k=key(v);auto it=idx.find(k);if(it==idx.end()){int n=groups.size();idx[k]=n;groups.push_back({v,{}});it=idx.find(k);}groups[it->second].rows.push_back(r);}
   if(groups.empty()&&fields.empty()&&context.snapshot)groups.push_back({J::object(),{}});
@@ -286,10 +393,9 @@ class Engine {
   });
  }
  bool spill_group(const J& p,int depth,const Yield& yield){
-  auto by=p.at("by"),measures=p.at("measures");require(by.is_array()&&by.size()<=16&&measures.is_array()&&!measures.empty()&&measures.size()<=16,"Invalid grouping");
+  const auto& by=p.at("by");require(by.is_array()&&by.size()<=16,"Invalid grouping");
   std::set<std::string> names;std::vector<std::string> fields;for(const auto& x:by){auto f=name(x,true);require(names.insert(f).second,"Duplicate group field");fields.push_back(f);}
-  struct Measure{std::string as,field;int fn;};std::vector<Measure> ms;std::vector<std::string> fns={"count","sum","avg","min","max"};
-  for(auto& m:measures){auto as=name(m.at("as"),true);auto fn=m.at("fn").get<std::string>();auto it=std::find(fns.begin(),fns.end(),fn);require(it!=fns.end()&&names.insert(as).second,"Invalid aggregate");ms.push_back({as,m.contains("field")?name(m.at("field"),true):fn=="count"?"":name(m.at("field"),true),int(it-fns.begin())});}
+  auto ms=group_measures(p.at("measures"),names);
   Scratch scratch;scratch.db.exec("BEGIN");input_each(p.at("input"),depth+1,[&](Row r){
    J v=J::object();for(auto& f:fields)v[f]=get(r,f);
    for(auto& m:ms)if(!m.field.empty()){const auto& a=get(r,m.field);if(m.fn!=0&&!a.is_null())num(a);}
@@ -387,6 +493,12 @@ class Engine {
  Rows eval(const J& p,int depth){
   require(p.is_object()&&depth<=32&&++nodes<=128,"Invalid or oversized query plan");auto op=p.at("op").get<std::string>();
   if(op=="scan")return scan(p);if(op=="joinGraph"&&!external)return graph(p,depth);
+  if(op=="columnarGroup"){
+   require(context.snapshot,"Columnar grouping requires a snapshot query");
+   ColumnarGroups groups(p.at("by"),p.at("measures"));
+   input_each(p.at("input"),depth+1,[&](Row row){groups.add(row);return true;});
+   return groups.finish(context);
+  }
   if(external&&(op=="sort"||op=="group"||op=="join"||op=="joinGraph")){Rows out;auto yield=[&](Row r){out.push_back(std::move(r));cap(out);return true;};if(op=="sort")spill_sort(p,depth,yield);else if(op=="group")spill_group(p,depth,yield);else if(op=="join")spill_join(p,depth,yield);else spill_graph(p,depth,yield);return out;}
   if(op=="join"||op=="leftJoin"||op=="antiJoin"||op=="semiJoin"||op=="intersect"||op=="difference"||op=="union"){
    auto a=eval(p.at("left"),depth+1),b=eval(p.at("right"),depth+1);

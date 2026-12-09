@@ -16,6 +16,7 @@ on:
       - 'native-runtime.cpp'
       - 'native-*.h'
       - 'query-kernel.cpp'
+      - 'query-aggregate.h'
       - 'raft-pipe-codec.h'
       - '.github/workflows/identity-experiment.yml'
   workflow_dispatch:

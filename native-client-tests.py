@@ -78,6 +78,12 @@ with tempfile.TemporaryDirectory() as d:
         rev=submit('temporal',changes=[change('a','A',1),change('b','B',2)])
         tok=token();q={'op':'query','plan':{'op':'scan','table':'records'}}
         code,r=api(l,q,tok);assert code==200 and [x['values'] for x in r['rows']]==[{'tenant':'A','v':1}],(code,r)
+        analytics={'op':'columnarGroup','input':q['plan'],'by':[],
+                   'measures':[{'fn':'count','as':'n'},{'fn':'sum','field':'v','as':'total'}]}
+        code,r=api(l,{**q,'plan':analytics},tok)
+        assert code==200 and [x['values'] for x in r['rows']]==[{'n':1,'total':1}],(code,r)
+        hidden={**analytics,'measures':[{'fn':'count','field':'secret','as':'n'}]}
+        assert api(l,{**q,'plan':hidden},tok)[0]==400
         compiled={'op':'query','select':'SELECT v FROM records WHERE v >= ?','params':[1]}
         code,r=api(l,compiled,tok)
         assert code==200 and [x['values'] for x in r['rows']]==[{'v':1}],(code,r)

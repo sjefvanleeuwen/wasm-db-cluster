@@ -21,6 +21,24 @@ gateway.query(sessionToken,plan,{mode:'interval',from:0,to:100000});
 
 Queries have plan-depth, node-count, result-row and operator-work limits. These are basic safeguards, not a complete resource sandbox. Remaining phase 3 work: temporal foreign-key/coverage constraints at mutation time, richer predicates and SQL null semantics, outer/anti joins, cost-based optimization, indexed pushdown, streaming execution and query-language compilation. Eleven initial algebra tests cover boundaries, joins, interval sets, aggregation, historical revisions, graph traversal and invalid plans.
 
+## Columnar snapshot grouping
+
+Use the shared C++ plan operator `columnarGroup` with a snapshot query in the native, Wasmer or unified browser runtime. The authenticated query API applies current row and column policy before grouping historical or current facts. The operator reads the requested revision and valid instant and keeps its working state in memory for the duration of the query.
+
+```json
+{
+  "op": "columnarGroup",
+  "input": {"op": "scan", "table": "sales"},
+  "by": ["region"],
+  "measures": [
+    {"fn": "count", "as": "orders"},
+    {"fn": "sum", "field": "amount", "as": "total"}
+  ]
+}
+```
+
+`by` may be empty for a global aggregate. Use up to 16 group fields and 16 measures. Supported measures are `count`, `sum`, `avg`, `min` and `max`. Field-based measures skip nulls. `count` without a field counts rows. Groups appear in first-input order. Use `sort` to choose another output order. The operator accepts up to 50,000 input rows, 10,000 groups and 4 MiB of encoded distinct group keys. Other plan limits, such as the raw scan budget, still apply. Use the existing `group` operator for valid-time interval queries.
+
 
 ## Phase 3 extensions
 Left outer temporal join and anti join preserve unmatched portions of the left interval; outer join requires an explicit list of right-side fields for NULL extension. Comparisons with NULL yield unknown; NOT and boolean combinations preserve three-valued logic, and filtering retains true only. Inner equijoins choose the smaller input as their hash build side; output ordering is unspecified. The conservative plan optimizer removes duplicate coalescing without pushing predicates across authorization boundaries. This is initial cost-aware execution, not a full cost-based optimizer.
