@@ -467,6 +467,22 @@ with tempfile.TemporaryDirectory() as d:
                 assert call(l,'membership')['identityRegistry']['activeAllowedMask']==allowed
                 assert call(l,'membership')['identityRegistry']['fixedAllowedMask']==allowed&~(1<<rotating)
                 denied_on_leader(activate,root_token,409)
+                def matching_exports():
+                    exports=[call(i,'recovery-checkpoint') for i in nodes]
+                    if any('error' in e for e in exports):return None
+                    if len({(e['currentTerm'],e['snapshot']) for e in exports})!=1:return None
+                    return exports
+                checkpoints=until(matching_exports)
+                for e in checkpoints:
+                    assert e['format']=='raftdb-recovery-checkpoint-v1'
+                    assert set(e)=={'format','sourceSlot','currentTerm','snapshot'}
+                    snap=json.loads(e['snapshot'])
+                    assert snap['membership'][0]==without and snap['membership'][1]==0
+                    assert not (snap['membership'][0]&(1<<rotating))
+                    assert len(snap['identityRegistry'])==16933
+                    assert snap['index']>=snap['membership'][2]
+                assert {e['sourceSlot'] for e in checkpoints}==set(nodes)
+                print('PASS: independently exported identical committed recovery checkpoints from stable voters')
                 start(rotating) # old certificate still sees a stale learner journal
                 old=call(rotating,'status')['commit']
                 remaining=[i for i in nodes if i!=rotating]
