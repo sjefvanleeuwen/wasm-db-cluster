@@ -1,6 +1,6 @@
 #pragma once
-// Local fail-closed gate for the existing fixed-pin transport. This does not
-// authorize a replacement credential or fence a partitioned old quorum.
+// Local fail-closed generation gate. A trusted publisher may force a new
+// generation even when the allowed slot mask is unchanged (credential change).
 #include <atomic>
 #include <cstdint>
 #include <stdexcept>
@@ -12,10 +12,10 @@ public:
  Ticket ticket()const{return word_.load();}
  // Single consensus/bridge thread publishes durable applied policy.
  // All previous tickets become invalid whenever the allowed mask changes.
- void publish(unsigned mask){
+ void publish(unsigned mask,bool force=false){
   if(mask>=128)throw std::runtime_error("Invalid transport policy mask");
   auto previous=ticket();
-  if((previous&127)==mask&&previous)return;
+  if(!force&&(previous&127)==mask&&previous)return;
   if((previous>>7)==(UINT64_MAX>>7))throw std::runtime_error("Transport generation exhausted");
   word_.store(((previous>>7)+1)*128+mask);
  }
