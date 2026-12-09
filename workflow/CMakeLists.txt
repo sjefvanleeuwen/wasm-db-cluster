@@ -52,3 +52,6 @@ if(WORKFLOW_XML)
   target_link_libraries(workflow_model PRIVATE raftdb_workflow LibXml2::LibXml2)
   add_test(NAME workflow_models COMMAND workflow_model_tests)
 endif()
+
+add_executable(workflow_benchmark benchmark.cpp)
+target_link_libraries(workflow_benchmark PRIVATE raftdb_workflow)
