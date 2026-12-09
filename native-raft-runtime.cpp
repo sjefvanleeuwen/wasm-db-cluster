@@ -165,6 +165,7 @@ struct NodeHost {
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
  raft_identity::Registry identities;
  bool identityRecovery=true;int publishedConfig=-1;unsigned fixedAllowed=0;
+ int hardTerm=-1,hardVote=-1,hardCommit=-1;
 #if !defined(RAFTDB_WASI_PIPE)
  NativeIdentityFence* securityFence=nullptr;
  std::unique_ptr<raft_identity::ProofService> enrollmentProofs;
@@ -344,6 +345,20 @@ static NodeHost* node=nullptr;
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
 // This gate can narrow the original TLS pin set, never expand it.
 // A staged or replacement certificate is not a transport credential.
+static void publish_hard_state(){
+ auto& c=*node;if(c.identityRecovery)return;
+ int term=get(2,0),vote=get(3,0),commit=get(5,0);
+ if(c.hardTerm==term&&c.hardVote==vote&&c.hardCommit==commit)return;
+#if defined(RAFTDB_WASI_PIPE)
+ std::cout<<"@identity-hard-state "<<nlohmann::json{{"term",term},{"vote",vote},{"commit",commit}}.dump()<<"\n"<<std::flush;
+#else
+ try{
+  if(!c.securityFence)throw std::runtime_error("Hard-state floor unavailable");
+  c.securityFence->observe_hard_state(term,vote,commit);
+ }catch(...){c.tls->publish_policy(0);c.fatal=true;throw;}
+#endif
+ c.hardTerm=term;c.hardVote=vote;c.hardCommit=commit;
+}
 static void publish_identity_transport(){
  auto& c=*node;if(c.identityRecovery)return;
  unsigned allowed=c.fixed_mask(c.identities);std::array<std::uint64_t,7> epochs{};
@@ -404,6 +419,7 @@ extern "C" void host_persist(const void* bytes,int len){
    c.db.exec("COMMIT");
   }catch(...){try{c.db.exec("ROLLBACK");}catch(...){}throw;}
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+  publish_hard_state();
   c.identities=installedIdentities;
   if(c.snapshotDirty&&c.installPending)publish_identity_transport();
 #endif
@@ -536,7 +552,7 @@ static ClientJson membership_status(){
  const auto& cluster=node->identities.cluster();
  result["identityRegistry"]={{"clusterId",raft_pipe::hex(cluster.data(),cluster.size())},
   {"records",std::move(identities)},{"appliedIndex",get(6,0)},
-  {"transportEnforced",false},{"fixedPinPolicyEnforced",true},{"clusterTlsBinding",true},{"localSecurityFloor",true},{"fixedAllowedMask",node->fixedAllowed},{"experimental",true}};
+  {"transportEnforced",false},{"fixedPinPolicyEnforced",true},{"clusterTlsBinding",true},{"localSecurityFloor",true},{"localHardStateFloor",true},{"fixedAllowedMask",node->fixedAllowed},{"experimental",true}};
 #endif
  return result;
 }
@@ -872,7 +888,7 @@ int main(int argc,char** argv){
 #endif
   host.configure();host.recover();
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
-  host.identityRecovery=false;publish_identity_transport();
+  host.identityRecovery=false;publish_hard_state();publish_identity_transport();
 #endif
   std::cout<<"{\"ready\":"<<id<<"}\n"<<std::flush;
   std::string line;
@@ -931,7 +947,7 @@ int main(int argc,char** argv){
 #endif
   host.configure();host.recover();
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
-  host.identityRecovery=false;publish_identity_transport();
+  host.identityRecovery=false;publish_hard_state();publish_identity_transport();
 #endif
   if(argc==18)host.api=std::make_unique<NativeClientGateway>(int(integer(argv[11],1024,65535)),argv[12],argv[13],argv[14],argv[15],argv[16],argv[17]);
   std::cout<<"{\"ready\":"<<id<<"}\n"<<std::flush;
