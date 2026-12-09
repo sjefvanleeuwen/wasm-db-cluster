@@ -155,6 +155,32 @@ with tempfile.TemporaryDirectory() as d:
                 import hashlib
                 assert record['slot']==i and record['epoch']=='1' and not record['revoked']
                 assert record['activeFingerprint']==hashlib.sha256(fingerprint).hexdigest()
+        if experimental:
+            ssl('req','-newkey','rsa:2048','-nodes','-subj','/CN=Candidate node3','-keyout',certs/'candidate.key','-out',certs/'candidate.csr')
+            ssl('x509','-req','-in',certs/'candidate.csr','-CA',certs/'ca.pem','-CAkey',certs/'ca.key','-CAcreateserial','-days','2','-out',certs/'candidate.pem')
+            der=subprocess.run(['openssl','x509','-in',str(certs/'candidate.pem'),'-outform','DER'],capture_output=True,check=True).stdout
+            fingerprint=hashlib.sha256(der).hexdigest()
+            request={'op':'identityChallenge','slot':3,'expectedEpoch':'1','action':'stage','certificateFingerprint':fingerprint}
+            assert api(l,request,alice_token)[0]==403
+            assert api(l,request,revoked_token)[0]==403
+            assert api(l,request,token('root',exp=1))[0]==401
+            assert api(l,{**request,'expectedEpoch':'0'},root_token)[0]==409
+            code,challenge=api(l,request,root_token)
+            assert code==200 and challenge['proofOnly'] and not challenge['admissionEnabled'],(code,challenge)
+            signature=subprocess.run(['openssl','dgst','-sha256','-sign',str(certs/'candidate.key'),'-sigopt','rsa_padding_mode:pss','-sigopt','rsa_pss_saltlen:digest'],input=bytes.fromhex(challenge['message']),capture_output=True,check=True).stdout
+            verify={'op':'identityVerify','nonce':challenge['nonce'],'certificateDer':der.hex(),'signature':signature.hex()}
+            assert api(l,verify,alice_token)[0]==403
+            code,verified=api(l,verify,root_token)
+            assert code==200 and verified['proofVerified'] and not verified['committed'] and not verified['admissionEnabled'],(code,verified)
+            assert verified['certificateFingerprint']==fingerprint
+            assert api(l,verify,root_token)[0]==403
+            assert call(l,'membership')['identityRegistry']['records']==registry['records']
+            with sqlite3.connect(root/f'node{l}.sqlite') as conn:
+                raw=conn.execute('SELECT command FROM local_receipts WHERE log_index=?',(verified['authorizationRevision'],)).fetchone()[0]
+                record=json.loads(raw)
+                assert record['actor']=='root' and record['identityIntent']=={'op':'identityVerify','nonce':challenge['nonce']}
+                assert 'signature' not in record and 'certificateDer' not in record
+            print('PASS: authenticated proof-only enrollment API, RSA-PSS signature, stale epoch, replay and durable authorization intent')
         first=commit(101,1)['revision']
         for i in nodes:call(i,'compact')
         start(3)
