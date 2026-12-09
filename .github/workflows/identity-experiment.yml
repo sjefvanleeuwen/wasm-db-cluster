@@ -51,3 +51,40 @@ jobs:
         env:
           RAFTDB_WASI_GUEST: /tmp/raftdb-identity-pipe-experiment
         run: python3 native-membership-tests.py /tmp/raftdb-identity-sidecar-experiment --identity-experiment
+  identity-wasmer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y tcl-dev tcl unzip nlohmann-json3-dev libunwind8 libssl-dev openssl g++
+      - name: Fetch pinned WASI SDK and SQLite source
+        run: |
+          mkdir -p "$RUNNER_TEMP/raftdb-wasi"
+          cd "$RUNNER_TEMP/raftdb-wasi"
+          curl -fsSL --retry 3 https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz -o sdk.tar.gz
+          echo 'b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4  sdk.tar.gz' | sha256sum -c -
+          tar xzf sdk.tar.gz
+          curl -fsSL --retry 3 https://www.sqlite.org/2026/sqlite-src-3540100.zip -o sqlite.zip
+          python3 -c "import hashlib; assert hashlib.sha3_256(open('sqlite.zip','rb').read()).hexdigest()=='877c6f4996ce7adb368686bce21638de9e3d91534832ad3d9d119037d1bc22ad'"
+          unzip -q sqlite.zip
+          echo "WASI_SDK_PATH=$PWD/wasi-sdk-34.0-x86_64-linux" >> "$GITHUB_ENV"
+          echo "SQLITE_SOURCE=$PWD/sqlite-src-3540100" >> "$GITHUB_ENV"
+      - name: Build C++ and SQLite together for WASI
+        run: bash build-wasi.sh
+      - name: Install pinned Wasmer release
+        run: |
+          curl -fsSL --retry 3 https://get.wasmer.io -o "$RUNNER_TEMP/install-wasmer.sh"
+          bash "$RUNNER_TEMP/install-wasmer.sh" v7.5.0
+          echo "$HOME/.wasmer/bin" >> "$GITHUB_PATH"
+      - name: Prepare experimental guest launcher
+        run: chmod +x wasmer-dynamic-guest.sh
+      - name: Verify experimental identity proof and staging in actual Wasmer guests
+        run: |
+          "$WASI_SDK_PATH/bin/clang++" --target=wasm32-wasip1 -O2 -std=c++17 \
+            -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false -DRAFTDB_LINKED_HOST -DRAFTDB_WASI_PIPE \
+            -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT \
+            -I"$SQLITE_SOURCE" -I"$PWD/wasi-dist/include" native-raft-runtime.cpp raft-node.cpp query-kernel.cpp \
+            "$SQLITE_SOURCE/libsqlite3.a" -lunwind -Wl,-z,stack-size=4194304 -o "$RUNNER_TEMP/identity-experiment.wasm"
+          c++ -O2 -std=c++17 -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT native-wasi-sidecar.cpp -pthread -lssl -lcrypto -o "$RUNNER_TEMP/identity-sidecar"
+          RAFTDB_WASI_RAFT_MODULE="$RUNNER_TEMP/identity-experiment.wasm" RAFTDB_WASI_GUEST="$PWD/wasmer-dynamic-guest.sh" python3 native-membership-tests.py "$RUNNER_TEMP/identity-sidecar" --identity-experiment
