@@ -3,6 +3,7 @@ import json
 import os
 import select
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -111,6 +112,59 @@ with tempfile.TemporaryDirectory() as d:
         for i in range(3): start(i)
         until(leader); assert until(lambda:all_receipts(104))['revision']==rev4
         for i in nodes: assert call(i,f'get products A {rev4} 150')[0]['value']=={'price':60}
+        # Isolate a follower before the leader advances beyond the automatic
+        # compaction threshold. Commit in bounded batches to exercise a
+        # genuine retained-log gap, then explicitly compact at the boundary.
+        current=until(leader)
+        lag=next(i for i in nodes if i!=current)
+        stop(lag)
+        for start_id in range(200, 332, 12):
+            end_id=min(start_id+12,332)
+            for request in range(start_id,end_id):
+                raw=json.dumps({'op':'temporal','ts':2000+request,'changes':[{'op':'set','table':'bulk','key':str(request),'from':0,'value':{'v':request}}]},separators=(',',':'))
+                def submit():
+                    l2=leader()
+                    if l2 is None:return None
+                    result=call(l2,f'submit {request} '+raw)
+                    return result if result.get('accepted')==request else None
+                until(submit)
+            until(lambda:all_receipts(end_id-1),timeout=15)
+        current=until(leader)
+        status=call(current,'status')
+        assert status['base']>0 and status['snapshotBytes']>0, status
+        compacted=call(current,'compact')
+        assert compacted['base']>=status['base']
+        base=compacted['base']
+        assert call(current,'submit 332 '+cmd(55,145,155,3000))=={'accepted':332}
+        rev5=until(lambda:all_receipts(332))['revision']
+        assert rev5>base
+        start(lag)
+        assert until(lambda:all_receipts(332),timeout=30)['revision']==rev5
+        assert call(lag,'status')['base']>=base
+        for i in nodes:
+            assert call(i,f'get products A {rev1} 150')[0]['value']=={'price':100}
+            assert call(i,f'get products A {rev2} 150')[0]['value']=={'price':85}
+            assert call(i,f'get products A {rev5} 150')[0]['value']=={'price':55}
+            assert call(i,'receipt 200')['outcome']=='applied'
+        # Restart all replicas with compacted logs and verify history,
+        # retained suffix replay and receipts survived the snapshot install.
+        for i in list(nodes):stop(i)
+        for i in range(3):start(i)
+        until(leader)
+        assert until(lambda:all_receipts(332))['revision']==rev5
+        for i in nodes:
+            assert call(i,f'get products A {rev2} 150')[0]['value']=={'price':85}
+            assert call(i,f'get products A {rev5} 150')[0]['value']=={'price':55}
+        # Compare application tables, not node-specific Raft metadata.
+        def canonical(path):
+            with sqlite3.connect(path) as db:
+                assert db.execute('PRAGMA integrity_check').fetchone()[0]=='ok'
+                return [db.execute(q).fetchall() for q in (
+                    'SELECT * FROM temporal_transactions ORDER BY tx',
+                    'SELECT * FROM temporal_versions ORDER BY version_id',
+                    'SELECT * FROM local_receipts ORDER BY request_id')]
+        assert canonical(paths[0])==canonical(paths[1])==canonical(paths[2])
+        print('PASS: native snapshot auto-compaction, chunked catch-up beyond retained log, historical equality, atomic durable snapshot recovery and retained suffix replay')
         assert subprocess.run([local,paths[0],'init'],capture_output=True).returncode!=0
         print('PASS: three native C++ Raft/SQLite OS processes, quorum writes, temporal corrections, leader crash/restart, minority no-commit, durable replay and isolated DB format')
     finally:

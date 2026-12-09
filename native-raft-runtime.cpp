@@ -16,11 +16,74 @@
 extern "C" {
  void init(int,int,int); std::uintptr_t state_ptr();int state_capacity();int restore(int,int);void replay();
  std::uintptr_t inbox_ptr();void deliver(int,int);void tick(int);std::uintptr_t command_ptr();
- std::uintptr_t payload_ptr(int);int submit_command(int,int);int get(int,int);
+ std::uintptr_t payload_ptr(int);int submit_command(int,int);int get(int,int);int compact_log();
 }
-static constexpr int FRAME=552, PAYLOAD_BYTES=512;
+static constexpr int FRAME=552, PAYLOAD_BYTES=512, SNAPSHOT_LIMIT=16*1024*1024;
+struct Snapshot {
+ int index=0,term=0,state=0;
+ std::string bytes;
+};
+struct Stage {
+ int sender=-1,leaderTerm=0,index=0,term=0,state=0,total=0;
+ std::string bytes;
+};
+// Native format contains only application records, never node configuration
+// or the Raft journal itself. Preserve original IDs and complete history.
+static void snapshot_header(Db& db,const Snapshot& snap){
+ if(snap.index<=0||snap.term<=0||snap.bytes.empty()||snap.bytes.size()>SNAPSHOT_LIMIT)throw std::runtime_error("Invalid snapshot bounds");
+ Statement valid(db.db,"SELECT json_valid(?)");valid.text(1,snap.bytes);if(!valid.row()||valid.number(0)!=1)throw std::runtime_error("Malformed snapshot JSON");
+ Statement s(db.db,R"SQL(WITH p(j) AS (VALUES(?)) SELECT
+ json_type(j),json_type(j,'$.v'),json_extract(j,'$.v'),
+ json_type(j,'$.index'),json_extract(j,'$.index'),
+ json_type(j,'$.term'),json_extract(j,'$.term'),
+ json_type(j,'$.state'),json_extract(j,'$.state'),
+ json_type(j,'$.transactions'),json_type(j,'$.versions'),json_type(j,'$.receipts') FROM p)SQL");
+ s.text(1,snap.bytes);
+ if(!s.row()||s.str(0)!="object"||s.str(1)!="integer"||s.number(2)!=1||s.str(3)!="integer"||s.number(4)!=snap.index||s.str(5)!="integer"||s.number(6)!=snap.term||s.str(7)!="integer"||s.number(8)!=snap.state||s.str(9)!="array"||s.str(10)!="array"||s.str(11)!="array")throw std::runtime_error("Snapshot boundary or format mismatch");
+}
+static Snapshot capture(Db& db,int index,int term,int state){
+ Statement s(db.db,R"SQL(SELECT json_object('v',1,'index',?,'term',?,'state',?,
+ 'transactions',json((SELECT json_group_array(json_array(tx,request_id,recorded_at,logical)) FROM (SELECT * FROM temporal_transactions ORDER BY tx))),
+ 'versions',json((SELECT json_group_array(json_array(version_id,relation,entity_key,valid_from,valid_to,tx_from,tx_to,value_json)) FROM (SELECT * FROM temporal_versions ORDER BY version_id))),
+ 'receipts',json((SELECT json_group_array(json_array(request_id,log_index,command,outcome)) FROM (SELECT * FROM local_receipts ORDER BY request_id)))))SQL");
+ s.integer(1,index);s.integer(2,term);s.integer(3,state);
+ if(!s.row())throw std::runtime_error("Snapshot capture failed");
+ return Snapshot{index,term,state,s.str(0)};
+}
+// Validate typed row shape before using SQLite's affinity conversions.
+static void verify_rows(Db& db,const Snapshot& snap,const char* path,int width,const char* types){
+ Statement s(db.db,"SELECT value,type FROM json_each(?,?)");s.text(1,snap.bytes);s.text(2,path);
+ std::string sql="SELECT json_array_length(?)";
+ for(int i=0;i<width;++i)sql+=",json_type(?,'$["+std::to_string(i)+"]')";
+ while(s.row()){
+  if(s.str(1)!="array")throw std::runtime_error("Invalid snapshot row");
+  auto row=s.str(0);Statement v(db.db,sql.c_str());for(int i=1;i<=width+1;++i)v.text(i,row);
+  if(!v.row()||v.number(0)!=width)throw std::runtime_error("Invalid snapshot row width");
+  for(int i=0;i<width;++i){auto kind=v.str(i+1);char t=types[i];if((t=='i'&&kind!="integer")||(t=='s'&&kind!="text")||(t=='n'&&kind!="null"&&kind!="integer"))throw std::runtime_error("Invalid snapshot field type");}
+ }
+}
+static void install_application(Db& db,const Snapshot& snap){
+ snapshot_header(db,snap);
+ verify_rows(db,snap,"$.transactions",4,"iiii");
+ verify_rows(db,snap,"$.versions",8,"issinins");
+ verify_rows(db,snap,"$.receipts",4,"iiss");
+ db.exec("DELETE FROM temporal_versions;DELETE FROM temporal_transactions;DELETE FROM local_receipts");
+ const char* inserts[]={
+ "INSERT INTO temporal_transactions SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]'),json_extract(value,'$[3]') FROM json_each(?,'$.transactions') ORDER BY key",
+ "INSERT INTO temporal_versions SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]'),json_extract(value,'$[3]'),json_extract(value,'$[4]'),json_extract(value,'$[5]'),json_extract(value,'$[6]'),json_extract(value,'$[7]') FROM json_each(?,'$.versions') ORDER BY key",
+ "INSERT INTO local_receipts SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]'),json_extract(value,'$[3]') FROM json_each(?,'$.receipts') ORDER BY key"};
+ for(auto q:inserts){Statement s(db.db,q);s.text(1,snap.bytes);s.done();}
+ if(db.scalar("SELECT COALESCE(MAX(tx),0) FROM temporal_transactions")>snap.index||
+    db.scalar("SELECT COUNT(*) FROM temporal_transactions WHERE tx<1 OR request_id<1 OR recorded_at NOT BETWEEN -8640000000000000 AND 8640000000000000 OR logical>9007199254740991")||
+    db.scalar("SELECT COUNT(*) FROM local_receipts r LEFT JOIN temporal_transactions t ON t.tx=r.log_index AND t.request_id=r.request_id WHERE t.tx IS NULL OR r.outcome!='applied'")||
+    db.scalar("SELECT COUNT(*) FROM temporal_transactions t LEFT JOIN local_receipts r ON r.log_index=t.tx AND r.request_id=t.request_id WHERE r.request_id IS NULL")||
+    db.scalar("SELECT COUNT(*) FROM temporal_versions v LEFT JOIN temporal_transactions a ON a.tx=v.tx_from LEFT JOIN temporal_transactions b ON b.tx=v.tx_to WHERE a.tx IS NULL OR (v.tx_to IS NOT NULL AND b.tx IS NULL) OR v.valid_from NOT BETWEEN -8640000000000000 AND 8640000000000000 OR (v.valid_to IS NOT NULL AND v.valid_to NOT BETWEEN -8640000000000000 AND 8640000000000000) OR NOT json_valid(v.value_json)")||
+    db.scalar("SELECT COUNT(*) FROM temporal_versions WHERE json_type(value_json)!='object'"))
+   throw std::runtime_error("Invalid snapshot application history");
+}
 struct NodeHost {
- Db& db;int id,n,port,fd=-1;bool initializing=false;
+ Db& db;int id,n,port,fd=-1;bool initializing=false,fatal=false,installPending=false,snapshotDirty=false;
+ Snapshot snapshot;Stage stage;
  std::chrono::steady_clock::time_point start=std::chrono::steady_clock::now();
  NodeHost(Db& d,int i,int count,int p):db(d),id(i),n(count),port(p){}
  ~NodeHost(){if(fd>=0)::close(fd);}
@@ -34,7 +97,7 @@ struct NodeHost {
  void configure(){
   db.exec("BEGIN IMMEDIATE");
   try{
-   db.exec("CREATE TABLE IF NOT EXISTS native_raft_config(singleton INTEGER PRIMARY KEY CHECK(singleton=1),node_id INTEGER,peers INTEGER,base_port INTEGER);CREATE TABLE IF NOT EXISTS native_raft_state(singleton INTEGER PRIMARY KEY CHECK(singleton=1),data BLOB NOT NULL)");
+   db.exec("CREATE TABLE IF NOT EXISTS native_raft_config(singleton INTEGER PRIMARY KEY CHECK(singleton=1),node_id INTEGER,peers INTEGER,base_port INTEGER);CREATE TABLE IF NOT EXISTS native_raft_state(singleton INTEGER PRIMARY KEY CHECK(singleton=1),data BLOB NOT NULL);CREATE TABLE IF NOT EXISTS native_raft_snapshot(singleton INTEGER PRIMARY KEY CHECK(singleton=1),base_index INTEGER NOT NULL,base_term INTEGER NOT NULL,base_state INTEGER NOT NULL,payload TEXT NOT NULL)");
    Statement q(db.db,"SELECT node_id,peers,base_port FROM native_raft_config");
    if(q.row()){if(q.number(0)!=id||q.number(1)!=n||q.number(2)!=port)throw std::runtime_error("Native Raft identity mismatch");}
    else{if(db.scalar("SELECT COUNT(*) FROM temporal_transactions")!=0)throw std::runtime_error("Refusing nonempty application without Raft configuration");Statement s(db.db,"INSERT INTO native_raft_config VALUES(1,?,?,?)");s.integer(1,id);s.integer(2,n);s.integer(3,port);s.done();}
@@ -46,7 +109,20 @@ struct NodeHost {
   {Statement s(db.db,"SELECT data FROM native_raft_state WHERE singleton=1");if(s.row()){const auto* p=static_cast<const unsigned char*>(sqlite3_column_blob(s.s,0));int n=sqlite3_column_bytes(s.s,0);if(n<=0||n>state_capacity())throw std::runtime_error("Invalid Raft state size");data.assign(p,p+n);}}
   if(data.empty()&&db.scalar("SELECT COUNT(*) FROM local_receipts")!=0)throw std::runtime_error("Missing Raft journal");
   initializing=!data.empty();init(id,n,static_cast<int>(0x9e3779b9u*(id+1)));initializing=false;
-  if(!data.empty()){std::memcpy(reinterpret_cast<void*>(state_ptr()),data.data(),data.size());if(!restore(now(),static_cast<int>(data.size()))||get(16,0)!=0)throw std::runtime_error("Invalid or unsupported native Raft state");if(db.scalar("SELECT COALESCE(MAX(tx),0) FROM temporal_transactions")>get(5,0))throw std::runtime_error("Application ahead of committed Raft state");replay();}
+  if(!data.empty()){
+   std::memcpy(reinterpret_cast<void*>(state_ptr()),data.data(),data.size());if(!restore(now(),static_cast<int>(data.size())))throw std::runtime_error("Invalid native Raft state");
+   int base=get(16,0);
+   {Statement s(db.db,"SELECT base_index,base_term,base_state,payload FROM native_raft_snapshot WHERE singleton=1");
+    if(s.row()){snapshot={static_cast<int>(s.number(0)),static_cast<int>(s.number(1)),static_cast<int>(s.number(2)),s.str(3)};
+     if(!base||snapshot.index!=base||snapshot.term!=get(11,base)||snapshot.state!=get(7,0))throw std::runtime_error("Durable snapshot boundary mismatch");
+     snapshot_header(db,snapshot);
+    }else if(base)throw std::runtime_error("Missing compacted snapshot");
+   }
+   if(db.scalar("SELECT COALESCE(MAX(tx),0) FROM temporal_transactions")>get(5,0))throw std::runtime_error("Application ahead of committed Raft state");
+   // Application tables and the installed base are committed together.
+   // Preserve later applied receipts and replay the retained committed suffix.
+   replay();
+  }
  }
 };
 static NodeHost* node=nullptr;
@@ -60,19 +136,61 @@ extern "C" void host_send(const void* bytes,int len){
 }
 extern "C" void host_persist(const void* bytes,int len){
  if(node->initializing)return;
- if(len<=0||len>state_capacity())throw std::runtime_error("Invalid journal size");
- Statement s(node->db.db,"INSERT INTO native_raft_state VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET data=excluded.data");
- s.check(sqlite3_bind_blob(s.s,1,bytes,len,SQLITE_TRANSIENT));s.done();
+ auto& c=*node;
+ try{
+  if(len<=0||len>state_capacity())throw std::runtime_error("Invalid journal size");
+  c.db.exec("BEGIN IMMEDIATE");
+  try{
+   if(c.snapshotDirty){
+    if(c.snapshot.index!=get(16,0)||c.snapshot.term!=get(11,get(16,0)))throw std::runtime_error("Snapshot/raft boundary mismatch");
+    if(c.installPending)install_application(c.db,c.snapshot);
+    Statement snap(c.db.db,"INSERT INTO native_raft_snapshot VALUES(1,?,?,?,?) ON CONFLICT(singleton) DO UPDATE SET base_index=excluded.base_index,base_term=excluded.base_term,base_state=excluded.base_state,payload=excluded.payload");
+    snap.integer(1,c.snapshot.index);snap.integer(2,c.snapshot.term);snap.integer(3,c.snapshot.state);snap.text(4,c.snapshot.bytes);snap.done();
+   }
+   Statement s(c.db.db,"INSERT INTO native_raft_state VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET data=excluded.data");
+   s.check(sqlite3_bind_blob(s.s,1,bytes,len,SQLITE_TRANSIENT));s.done();
+   c.db.exec("COMMIT");
+  }catch(...){try{c.db.exec("ROLLBACK");}catch(...){}throw;}
+  c.snapshotDirty=false;c.installPending=false;
+ }catch(...){c.fatal=true;throw;}
 }
 static std::string receipt(int request){
  Statement s(node->db.db,"SELECT command FROM local_receipts WHERE request_id=?");s.integer(1,request);return s.row()?s.str(0):"";
 }
 extern "C" int host_seen(int request){return !receipt(request).empty();}
 extern "C" void host_mark(int){} // the application receipt is written atomically with the mutation
-extern "C" int host_snapshot_create(int,int,int){return 0;} // no compaction in this bounded initial host
-extern "C" int host_snapshot_size(){return 0;}
-extern "C" void host_snapshot_read(int,void*,int){throw std::runtime_error("Snapshots unsupported");}
-extern "C" int host_snapshot_receive(int,int,int,int,int,int,int,const void*,int){return -1;}
+extern "C" int host_snapshot_create(int index,int term,int state){
+ auto& c=*node;
+ try{
+  Snapshot next=capture(c.db,index,term,state);
+  if(next.bytes.size()>SNAPSHOT_LIMIT)return 0;
+  snapshot_header(c.db,next);
+  c.snapshot=std::move(next);c.snapshotDirty=true;c.installPending=false;return 1;
+ }catch(...){c.fatal=true;throw;}
+}
+extern "C" int host_snapshot_size(){return static_cast<int>(node->snapshot.bytes.size());}
+extern "C" void host_snapshot_read(int offset,void* out,int len){
+ auto& s=node->snapshot.bytes;if(offset<0||len<0||static_cast<std::size_t>(offset)+len>s.size())throw std::runtime_error("Snapshot read out of bounds");
+ std::memcpy(out,s.data()+offset,len);
+}
+extern "C" int host_snapshot_receive(int sender,int leaderTerm,int index,int term,int state,int offset,int total,const void* bytes,int len){
+ auto& c=*node;auto& p=c.stage;
+ if(total<=0||total>SNAPSHOT_LIMIT||offset<0||len<=0||len>PAYLOAD_BYTES||offset>total-len)return -1;
+ if(p.sender!=sender||p.leaderTerm!=leaderTerm||p.index!=index||p.term!=term||p.state!=state||p.total!=total){
+  if(offset!=0)return 0;
+  p=Stage{sender,leaderTerm,index,term,state,total,{}};
+  p.bytes.reserve(total);
+ }
+ if(offset!=static_cast<int>(p.bytes.size()))return static_cast<int>(p.bytes.size());
+ p.bytes.append(static_cast<const char*>(bytes),len);
+ if(static_cast<int>(p.bytes.size())!=total)return static_cast<int>(p.bytes.size());
+ Snapshot next{index,term,state,std::move(p.bytes)};p=Stage{};
+ try{snapshot_header(c.db,next);}catch(...){return -1;}
+ // Do not install here: Raft updates base/commit next, then invokes persist.
+ // Persist atomically installs application, snapshot and new Raft journal.
+ c.snapshot=std::move(next);c.snapshotDirty=true;c.installPending=true;
+ return total;
+}
 // Only a single validated temporal set/delete per Raft entry is enabled.
 static Host parse(Db& db,int request,const std::string& raw){
  if(raw.empty()||raw.size()>=PAYLOAD_BYTES||raw.find('\0')!=std::string::npos)throw std::runtime_error("Command size invalid");
@@ -121,7 +239,9 @@ static void command_line(const std::string& line){
  try{
   std::istringstream input(line);std::string op;input>>op;
   if(op=="status"){
-   std::cout<<"{\"id\":"<<node->id<<",\"role\":"<<get(1,0)<<",\"term\":"<<get(2,0)<<",\"last\":"<<get(4,0)<<",\"commit\":"<<get(5,0)<<",\"applied\":"<<get(6,0)<<",\"revision\":"<<node->db.scalar("SELECT COALESCE(MAX(tx),0) FROM temporal_transactions")<<"}\n";
+   std::cout<<"{\"id\":"<<node->id<<",\"role\":"<<get(1,0)<<",\"term\":"<<get(2,0)<<",\"last\":"<<get(4,0)<<",\"commit\":"<<get(5,0)<<",\"applied\":"<<get(6,0)<<",\"base\":"<<get(16,0)<<",\"snapshotBytes\":"<<host_snapshot_size()<<",\"revision\":"<<node->db.scalar("SELECT COALESCE(MAX(tx),0) FROM temporal_transactions")<<"}\n";
+  }else if(op=="compact"){
+   const int ok=compact_log();std::cout<<"{\"compacted\":"<<(ok?"true":"false")<<",\"base\":"<<get(16,0)<<"}\n";
   }else if(op=="submit"){
    std::string id,raw;input>>id;std::getline(input,raw);auto first=raw.find_first_not_of(" \t");if(first==std::string::npos)throw std::runtime_error("Missing command");raw.erase(0,first);
    int request=static_cast<int>(integer(id,1,2147483646));if(get(1,0)!=2)throw std::runtime_error("Not leader");
@@ -161,7 +281,7 @@ int main(int argc,char** argv){
     char bytes[2048];auto count=::read(STDIN_FILENO,bytes,sizeof bytes);
     if(count==0){running=false;continue;}if(count<0){if(errno==EINTR)continue;throw std::runtime_error("stdin failed");}
     pending.append(bytes,count);std::size_t at;
-    while((at=pending.find('\n'))!=std::string::npos){auto line=pending.substr(0,at);pending.erase(0,at+1);if(line.size()>2048)throw std::runtime_error("Operator command too large");command_line(line);}
+    while((at=pending.find('\n'))!=std::string::npos){auto line=pending.substr(0,at);pending.erase(0,at+1);if(line.size()>2048)throw std::runtime_error("Operator command too large");command_line(line);if(host.fatal)throw std::runtime_error("Faulted native Raft host");}
     if(pending.size()>2048)throw std::runtime_error("Operator command too large");
    }
   }node=nullptr;return 0;
