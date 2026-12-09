@@ -126,6 +126,21 @@ public:
  J recovery_floors(){
   require_recovery_inspection();
   auto security=read_recovery_record(securityRecord),hard=read_recovery_record(hardStateRecord);
+  auto integer=[](const J& j,const char* key,int lo,int hi){
+   const auto& v=j.at(key);
+   if(!v.is_number_integer()||v.get<double>()<lo||v.get<double>()>hi)fail("invalid recovery floor value");
+   return v.get<int>();
+  };
+  if(security.size()!=5||hard.size()!=5||!security.at("epochs").is_array()||security.at("epochs").size()!=7)
+   fail("invalid recovery floor shape");
+  int term=integer(hard,"term",0,2147483647),vote=integer(hard,"vote",-1,6),commit=integer(hard,"commit",0,2147483646);
+  if(!term&&vote!=-1)fail("invalid recovery floor vote");
+  integer(security,"configIndex",0,commit);integer(security,"allowed",0,127);
+  for(const auto& v:security.at("epochs")){
+   auto text=v.get<std::string>();
+   if(text.empty()||text.size()>20||text.find_first_not_of("0123456789")!=std::string::npos||
+      std::to_string(std::stoull(text))!=text)fail("invalid recovery floor epoch");
+  }
   security.erase("token");hard.erase("token");
   return J{{"security",security},{"hardState",hard}};
  }
@@ -134,19 +149,20 @@ public:
   if(!now||!ttl||ttl>300||now>UINT64_MAX-ttl)fail("invalid recovery challenge time");
   auto previous=read_recovery_record(recoveryRecord,true);
   if(!previous.is_null()){
-   if(previous.size()!=6||!previous.at("consumed").is_boolean()||!previous.at("expires").is_number_unsigned()||
+   if(previous.size()!=7||!previous.at("consumed").is_boolean()||!previous.at("expires").is_number_unsigned()||!previous.at("issued").is_number_unsigned()||
       !valid_token(previous.at("nonce").get<std::string>()))fail("invalid recovery challenge");
+   if(previous.at("issued").get<std::uint64_t>()>now)fail("recovery challenge clock rollback");
    if(!previous.at("consumed").get<bool>()&&previous.at("expires").get<std::uint64_t>()>now)fail("recovery challenge already outstanding");
   }
   auto nonce=random_token();
-  publish_recovery_record(J{{"version",1},{"token",tokenValue},{"nonce",nonce},{"expires",now+ttl},{"consumed",false},{"manifestDigest",""}});
+  publish_recovery_record(J{{"version",1},{"token",tokenValue},{"nonce",nonce},{"issued",now},{"expires",now+ttl},{"consumed",false},{"manifestDigest",""}});
   return nonce;
  }
  void consume_recovery_nonce(const std::string& nonce,const std::string& manifestDigest,std::uint64_t now){
   require_recovery_inspection();
   if(!valid_token(nonce)||!valid_token(manifestDigest)||nonce==std::string(64,'0')||manifestDigest==std::string(64,'0'))fail("invalid recovery challenge proof binding");
   auto j=read_recovery_record(recoveryRecord);
-  if(j.size()!=6||!j.at("consumed").is_boolean()||j.at("consumed").get<bool>()||
+  if(j.size()!=7||!j.at("issued").is_number_unsigned()||j.at("issued").get<std::uint64_t>()>now||!j.at("consumed").is_boolean()||j.at("consumed").get<bool>()||
      j.at("nonce")!=nonce||!j.at("expires").is_number_unsigned()||j.at("expires").get<std::uint64_t>()<=now)
    fail("recovery challenge expired or consumed");
   j["consumed"]=true;j["manifestDigest"]=manifestDigest;publish_recovery_record(j);
