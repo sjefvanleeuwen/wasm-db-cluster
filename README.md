@@ -109,6 +109,8 @@ M3 state ABI v4: C++ typed structural command checks, recursive cascade control 
 
 ### Standalone native local runtime (M4 initial)
 
+See [Preview packages](PREVIEW.md) for the Linux native and Wasmer archives, a bitemporal quickstart, and local package verification.
+
 Build independently of Node.js with a C++17 compiler and SQLite development headers:
 
 ```sh

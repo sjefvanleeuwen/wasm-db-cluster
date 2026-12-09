@@ -36,8 +36,9 @@ inline bool parse_recovery_checkpoint(const std::string& raw,RecoveryCheckpoint&
   c.snapshot=j.at("snapshot").get<std::string>();
   if(c.snapshot.empty()||c.snapshot.size()>1024u*1024u)return false;
   auto p=J::parse(c.snapshot);
-  if(!p.is_object()||p.size()!=9||p.at("v")!=1||
+  if(!p.is_object()||p.size()!=(p.contains("identityCompletions")?10:9)||p.at("v")!=1||
      !p.at("transactions").is_array()||!p.at("versions").is_array()||!p.at("receipts").is_array())return false;
+  if(p.contains("identityCompletions")&&!p.at("identityCompletions").is_array())return false;
   c.index=bounded(p.at("index"),1,2147483646);c.term=bounded(p.at("term"),1,2147483647);
   c.state=bounded(p.at("state"),std::numeric_limits<int>::min(),std::numeric_limits<int>::max());
   auto membership=p.at("membership");if(!membership.is_array()||membership.size()!=3)return false;

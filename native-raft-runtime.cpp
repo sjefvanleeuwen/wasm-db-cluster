@@ -119,6 +119,83 @@ struct Stage {
  int sender=-1,leaderTerm=0,index=0,term=0,state=0,total=0;
  std::string bytes;
 };
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+static constexpr std::array<const char*,5> identity_mutations{
+ "identityEnroll","identityStage","identityActivate","identityCancelStage","identityRetire"};
+static void ensure_identity_completions(Db& db){
+ db.exec("CREATE TABLE IF NOT EXISTS identity_operation_completions("
+  "proposal_index INTEGER PRIMARY KEY CHECK(proposal_index BETWEEN 2 AND 2147483646))");
+}
+// Every identity mutation is proposed directly after its committed authorization
+// fence. The completion index adds the applied outcome to that immutable intent.
+static nlohmann::json identity_authorization(Db& db,int index){
+ using J=nlohmann::json;
+ Statement s(db.db,"SELECT r.command,t.recorded_at FROM temporal_transactions t JOIN local_receipts r "
+  "ON r.request_id=t.request_id AND r.log_index=t.tx WHERE t.tx=? AND r.outcome='applied' "
+  "AND NOT EXISTS(SELECT 1 FROM temporal_transactions WHERE tx=?)");
+ s.integer(1,index-1);s.integer(2,index);
+ if(!s.row())throw std::runtime_error("Missing identity authorization receipt");
+ auto fence=native_domain::security_body(J::parse(s.str(0)));
+ auto intent=fence.at("identityIntent");
+ const auto op=intent.at("op").get<std::string>();
+ if(fence.at("op")!="secFence"||std::find(identity_mutations.begin(),identity_mutations.end(),op)==identity_mutations.end())
+  throw std::runtime_error("Invalid identity completion intent");
+ intent.erase("nonce");
+ intent["actor"]=fence.at("actor");intent["authorizedAt"]=s.number(1);
+ intent["proposalIndex"]=index;intent["authorizationRevision"]=index-1;intent["committed"]=true;
+ const auto epoch=raft_identity::admin_epoch(intent.at("expectedEpoch"));
+ if(epoch==std::numeric_limits<std::uint64_t>::max())throw std::runtime_error("Invalid identity completion epoch");
+ intent["resultingEpoch"]=std::to_string(epoch+1);
+ return intent;
+}
+static void record_identity_completion(Db& db,int index,const raft_identity::Change& operation,
+ const raft_identity::Record& prior){
+ using namespace raft_identity;
+ auto receipt=identity_authorization(db,index);
+ if(receipt.at("op")!=identity_mutations.at(static_cast<unsigned>(operation.action))||
+    admin_slot(receipt.at("slot"))!=operation.slot||admin_epoch(receipt.at("expectedEpoch"))!=operation.expected)
+  throw std::runtime_error("Identity completion differs from authorization");
+ if(operation.action==Action::enroll||operation.action==Action::stage){
+  if(identity_pin(receipt.at("certificateFingerprint").get<std::string>())!=operation.pin||
+     identity_pin(receipt.at("publicKeyFingerprint").get<std::string>())!=operation.publicKey)
+   throw std::runtime_error("Identity completion credential differs from authorization");
+ }else if(operation.action==Action::revoke){
+  if(identity_pin(receipt.at("activeFingerprint").get<std::string>())!=prior.active)
+   throw std::runtime_error("Identity retirement differs from authorization");
+ }else if(identity_pin(receipt.at("stagedFingerprint").get<std::string>())!=prior.staged)
+  throw std::runtime_error("Staged credential differs from authorization");
+ Statement write(db.db,"INSERT INTO identity_operation_completions VALUES(?) ON CONFLICT(proposal_index) DO NOTHING");
+ write.integer(1,index);write.done();
+}
+static void append_identity_completions(Db& db,nlohmann::json& payload){
+ auto indexes=nlohmann::json::array();
+ Statement s(db.db,"SELECT proposal_index FROM identity_operation_completions ORDER BY proposal_index");
+ while(s.row())indexes.push_back(s.number(0));
+ if(!indexes.empty())payload["identityCompletions"]=std::move(indexes);
+}
+static void verify_identity_completion_prefix(Db& db,const Snapshot& snap){
+ Statement s(db.db,"SELECT proposal_index FROM identity_operation_completions a WHERE a.proposal_index<=? "
+  "AND NOT EXISTS(SELECT 1 FROM json_each(?,'$.identityCompletions') j WHERE j.type='integer' AND j.value=a.proposal_index)");
+ s.integer(1,snap.index);s.text(2,snap.bytes);
+ if(s.row())throw std::runtime_error("Identity snapshot loses committed completions");
+}
+static void restore_identity_completions(Db& db,const Snapshot& snap,bool replacing){
+ verify_identity_completion_prefix(db,snap);
+ auto payload=nlohmann::json::parse(snap.bytes);
+ if(replacing)db.exec("DELETE FROM identity_operation_completions");
+ if(!payload.contains("identityCompletions"))return; // Old compacted logs have no completion evidence.
+ const auto& indexes=payload.at("identityCompletions");
+ if(!indexes.is_array())throw std::runtime_error("Invalid identity completion snapshot");
+ int last=1;
+ for(const auto& item:indexes){
+  const int index=native_query::count(item,2,snap.index);
+  if(index<=last)throw std::runtime_error("Invalid identity completion order");
+  identity_authorization(db,index);
+  Statement s(db.db,"INSERT INTO identity_operation_completions VALUES(?) ON CONFLICT(proposal_index) DO NOTHING");
+  s.integer(1,index);s.done();last=index;
+ }
+}
+#endif
 // Native format contains only application records, never node configuration
 // or the Raft journal itself. Preserve original IDs and complete history.
 static void snapshot_header(Db& db,const Snapshot& snap){
@@ -172,6 +249,10 @@ static void install_application(Db& db,const Snapshot& snap){
     db.scalar("SELECT COUNT(*) FROM temporal_versions v LEFT JOIN temporal_transactions a ON a.tx=v.tx_from LEFT JOIN temporal_transactions b ON b.tx=v.tx_to WHERE a.tx IS NULL OR (v.tx_to IS NOT NULL AND b.tx IS NULL) OR v.valid_from NOT BETWEEN -8640000000000000 AND 8640000000000000 OR (v.valid_to IS NOT NULL AND v.valid_to NOT BETWEEN -8640000000000000 AND 8640000000000000) OR NOT json_valid(v.value_json)")||
     db.scalar("SELECT COUNT(*) FROM temporal_versions WHERE json_type(value_json)!='object'"))
    throw std::runtime_error("Invalid snapshot application history");
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+ ensure_identity_completions(db);
+ restore_identity_completions(db,snap,true);
+#endif
 }
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT) && !defined(RAFTDB_WASI_PIPE)
 static void verify_recovery_leaf(X509* localCert,X509_STORE* trust,std::uint64_t now){
@@ -204,7 +285,7 @@ static void stage_recovery_checkpoint(Db& db,const raft_identity::RecoveryCheckp
      db.scalar("SELECT COUNT(*) FROM temporal_transactions")||
      db.scalar("SELECT COUNT(*) FROM temporal_versions")||
      db.scalar("SELECT COUNT(*) FROM local_receipts")||
-     db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE name LIKE 'native_raft_%' OR name='recovery_staging'"))
+     db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE name LIKE 'native_raft_%' OR name IN ('recovery_staging','identity_operation_completions')"))
    throw std::runtime_error("Recovery staging database is not empty");
   Snapshot snap{static_cast<int>(c.index),static_cast<int>(c.term),c.state,c.snapshot};
   install_application(db,snap);
@@ -367,6 +448,9 @@ struct NodeHost {
   db.exec("BEGIN IMMEDIATE");
   try{
    db.exec("CREATE TABLE IF NOT EXISTS native_raft_config(singleton INTEGER PRIMARY KEY CHECK(singleton=1),node_id INTEGER,peers INTEGER,base_port INTEGER);CREATE TABLE IF NOT EXISTS native_raft_state(singleton INTEGER PRIMARY KEY CHECK(singleton=1),data BLOB NOT NULL);CREATE TABLE IF NOT EXISTS native_raft_snapshot(singleton INTEGER PRIMARY KEY CHECK(singleton=1),base_index INTEGER NOT NULL,base_term INTEGER NOT NULL,base_state INTEGER NOT NULL,payload TEXT NOT NULL)");
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+   ensure_identity_completions(db);
+#endif
    Statement q(db.db,"SELECT node_id,peers,base_port FROM native_raft_config");
    if(q.row()){
     if(q.number(0)!=id||q.number(2)!=port)throw std::runtime_error("Native Raft identity mismatch");
@@ -465,6 +549,9 @@ struct NodeHost {
      snapshot_header(db,snapshot);
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
      identities=validated_identity_snapshot(snapshot.bytes,snapshot.index);
+     db.exec("BEGIN IMMEDIATE");
+     try{restore_identity_completions(db,snapshot,false);db.exec("COMMIT");}
+     catch(...){db.exec("ROLLBACK");throw;}
 #endif
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
     auto cfg=membership_snapshot(snapshot.bytes,snapshot.index);if(cfg[0]!=get(26,0)||cfg[1]!=get(27,0)||cfg[2]!=get(28,0))throw std::runtime_error("Snapshot membership mismatch");
@@ -472,6 +559,10 @@ struct NodeHost {
     }else if(base)throw std::runtime_error("Missing compacted snapshot");
    }
    if(db.scalar("SELECT COALESCE(MAX(tx),0) FROM temporal_transactions")>get(5,0))throw std::runtime_error("Application ahead of committed Raft state");
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+   if(db.scalar("SELECT COALESCE(MAX(proposal_index),0) FROM identity_operation_completions")>get(5,0))
+    throw std::runtime_error("Identity completion ahead of committed Raft state");
+#endif
    // Application tables and the installed base are committed together.
    // Preserve later applied receipts and replay the retained committed suffix.
    replay();
@@ -626,6 +717,7 @@ extern "C" int host_snapshot_create(int index,int term,int state){
   auto payload=nlohmann::json::parse(next.bytes);payload["membership"]={get(20,0),get(21,0),get(23,0)};
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
   payload["identityRegistry"]=c.identities.snapshot();
+  append_identity_completions(c.db,payload);
 #endif
   next.bytes=payload.dump();
 #endif
@@ -654,6 +746,7 @@ extern "C" int host_snapshot_receive(int sender,int leaderTerm,int index,int ter
  try{snapshot_header(c.db,next);
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
  c.validated_identity_snapshot(next.bytes,next.index);
+ verify_identity_completion_prefix(c.db,next);
 #endif
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
  membership_snapshot(next.bytes,next.index);
@@ -687,7 +780,12 @@ extern "C" void host_event(int kind,int who,int index,int value,int request){
   if(decoded.action==raft_identity::Action::enroll&&!(node->emptyGenesisSlots&(1u<<decoded.slot))){
    node->fatal=true;throw std::runtime_error("Enrollment entry targets a configured slot");
   }
-  if(node->identities.apply(decoded,static_cast<unsigned>(value))){
+  const auto& prior=node->identities.records()[decoded.slot];
+  auto applied=node->identities;
+  if(applied.apply(decoded,static_cast<unsigned>(value))){
+   try{record_identity_completion(node->db,index,decoded,prior);}
+   catch(...){node->fatal=true;throw;}
+   node->identities=std::move(applied);
    if(decoded.action==raft_identity::Action::enroll||decoded.action==raft_identity::Action::activate||decoded.action==raft_identity::Action::revoke)identity_reset_peer(static_cast<int>(decoded.slot));
    publish_identity_transport();
   }
@@ -799,11 +897,21 @@ static ClientJson membership_status(){
 // The durable fence records intent; only the Raft configuration log records
 // acceptance and commitment. A 202 is not a completion receipt.
 static bool membership_request(const ClientJson& b){
- auto op=b.at("op").get<std::string>();return op=="membershipStatus"||op=="membershipPropose";
+ auto op=b.at("op").get<std::string>();
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+ if(op=="identityOperationStatus")return true;
+#endif
+ return op=="membershipStatus"||op=="membershipPropose";
 }
 static ClientJson membership_intent(const ClientJson& b){
  using J=ClientJson;auto op=b.at("op").get<std::string>();
  if(op=="membershipStatus"){native_query::require(b.size()==1,"Unexpected membership status fields");return J{{"op",op}};}
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+ if(op=="identityOperationStatus"){
+  native_query::require(b.size()==2,"Unexpected identity status fields");
+  return J{{"op",op},{"proposalIndex",native_query::count(b.at("proposalIndex"),2,2147483646)}};
+ }
+#endif
  native_query::require(b.size()==4,"Expected targetMask, expectedMask and expectedConfigIndex");
  int target=native_query::count(b.at("targetMask"),1,127),old=native_query::count(b.at("expectedMask"),1,127);
  int index=native_query::count(b.at("expectedConfigIndex"),0,2147483646);
@@ -1002,6 +1110,15 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
    if(get(4,0)!=rev||get(5,0)!=rev||get(6,0)!=rev)return finish(client_error(409,"Authorization fence superseded; obtain fresh membership status"));
    auto b=it->body;auto op=b.at("op").get<std::string>();
    if(op=="membershipStatus")return finish(client_result(200,membership_status()));
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+   if(op=="identityOperationStatus"){
+    int proposal=b.at("proposalIndex").get<int>();
+    Statement entry(node->db.db,"SELECT 1 FROM identity_operation_completions WHERE proposal_index=?");
+    entry.integer(1,proposal);
+    return finish(entry.row()?client_result(200,identity_authorization(node->db,proposal)):
+     client_error(404,"No applied identity completion at this index"));
+   }
+#endif
    int target=b.at("targetMask").get<int>(),old=b.at("expectedMask").get<int>(),index=b.at("expectedConfigIndex").get<int>();
    if(get(20,0)!=old||get(23,0)!=index||get(19,0)||get(21,0)||get(22,0)!=index)return finish(client_error(409,"Membership configuration changed or transition in progress"));
    if(!(target&(1<<node->id)))return finish(client_error(409,"Serving leader removal is not supported"));
@@ -1079,6 +1196,7 @@ static void command_line(const std::string& line){
    auto snap=capture(node->db,index,term,get(7,0));
    auto payload=ClientJson::parse(snap.bytes);
    payload["membership"]={voters,0,config};payload["identityRegistry"]=node->identities.snapshot();
+   append_identity_completions(node->db,payload);
    snap.bytes=payload.dump();snapshot_header(node->db,snap);
    if(snap.bytes.size()>1024*1024)throw std::runtime_error("Recovery checkpoint export limit");
    ClientJson checkpoint={{"format","raftdb-recovery-checkpoint-v1"},{"sourceSlot",node->id},{"currentTerm",current},{"snapshot",snap.bytes}};

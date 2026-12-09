@@ -3,10 +3,18 @@
 # scenario provisions the remaining slots with an explicit sparse genesis.
 import hashlib, json, os, random, select, socket, subprocess, sys, tempfile, time, sqlite3, shutil, ssl as tls_ssl, http.client, base64
 from pathlib import Path
-exe=str(Path(sys.argv[1]).resolve())
+current_exe=str(Path(sys.argv[1]).resolve())
+previous_exe=os.getenv('RAFTDB_PREVIOUS_IDENTITY_HOST')
+if previous_exe:previous_exe=str(Path(previous_exe).resolve())
+previous_module=os.getenv('RAFTDB_PREVIOUS_WASI_RAFT_MODULE')
+exe=previous_exe or current_exe
 experimental="--identity-experiment" in sys.argv[2:]
 rotation=experimental and "--rotation-experiment" in sys.argv[2:]
 enrollment=rotation and "--enrollment" in sys.argv[2:]
+preview_smoke="--preview-smoke" in sys.argv[2:]
+if preview_smoke and not enrollment:raise ValueError('Preview verification requires the enrollment scenario')
+if previous_exe and (not rotation or enrollment or previous_exe==current_exe):
+    raise ValueError('Upgrade verification requires two hosts and the retained-journal rotation scenario')
 cluster_id="1"*64
 def choose_port():
     slots=14
@@ -37,12 +45,17 @@ with tempfile.TemporaryDirectory() as d:
     identity=root/'identities';identity.mkdir(mode=0o700)
     floor_mirror=root/'floor-mirror'
     enrolled=set();mirrored=set()
+    if previous_exe:
+        floor_mirror.mkdir(mode=0o700)
+        mirrored.add(0)
     def env(mode='resume',directory=identity,slot=None):
         result=dict(os.environ,RAFTDB_IDENTITY_DIR=str(directory),RAFTDB_IDENTITY_MODE=mode)
         if slot in mirrored:result['RAFTDB_IDENTITY_FLOOR_MIRROR_DIR']=str(floor_mirror)
         if experimental:result['RAFTDB_CLUSTER_ID']=cluster_id
         if rotation:result['RAFTDB_ROTATION_EXPERIMENT']='1'
         if enrollment:result['RAFTDB_GENESIS_EMPTY_MASK']='24'
+        if previous_module and previous_exe and exe==previous_exe:
+            result['RAFTDB_WASI_RAFT_MODULE']=str(Path(previous_module).resolve())
         return result
     def read_mirrored_registry(slot,directory=identity):
         return json.loads((directory/f'node{slot}.identity').read_text())
@@ -61,7 +74,7 @@ with tempfile.TemporaryDirectory() as d:
             shutil.copyfile(certs/f'node{i}.pem',pins/f'node{i}.pem')
     if experimental and os.getenv('RAFTDB_IDENTITY_TRANSPORT_TEST'):
         ssl('req','-newkey','rsa:2048','-nodes','-subj','/CN=Transport replacement','-keyout',certs/'transport-candidate.key','-out',certs/'transport-candidate.csr')
-        ssl('x509','-req','-in',certs/'transport-candidate.csr','-CA',certs/'ca.pem','-CAkey',certs/'ca.key','-CAcreateserial','-days','2','-out',certs/'transport-candidate.pem')
+        ssl('x509','-req','-in',certs/'transport-candidate.csr','-CA',certs/'ca.pem','-CAkey',certs/'ca.key','-CAcreateserial','-days','1','-out',certs/'transport-candidate.pem')
         subprocess.run([os.environ['RAFTDB_IDENTITY_TRANSPORT_TEST'],str(certs),str(port)],check=True,timeout=45)
     ssl('genpkey','-algorithm','RSA','-pkeyopt','rsa_keygen_bits:2048','-out',certs/'jwt.key')
     ssl('pkey','-in',certs/'jwt.key','-pubout','-out',certs/'jwt.pem')
@@ -192,6 +205,30 @@ with tempfile.TemporaryDirectory() as d:
         admin_command(94,'secIdentity',actor='root',subject='delegate',value=None)
         root_token=token('root');alice_token=token('alice');revoked_token=token('delegate')
         status_request={'op':'membershipStatus'}
+        def completion_request(index):
+            return {'op':'identityOperationStatus','proposalIndex':index}
+        def read_completion(index, expected=200):
+            def attempt():
+                current=leader()
+                if current is None:return None
+                code,body=api(current,completion_request(index),root_token)
+                if code==503:return None
+                assert code==expected,(code,body,index)
+                return body
+            return until(attempt)
+        def applied_completion(acceptance, operation):
+            receipt=read_completion(acceptance['proposalIndex'])
+            assert receipt['proposalIndex']==acceptance['proposalIndex']
+            assert receipt['authorizationRevision']==acceptance['authorizationRevision']
+            assert receipt['actor']=='root' and receipt['committed'] is True
+            assert receipt['resultingEpoch']==str(int(operation['expectedEpoch'])+1)
+            assert set(receipt).isdisjoint({'certificateDer','signature','nonce'})
+            assert all(receipt[k]==v for k,v in operation.items()
+                       if k not in ('certificateDer','signature','nonce'))
+            return receipt
+        def completion_on_disk(slot,index):
+            with sqlite3.connect(root/f'node{slot}.sqlite') as conn:
+                return conn.execute('SELECT 1 FROM identity_operation_completions WHERE proposal_index=?',(index,)).fetchone()==(1,)
         l=until(leader)
         denied_on_leader(status_request,alice_token,403)
         denied_on_leader(status_request,revoked_token,403)
@@ -229,6 +266,7 @@ with tempfile.TemporaryDirectory() as d:
         else:
             assert dashboard_get(l,'/identity')[0]==400
             assert dashboard_get(l,'/v1/membership',root_token)[0]==400
+            assert api(l,completion_request(2),root_token)[0]==400
         if enrollment:
             target=3
             slot=1<<target
@@ -278,6 +316,7 @@ with tempfile.TemporaryDirectory() as d:
             assert not accepted['committed'] and not accepted['admissionEnabled']
             until(lambda:all(call(i,'membership')['identityRegistry']['records'][target]['activeFingerprint']==fingerprint
                              for i in nodes))
+            enroll_receipt=applied_completion(accepted,enroll)
             if os.getenv('RAFTDB_IDENTITY_DASHBOARD_TEST'):
                 current=until(leader)
                 browser_input={'origin':f'https://127.0.0.1:{port+7+current}',
@@ -296,10 +335,11 @@ with tempfile.TemporaryDirectory() as d:
             offline_args=[db,target,3,port,runtime,pins]
             floor_mirror.mkdir(mode=0o700)
             mirrored.add(target)
-            def offline(op,*args,expected=0,interrupt=None,now=None):
+            def offline(op,*args,expected=0,interrupt=None,now=None,clock_step=None):
                 settings=env(slot=target)
                 if interrupt:settings['RAFTDB_TEST_RECOVERY_INTERRUPT']=interrupt
                 if now is not None:settings['RAFTDB_TEST_RECOVERY_TIME']=str(now)
+                if clock_step:settings['RAFTDB_TEST_RECOVERY_CLOCK_STEP']=clock_step
                 p=subprocess.run([importer,op,*map(str,args)],env=settings,capture_output=True,text=True,timeout=30)
                 assert p.returncode==expected,(op,p.returncode,p.stdout,p.stderr)
                 return json.loads(p.stdout) if expected==0 else p.stderr
@@ -317,6 +357,7 @@ with tempfile.TemporaryDirectory() as d:
             exports=until(matching_checkpoints)
             checkpoint_paths=[]
             for e in exports:
+                assert enroll_receipt['proposalIndex'] in json.loads(e['snapshot'])['identityCompletions']
                 path=root/f"enrollment-checkpoint-{e['sourceSlot']}.json"
                 path.touch(mode=0o600)
                 path.write_text(json.dumps(e))
@@ -345,11 +386,51 @@ with tempfile.TemporaryDirectory() as d:
             wrong_key=[*extra[:2],certs/'node4.key',*extra[3:]]
             assert 'authorization rejected' in offline('--enrollment-import',*offline_args,*wrong_key,expected=1)
             assert not db.exists()
+            def verify_enrolled_node(published,checkpoint_index,recovered_requests):
+                assert published=={'published':True,'slot':target,'checkpointIndex':checkpoint_index,
+                                   'voting':False,'networkStarted':False},published
+                assert 'absent database' in offline('--enrollment-import',*offline_args,*extra,expected=1)
+                enrolled.add(target)
+                start(target)
+                state=call(target,'membership')
+                assert not state['voting'] and state['identityRegistry']['catchupOnly'],state
+                assert completion_on_disk(target,enroll_receipt['proposalIndex'])
+                assert api(target,status_request,root_token)[0]==503
+                for request in recovered_requests:
+                    assert call(target,f'receipt {request}')['outcome']=='applied'
+                commit(97,7)
+                current=until(leader)
+                assert 'authenticated membership promotion' in call(current,'membership-propose 15')['error']
+                identity_request(promotion,202)
+                until(lambda:stable(15))
+                assert call(target,'membership')['voting']
+                assert not call(target,'membership')['identityRegistry']['catchupOnly']
+                commit(98,8)
+                stop(target)
+                saved=root/'enrolled.backup'
+                db.rename(saved)
+                assert 'prior floors' in offline('--enrollment-challenge',*offline_args,expected=1)
+                reject(args(target),'enrolled database missing')
+                saved.rename(db)
+                start(target)
+                until(lambda:stable(15))
+                assert call(target,'receipt 98')['outcome']=='applied'
+            if preview_smoke:
+                # The packaged importer must ignore the fault-test environment.
+                published=offline('--enrollment-import',*offline_args,*extra,interrupt='after-marker',now=1)
+                verify_enrolled_node(published,generated['checkpointIndex'],[95])
+                print('PASS: packaged identity host enrolled, promoted and restarted a new node')
+                sys.exit(0)
             offline('--enrollment-import',*offline_args,*extra,expected=86,interrupt='after-marker')
             binding_name=f'node{target}.identity'
             before_floors=(identity/binding_name).read_bytes()
             (identity/binding_name).unlink()
             reject(args(target),'pending recovery publication')
+            assert (identity/binding_name).read_bytes()==before_floors
+            expired=challenge['expires']
+            assert 'authorization expired' in offline('--recovery-resume',*offline_args,expected=1,now=expired-1,
+                                                       clock_step=f'after-file-verification:{expired}')
+            assert not db.exists() and not read_mirrored_registry(target)['challenge']['consumed']
             assert (identity/binding_name).read_bytes()==before_floors
             offline('--recovery-resume',*offline_args,expected=86,interrupt='after-floors')
             # A crash can leave the primary one generation behind the mirror.
@@ -358,9 +439,17 @@ with tempfile.TemporaryDirectory() as d:
             reject(args(target),'pending recovery publication')
             assert read_mirrored_registry(target)['challenge']['consumed']
             assert read_mirrored_registry(target)==read_mirrored_registry(target,floor_mirror)
-            expired=challenge['expires']
             assert 'Only expired' in offline('--recovery-renew-challenge',*offline_args,expected=1,now=expired-1)
             assert not db.exists()
+            pending=read_mirrored_registry(target)['pending']
+            staged_db=Path(pending['scratch'])
+            staged_digest=hashlib.sha256(staged_db.read_bytes()).hexdigest()
+            assert 'authorization expired' in offline('--recovery-resume',*offline_args,expected=1,now=expired-1,
+                                                       clock_step=f'after-floors:{expired}')
+            assert not db.exists() and hashlib.sha256(staged_db.read_bytes()).hexdigest()==staged_digest
+            assert read_mirrored_registry(target)['pending']==pending
+            reject(args(target),'pending recovery publication')
+            print('PASS: expiry after file verification or floor sync keeps the exact scratch file fenced')
             assert 'authorization expired' in offline('--recovery-resume',*offline_args,expected=1,now=expired)
             renewal=offline('--recovery-renew-challenge',*offline_args,now=expired)
             assert renewal['firstEnrollment'] and renewal['nonce']!=challenge['nonce']
@@ -428,33 +517,7 @@ with tempfile.TemporaryDirectory() as d:
                 assert (identity/floor).read_bytes()==(floor_mirror/floor).read_bytes()
             bundle=old_bundle
             write_enrollment()
-            assert published=={'published':True,'slot':target,'checkpointIndex':replacement['checkpointIndex'],
-                               'voting':False,'networkStarted':False},published
-            assert 'absent database' in offline('--enrollment-import',*offline_args,*extra,expected=1)
-            enrolled.add(target)
-            start(target)
-            state=call(target,'membership')
-            assert not state['voting'] and state['identityRegistry']['catchupOnly'],state
-            assert api(target,status_request,root_token)[0]==503
-            assert call(target,'receipt 95')['outcome']=='applied'
-            assert call(target,'receipt 96')['outcome']=='applied'
-            commit(97,7)
-            l=until(leader)
-            assert 'authenticated membership promotion' in call(l,'membership-propose 15')['error']
-            identity_request(promotion,202)
-            until(lambda:stable(15))
-            assert call(target,'membership')['voting']
-            assert not call(target,'membership')['identityRegistry']['catchupOnly']
-            commit(98,8)
-            stop(target)
-            saved=root/'enrolled.backup'
-            db.rename(saved)
-            assert 'prior floors' in offline('--enrollment-challenge',*offline_args,expected=1)
-            reject(args(target),'enrolled database missing')
-            saved.rename(db)
-            start(target)
-            until(lambda:stable(15))
-            assert call(target,'receipt 98')['outcome']=='applied'
+            verify_enrolled_node(published,replacement['checkpointIndex'],[95,96])
             print('PASS: preserved damaged scratch and rebuilt learner provisioning from a newer checkpoint')
             sys.exit(0)
         if experimental:
@@ -536,6 +599,59 @@ with tempfile.TemporaryDirectory() as d:
             def all_staged():
                 return all(call(i,'membership')['identityRegistry']['records']==expected_records for i in nodes)
             until(all_staged)
+            if previous_exe:
+                first=commit(101,1)['revision']
+                second=commit(102,2)['revision']
+                for i in nodes:
+                    call(i,'compact')
+                    assert call(i,'status')['base']>=staged['proposalIndex']
+                    with sqlite3.connect(root/f'node{i}.sqlite') as conn:
+                        snapshot=conn.execute('SELECT payload FROM native_raft_snapshot').fetchone()[0]
+                        assert 'identityCompletions' not in json.loads(snapshot)
+                cancel={'op':'identityCancelStage','slot':3,'expectedEpoch':'2','stagedFingerprint':fingerprint}
+                l=until(leader)
+                code,cancelled=api(l,cancel,root_token)
+                assert code==202,(code,cancelled)
+                expected_records[3].update(epoch='3',stagedFingerprint='0'*64,stagedPublicKeyFingerprint='0'*64)
+                until(all_staged)
+                for i in nodes:
+                    assert call(i,'status')['base']<cancelled['proposalIndex']
+
+                # Coordinated upgrade with the original journals, pins and independent records.
+                for i in list(nodes):stop(i)
+                hard_floors=[json.loads((identity/f'node{i}.hard-state').read_text()) for i in range(3)]
+                exe=current_exe
+                for i in range(3):start(i)
+                until(leader);until(lambda:stable(7));until(all_staged)
+                for i in nodes:
+                    assert call(i,f'get membershipFacts A {first} 50')[0]['value']=={'v':1}
+                    assert call(i,f'get membershipFacts A {second} 50')[0]['value']=={'v':2}
+                    floor=json.loads((identity/f'node{i}.hard-state').read_text())
+                    assert floor['token']==hard_floors[i]['token']
+                    assert floor['term']>=hard_floors[i]['term'] and floor['commit']>=hard_floors[i]['commit']
+                read_completion(staged['proposalIndex'],404)
+                upgraded_receipt=applied_completion(cancelled,cancel)
+                commit(103,3)
+                for i in nodes:
+                    call(i,'compact')
+                    with sqlite3.connect(root/f'node{i}.sqlite') as conn:
+                        snapshot=conn.execute('SELECT payload FROM native_raft_snapshot').fetchone()[0]
+                        assert cancelled['proposalIndex'] in json.loads(snapshot)['identityCompletions']
+                for i in list(nodes):stop(i)
+                for suffix in ('identity','hard-state','security-floor'):
+                    record=f'node0.{suffix}'
+                    assert (identity/record).read_bytes()==(floor_mirror/record).read_bytes()
+                for i in range(3):start(i)
+                until(leader);until(lambda:stable(7))
+                assert read_completion(cancelled['proposalIndex'])==upgraded_receipt
+                assert receipt_all(103)['outcome']=='applied'
+                print('PASS: coordinated identity upgrade preserves old snapshots, retained operations, history and new writes')
+                sys.exit(0)
+            stage_request_body=completion_request(staged['proposalIndex'])
+            denied_on_leader(stage_request_body,alice_token,403)
+            denied_on_leader(stage_request_body,revoked_token,403)
+            stage_receipt=applied_completion(staged,stage)
+            read_completion(staged['authorizationRevision'],404)
             denied_on_leader(stage,root_token,403)
             denied_on_leader(request,root_token,409)
             with sqlite3.connect(root/f'node{l}.sqlite') as conn:
@@ -580,7 +696,9 @@ with tempfile.TemporaryDirectory() as d:
             record=json.loads(raw);assert record['actor']=='root' and record['membershipIntent']==proposal
         print('PASS: authenticated admin membership status and CAS proposal, reader/revoked/expired rejection, stale request rejection, 202 acceptance and durable intent provenance')
         assert call(3,'membership')['voting'] and call(3,'status')['base']>0
-        if experimental:assert call(3,'membership')['identityRegistry']['records']==registry['records']
+        if experimental:
+            assert call(3,'membership')['identityRegistry']['records']==registry['records']
+            assert completion_on_disk(3,stage_receipt['proposalIndex'])
         assert call(3,f'get membershipFacts A {first} 50')[0]['value']=={'v':1}
         # In a four-member configuration, two remaining voters cannot commit.
         l=until(leader);stopped=[i for i in nodes if i!=l][:2]
@@ -633,6 +751,8 @@ with tempfile.TemporaryDirectory() as d:
             assert call(i,f'get membershipFacts A {first} 50')[0]['value']=={'v':1}
             assert call(i,'status')['transport']=='mtls13'
         if experimental:
+            assert read_completion(stage_receipt['proposalIndex'])==stage_receipt
+            print('PASS: authenticated identity completion survived follower snapshot installation and cluster restart')
             stale=root/'node0-before-cancel.sqlite'
             with sqlite3.connect(root/'node0.sqlite') as src, sqlite3.connect(stale) as dst:src.backup(dst)
             l=until(leader)
@@ -644,6 +764,7 @@ with tempfile.TemporaryDirectory() as d:
             assert code==202 and cancelled['accepted'] and not cancelled['committed'],(code,cancelled)
             expected_records[3].update(epoch='3',stagedFingerprint='0'*64,stagedPublicKeyFingerprint='0'*64)
             until(lambda:all(call(i,'membership')['identityRegistry']['records']==expected_records for i in nodes))
+            applied_completion(cancelled,cancel)
             denied_on_leader(cancel,root_token,409)
             denied_on_leader({**request,'expectedEpoch':'3'},root_token,409)
             assert all(call(i,'membership')['identityRegistry']['fixedPinPolicyEnforced']==(not rotation) for i in nodes)
@@ -724,6 +845,7 @@ with tempfile.TemporaryDirectory() as d:
                     if state['records']!=expected_records or state['fixedAllowedMask']!=allowed:return False
                 return True
             until(all_retired)
+            applied_completion(retirement,retire)
             l=until(leader)
             current=call(l,'membership')
             promote={'op':'membershipPropose','targetMask':31,'expectedMask':mask,'expectedConfigIndex':current['committedConfigIndex']}
@@ -788,6 +910,7 @@ with tempfile.TemporaryDirectory() as d:
                 until(lambda:all(call(i,'membership')['identityRegistry']['records']==expected_records for i in nodes))
                 assert call(l,'membership')['identityRegistry']['activeAllowedMask']==allowed
                 assert call(l,'membership')['identityRegistry']['fixedAllowedMask']==allowed&~(1<<rotating)
+                applied_completion(p,activate)
                 denied_on_leader(activate,root_token,409)
                 def matching_exports():
                     exports=[call(i,'recovery-checkpoint') for i in nodes]
@@ -890,8 +1013,10 @@ with tempfile.TemporaryDirectory() as d:
                         reject(args(lost),'enrolled database missing')
                         runtime=os.getenv('RAFTDB_RECOVERY_RUNTIME','native')
                         recovery_args=[str(lost_db),str(lost),'3',str(port),runtime,str(certs)]
-                        def offline(op,extra=(),ok=True,now=None):
-                            p=subprocess.run([importer,op,*recovery_args,*map(str,extra)],env=offline_env(now),capture_output=True,text=True,timeout=30)
+                        def offline(op,extra=(),ok=True,now=None,clock_step=None):
+                            settings=offline_env(now)
+                            if clock_step:settings['RAFTDB_TEST_RECOVERY_CLOCK_STEP']=clock_step
+                            p=subprocess.run([importer,op,*recovery_args,*map(str,extra)],env=settings,capture_output=True,text=True,timeout=30)
                             if ok:
                                 assert p.returncode==0,(p.returncode,p.stdout,p.stderr)
                                 return json.loads(p.stdout)
@@ -999,6 +1124,13 @@ with tempfile.TemporaryDirectory() as d:
                             f.seek(100);f.write(original_byte)
                         if cycle==0:
                             prepared.unlink()
+                        else:
+                            assert 'authorization expired' in offline('--recovery-resume',ok=False,now=rebuild_time-1,
+                                                                       clock_step=f'after-directory-sync:{rebuild_time}')
+                            assert lost_db.read_bytes()==saved_publication
+                            assert read_mirrored_registry(lost)['pending']==pending
+                            reject(args(lost),'pending recovery publication')
+                            print('PASS: expiry after destination sync keeps the installed database fenced')
                         replacement_challenge=offline('--recovery-rebuild-challenge',now=rebuild_time)
                         assert not replacement_challenge['firstEnrollment']
                         fresh=offline_tool('--recovery-manifest',private_checkpoint(checkpoint),lost,

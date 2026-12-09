@@ -72,15 +72,26 @@ static std::string recovery_file_digest(const std::string& path){
 static bool recovery_exists(const std::string& path){
  struct stat st{};if(lstat(path.c_str(),&st)==0)return true;if(errno!=ENOENT)throw std::runtime_error("Recovery path stat failed");return false;
 }
-// CI-only interruption points. Ordinary experimental builds do not expose
-// a fault injection environment variable.
-static void recovery_test_interrupt(const char* boundary){
+// Test-only boundaries for process interruption and advancing the test clock.
+static void recovery_test_boundary(const char* boundary){
 #if defined(RAFTDB_RECOVERY_FAULT_TEST)
+ if(const char* step=std::getenv("RAFTDB_TEST_RECOVERY_CLOCK_STEP")){
+  const std::string configured=step,prefix=std::string(boundary)+":";
+  if(configured.rfind(prefix,0)==0&&
+     setenv("RAFTDB_TEST_RECOVERY_TIME",configured.c_str()+prefix.size(),1)!=0)
+   throw std::runtime_error("Cannot advance the recovery test clock");
+ }
  const char* configured=std::getenv("RAFTDB_TEST_RECOVERY_INTERRUPT");
  if(configured&&std::string(configured)==boundary)_exit(86);
 #else
  (void)boundary;
 #endif
+}
+static std::uint64_t recovery_authorization_time(const raft_identity::RecoveryManifest& m,
+ const char* error="Pending recovery authorization expired or invalid"){
+ const auto now=recovery_now();
+ if(now<m.issued||now>=m.expires)throw std::runtime_error(error);
+ return now;
 }
 static raft_identity::RecoveryManifest recovery_manifest(const nlohmann::json& j){
  using namespace raft_identity;
@@ -145,10 +156,11 @@ static void recovery_rename_noreplace(const std::string& from,const std::string&
 }
 static void recovery_complete_publication(NativeIdentityFence& fence,const nlohmann::json& pending,int slot,const raft_identity::Pin& cluster){
  using namespace raft_identity;using J=nlohmann::json;namespace fs=std::filesystem;
- const auto m=pending_recovery_manifest(pending,slot,cluster);const auto now=recovery_now();
- if(now<m.issued||now>=m.expires)throw std::runtime_error("Pending recovery authorization expired or invalid");
+ const auto m=pending_recovery_manifest(pending,slot,cluster);
+ recovery_authorization_time(m);
  auto destination=fence.path(),scratch=pending.at("scratch").get<std::string>();
  const bool published=check_recovery_publication(destination,pending);
+ recovery_test_boundary("after-file-verification");
  RecoveryMessage wire{};
  if(!recovery_message(m,wire))throw std::runtime_error("Invalid pending manifest");
  auto parent=fs::path(destination).parent_path().string();
@@ -170,11 +182,15 @@ static void recovery_complete_publication(NativeIdentityFence& fence,const nlohm
  if(epochs[slot]!=m.epoch||certs[slot]!=recovery_hex(m.certificate.data(),32)||keys[slot]!=recovery_hex(m.publicKey.data(),32)||(m.voters&~allowed)||!(allowed&(1u<<slot)))
   throw std::runtime_error("Pending credential binding mismatch");
  Pin manifestDigest{};if(!recovery_digest(wire.data(),wire.size(),manifestDigest))throw std::runtime_error("Recovery manifest digest failed");
+ const auto now=recovery_authorization_time(m);
  fence.authorize_recovery_publication(recovery_hex(m.nonce.data(),32),recovery_hex(manifestDigest.data(),32),now,epochs,m.configIndex,allowed,m.currentTerm,vote,m.checkpointIndex,certs,keys,m.firstEnrollment);
- recovery_test_interrupt("after-floors");
+ recovery_test_boundary("after-floors");
+ recovery_authorization_time(m);
  if(!published)recovery_rename_noreplace(scratch,destination);
- recovery_test_interrupt("after-rename");
+ recovery_test_boundary("after-rename");
  if(fsync(directory))throw std::runtime_error("Recovery destination sync failed");
+ recovery_test_boundary("after-directory-sync");
+ recovery_authorization_time(m);
  fence.finish_recovery_publication();
  std::cout<<J{{"published",true},{"slot",slot},{"checkpointIndex",m.checkpointIndex},{"voting",false},{"networkStarted",false}}.dump()<<"\n";
 }
@@ -396,10 +412,10 @@ static int offline_recovery_main(int argc,char** argv){
                                     trust.get(),votes,cert.get(),key.get(),now,floor,floorVote);
  if(renew){
   verify_recovery_renewal(prior,m,checkpoint,genesis,genesisBinding,authority.get(),sig,trust.get(),votes,cert.get(),key.get(),now);
-  if(recovery_now()>=m.expires)throw std::runtime_error("Recovery renewal expired before publication");
+  recovery_authorization_time(m,"Recovery renewal expired before publication");
   fence.renew_recovery_publication(priorPublication.at("manifest").get<std::string>(),bundle.at("manifest").get<std::string>());
   priorPublication["manifest"]=bundle.at("manifest");
-  recovery_test_interrupt("after-renewal");
+  recovery_test_boundary("after-renewal");
   recovery_complete_publication(fence,priorPublication,slot,expected_cluster);
   return 0;
  }
@@ -412,12 +428,12 @@ static int offline_recovery_main(int argc,char** argv){
  if(rebuild){
   rebuildFiles=inspect_rebuild_files(destination,priorPublication);
   if(rebuildFiles.published){
-   if(recovery_now()>=m.expires)throw std::runtime_error("Recovery rebuild authorization expired before retaining the previous file");
+   recovery_authorization_time(m,"Recovery rebuild authorization expired before retaining the previous file");
    // The old record remains valid with the same bytes at its scratch path.
    // An interruption here therefore leaves the slot fenced and retryable.
    recovery_rename_noreplace(destination,rebuildFiles.retainedPath);
    if(fsync(directory))throw std::runtime_error("Retained recovery file directory sync failed");
-   recovery_test_interrupt("after-retain");
+   recovery_test_boundary("after-retain");
   }
  }
  std::string pattern=destination+".recover-XXXXXX";std::vector<char> temp(pattern.begin(),pattern.end());temp.push_back(0);
@@ -438,7 +454,6 @@ static int offline_recovery_main(int argc,char** argv){
  Pin digest{};if(!recovery_digest(wire.data(),wire.size(),digest))throw std::runtime_error("Recovery manifest digest failed");
  std::array<std::uint64_t,slots> epochs{};for(unsigned i=0;i<slots;++i)epochs[i]=checkpoint.registry.records()[i].epoch;
  int vote=m.currentTerm==floor.term?floorVote:-1;
- const auto publicationTime=recovery_now();if(publicationTime<m.issued||publicationTime>=m.expires)throw std::runtime_error("Recovery bundle expired before publication");
  std::array<std::string,slots> committedCertificates{},committedKeys{};
  for(unsigned i=0;i<slots;++i){
   const auto& r=checkpoint.registry.records()[i];
@@ -453,10 +468,11 @@ static int offline_recovery_main(int argc,char** argv){
  // Keep scratch on any failure after attempting durable marker publication.
  if(rebuild&&inspect_rebuild_files(destination,priorPublication).published)
   throw std::runtime_error("Recovery destination appeared during rebuild");
+ recovery_authorization_time(m,"Recovery bundle expired before publication");
  cleanup.path.clear();
  if(rebuild)fence.replace_recovery_publication(priorPublication.at("manifest").get<std::string>(),pending);
  else fence.begin_recovery_publication(pending);
- recovery_test_interrupt("after-marker");
+ recovery_test_boundary("after-marker");
  recovery_complete_publication(fence,pending,slot,expected_cluster);
  return 0;
 }
