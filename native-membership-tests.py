@@ -286,11 +286,14 @@ with tempfile.TemporaryDirectory() as d:
         adopt_args=args(0);adopt_args[1]=str(adopted)
         reject(adopt_args,'slot not enrolled',directory=migration)
         with sqlite3.connect(adopted) as conn:conn.execute("DROP TABLE native_raft_identity")
-        p=subprocess.run(adopt_args,input='',capture_output=True,text=True,timeout=30,env=env('adopt',migration))
-        assert p.returncode==0 and json.loads(p.stdout.splitlines()[0])=={'ready':0},(p.returncode,p.stdout,p.stderr)
-        p=subprocess.run(adopt_args,input='',capture_output=True,text=True,timeout=30,env=env('resume',migration))
-        assert p.returncode==0,(p.returncode,p.stdout,p.stderr)
-        print('PASS: independent identity registry, explicit enrollment, exclusive slot lease, missing database rejection, mismatched token rejection and intact R4a journal adoption')
+        if experimental:
+            reject(adopt_args,'security floor cannot be adopted',mode='adopt',directory=migration)
+        else:
+            p=subprocess.run(adopt_args,input='',capture_output=True,text=True,timeout=30,env=env('adopt',migration))
+            assert p.returncode==0 and json.loads(p.stdout.splitlines()[0])=={'ready':0},(p.returncode,p.stdout,p.stderr)
+            p=subprocess.run(adopt_args,input='',capture_output=True,text=True,timeout=30,env=env('resume',migration))
+            assert p.returncode==0,(p.returncode,p.stdout,p.stderr)
+        print('PASS: independent identity registry, exclusive lease, missing database and token checks, experimental adoption restriction')
         for i in range(5):start(i)
         until(leader);until(lambda:stable(31));until(lambda:receipt_all(104))
         for i in nodes:
@@ -298,6 +301,8 @@ with tempfile.TemporaryDirectory() as d:
             assert call(i,f'get membershipFacts A {first} 50')[0]['value']=={'v':1}
             assert call(i,'status')['transport']=='mtls13'
         if experimental:
+            stale=root/'node0-before-cancel.sqlite'
+            with sqlite3.connect(root/'node0.sqlite') as src, sqlite3.connect(stale) as dst:src.backup(dst)
             l=until(leader)
             cancel={'op':'identityCancelStage','slot':3,'expectedEpoch':'2','stagedFingerprint':fingerprint}
             assert api(l,cancel,alice_token)[0]==403
@@ -310,6 +315,26 @@ with tempfile.TemporaryDirectory() as d:
             assert api(l,{**request,'expectedEpoch':'3'},root_token)[0]==409
             assert all(call(i,'membership')['identityRegistry']['fixedPinPolicyEnforced'] for i in nodes)
             print('PASS: authorized stage cancellation, historical credential retained, active transport unchanged')
+            # The independent floor must reject a genuine earlier database
+            # backup, even though its original identity token is intact.
+            stop(0)
+            original=root/'node0.sqlite';saved_files=[]
+            for suffix in ('','-wal','-shm'):
+                path=Path(str(original)+suffix)
+                if path.exists():
+                    saved_path=Path(str(path)+'.current');path.rename(saved_path);saved_files.append((path,saved_path))
+            shutil.copy2(stale,original)
+            reject(args(0),'security floor epoch rollback')
+            for suffix in ('','-wal','-shm'):
+                path=Path(str(original)+suffix)
+                if path.exists():path.unlink()
+            for path,saved_path in saved_files:saved_path.rename(path)
+            floor=identity/'node0.security-floor';floor_saved=identity/'node0.security-floor.saved';floor.rename(floor_saved)
+            reject(args(0),'security floor missing')
+            floor_saved.rename(floor)
+            start(0)
+            until(lambda:call(0,'membership')['identityRegistry']['records']==expected_records)
+            print('PASS: independent local security floor denies stale backup and missing floor before enabling transport')
         print('PASS: authenticated dynamic Raft processes, learner snapshot, 3→4→5 voters, minority rejection, failover, removal/rejoin, persisted membership, bootstrap mismatch and historical recovery')
     finally:
         for i in list(nodes):stop(i)
