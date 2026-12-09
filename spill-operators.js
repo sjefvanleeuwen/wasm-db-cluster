@@ -54,4 +54,52 @@ function* externalTemporalJoin(left,right,on,factory,options,stats){
   }
  }finally{w.close()}
 }
-if(typeof module!=='undefined')module.exports={spillSettings,externalTemporalSort,externalTemporalJoin};
+/* Grouping uses external ordering of keys/events. Snapshot aggregate state is
+ * constant per measure; interval active rows have an explicit overlap bound. */
+function* externalTemporalGroup(input,by,measures,context,factory,options,stats){
+ if(!Array.isArray(by)||by.length>16||new Set(by).size!==by.length||!Array.isArray(measures)||!measures.length||measures.length>16)throw Error('Invalid grouping');
+ by.forEach(algField);const names=new Set(by);
+ for(const m of measures){algField(m.as);if(names.has(m.as)||!['count','sum','avg','min','max'].includes(m.fn))throw Error('Invalid aggregate');names.add(m.as);if(m.field!==undefined||m.fn!=='count')algField(m.field)}
+ const c=spillSettings(options),maxActive=options.maxActiveRows??4096;
+ if(!Number.isInteger(maxActive)||maxActive<1||maxActive>10000)throw Error('Invalid active group bound');
+ const sortStats={peakBufferRows:0,peakMergeHeads:0,inputRows:0,outputRows:0,runs:0};stats.sort=sortStats;
+ function* events(){
+  let seq=0;
+  for(const row of input){
+   if(++stats.inputRows>c.maxRows)throw Error('External group input limit exceeded');
+   const group=Object.fromEntries(by.map(k=>[k,algGet(row,k)])),key=algKey(group);
+   // Validate all measures on input, including rows that will later be filtered by LIMIT.
+   for(const m of measures)if(m.field!==undefined){const v=algGet(row,m.field);if(m.fn!=='count'&&v!==null&&(typeof v!=='number'||!Number.isFinite(v)))throw Error('Numeric aggregation requires numbers')}
+   const n=seq++;
+   yield {values:{key,at:row.from,kind:1,seq:n,group,row},from:row.from,to:row.to};
+   if(context.mode==='interval')yield {values:{key,at:row.to,kind:0,seq:n,group},from:row.from,to:row.to};
+  }
+ }
+ const sorted=externalTemporalSort(events(),[{field:'key'},{field:'at',nulls:'last'},{field:'kind'},{field:'seq'}],factory,{...options,maxRows:Math.min(100000,c.maxRows*(context.mode==='interval'?2:1))},sortStats);
+ let key,group,at,active=new Map(),acc=[],pending=null,work=0,seen=false;
+ const reset=()=>{active=new Map();acc=measures.map(()=>({n:0,sum:0,min:Infinity,max:-Infinity}));at=undefined};
+ const accumulate=r=>{for(let i=0;i<measures.length;i++){const m=measures[i],a=acc[i],v=m.field===undefined?1:algGet(r,m.field);if(v===null)continue;a.n++;if(m.fn==='sum'||m.fn==='avg')a.sum+=v;if(m.fn==='min')a.min=Math.min(a.min,v);if(m.fn==='max')a.max=Math.max(a.max,v)}};
+ const finish=()=>Object.fromEntries(measures.map((m,i)=>{const a=acc[i],v=m.fn==='count'?a.n:!a.n?null:m.fn==='sum'?a.sum:m.fn==='avg'?a.sum/a.n:m.fn==='min'?a.min:a.max;if(v!==null&&!Number.isFinite(v))throw Error('Aggregate overflow');return [m.as,v]}));
+ function* emit(r){if(pending&&pending.to===r.from&&algKey(pending.values)===algKey(r.values)){pending.to=r.to;return}if(pending){stats.outputRows++;yield pending}pending=r}
+ function* flush(){if(pending){stats.outputRows++;yield pending;pending=null}}
+ try{
+  for(const event of sorted){
+   const e=event.values;
+   if(e.key!==key){
+    if(seen&&context.mode==='snapshot')yield* emit({values:{...group,...finish()},from:context.from,to:context.to});
+    yield* flush();key=e.key;group=e.group;reset();seen=true;
+   }
+   if(context.mode==='snapshot'){accumulate(e.row);continue}
+   if(at!==undefined&&at!==e.at&&at!==null&&active.size){
+    work+=active.size*measures.length;if(work>c.maxWork)throw Error('External group work limit exceeded');
+    const rows=[...active].sort((a,b)=>a[0]-b[0]).map(x=>x[1]);
+    yield* emit({values:{...group,...algAggregate(rows,measures)},from:at,to:e.at});
+   }
+   at=e.at;
+   if(e.kind===0)active.delete(e.seq);else{active.set(e.seq,e.row);if(active.size>maxActive)throw Error('External group overlap limit exceeded');stats.peakActiveRows=Math.max(stats.peakActiveRows,active.size)}
+  }
+  if(context.mode==='snapshot'){if(seen)yield* emit({values:{...group,...finish()},from:context.from,to:context.to});else if(!by.length){reset();yield* emit({values:finish(),from:context.from,to:context.to})}}
+  yield* flush();
+ }finally{sorted.return?.()}
+}
+if(typeof module!=='undefined')module.exports={spillSettings,externalTemporalSort,externalTemporalJoin,externalTemporalGroup};
