@@ -17,6 +17,16 @@
 #include <fcntl.h>
 using J=nlohmann::json;
 using Clock=std::chrono::steady_clock;
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+#if !defined(RAFTDB_DYNAMIC_MEMBERSHIP)
+#error Experimental identity sidecar requires dynamic membership
+#endif
+static std::string cluster_id(){
+ const char* raw=std::getenv("RAFTDB_CLUSTER_ID");std::string value=raw?raw:"";
+ if(value.size()!=64||value.find_first_not_of("0123456789abcdef")!=std::string::npos||value.find_first_not_of('0')==std::string::npos)throw std::runtime_error("Invalid RAFTDB_CLUSTER_ID");
+ return value;
+}
+#endif
 static int integer(const char* s,int lo,int hi){int v=0;auto end=s+std::strlen(s);auto r=std::from_chars(s,end,v);if(r.ec!=std::errc()||r.ptr!=end||v<lo||v>hi)throw std::runtime_error("Invalid integer");return v;}
 static void nonblock(int fd){int flags=fcntl(fd,F_GETFL,0);if(flags<0||fcntl(fd,F_SETFL,flags|O_NONBLOCK)<0)throw std::runtime_error("Nonblocking pipe failed");}
 static void cloexec(int fd){if(fcntl(fd,F_SETFD,FD_CLOEXEC)<0)throw std::runtime_error("Pipe close-on-exec failed");}
@@ -41,7 +51,11 @@ struct Child {
    if(dup2(in[0],STDIN_FILENO)<0||dup2(out[1],STDOUT_FILENO)<0)_exit(126);
    for(int f:in)::close(f);for(int f:out)::close(f);
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+   execlp(runner.c_str(),runner.c_str(),fence.path().c_str(),argv[2],argv[3],argv[4],pins.c_str(),fence.mode().c_str(),fence.token().c_str(),std::getenv("RAFTDB_CLUSTER_ID"),static_cast<char*>(nullptr));
+#else
    execlp(runner.c_str(),runner.c_str(),fence.path().c_str(),argv[2],argv[3],argv[4],pins.c_str(),fence.mode().c_str(),fence.token().c_str(),static_cast<char*>(nullptr));
+#endif
 #else
    execlp(runner.c_str(),runner.c_str(),argv[1],argv[2],argv[3],argv[4],pins.c_str(),static_cast<char*>(nullptr));
 #endif
@@ -81,7 +95,12 @@ int main(int argc,char** argv){
    "./wasmer-raft-guest.sh";
 #endif
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+  const auto cluster=cluster_id();
+  NativeIdentityFence fence(argv[1],id,integer(argv[3],3,7),port,pins+":"+cluster,"wasmer-identity-experiment");
+#else
   NativeIdentityFence fence(argv[1],id,integer(argv[3],3,7),port,pins,"wasmer");
+#endif
   Child child;child.spawn(runner,argv,pins,fence);
 #else
   Child child;child.spawn(runner,argv,pins);
