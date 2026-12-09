@@ -77,11 +77,12 @@ with tempfile.TemporaryDirectory() as d:
             c.request('POST','/v1/execute',json.dumps(body),{'Authorization':'Bearer '+tok,'Content-Type':'application/json'})
             r=c.getresponse();return r.status,json.loads(r.read())
         finally:c.close()
-    def dashboard_get(i,path,token=None,body=None):
+    def dashboard_get(i,path,token=None,headers=None):
         c=http.client.HTTPSConnection('127.0.0.1',port+7+i,context=context,timeout=10)
         try:
-            headers={} if token is None else {'Authorization':'Bearer '+token}
-            c.request('GET',path,body,headers)
+            request_headers={} if headers is None else dict(headers)
+            if token is not None:request_headers['Authorization']='Bearer '+token
+            c.request('GET',path,headers=request_headers)
             response=c.getresponse()
             return response.status,dict((k.lower(),v) for k,v in response.getheaders()),response.read().decode()
         finally:c.close()
@@ -206,7 +207,8 @@ with tempfile.TemporaryDirectory() as d:
             assert code==200 and headers['content-type'].startswith('text/javascript') and '/v1/membership' in script
             assert headers['x-content-type-options']=='nosniff' and 'access-control-allow-origin' not in headers
             assert dashboard_get(l,'/v1/membership')[0]==401
-            assert dashboard_get(l,'/v1/membership',root_token,body='{}')[0]==400
+            # The gateway must reject the declared body without waiting for it.
+            assert dashboard_get(l,'/v1/membership',root_token,headers={'Content-Length':'2'})[0]==400
             assert dashboard_get(l,'/identity?token=example')[0]==400
             def read_dashboard_status(tok,expected):
                 def attempt():
