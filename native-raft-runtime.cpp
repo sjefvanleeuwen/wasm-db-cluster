@@ -785,7 +785,12 @@ static ClientJson membership_status(){
  const auto& cluster=node->identities.cluster();
  result["identityRegistry"]={{"clusterId",raft_pipe::hex(cluster.data(),cluster.size())},
   {"records",std::move(identities)},{"appliedIndex",get(6,0)},
-  {"transportEnforced",false},{"fixedPinPolicyEnforced",true},{"clusterTlsBinding",true},{"localSecurityFloor",true},{"localHardStateFloor",true},{"fixedAllowedMask",node->fixedAllowed},{"activeAllowedMask",node->activeAllowed},{"rotationExperiment",node->rotationMode},{"emptyGenesisMask",node->emptyGenesisSlots},{"localCredentialEnabled",node->localEnabled},{"catchupOnly",node->catchupOnly},{"experimental",true}};
+  {"transportEnforced",true},{"fixedPinPolicyEnforced",!node->rotationMode},
+  {"transportPolicy",node->rotationMode?"committed-credentials":"genesis-pins"},
+  {"clusterTlsBinding",true},{"localSecurityFloor",true},{"localHardStateFloor",true},
+  {"fixedAllowedMask",node->fixedAllowed},{"activeAllowedMask",node->activeAllowed},
+  {"rotationExperiment",node->rotationMode},{"emptyGenesisMask",node->emptyGenesisSlots},
+  {"localCredentialEnabled",node->localEnabled},{"catchupOnly",node->catchupOnly},{"experimental",true}};
 #endif
  return result;
 }

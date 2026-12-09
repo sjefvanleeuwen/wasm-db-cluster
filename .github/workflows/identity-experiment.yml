@@ -15,6 +15,7 @@ on:
       - 'raft-node.cpp'
       - 'native-runtime.cpp'
       - 'native-*.h'
+      - 'frontend/identity-dashboard-test.js'
       - 'query-kernel.cpp'
       - 'query-aggregate.h'
       - 'raft-pipe-codec.h'
@@ -36,6 +37,7 @@ on:
       - 'wasmer-dynamic-guest.sh'
       - 'native-runtime.cpp'
       - 'native-*.h'
+      - 'frontend/identity-dashboard-test.js'
       - 'query-kernel.cpp'
       - 'query-aggregate.h'
       - 'raft-pipe-codec.h'
@@ -82,10 +84,18 @@ jobs:
         run: |
           clang++ -O1 -g -std=c++17 -fsanitize=address,undefined identity-transport-test.cpp -pthread -lssl -lcrypto -o /tmp/identity-transport-test
           RAFTDB_IDENTITY_TRANSPORT_TEST=/tmp/identity-transport-test python3 native-membership-tests.py /tmp/raftdb-identity-experiment --identity-experiment
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Chromium for the identity dashboard test
+        run: |
+          if [ -f frontend/package-lock.json ]; then npm --prefix frontend ci --no-audit --no-fund; else npm --prefix frontend install --no-audit --no-fund; fi
+          npm --prefix frontend exec -- playwright install --with-deps chromium
       - name: Verify controlled rotation and lost-disk recovery in native processes
         env:
           RAFTDB_RECOVERY_IMPORTER: /tmp/raftdb-identity-experiment
           RAFTDB_RECOVERY_RUNTIME: native
+          RAFTDB_IDENTITY_DASHBOARD_TEST: frontend/identity-dashboard-test.js
         run: |
           python3 native-membership-tests.py /tmp/raftdb-identity-experiment --identity-experiment --rotation-experiment
           python3 native-membership-tests.py /tmp/raftdb-identity-experiment --identity-experiment --rotation-experiment --enrollment

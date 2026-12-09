@@ -77,6 +77,15 @@ with tempfile.TemporaryDirectory() as d:
             c.request('POST','/v1/execute',json.dumps(body),{'Authorization':'Bearer '+tok,'Content-Type':'application/json'})
             r=c.getresponse();return r.status,json.loads(r.read())
         finally:c.close()
+    def dashboard_get(i,path,token=None,headers=None):
+        c=http.client.HTTPSConnection('127.0.0.1',port+7+i,context=context,timeout=10)
+        try:
+            request_headers={} if headers is None else dict(headers)
+            if token is not None:request_headers['Authorization']='Bearer '+token
+            c.request('GET',path,headers=request_headers)
+            response=c.getresponse()
+            return response.status,dict((k.lower(),v) for k,v in response.getheaders()),response.read().decode()
+        finally:c.close()
     nodes={};peer_certificates={}
     def args(i,initial=3):
         name=peer_certificates.get(i,f'node{i}')
@@ -190,6 +199,36 @@ with tempfile.TemporaryDirectory() as d:
         assert api(l,{**status_request,'actor':'root'},alice_token)[0]==400
         assert api(next(i for i in nodes if i!=l),status_request,root_token)[0]==503
         code,config=api(l,status_request,root_token);assert code==200 and config['committedVoters']==7,(code,config)
+        if experimental:
+            code,headers,page=dashboard_get(l,'/identity')
+            assert code==200 and headers['content-type'].startswith('text/html') and 'RaftDB cluster identity' in page
+            assert headers['cache-control']=='no-store' and "frame-ancestors 'none'" in headers['content-security-policy']
+            code,headers,script=dashboard_get(l,'/identity.js')
+            assert code==200 and headers['content-type'].startswith('text/javascript') and '/v1/membership' in script
+            assert headers['x-content-type-options']=='nosniff' and 'access-control-allow-origin' not in headers
+            assert dashboard_get(l,'/v1/membership')[0]==401
+            # The gateway must reject the declared body without waiting for it.
+            assert dashboard_get(l,'/v1/membership',root_token,headers={'Content-Length':'2'})[0]==400
+            assert dashboard_get(l,'/identity?token=example')[0]==400
+            def read_dashboard_status(tok,expected):
+                def attempt():
+                    current=leader()
+                    if current is None:return None
+                    status,headers,body=dashboard_get(current,'/v1/membership',tok)
+                    if status==503:return None
+                    assert status==expected,(status,body)
+                    assert headers['cache-control']=='no-store'
+                    return json.loads(body)
+                return until(attempt)
+            read_dashboard_status(alice_token,403)
+            read_dashboard_status(revoked_token,403)
+            status=read_dashboard_status(root_token,200)
+            assert status['identityRegistry']['records']==config['identityRegistry']['records']
+            assert status['committedConfigIndex']==config['committedConfigIndex']
+            print('PASS: read-only identity dashboard routes and authenticated status')
+        else:
+            assert dashboard_get(l,'/identity')[0]==400
+            assert dashboard_get(l,'/v1/membership',root_token)[0]==400
         if enrollment:
             target=3
             slot=1<<target
@@ -239,6 +278,13 @@ with tempfile.TemporaryDirectory() as d:
             assert not accepted['committed'] and not accepted['admissionEnabled']
             until(lambda:all(call(i,'membership')['identityRegistry']['records'][target]['activeFingerprint']==fingerprint
                              for i in nodes))
+            if os.getenv('RAFTDB_IDENTITY_DASHBOARD_TEST'):
+                current=until(leader)
+                browser_input={'origin':f'https://127.0.0.1:{port+7+current}',
+                               'admin':root_token,'unprivileged':alice_token,'revoked':revoked_token,
+                               'clusterId':cluster_id,'fingerprint':fingerprint}
+                subprocess.run(['node',os.environ['RAFTDB_IDENTITY_DASHBOARD_TEST']],
+                               input=json.dumps(browser_input),text=True,check=True,timeout=60)
             denied_on_leader(request,root_token,409)
             denied_on_leader(enroll,root_token,403)
             denied_on_leader({**request,'slot':4},root_token,409)
@@ -413,7 +459,8 @@ with tempfile.TemporaryDirectory() as d:
             sys.exit(0)
         if experimental:
             registry=config['identityRegistry']
-            assert registry['clusterId']==cluster_id and registry['experimental'] and not registry['transportEnforced']
+            assert registry['clusterId']==cluster_id and registry['experimental'] and registry['transportEnforced']
+            assert registry['transportPolicy']==('committed-credentials' if rotation else 'genesis-pins')
             assert len(registry['records'])==7
             for i,record in enumerate(registry['records']):
                 fingerprint=subprocess.run(['openssl','x509','-in',str(certs/f'node{i}.pem'),'-outform','DER'],capture_output=True,check=True).stdout
@@ -599,7 +646,7 @@ with tempfile.TemporaryDirectory() as d:
             until(lambda:all(call(i,'membership')['identityRegistry']['records']==expected_records for i in nodes))
             denied_on_leader(cancel,root_token,409)
             denied_on_leader({**request,'expectedEpoch':'3'},root_token,409)
-            assert all(call(i,'membership')['identityRegistry']['fixedPinPolicyEnforced'] for i in nodes)
+            assert all(call(i,'membership')['identityRegistry']['fixedPinPolicyEnforced']==(not rotation) for i in nodes)
             print('PASS: authorized stage cancellation, historical credential retained, active transport unchanged')
             # The independent floor must reject a genuine earlier database
             # backup, even though its original identity token is intact.
