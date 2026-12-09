@@ -73,6 +73,28 @@ The trusted standalone operator can persist a query result from an explicit revi
 
 Refresh keeps the plan and valid-time context fixed for a view name and atomically replaces the result at the same or a newer revision. A failed refresh preserves the previous result. To use a different definition, use a new name or drop the existing view explicitly. The database stores up to 128 views and 64 MiB of encoded definitions and results, with at most 4 MiB per result. The materialization does not advance the authoritative revision. Views are available through the standalone trusted operator, outside the browser and authenticated Raft query path.
 
+## Authenticated materialized views
+
+Publish a view definition as a temporal row in `MaterializedView` using the existing authenticated `secWrite` path. Its entity key is the view name. The row contains `tenant` and either a `plan` or a restricted `select` with optional `params`. Grant the intended principals read and history permissions on the definition and the data it queries.
+
+For example, the `sales` definition may have the value below.
+
+```json
+{"tenant":"A","select":"SELECT COUNT(*) AS n, SUM(amount) AS total FROM orders"}
+```
+
+Send a named snapshot query to `POST /v1/execute`. Both coordinates are explicit, so the definition and input data are read at the same transaction revision and valid-time instant.
+
+```json
+{"op":"query","view":"sales","revision":42,"at":1000}
+```
+
+For an interval, replace `at` with `from` and `to`. Use `null` for an open end. One definition must cover the entire requested interval. If the definition changes within that window, query each applicable interval explicitly.
+
+Every request commits the normal read fence. The leader checks current access to the definition and uses the caller's current identity and rules to scope result reuse. When a result is absent, it runs the plan with policies applied to each source scan. A result includes the view name, source revision, rows, and `cacheHit`.
+
+Definitions follow normal Raft replication and snapshots. Each leader holds up to 16 results and 4 MiB of encoded cache data in memory. A name resolves again at its requested revision after failover or restart, and a leader can recompute the result from committed data. Named views are available through the query operation.
+
 
 ## Phase 3 extensions
 Left outer temporal join and anti join preserve unmatched portions of the left interval; outer join requires an explicit list of right-side fields for NULL extension. Comparisons with NULL yield unknown; NOT and boolean combinations preserve three-valued logic, and filtering retains true only. Inner equijoins choose the smaller input as their hash build side; output ordering is unspecified. The conservative plan optimizer removes duplicate coalescing without pushing predicates across authorization boundaries. This is initial cost-aware execution, not a full cost-based optimizer.

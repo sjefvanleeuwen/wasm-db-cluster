@@ -6,6 +6,7 @@
 #undef main
 #include <sstream>
 #include <array>
+#include <deque>
 #if !defined(RAFTDB_WASI_PIPE)
 #include <chrono>
 #include <poll.h>
@@ -245,9 +246,31 @@ static void prepare_live_recovery(Db& db,const raft_identity::RecoveryManifest& 
  }catch(...){try{db.exec("ROLLBACK");}catch(...){}throw;}
 }
 #endif
+class MaterializedReads {
+ struct Entry {std::string key,result;};
+ std::deque<Entry> entries;
+ std::size_t bytes=0;
+public:
+ void clear(){entries.clear();bytes=0;}
+ const std::string* find(const std::string& key)const{
+  for(const auto& entry:entries)if(entry.key==key)return &entry.result;
+  return nullptr;
+ }
+ void store(std::string key,std::string result){
+  if(key.size()>64*1024||result.size()>1024*1024)return;
+  const auto size=key.size()+result.size();
+  while(entries.size()>=16||bytes+size>4*1024*1024){
+   bytes-=entries.front().key.size()+entries.front().result.size();
+   entries.pop_front();
+  }
+  entries.push_back({std::move(key),std::move(result)});
+  bytes+=size;
+ }
+};
 struct NodeHost {
  Db& db;int id,n,port,fd=-1;bool initializing=false,fatal=false,installPending=false,snapshotDirty=false;
  Snapshot snapshot;Stage stage;I nextClient=0;
+ MaterializedReads materializedReads;
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
  raft_identity::Registry identities;
  bool identityRecovery=true,rotationMode=false,localEnabled=false,catchupOnly=false;int publishedConfig=-1;unsigned fixedAllowed=0,activeAllowed=0;
@@ -538,7 +561,10 @@ extern "C" void host_persist(const void* bytes,int len){
   try{
    if(c.snapshotDirty){
     if(c.snapshot.index!=get(16,0)||c.snapshot.term!=get(11,get(16,0)))throw std::runtime_error("Snapshot/raft boundary mismatch");
-    if(c.installPending)install_application(c.db,c.snapshot);
+    if(c.installPending){
+     c.materializedReads.clear();
+     install_application(c.db,c.snapshot);
+    }
     Statement snap(c.db.db,"INSERT INTO native_raft_snapshot VALUES(1,?,?,?,?) ON CONFLICT(singleton) DO UPDATE SET base_index=excluded.base_index,base_term=excluded.base_term,base_state=excluded.base_state,payload=excluded.payload");
     snap.integer(1,c.snapshot.index);snap.integer(2,c.snapshot.term);snap.integer(3,c.snapshot.state);snap.text(4,c.snapshot.bytes);snap.done();
    }
@@ -664,6 +690,42 @@ struct ClientOperation {int id,term;bool reading;std::string actor;native_query:
 using ClientJson=native_query::J;
 static ClientJson client_result(int status,ClientJson body){return {{"status",status},{"body",std::move(body)}};}
 static ClientJson client_error(int status,const char* msg){return client_result(status,ClientJson{{"error",msg}});}
+static ClientJson client_materialized_view(const ClientJson& request,const native_query::Context& context,
+                                           const native_domain::Policy& policy){
+ using J=ClientJson;
+ const std::string relation="MaterializedView";
+ const auto name=native_domain::sec_name(request.at("view"));
+ native_query::require(context.from<context.to,"Invalid materialized view interval");
+ auto rows=native_domain::facts(node->db,relation,context.revision,context.from,context.to,name);
+ native_query::require(rows.size()==1&&rows.front().from<=context.from&&rows.front().to>=context.to,
+                       "Materialized view unavailable throughout query interval");
+ const auto& source=rows.front().value;
+ auto definition=policy.read(relation,source,true);
+ const bool sql=source.contains("select");
+ native_query::require(sql!=source.contains("plan")&&definition.contains(sql?"select":"plan")&&
+                       (!sql||!source.contains("params")||definition.contains("params")),
+                       "Materialized view unavailable");
+
+ // The current policy must come from a fresh quorum fence. The effective
+ // identity and rules, chosen definition and data time all scope reuse.
+ auto key=J::array({name,context.revision,context.snapshot,context.from,context.to==INF?J():J(context.to),
+                    definition,policy.read_context()}).dump();
+ auto& cache=node->materializedReads;
+ const auto* cached=cache.find(key);
+ J result;
+ if(cached)result=J::parse(*cached);
+ else{
+  auto plan=sql
+    ?native_select::compile(definition.at("select").get<std::string>(),definition.value("params",J::array()))
+    :definition.at("plan");
+  result=native_query::query(node->db,context.revision,context.from,context.to,context.snapshot,plan.dump(),
+    [&](const std::string& table,const J& row){return policy.read(table,row,true);});
+  cache.store(std::move(key),result.dump());
+ }
+ result["view"]=name;
+ result["cacheHit"]=cached!=nullptr;
+ return client_result(200,std::move(result));
+}
 static int client_id(){
  auto& n=*node;
  if(!n.nextClient){I max=1000000000+n.id-8;Statement s(n.db.db,"SELECT COALESCE(MAX(request_id),0) FROM local_receipts WHERE request_id>=1000000000 AND request_id%8=?");s.integer(1,n.id);if(s.row())max=std::max(max,s.number(0));for(int k=get(16,0)+1;k<=get(4,0);++k){I id=get(13,k);if(id>=1000000000&&id%8==n.id)max=std::max(max,id);}n.nextClient=max+8;}
@@ -835,7 +897,14 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
   }else
 #endif
   if(reading){
-   cmd["op"]="secFence";if(b.contains("plan")==b.contains("select"))throw std::runtime_error("Choose plan or SELECT");
+   cmd["op"]="secFence";
+   if(b.contains("view")){
+    const bool snapshot=b.size()==4&&b.contains("at");
+    const bool interval=b.size()==5&&b.contains("from")&&b.contains("to");
+    if(op!="query"||!b.contains("revision")||(!snapshot&&!interval))
+     throw std::runtime_error("View queries require an explicit revision and valid time");
+    native_domain::sec_name(b.at("view"));
+   }else if(b.contains("plan")==b.contains("select"))throw std::runtime_error("Choose plan or SELECT");
    if(b.contains("select"))b["plan"]=native_select::compile(b.at("select").get<std::string>(),b.value("params",J::array()));
   }else{
    if(op!="secWrite"&&op!="secIdentity"&&op!="secPolicy"&&op!="secConstraint")throw std::runtime_error("Unsupported operation");
@@ -914,6 +983,7 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
   bool snapshot=!b.contains("from");if(b.contains("to")&&snapshot)throw std::runtime_error("Invalid interval");
   double from=snapshot?(b.contains("at")?double(native_query::instant(b["at"])):double(at)):double(native_query::instant(b["from"]));
   double to=snapshot?from+1:b.contains("to")&&!b["to"].is_null()?double(native_query::instant(b["to"])):INF;
+  if(b.contains("view"))return client_materialized_view(b,{dataRev,from,to,snapshot},policy);
   bool exporting=b.at("op")=="export";
   auto result=native_query::query(node->db,dataRev,from,to,snapshot,b.at("plan").dump(),[&](const std::string& table,const J& row){return policy.read(table,row,historical,exporting);});
   return client_result(200,std::move(result));

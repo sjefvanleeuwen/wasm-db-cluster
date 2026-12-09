@@ -306,4 +306,6 @@ Reproduce the native aggregation comparison with `python3 analytics-benchmark.py
 
 The standalone trusted operator supports persistent snapshot and interval materialized views with explicit revision reads and atomic, monotonic refresh. Tests use separate processes to exercise refresh, stale revision rejection, conflicting definitions and removal. The SQLite/Raft store remains the source of temporal data.
 
-Remaining acceptance gates include materialized views for authenticated distributed queries, additional window frames, and comparative profiling on browser, Wasmer and distributed hosts.
+Authenticated materialized snapshot and interval queries use replicated view definitions and a bounded leader-local cache. Each read obtains a fresh quorum fence and scopes reuse to the explicit data revision, valid-time coordinates and the caller's current identity and rules. Interval queries require one definition covering the requested interval. Tests cover tenant isolation, permission revocation, scheduled policy changes and recomputation after leader failover.
+
+Remaining Phase 4 gates include additional window frames, and comparative profiling on browser, Wasmer and distributed hosts. Finish the engine acceptance gates before promoting ontology and higher-level bindings. Sentrilis owns the ontology model lifecycle.

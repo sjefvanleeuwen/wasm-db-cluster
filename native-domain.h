@@ -68,6 +68,7 @@ public:
   if(!ident.is_null()){auto fs=facts(db,POLICIES,revision,at,double(at)+1);require(fs.size()<=10000,"Policy count limit");for(auto& r:fs)rules.push_back(policy_value(r.value));}
  }
  bool present()const{return !ident.is_null();}
+ J read_context()const{return J::array({subject,ident,rules});}
  bool admin()const{if(!present())return false;for(const auto& r:ident.at("roles"))if(r=="security-admin")return true;return false;}
  std::set<std::string> columns(const std::string& table,const std::string& action,const J& row)const{
   std::set<std::string> out;if(!present()||!row.is_object()||!row.contains("tenant")||row["tenant"]!=ident["tenant"])return out;

@@ -5,6 +5,9 @@ on:
     branches: [main]
     paths:
       - 'native-query.h'
+      - 'native-domain.h'
+      - 'native-raft-runtime.cpp'
+      - 'native-client-tests.py'
       - 'native-materialized-view.h'
       - 'native-query-tests.py'
       - 'query-aggregate.h'
