@@ -45,3 +45,7 @@ jobs:
           bash -n wasmer-dynamic-guest.sh
       - name: Verify experimental identity status and recovery over real TLS
         run: python3 native-membership-tests.py /tmp/raftdb-identity-experiment --identity-experiment
+      - name: Verify experimental sidecar and guest proof protocol over real TLS
+        env:
+          RAFTDB_WASI_GUEST: /tmp/raftdb-identity-pipe-experiment
+        run: python3 native-membership-tests.py /tmp/raftdb-identity-sidecar-experiment --identity-experiment
