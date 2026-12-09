@@ -371,13 +371,27 @@ private:
   if(!recoveryOnly)fail("offline recovery inspection required");
   if(!continuation){struct stat st{};if(lstat(dbPath.c_str(),&st)==0||errno!=ENOENT)fail("recovery database must remain absent");}
  }
- J validated_floors(){
+ J validated_floors(bool allowMissing=false){
   auto security=read_floor_copies(securityRecord,parse_security_floor).latest();
   auto hard=read_floor_copies(hardStateRecord,parse_hard_floor).latest();
-  if(security.is_null()||hard.is_null())fail("recovery record unavailable");
-  if(parse_security_floor(security).config>parse_hard_floor(hard).commit)fail("invalid recovery floor configuration index");
-  security.erase("token");hard.erase("token");
+  if((security.is_null()||hard.is_null())&&!allowMissing)fail("recovery record unavailable");
+  if(!security.is_null()){
+   const auto state=parse_security_floor(security);
+   if(hard.is_null()||state.config>parse_hard_floor(hard).commit)fail("invalid recovery floor configuration index");
+   security.erase("token");
+  }
+  if(!hard.is_null()){(void)parse_hard_floor(hard);hard.erase("token");}
   return J{{"security",security},{"hardState",hard}};
+ }
+ J read_challenge(bool optional=false){
+  auto record=read_recovery_record(recoveryRecord,optional);
+  if(record.is_null()&&optional)return record;
+  const bool rebuild=record.contains("rebuild");
+  if(record.size()!=(rebuild?8:7)||(rebuild&&record.at("rebuild")!=true)||
+     !record.at("issued").is_number_unsigned()||!record.at("expires").is_number_unsigned()||
+     !record.at("consumed").is_boolean()||!valid_token(record.at("nonce").get<std::string>()))
+   fail("invalid recovery challenge");
+  return record;
  }
 public:
  // Offline only: hold the same exclusive slot lease as a normal host.
@@ -387,31 +401,32 @@ public:
   require_recovery_inspection();
   return validated_floors();
  }
- std::string issue_recovery_nonce(std::uint64_t now,unsigned ttl=120,const std::string& expiredPublicationNonce={}){
+ J rebuild_floors(bool firstEnrollment){
   require_recovery_inspection();
-  if(continuation!=!expiredPublicationNonce.empty())fail("pending publication requires explicit renewal");
+  if(!continuation)fail("offline publication continuation required");
+  // First enrollment may have stopped before its initial floors were written.
+  return validated_floors(firstEnrollment);
+ }
+ std::string issue_recovery_nonce(std::uint64_t now,unsigned ttl=120,const std::string& expiredPublicationNonce={},bool rebuild=false){
+  require_recovery_inspection();
+  if(continuation!=!expiredPublicationNonce.empty()||(rebuild&&!continuation))fail("pending publication requires explicit renewal or rebuild");
   if(!continuation&&!enrollmentOnly)(void)recovery_floors();
   if(!now||!ttl||ttl>300||now>UINT64_MAX-ttl)fail("invalid recovery challenge time");
-  // The importer only requests a renewal after checking the expired pending
-  // manifest and its exact file. A lost challenge can be replaced there, but
-  // publication still requires fresh signatures, a new nonce and the floors.
-  auto previous=read_recovery_record(recoveryRecord,true);
+  auto previous=read_challenge(true);
   if(!previous.is_null()){
-   if(previous.size()!=7||!previous.at("consumed").is_boolean()||!previous.at("expires").is_number_unsigned()||!previous.at("issued").is_number_unsigned()||
-      !valid_token(previous.at("nonce").get<std::string>()))fail("invalid recovery challenge");
    if(previous.at("issued").get<std::uint64_t>()>now)fail("recovery challenge clock rollback");
    if(!previous.at("consumed").get<bool>()&&previous.at("expires").get<std::uint64_t>()>now&&
       previous.at("nonce")!=expiredPublicationNonce)fail("recovery challenge already outstanding");
   }
   auto nonce=random_token();
-  publish_recovery_record(J{{"version",1},{"token",tokenValue},{"nonce",nonce},{"issued",now},{"expires",now+ttl},{"consumed",false},{"manifestDigest",""}},recoveryRecord);
+  J record={{"version",1},{"token",tokenValue},{"nonce",nonce},{"issued",now},{"expires",now+ttl},{"consumed",false},{"manifestDigest",""}};
+  if(rebuild)record["rebuild"]=true;
+  publish_recovery_record(record,recoveryRecord);
   return nonce;
  }
  J recovery_challenge(){
   require_recovery_inspection();
-  auto j=read_recovery_record(recoveryRecord);
-  if(j.size()!=7||!j.at("issued").is_number_unsigned()||!j.at("expires").is_number_unsigned()||
-     !j.at("consumed").is_boolean()||!valid_token(j.at("nonce").get<std::string>()))fail("invalid recovery challenge");
+  auto j=read_challenge();
   j.erase("token");return j;
  }
  // Trusted offline importer records the exact verified scratch digest before
@@ -428,12 +443,16 @@ public:
   j.erase("token");j.erase("version");return j;
  }
  void renew_recovery_publication(const std::string& previous,const std::string& renewed){
+  auto pending=pending_recovery_publication();
+  pending["manifest"]=renewed;
+  replace_recovery_publication(previous,std::move(pending));
+ }
+ void replace_recovery_publication(const std::string& previous,J replacement){
   require_recovery_inspection();
   if(!continuation)fail("offline publication continuation required");
-  auto pending=read_recovery_record(pendingRecord);
-  if(pending.at("manifest")!=previous)fail("pending manifest changed");
-  pending["manifest"]=renewed;
-  publish_recovery_record(pending,pendingRecord);
+  if(read_recovery_record(pendingRecord).at("manifest")!=previous)fail("pending manifest changed");
+  replacement["version"]=1;replacement["token"]=tokenValue;
+  publish_recovery_record(replacement,pendingRecord);
  }
  void finish_recovery_publication(){
   if(!recoveryOnly)fail("offline recovery publication required");
@@ -465,9 +484,9 @@ public:
  void consume_recovery_nonce(const std::string& nonce,const std::string& manifestDigest,std::uint64_t now){
   require_recovery_inspection();
   if(!valid_token(nonce)||!valid_token(manifestDigest)||nonce==std::string(64,'0')||manifestDigest==std::string(64,'0'))fail("invalid recovery challenge proof binding");
-  auto j=read_recovery_record(recoveryRecord);
-  if(j.size()!=7||!j.at("issued").is_number_unsigned()||j.at("issued").get<std::uint64_t>()>now||!j.at("consumed").is_boolean()||j.at("consumed").get<bool>()||
-     j.at("nonce")!=nonce||!j.at("expires").is_number_unsigned()||j.at("expires").get<std::uint64_t>()<=now)
+  auto j=read_challenge();
+  if(j.at("issued").get<std::uint64_t>()>now||j.at("consumed").get<bool>()||
+     j.at("nonce")!=nonce||j.at("expires").get<std::uint64_t>()<=now)
    fail("recovery challenge expired or consumed");
   j["consumed"]=true;j["manifestDigest"]=manifestDigest;publish_recovery_record(j,recoveryRecord);
  }

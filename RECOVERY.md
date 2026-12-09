@@ -75,12 +75,14 @@ Run the experimental native executable for both native and Wasmer targets. Set `
 raftdb-identity-experiment --recovery-challenge DB SLOT INITIAL PORT native|wasmer PIN_DIR
 raftdb-identity-experiment --enrollment-challenge DB SLOT INITIAL PORT native|wasmer PIN_DIR
 raftdb-identity-experiment --recovery-renew-challenge DB SLOT INITIAL PORT native|wasmer PIN_DIR
+raftdb-identity-experiment --recovery-rebuild-challenge DB SLOT INITIAL PORT native|wasmer PIN_DIR
 raftdb-identity-experiment --recovery-manifest CHECKPOINT SLOT NONCE ISSUED EXPIRES
 raftdb-identity-experiment --enrollment-manifest CHECKPOINT SLOT NONCE ISSUED EXPIRES
 raftdb-identity-experiment --recovery-endorse CHECKPOINT MANIFEST_HEX CERT KEY
 raftdb-identity-experiment --recovery-import DB SLOT INITIAL PORT native|wasmer PIN_DIR CA CERT KEY AUTHORITY_PUBLIC_KEY BUNDLE
 raftdb-identity-experiment --enrollment-import DB SLOT INITIAL PORT native|wasmer PIN_DIR CA CERT KEY AUTHORITY_PUBLIC_KEY BUNDLE
 raftdb-identity-experiment --recovery-renew DB SLOT INITIAL PORT native|wasmer PIN_DIR CA CERT KEY AUTHORITY_PUBLIC_KEY BUNDLE
+raftdb-identity-experiment --recovery-rebuild DB SLOT INITIAL PORT native|wasmer PIN_DIR CA CERT KEY AUTHORITY_PUBLIC_KEY BUNDLE
 raftdb-identity-experiment --recovery-resume DB SLOT INITIAL PORT native|wasmer PIN_DIR
 ```
 
@@ -104,6 +106,8 @@ The importer validates the signed checkpoint, voter quorum, replacement key and 
 If the process exits during publication, run `--recovery-resume` with the original identity directory and slot lease. Resume accepts only the one recorded scratch file or destination with the exact recorded digest and a still-valid authorization. It idempotently advances the same floors, completes the no-replace rename if needed, fsyncs the directory and clears the fence. Do not edit the pending record, restore older floors or manually move files.
 
 If that authorization expires, startup remains fenced. Run `--recovery-renew-challenge` against the exact pending file, obtain fresh matching checkpoints and endorsements from a majority, and obtain a new independent authority signature. Renewal must match the prior file, snapshot, registry, stable voter set, credential and term. Use `--recovery-renew` to record the new approval and complete publication; `--recovery-resume` can continue an interruption while that approval remains valid. Missing, ambiguous or changed files, or changed membership, fail closed. Use a separately approved spare if the checkpoint no longer matches.
+
+If the prepared database was lost and the destination is absent, `--recovery-rebuild-challenge` can issue a fresh nonce after the pending approval expires. Both database paths and their SQLite sidecars must be absent. Keep the pending record. Use `firstEnrollment` to select the enrollment or recovery manifest command, then obtain fresh endorsements from a majority of the current voters and a new independent authority signature. The replacement checkpoint may advance, with the same target credential and continued exclusion from the voter set. It must preserve the pending and independently recorded election and credential history. Run `--recovery-rebuild` with the newly signed bundle. It stages a new file under the existing fence. If interrupted after replacing the pending record, use `--recovery-resume` while its approval is valid.
 
 For a slot with an unmirrored legacy registry, renewal can issue a fresh nonce if the challenge record alone is missing and the pending manifest has expired. Keep the pending record and the prepared file. Use `firstEnrollment` from the renewal challenge to select `--enrollment-manifest` or `--recovery-manifest`. Collect fresh endorsements and an independent authority signature for that manifest. For an already enrolled slot, both independent floors still have to survive. Explicit initialization refuses to issue a new token when the slot binding is missing and other slot records survive.
 

@@ -337,13 +337,38 @@ with tempfile.TemporaryDirectory() as d:
             offline('--recovery-renew',*offline_args,*extra,expected=86,interrupt='after-renewal',now=expired)
             (floor_mirror/binding_name).unlink()
             reject(args(target),'pending recovery publication')
-            published=offline('--recovery-resume',*offline_args,now=expired)
+            rebuild_time=renewal['expires']
+            assert 'both the pending file and destination' in offline('--recovery-rebuild-challenge',*offline_args,expected=1,now=rebuild_time)
+            lost_scratch=Path(read_mirrored_registry(target)['pending']['scratch'])
+            lost_scratch.unlink()
+            reject(args(target),'pending recovery publication')
+            assert 'publication file missing' in offline('--recovery-resume',*offline_args,expected=1,now=expired)
+            rebuild=offline('--recovery-rebuild-challenge',*offline_args,now=rebuild_time)
+            assert rebuild['firstEnrollment'] and rebuild['nonce']!=renewal['nonce']
+            assert 'outside local challenge' in offline('--recovery-rebuild',*offline_args,*extra,expected=1,now=rebuild_time)
+            commit(96,6)
+            latest=until(matching_checkpoints)
+            for path,export in zip(checkpoint_paths,latest):path.write_text(json.dumps(export))
+            replacement=offline('--enrollment-manifest',checkpoint_paths[0],target,rebuild['nonce'],
+                                rebuild['issued'],rebuild['expires'],now=rebuild_time)
+            assert replacement['checkpointIndex']>generated['checkpointIndex']
+            new_proof=replacement['manifest']
+            fresh_votes=[offline('--recovery-endorse',checkpoint_paths[i],new_proof,certs/f'node{i}.pem',certs/f'node{i}.key',
+                                 now=rebuild_time) for i in range(2)]
+            bundle={'checkpoint':latest[0],'manifest':new_proof,'endorsements':fresh_votes,
+                    'authoritySignature':sign_enrollment('authority',bytes.fromhex(new_proof))}
+            write_enrollment(endorsements=fresh_votes[:1])
+            assert 'authorization rejected' in offline('--recovery-rebuild',*offline_args,*extra,expected=1,now=rebuild_time)
+            write_enrollment()
+            offline('--recovery-rebuild',*offline_args,*extra,expected=86,interrupt='after-marker',now=rebuild_time)
+            reject(args(target),'pending recovery publication')
+            published=offline('--recovery-resume',*offline_args,now=rebuild_time)
             for suffix in ('hard-state','security-floor'):
                 floor=f'node{target}.{suffix}'
                 assert (identity/floor).read_bytes()==(floor_mirror/floor).read_bytes()
             bundle=old_bundle
             write_enrollment()
-            assert published=={'published':True,'slot':target,'checkpointIndex':generated['checkpointIndex'],
+            assert published=={'published':True,'slot':target,'checkpointIndex':replacement['checkpointIndex'],
                                'voting':False,'networkStarted':False},published
             assert 'absent database' in offline('--enrollment-import',*offline_args,*extra,expected=1)
             enrolled.add(target)
@@ -352,14 +377,15 @@ with tempfile.TemporaryDirectory() as d:
             assert not state['voting'] and state['identityRegistry']['catchupOnly'],state
             assert api(target,status_request,root_token)[0]==503
             assert call(target,'receipt 95')['outcome']=='applied'
-            commit(96,6)
+            assert call(target,'receipt 96')['outcome']=='applied'
+            commit(97,7)
             l=until(leader)
             assert 'authenticated membership promotion' in call(l,'membership-propose 15')['error']
             identity_request(promotion,202)
             until(lambda:stable(15))
             assert call(target,'membership')['voting']
             assert not call(target,'membership')['identityRegistry']['catchupOnly']
-            commit(97,7)
+            commit(98,8)
             stop(target)
             saved=root/'enrolled.backup'
             db.rename(saved)
@@ -368,8 +394,8 @@ with tempfile.TemporaryDirectory() as d:
             saved.rename(db)
             start(target)
             until(lambda:stable(15))
-            assert call(target,'receipt 97')['outcome']=='applied'
-            print('PASS: signed learner provisioning, mirrored pending state, renewed attestation, promotion and restart')
+            assert call(target,'receipt 98')['outcome']=='applied'
+            print('PASS: signed learner provisioning rebuilt from a newer checkpoint, promotion and restart')
             sys.exit(0)
         if experimental:
             registry=config['identityRegistry']
@@ -773,6 +799,12 @@ with tempfile.TemporaryDirectory() as d:
                     (identity/floor_names[0]).unlink()
                     start(lost)
                     assert all((identity/name).is_file() for name in floor_names)
+                    recovery_time=None
+                    def offline_env(now=None):
+                        settings=env(slot=lost)
+                        clock=recovery_time if now is None else now
+                        if clock is not None:settings['RAFTDB_TEST_RECOVERY_TIME']=str(clock)
+                        return settings
                     for cycle in range(2):
                         previous_epoch=expected_records[lost]['epoch']
                         previous_cert=expected_records[lost]['activeFingerprint']
@@ -797,8 +829,8 @@ with tempfile.TemporaryDirectory() as d:
                         reject(args(lost),'enrolled database missing')
                         runtime=os.getenv('RAFTDB_RECOVERY_RUNTIME','native')
                         recovery_args=[str(lost_db),str(lost),'3',str(port),runtime,str(certs)]
-                        def offline(op,extra=(),ok=True):
-                            p=subprocess.run([importer,op,*recovery_args,*map(str,extra)],env=env(slot=lost),capture_output=True,text=True,timeout=30)
+                        def offline(op,extra=(),ok=True,now=None):
+                            p=subprocess.run([importer,op,*recovery_args,*map(str,extra)],env=offline_env(now),capture_output=True,text=True,timeout=30)
                             if ok:
                                 assert p.returncode==0,(p.returncode,p.stdout,p.stderr)
                                 return json.loads(p.stdout)
@@ -841,8 +873,8 @@ with tempfile.TemporaryDirectory() as d:
                                   hashlib.sha256(checkpoint['snapshot'].encode()).digest()+hashlib.sha256(bytes(snap['identityRegistry'])).digest()+
                                   bytes.fromhex(recover_fp)+bytes.fromhex(recover_key)+struct.pack('>QQQIIII',int(previous_epoch)+2,challenge['issued'],challenge['expires'],snap['membership'][2],snap['index'],snap['term'],checkpoint['currentTerm']))
                         assert len(manifest)==238
-                        def offline_tool(*args):
-                            p=subprocess.run([importer,*map(str,args)],env=env(),capture_output=True,text=True,timeout=30)
+                        def offline_tool(*args,now=None):
+                            p=subprocess.run([importer,*map(str,args)],env=offline_env(now),capture_output=True,text=True,timeout=30)
                             assert p.returncode==0,(p.returncode,p.stdout,p.stderr)
                             return json.loads(p.stdout)
                         def private_checkpoint(e):
@@ -873,7 +905,7 @@ with tempfile.TemporaryDirectory() as d:
                         assert 'authorization rejected' in offline('--recovery-import',wrong_key,False)
                         assert not lost_db.exists()
                         boundary='after-marker' if cycle==0 else 'after-rename'
-                        interrupted_env=dict(env(slot=lost),RAFTDB_TEST_RECOVERY_INTERRUPT=boundary)
+                        interrupted_env=dict(offline_env(),RAFTDB_TEST_RECOVERY_INTERRUPT=boundary)
                         interrupted=subprocess.run([importer,'--recovery-import',*recovery_args,*map(str,extra)],env=interrupted_env,capture_output=True,text=True,timeout=30)
                         assert interrupted.returncode==86,(boundary,interrupted.returncode,interrupted.stdout,interrupted.stderr)
                         assert lost_db.exists()==(cycle==1)
@@ -884,7 +916,7 @@ with tempfile.TemporaryDirectory() as d:
                             # not yet been consumed. Resume until the next
                             # interruption boundary, after floor fsync.
                             assert not read_mirrored_registry(lost)['challenge']['consumed']
-                            interrupted=subprocess.run([importer,'--recovery-resume',*recovery_args],env=dict(env(slot=lost),RAFTDB_TEST_RECOVERY_INTERRUPT='after-floors'),capture_output=True,text=True,timeout=30)
+                            interrupted=subprocess.run([importer,'--recovery-resume',*recovery_args],env=dict(offline_env(),RAFTDB_TEST_RECOVERY_INTERRUPT='after-floors'),capture_output=True,text=True,timeout=30)
                             assert interrupted.returncode==86,(interrupted.returncode,interrupted.stdout,interrupted.stderr)
                             assert read_mirrored_registry(lost)['challenge']['consumed']
                             assert not lost_db.exists()
@@ -898,7 +930,26 @@ with tempfile.TemporaryDirectory() as d:
                         assert 'changed' in offline('--recovery-resume',ok=False)
                         with prepared.open('r+b') as f:
                             f.seek(100);f.write(original_byte)
-                        result=offline('--recovery-resume')
+                        if cycle==0:
+                            prepared.unlink()
+                            rebuild_time=challenge['expires']
+                            replacement_challenge=offline('--recovery-rebuild-challenge',now=rebuild_time)
+                            assert not replacement_challenge['firstEnrollment']
+                            fresh=offline_tool('--recovery-manifest',private_checkpoint(checkpoint),lost,
+                                               replacement_challenge['nonce'],replacement_challenge['issued'],
+                                               replacement_challenge['expires'],now=rebuild_time)['manifest']
+                            fresh_votes=[]
+                            for e in exports:
+                                signer=e['sourceSlot'];name=peer_certificates.get(signer,f'node{signer}')
+                                fresh_votes.append(offline_tool('--recovery-endorse',private_checkpoint(e),fresh,
+                                                                 certs/(name+'.pem'),certs/(name+'.key'),now=rebuild_time))
+                            write_bundle({**bundle,'manifest':fresh,'endorsements':fresh_votes,
+                                          'authoritySignature':sign_bytes('recovery-authority',bytes.fromhex(fresh))})
+                            result=offline('--recovery-rebuild',extra,now=rebuild_time)
+                            recovery_time=rebuild_time
+                            print('PASS: rebuilt an enrolled slot after its prepared database was lost')
+                        else:
+                            result=offline('--recovery-resume')
                         assert read_mirrored_registry(lost)['pending'] is None
                         assert read_mirrored_registry(lost)==read_mirrored_registry(lost,floor_mirror)
                         assert all((identity/name).read_bytes()==(floor_mirror/name).read_bytes() for name in floor_names)

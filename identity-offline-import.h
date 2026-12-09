@@ -97,16 +97,26 @@ static raft_identity::RecoveryManifest pending_recovery_manifest(
  if(m.slot!=static_cast<unsigned>(slot)||m.cluster!=cluster)throw std::runtime_error("Invalid pending recovery target");
  return m;
 }
-static bool check_recovery_publication(const std::string& destination,const nlohmann::json& pending){
+static std::string check_recovery_paths(const std::string& destination,const nlohmann::json& pending){
  auto scratch=pending.at("scratch").get<std::string>(),digest=pending.at("fileDigest").get<std::string>();
  auto prefix=destination+".recover-";
  if(scratch.rfind(prefix,0)!=0||scratch.size()!=prefix.size()+6||scratch.substr(prefix.size()).find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")!=std::string::npos)
   throw std::runtime_error("Invalid pending scratch path");
  if(digest.size()!=64||digest.find_first_not_of("0123456789abcdef")!=std::string::npos)throw std::runtime_error("Invalid pending file digest");
  for(const char* suffix:{"-wal","-shm","-journal"}){recovery_absent(destination+suffix);recovery_absent(scratch+suffix);}
+ return scratch;
+}
+static bool check_recovery_publication(const std::string& destination,const nlohmann::json& pending){
+ auto scratch=check_recovery_paths(destination,pending);
  bool published=recovery_exists(destination),prepared=recovery_exists(scratch);
- if(published==prepared||recovery_file_digest(published?destination:scratch)!=digest)throw std::runtime_error("Pending recovery file missing, ambiguous or changed");
+ if(published==prepared||pending.at("fileDigest")!=recovery_file_digest(published?destination:scratch))
+  throw std::runtime_error("Pending recovery file missing, ambiguous or changed");
  return published;
+}
+static void require_lost_publication(const std::string& destination,const nlohmann::json& pending){
+ auto scratch=check_recovery_paths(destination,pending);
+ if(recovery_exists(destination)||recovery_exists(scratch))
+  throw std::runtime_error("Rebuild requires both the pending file and destination to be absent");
 }
 static void recovery_complete_publication(NativeIdentityFence& fence,const nlohmann::json& pending,int slot,const raft_identity::Pin& cluster){
  using namespace raft_identity;using J=nlohmann::json;namespace fs=std::filesystem;
@@ -168,6 +178,85 @@ static void verify_recovery_renewal(const raft_identity::RecoveryManifest& prior
   throw std::runtime_error("Recovery renewal authorization rejected");
  verify_recovery_leaf(cert,trust,now);
 }
+// Convert the independently saved credential map into the same history limits
+// used by ordinary recovery. Older genesis-only floors are still readable.
+static void read_recovery_history(const nlohmann::json& record,const raft_identity::Registry& genesis,raft_identity::RecoveryFloor& floor){
+ using namespace raft_identity;
+ floor.allowed=record.at("allowed").get<unsigned>();
+ if(floor.allowed>=128||!record.at("epochs").is_array()||record.at("epochs").size()!=slots)
+  throw std::runtime_error("Invalid recovery credential floor");
+ const bool bound=record.contains("activeCertificates");
+ if(bound&&(!record.at("activeCertificates").is_array()||record.at("activeCertificates").size()!=slots||
+            !record.at("activeKeys").is_array()||record.at("activeKeys").size()!=slots))
+  throw std::runtime_error("Invalid active recovery credentials");
+ const std::string zero(64,'0');
+ for(unsigned i=0;i<slots;++i){
+  floor.epochs[i]=recovery_decimal(record.at("epochs")[i].get<std::string>());
+  if(bound){
+   auto cert=record.at("activeCertificates")[i].get<std::string>();
+   auto key=record.at("activeKeys")[i].get<std::string>();
+   if(floor.epochs[i]){floor.certificates[i]=identity_pin(cert);floor.keys[i]=identity_pin(key);}
+   else if(cert!=zero||key!=zero||(floor.allowed&(1u<<i)))throw std::runtime_error("Invalid empty recovery credential");
+  }else if(floor.epochs[i]){
+   if(floor.epochs[i]>1)throw std::runtime_error("Legacy rotated security floor requires explicit migration");
+   floor.certificates[i]=genesis.records()[i].active;
+   floor.keys[i]=genesis.public_key(floor.certificates[i]);
+  }
+ }
+}
+static void verify_recovery_rebuild(const raft_identity::RecoveryManifest& prior,const nlohmann::json& pending,
+ const raft_identity::RecoveryManifest& replacement,const raft_identity::RecoveryCheckpoint& checkpoint,
+ const raft_identity::Registry& genesis,const std::string& genesisBinding,
+ const nlohmann::json& observed,EVP_PKEY* authority,const std::vector<unsigned char>& authoritySignature,
+ X509_STORE* trust,const std::vector<raft_identity::RecoveryEndorsement>& votes,X509* cert,EVP_PKEY* key,
+ std::uint64_t now,raft_identity::RecoveryFloor& floor,int& floorVote){
+ using namespace raft_identity;
+ RecoveryManifest expected{};RecoveryMessage actual{},canonical{};VerifiedCredential local{};
+ auto payload=checkpoint_payload(checkpoint);
+ if(now<prior.expires||replacement.issued<prior.expires||replacement.nonce==prior.nonce||
+    replacement.cluster!=prior.cluster||replacement.slot!=prior.slot||replacement.firstEnrollment!=prior.firstEnrollment||
+    replacement.epoch!=prior.epoch||replacement.certificate!=prior.certificate||replacement.publicKey!=prior.publicKey||
+    replacement.checkpointTerm<prior.checkpointTerm||
+    (replacement.configIndex==prior.configIndex&&replacement.voters!=prior.voters)||
+    (replacement.checkpointIndex==prior.checkpointIndex&&
+     (replacement.snapshotDigest!=prior.snapshotDigest||replacement.registryDigest!=prior.registryDigest))||
+    checkpoint.genesisBinding!=genesisBinding||!checkpoint.registry.extends(genesis)||
+    (prior.firstEnrollment&&genesis.records()[prior.slot].epoch)||
+    !checkpoint_manifest(checkpoint,replacement.slot,replacement.nonce,replacement.issued,replacement.expires,expected,replacement.firstEnrollment)||
+    !recovery_message(expected,canonical)||!recovery_message(replacement,actual)||canonical!=actual||
+    !cert||!key||X509_check_private_key(cert,key)!=1||!credential_fingerprints(cert,local)||
+    local.certificate!=replacement.certificate||local.publicKey!=replacement.publicKey||
+    !verify_recovery_attestation(replacement,checkpoint.registry,payload.data(),payload.size(),authority,authoritySignature,trust,votes,now))
+  throw std::runtime_error("Recovery rebuild authorization rejected");
+ verify_recovery_leaf(cert,trust,now);
+ floor.configIndex=prior.configIndex;floor.commit=prior.checkpointIndex;floor.term=prior.currentTerm;
+ read_recovery_history(pending,genesis,floor);
+ if(floor.epochs[prior.slot]!=prior.epoch||floor.certificates[prior.slot]!=prior.certificate||
+    floor.keys[prior.slot]!=prior.publicKey||!(floor.allowed&(1u<<prior.slot))||
+    !extends_recovery_floor(replacement,floor,checkpoint.registry))
+  throw std::runtime_error("Recovery rebuild checkpoint regresses the pending publication");
+ const auto& vote=pending.at("vote");
+ if(!vote.is_number_integer()||vote.get<double>()< -1||vote.get<double>()>=slots)
+  throw std::runtime_error("Invalid pending recovery vote");
+ floorVote=vote.get<int>();
+ const auto& hard=observed.at("hardState");const auto& security=observed.at("security");
+ if(!security.is_null()){
+  RecoveryFloor localFloor{};localFloor.cluster=prior.cluster;localFloor.slot=prior.slot;
+  localFloor.configIndex=security.at("configIndex").get<unsigned>();
+  read_recovery_history(security,genesis,localFloor);
+  if(!extends_recovery_floor(replacement,localFloor,checkpoint.registry))
+   throw std::runtime_error("Recovery rebuild checkpoint regresses the independent credential floor");
+ }
+ if(!hard.is_null()){
+  const auto term=hard.at("term").get<unsigned>(),commit=hard.at("commit").get<unsigned>();
+  const auto savedVote=hard.at("vote").get<int>();
+  if(replacement.currentTerm<term||replacement.checkpointIndex<commit||
+     (term==floor.term&&floorVote>=0&&savedVote>=0&&floorVote!=savedVote))
+   throw std::runtime_error("Recovery rebuild checkpoint conflicts with the independent election floor");
+  if(term>floor.term||(term==floor.term&&savedVote>=0)){floor.term=term;floorVote=savedVote;}
+  floor.commit=std::max(floor.commit,commit);
+ }
+}
 static int offline_recovery_main(int argc,char** argv){
  using namespace raft_identity;using J=nlohmann::json;
  std::string op=argv[1];
@@ -199,11 +288,13 @@ static int offline_recovery_main(int argc,char** argv){
  }
  bool firstEnrollment=op=="--enrollment-challenge"||op=="--enrollment-import";
  bool renew=op=="--recovery-renew"||op=="--recovery-renew-challenge";
- bool challenge=op=="--recovery-challenge"||op=="--enrollment-challenge"||op=="--recovery-renew-challenge";
+ bool rebuild=op=="--recovery-rebuild"||op=="--recovery-rebuild-challenge";
+ const bool continuing=renew||rebuild;
+ bool challenge=op=="--recovery-challenge"||op=="--enrollment-challenge"||op=="--recovery-renew-challenge"||op=="--recovery-rebuild-challenge";
  bool resume=op=="--recovery-resume";
- if(!firstEnrollment&&!challenge&&!resume&&!renew&&op!="--recovery-import")throw std::runtime_error("Unknown offline identity command");
+ if(!firstEnrollment&&!challenge&&!resume&&!continuing&&op!="--recovery-import")throw std::runtime_error("Unknown offline identity command");
  if(argc!=((challenge||resume)?8:13))
-  throw std::runtime_error("Usage: --{recovery,enrollment}-challenge|--recovery-resume|--recovery-renew-challenge DB SLOT INITIAL PORT native|wasmer PIN_DIR; --{recovery,enrollment}-import|--recovery-renew DB SLOT INITIAL PORT native|wasmer PIN_DIR CA CERT KEY AUTHORITY_PUBLIC_KEY BUNDLE");
+  throw std::runtime_error("Usage: --{recovery,enrollment}-challenge|--recovery-resume|--recovery-{renew,rebuild}-challenge DB SLOT INITIAL PORT native|wasmer PIN_DIR; --{recovery,enrollment}-import|--recovery-{renew,rebuild} DB SLOT INITIAL PORT native|wasmer PIN_DIR CA CERT KEY AUTHORITY_PUBLIC_KEY BUNDLE");
  const char* rotation=std::getenv("RAFTDB_ROTATION_EXPERIMENT"),*cluster=std::getenv("RAFTDB_CLUSTER_ID");
  if(!rotation||std::string(rotation)!="1"||!cluster)throw std::runtime_error("Offline recovery requires explicit rotation experiment and cluster");
  expected_cluster=identity_pin(cluster);
@@ -215,15 +306,16 @@ static int offline_recovery_main(int argc,char** argv){
  auto genesis=identity_genesis(manifests.first,manifests.second,initial,true);
  if(!membership_bootstrap((1u<<initial)-1))throw std::runtime_error("Invalid offline recovery genesis voters");
  NativeIdentityFence fence(argv[2],slot,initial,port,manifests.first+":"+manifests.second+":"+cluster,
-  runtime+"-rotation-experiment",true,resume||renew,firstEnrollment,firstEnrollment&&challenge);
+  runtime+"-rotation-experiment",true,resume||continuing,firstEnrollment,firstEnrollment&&challenge);
  if(resume){recovery_complete_publication(fence,fence.pending_recovery_publication(),slot,expected_cluster);return 0;}
  const auto now=recovery_now();
  RecoveryManifest prior{};J priorPublication;
- if(renew){
+ if(continuing){
   priorPublication=fence.pending_recovery_publication();
   prior=pending_recovery_manifest(priorPublication,slot,expected_cluster);
-  if(now<prior.expires)throw std::runtime_error("Only expired pending publications can be renewed");
-  check_recovery_publication(fence.path(),priorPublication);
+  if(now<prior.expires)throw std::runtime_error("Only expired pending publications can be renewed or rebuilt");
+  if(rebuild)require_lost_publication(fence.path(),priorPublication);
+  else check_recovery_publication(fence.path(),priorPublication);
  }
  RecoveryFloor floor{};floor.cluster=expected_cluster;floor.slot=slot;floor.firstEnrollment=firstEnrollment;
  int floorVote=-1;
@@ -234,43 +326,34 @@ static int offline_recovery_main(int argc,char** argv){
    const auto& record=genesis.records()[i];floor.epochs[i]=record.epoch;
    floor.certificates[i]=record.active;floor.keys[i]=genesis.public_key(record.active);
   }
- }else if(!renew){
+ }else if(!continuing){
   floors=fence.recovery_floors();
   const auto& sec=floors.at("security");const auto& hard=floors.at("hardState");
-  floor.allowed=sec.at("allowed").get<unsigned>();
-  for(unsigned i=0;i<slots;++i)floor.epochs[i]=std::stoull(sec.at("epochs")[i].get<std::string>());
+  read_recovery_history(sec,genesis,floor);
   if(!floor.epochs[slot]||!(floor.allowed&(1u<<slot)))throw std::runtime_error("Offline recovery requires an eligible previous active credential");
-  if(sec.contains("activeCertificates")){
-   floor.previousCertificate=identity_pin(sec.at("activeCertificates")[slot].get<std::string>());
-   floor.previousPublicKey=identity_pin(sec.at("activeKeys")[slot].get<std::string>());
-   for(unsigned i=0;i<slots;++i)if(floor.epochs[i]){
-    floor.certificates[i]=identity_pin(sec.at("activeCertificates")[i].get<std::string>());
-    floor.keys[i]=identity_pin(sec.at("activeKeys")[i].get<std::string>());
-   }
-  }else{
-   for(auto epoch:floor.epochs)if(epoch>1)throw std::runtime_error("Legacy rotated security floor requires explicit migration");
-   floor.previousCertificate=genesis.records()[slot].active;floor.previousPublicKey=genesis.public_key(floor.previousCertificate);
-  }
+  floor.previousCertificate=floor.certificates[slot];floor.previousPublicKey=floor.keys[slot];
   floor.configIndex=sec.at("configIndex").get<unsigned>();floor.commit=hard.at("commit").get<unsigned>();floor.term=hard.at("term").get<unsigned>();
   floorVote=hard.at("vote").get<int>();
  }
+ if(rebuild)floors=fence.rebuild_floors(prior.firstEnrollment);
  auto destination=fence.path();
  if(!renew)for(const char* suffix:{"","-wal","-shm","-journal"})recovery_absent(destination+suffix);
  if(challenge){
-  auto nonce=fence.issue_recovery_nonce(now,300,renew?recovery_hex(prior.nonce.data(),32):std::string{});
+  auto nonce=fence.issue_recovery_nonce(now,300,continuing?recovery_hex(prior.nonce.data(),32):std::string{},rebuild);
   J result={{"nonce",nonce},{"issued",now},{"expires",now+300},{"slot",slot}};
-  if(renew)result["firstEnrollment"]=prior.firstEnrollment;
+  if(continuing)result["firstEnrollment"]=prior.firstEnrollment;
   else if(!firstEnrollment)result["floors"]=floors;
   std::cout<<result.dump()<<"\n";return 0;
  }
  auto nonce=fence.recovery_challenge();
  if(nonce.at("consumed").get<bool>())throw std::runtime_error("Recovery challenge already consumed");
+ if(nonce.value("rebuild",false)!=rebuild)throw std::runtime_error("Recovery challenge is for a different operation");
  floor.nonce=identity_pin(nonce.at("nonce").get<std::string>());
  auto bundle=J::parse(recovery_read_private(argv[12]));
  if(!bundle.is_object()||bundle.size()!=4)throw std::runtime_error("Invalid recovery bundle");
  const auto m=recovery_manifest(bundle.at("manifest"));
  RecoveryMessage wire{};
- if(!recovery_message(m,wire)||m.firstEnrollment!=(renew?prior.firstEnrollment:firstEnrollment)||m.slot!=static_cast<unsigned>(slot)||
+ if(!recovery_message(m,wire)||m.firstEnrollment!=(continuing?prior.firstEnrollment:firstEnrollment)||m.slot!=static_cast<unsigned>(slot)||
     m.nonce!=floor.nonce||m.issued<nonce.at("issued").get<std::uint64_t>()||m.expires>nonce.at("expires").get<std::uint64_t>())
   throw std::runtime_error("Recovery manifest outside local challenge");
  auto authority=recovery_key_file(argv[11],false),key=recovery_key_file(argv[10],true);auto cert=recovery_cert_file(argv[9]);
@@ -289,6 +372,8 @@ static int offline_recovery_main(int argc,char** argv){
  if(!parse_recovery_checkpoint(exported,checkpoint))throw std::runtime_error("Invalid recovery checkpoint");
  auto sig=recovery_unhex(bundle.at("authoritySignature"),8192);
  const auto genesisBinding=emptySlots?genesis_binding(initial,manifests.first,manifests.second):std::string{};
+ if(rebuild)verify_recovery_rebuild(prior,priorPublication,m,checkpoint,genesis,genesisBinding,floors,authority.get(),sig,
+                                    trust.get(),votes,cert.get(),key.get(),now,floor,floorVote);
  if(renew){
   verify_recovery_renewal(prior,m,checkpoint,genesis,genesisBinding,authority.get(),sig,trust.get(),votes,cert.get(),key.get(),now);
   if(recovery_now()>=m.expires)throw std::runtime_error("Recovery renewal expired before publication");
@@ -310,7 +395,8 @@ static int offline_recovery_main(int argc,char** argv){
  struct Scratch{std::string path;~Scratch(){if(!path.empty()){unlink(path.c_str());unlink((path+"-journal").c_str());unlink((path+"-wal").c_str());unlink((path+"-shm").c_str());}}} cleanup{scratch};
  {
   Db db(scratch);db.init();db.exec("PRAGMA journal_mode=DELETE;PRAGMA synchronous=FULL");
-  stage_verified_recovery(db,exported,m,floor,floorVote,genesis,authority.get(),sig,trust.get(),votes,cert.get(),key.get(),now,genesisBinding);
+  if(rebuild)stage_recovery_checkpoint(db,checkpoint,m,floor.term,floorVote,floor.commit);
+  else stage_verified_recovery(db,exported,m,floor,floorVote,genesis,authority.get(),sig,trust.get(),votes,cert.get(),key.get(),now,genesisBinding);
   auto binding=std::string("identity-rotation-v1:")+cluster+":"+(runtime=="native"?"native-dynamic-v1:":"wasi-dynamic-v1:")+std::to_string(initial)+":"+manifests.first+":"+manifests.second;
   prepare_live_recovery(db,m,checkpoint.state,port,binding,fence.token());
  }
@@ -334,8 +420,10 @@ static int offline_recovery_main(int argc,char** argv){
  for(auto epoch:epochs)pending["epochs"].push_back(std::to_string(epoch));
  // The pending record is the authorization to resume this exact file only.
  // Keep scratch on any failure after attempting durable marker publication.
+ if(rebuild)require_lost_publication(destination,priorPublication);
  cleanup.path.clear();
- fence.begin_recovery_publication(pending);
+ if(rebuild)fence.replace_recovery_publication(priorPublication.at("manifest").get<std::string>(),pending);
+ else fence.begin_recovery_publication(pending);
  recovery_test_interrupt("after-marker");
  recovery_complete_publication(fence,pending,slot,expected_cluster);
  return 0;

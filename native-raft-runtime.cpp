@@ -184,33 +184,15 @@ static void verify_recovery_leaf(X509* localCert,X509_STORE* trust,std::uint64_t
   if(X509_verify_cert(verify.get())!=1)throw std::runtime_error("Untrusted replacement certificate");
  }
 }
-// Offline staging artifact only: never write the live enrolled path, token,
-// transport binding or native_raft_state table here. The distinct application
-// ID prevents ordinary hosts from opening this artifact as a live database.
-// The future publisher must consume the independent nonce and install under
-// the offline slot lease, with a crash-safe publication protocol.
-static void stage_verified_recovery(Db& db,const std::string& exported,
- const raft_identity::RecoveryManifest& manifest,const raft_identity::RecoveryFloor& floor,int floorVote,
- const raft_identity::Registry& genesis,EVP_PKEY* authority,const std::vector<unsigned char>& authoritySignature,
- X509_STORE* trust,const std::vector<raft_identity::RecoveryEndorsement>& endorsements,
- X509* localCert,EVP_PKEY* localKey,std::uint64_t now,const std::string& genesisBinding={}){
- using namespace raft_identity;
- RecoveryCheckpoint c{};RecoveryManifest expected{};RecoveryMessage actual{},canonical{};
- VerifiedCredential local{};
- if(!parse_recovery_checkpoint(exported,c)||c.genesisBinding!=genesisBinding||!c.registry.extends(genesis)||manifest.slot>=slots||
-    (manifest.firstEnrollment&&genesis.records()[manifest.slot].epoch)||
-    !checkpoint_manifest(c,manifest.slot,manifest.nonce,manifest.issued,manifest.expires,expected,manifest.firstEnrollment)||
-    !recovery_message(expected,canonical)||!recovery_message(manifest,actual)||canonical!=actual||
-    !localCert||!localKey||X509_check_private_key(localCert,localKey)!=1||
-    !credential_fingerprints(localCert,local)||local.certificate!=manifest.certificate||local.publicKey!=manifest.publicKey)
-  throw std::runtime_error("Recovery checkpoint authorization rejected");
- auto payload=checkpoint_payload(c);
- if(!verify_recovery_bundle(manifest,floor,c.registry,payload.data(),payload.size(),authority,authoritySignature,trust,endorsements,now))
-  throw std::runtime_error("Recovery checkpoint authorization rejected");
- verify_recovery_leaf(localCert,trust,now);
+// Write an isolated artifact from a checkpoint already verified by the caller.
+// The staging application ID keeps ordinary startup from opening this file.
+static void stage_recovery_checkpoint(Db& db,const raft_identity::RecoveryCheckpoint& c,
+ const raft_identity::RecoveryManifest& manifest,int floorTerm,int floorVote,int floorCommit){
+ raft_identity::RecoveryMessage actual{};
+ if(!raft_identity::recovery_message(manifest,actual))throw std::runtime_error("Invalid recovery staging manifest");
  std::vector<unsigned char> bytes(state_capacity());
  int size=identity_recovery_journal(bytes.data(),static_cast<int>(bytes.size()),manifest.slot,c.index,c.term,c.state,c.voters,c.configIndex,
-  manifest.currentTerm,floor.term,floorVote,floor.commit);
+  manifest.currentTerm,floorTerm,floorVote,floorCommit);
  if(!size)throw std::runtime_error("Invalid recovery journal boundary");
  // Require the caller to supply an isolated, newly created staging database.
  // The SQL transaction either records both validated application and journal,
@@ -232,6 +214,27 @@ static void stage_verified_recovery(Db& db,const std::string& exported,
   insert.text(2,c.snapshot);insert.check(sqlite3_bind_blob(insert.s,3,bytes.data(),size,SQLITE_TRANSIENT));insert.done();
   db.exec("PRAGMA application_id=1380205110;COMMIT");
  }catch(...){try{db.exec("ROLLBACK");}catch(...){}throw;}
+}
+static void stage_verified_recovery(Db& db,const std::string& exported,
+ const raft_identity::RecoveryManifest& manifest,const raft_identity::RecoveryFloor& floor,int floorVote,
+ const raft_identity::Registry& genesis,EVP_PKEY* authority,const std::vector<unsigned char>& authoritySignature,
+ X509_STORE* trust,const std::vector<raft_identity::RecoveryEndorsement>& endorsements,
+ X509* localCert,EVP_PKEY* localKey,std::uint64_t now,const std::string& genesisBinding={}){
+ using namespace raft_identity;
+ RecoveryCheckpoint c{};RecoveryManifest expected{};RecoveryMessage actual{},canonical{};
+ VerifiedCredential local{};
+ if(!parse_recovery_checkpoint(exported,c)||c.genesisBinding!=genesisBinding||!c.registry.extends(genesis)||manifest.slot>=slots||
+    (manifest.firstEnrollment&&genesis.records()[manifest.slot].epoch)||
+    !checkpoint_manifest(c,manifest.slot,manifest.nonce,manifest.issued,manifest.expires,expected,manifest.firstEnrollment)||
+    !recovery_message(expected,canonical)||!recovery_message(manifest,actual)||canonical!=actual||
+    !localCert||!localKey||X509_check_private_key(localCert,localKey)!=1||
+    !credential_fingerprints(localCert,local)||local.certificate!=manifest.certificate||local.publicKey!=manifest.publicKey)
+  throw std::runtime_error("Recovery checkpoint authorization rejected");
+ auto payload=checkpoint_payload(c);
+ if(!verify_recovery_bundle(manifest,floor,c.registry,payload.data(),payload.size(),authority,authoritySignature,trust,endorsements,now))
+  throw std::runtime_error("Recovery checkpoint authorization rejected");
+ verify_recovery_leaf(localCert,trust,now);
+ stage_recovery_checkpoint(db,c,manifest,floor.term,floorVote,floor.commit);
 }
 static void prepare_live_recovery(Db& db,const raft_identity::RecoveryManifest& m,int state,int port,
  const std::string& binding,const std::string& token){

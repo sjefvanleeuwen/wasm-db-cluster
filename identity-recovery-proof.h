@@ -110,20 +110,10 @@ inline bool verify_recovery_attestation(const RecoveryManifest& m,const Registry
  }
  return population(seen)>population(m.voters)/2;
 }
-inline bool verify_recovery_bundle(const RecoveryManifest& m,const RecoveryFloor& floor,const Registry& registry,
- const void* snapshot,std::size_t snapshotSize,EVP_PKEY* trustedAuthority,
- const std::vector<unsigned char>& authoritySignature,X509_STORE* trust,
- const std::vector<RecoveryEndorsement>& endorsements,std::uint64_t now){
- if(m.slot>=slots||m.cluster!=floor.cluster||m.nonce!=floor.nonce||m.slot!=floor.slot||floor.allowed>=128||
-    m.firstEnrollment!=floor.firstEnrollment||m.epoch<=floor.epochs[m.slot]||
+inline bool extends_recovery_floor(const RecoveryManifest& m,const RecoveryFloor& floor,const Registry& registry){
+ if(m.slot>=slots||m.cluster!=floor.cluster||m.slot!=floor.slot||floor.allowed>=128||
     m.configIndex<floor.configIndex||m.checkpointIndex<floor.commit||m.currentTerm<floor.term)return false;
  const auto allowed=active_mask(registry);
- if(m.firstEnrollment){
-  if(floor.previousCertificate!=Pin{}||floor.previousPublicKey!=Pin{}||floor.epochs[m.slot]||
-     (floor.allowed&(1u<<m.slot)))return false;
- }else if(floor.previousCertificate==Pin{}||floor.previousPublicKey==Pin{}||
-    m.certificate==floor.previousCertificate||m.publicKey==floor.previousPublicKey||
-    registry.public_key(floor.previousCertificate)!=floor.previousPublicKey)return false;
  for(unsigned i=0;i<slots;++i){
   const auto& r=registry.records()[i];
   if(r.epoch<floor.epochs[i]||((allowed&~floor.allowed)&(1u<<i)&&floor.epochs[i]))return false;
@@ -132,6 +122,20 @@ inline bool verify_recovery_bundle(const RecoveryManifest& m,const RecoveryFloor
    if(r.epoch==floor.epochs[i]&&(r.active!=floor.certificates[i]||registry.public_key(r.active)!=floor.keys[i]))return false;
   }else if(floor.keys[i]!=Pin{})return false;
  }
+ return true;
+}
+inline bool verify_recovery_bundle(const RecoveryManifest& m,const RecoveryFloor& floor,const Registry& registry,
+ const void* snapshot,std::size_t snapshotSize,EVP_PKEY* trustedAuthority,
+ const std::vector<unsigned char>& authoritySignature,X509_STORE* trust,
+ const std::vector<RecoveryEndorsement>& endorsements,std::uint64_t now){
+ if(!extends_recovery_floor(m,floor,registry)||m.nonce!=floor.nonce||
+    m.firstEnrollment!=floor.firstEnrollment||m.epoch<=floor.epochs[m.slot])return false;
+ if(m.firstEnrollment){
+  if(floor.previousCertificate!=Pin{}||floor.previousPublicKey!=Pin{}||floor.epochs[m.slot]||
+     (floor.allowed&(1u<<m.slot)))return false;
+ }else if(floor.previousCertificate==Pin{}||floor.previousPublicKey==Pin{}||
+    m.certificate==floor.previousCertificate||m.publicKey==floor.previousPublicKey||
+    registry.public_key(floor.previousCertificate)!=floor.previousPublicKey)return false;
  return verify_recovery_attestation(m,registry,snapshot,snapshotSize,trustedAuthority,authoritySignature,trust,endorsements,now);
 }
 }
