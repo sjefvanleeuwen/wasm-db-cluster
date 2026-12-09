@@ -78,6 +78,12 @@ with tempfile.TemporaryDirectory() as d:
         rev=submit('temporal',changes=[change('a','A',1),change('b','B',2)])
         tok=token();q={'op':'query','plan':{'op':'scan','table':'records'}}
         code,r=api(l,q,tok);assert code==200 and [x['values'] for x in r['rows']]==[{'tenant':'A','v':1}],(code,r)
+        compiled={'op':'query','select':'SELECT v FROM records WHERE v >= ?','params':[1]}
+        code,r=api(l,compiled,tok)
+        assert code==200 and [x['values'] for x in r['rows']]==[{'v':1}],(code,r)
+        assert api(l,{'op':'query','select':'SELECT secret FROM records','params':[]},tok)[0]==400
+        assert api(l,{'op':'query','select':'SELECT v FROM records; DELETE FROM records','params':[]},tok)[0]==400
+        assert api(l,{**compiled,'plan':q['plan']},tok)[0]==400
         assert api(l,q,token(exp=1))[0]==401
         assert api(l,q,token(aud='wrong'))[0]==401
         assert api(l,q,tok[:-2]+'aa')[0]==401
