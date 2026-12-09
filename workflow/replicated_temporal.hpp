@@ -31,7 +31,9 @@ static Definition definition(Db& db,const std::string& raw){
  }
  d.validate();return d;
 }
-struct Command { I recorded, effective, expected;std::string instance,event,graph; };
+struct TimerSpec { std::string id,event; I due=0; };
+struct Command { I recorded, effective, expected;std::string instance,event,graph;
+ std::optional<TimerSpec> timer;std::string fire; };
 static Command parse(Db& db,const std::string& raw){
  if(raw.empty()||raw.size()>=512||raw.find('\0')!=std::string::npos)throw std::runtime_error("Invalid workflow payload");
  Statement valid(db.db,"SELECT json_valid(?)");valid.text(1,raw);if(!valid.row()||valid.number(0)!=1)throw std::runtime_error("Invalid workflow JSON");
@@ -51,7 +53,56 @@ static Command parse(Db& db,const std::string& raw){
    name(c.event);
    if(c.expected==0||!q.null(12))throw std::runtime_error("Signal requires positive revision and no definition");
  }
+ Statement extra(db.db,R"SQL(WITH c(j) AS (VALUES(?)) SELECT
+ json_type(j,'$.timer'),json_type(j,'$.timer.id'),json_extract(j,'$.timer.id'),
+ json_type(j,'$.timer.event'),json_extract(j,'$.timer.event'),
+ json_type(j,'$.timer.due'),json_extract(j,'$.timer.due'),
+ json_type(j,'$.fire'),json_extract(j,'$.fire') FROM c)SQL");
+ extra.text(1,raw);if(!extra.row())throw std::runtime_error("Invalid timer fields");
+ if(!extra.null(0)){
+   if(extra.str(0)!="object"||extra.str(1)!="text"||extra.str(3)!="text"||extra.str(5)!="integer")throw std::runtime_error("Invalid timer");
+   TimerSpec t{extra.str(2),extra.str(4),extra.number(6)};name(t.id);name(t.event);
+   if(t.due<c.effective||t.due>TIME)throw std::runtime_error("Invalid timer due time");
+   c.timer=std::move(t);
+ }
+ if(!extra.null(7)){
+   if(extra.str(7)!="text"||c.event.empty()||c.timer)throw std::runtime_error("Invalid timer fire");
+   c.fire=extra.str(8);name(c.fire);
+ }
  return c;
+}
+struct TimerState { std::string event; I due, revision; };
+static std::string timer_key(const std::string& instance,const std::string& id,int n){
+ return instance+":"+id+":"+std::to_string(n);
+}
+static bool timer_exists(Db& db,const std::string& key){
+ Statement q(db.db,"SELECT 1 FROM temporal_versions WHERE relation='workflow_timers' AND entity_key=? AND tx_to IS NULL");
+ q.text(1,key);return q.row();
+}
+static std::optional<TimerState> pending_timer(Db& db,const Command& c){
+ if(timer_exists(db,timer_key(c.instance,c.fire,2)))return {};
+ Statement q(db.db,"SELECT json_extract(value_json,'$.event'),json_extract(value_json,'$.due'),json_extract(value_json,'$.expected') FROM temporal_versions WHERE relation='workflow_timers' AND entity_key=? AND tx_to IS NULL");
+ q.text(1,timer_key(c.instance,c.fire,1));
+ if(!q.row())return {};
+ return TimerState{q.str(0),q.number(1),q.number(2)};
+}
+static void timer_record(Db& db,const Command& c,I index,const std::string& id,const TimerState& t,const std::string& status){
+ Statement q(db.db,R"SQL(INSERT INTO temporal_versions(relation,entity_key,valid_from,valid_to,tx_from,tx_to,value_json)
+ VALUES('workflow_timers',?,?,NULL,?,NULL,json_object('instance',?,'id',?,'event',?,'due',?,'expected',?,'status',?)))SQL");
+ q.text(1,timer_key(c.instance,id,status=="pending"?1:2));q.integer(2,c.effective);q.integer(3,index);
+ q.text(4,c.instance);q.text(5,id);q.text(6,t.event);q.integer(7,t.due);q.integer(8,t.revision);q.text(9,status);q.done();
+}
+// Diagnostic only: a scheduler must submit a fire command and check its receipt.
+// Duplicate or stale observations cannot bypass committed state validation.
+static void due_timers(Db& db,I now,I limit){
+ Statement q(db.db,R"SQL(SELECT p.value_json FROM temporal_versions p
+ WHERE p.relation='workflow_timers' AND p.tx_to IS NULL
+ AND json_extract(p.value_json,'$.status')='pending' AND json_extract(p.value_json,'$.due')<=?
+ AND NOT EXISTS(SELECT 1 FROM temporal_versions f WHERE f.relation=p.relation AND f.tx_to IS NULL
+ AND f.entity_key=substr(p.entity_key,1,length(p.entity_key)-1)||'2')
+ ORDER BY CAST(json_extract(p.value_json,'$.due') AS INTEGER),p.entity_key LIMIT ?)SQL");
+ q.integer(1,now);q.integer(2,limit);
+ std::cout<<"[";bool first=true;while(q.row()){if(!first)std::cout<<",";first=false;std::cout<<q.str(0);}std::cout<<"]\n";
 }
 struct Journal : Store {
  Db& db;const Command& cmd;I index;std::string graph;
@@ -117,7 +168,16 @@ static void apply(Db& db,int request,int index,const std::string& raw){
    {Statement t(db.db,"INSERT INTO temporal_transactions VALUES(?,?,?,?)");t.integer(1,index);t.integer(2,request);t.integer(3,physical);t.integer(4,logical);t.done();}
    Journal journal(db,c,index);
    auto pinned=journal.pinned();Status status;
-   if(c.event.empty()){
+   std::optional<TimerState> firing;
+   bool fire_allowed=true;
+   if(!c.fire.empty()){
+     firing=pending_timer(db,c);
+     fire_allowed=firing&&firing->event==c.event&&firing->revision==c.expected
+       &&c.effective>=firing->due&&c.recorded>=firing->due;
+   }
+   db.exec("SAVEPOINT workflow_effect");
+   if(!fire_allowed)status=Status::invalid;
+   else if(c.event.empty()){
      if(!pinned.empty())status=Status::conflict;
      else{
        journal.graph=c.graph;
@@ -141,6 +201,26 @@ static void apply(Db& db,int request,int index,const std::string& raw){
      Engine engine(definition(db,pinned),journal);
      status=engine.signal({c.instance,std::to_string(request),c.event,static_cast<std::uint64_t>(c.expected)}).status;
    }
+   if(status==Status::applied&&c.timer){
+     const auto history=journal.load(c.instance);
+     auto d=definition(db,c.event.empty()?c.graph:pinned);
+     const auto& step=d.steps.at(history.back().to);
+     const auto& t=*c.timer;
+     if(!step.transitions.count(t.event)||timer_exists(db,timer_key(c.instance,t.id,1))){
+       db.exec("ROLLBACK TO workflow_effect");status=Status::invalid;
+     }else timer_record(db,c,index,t.id,{t.event,t.due,static_cast<I>(history.back().revision)},"pending");
+   }
+   if(fire_allowed&&firing){
+     if(status==Status::applied)timer_record(db,c,index,c.fire,*firing,"fired");
+     else if(status==Status::conflict||status==Status::finished){
+       // A timer is bound to the workflow revision which created it.
+       // Only a superseded revision is permanently stale, not an early/malformed fire.
+       auto current=journal.load(c.instance);
+       if(!current.empty()&&current.back().revision!=static_cast<std::uint64_t>(firing->revision))
+         timer_record(db,c,index,c.fire,*firing,"stale");
+     }
+   }
+   db.exec("RELEASE workflow_effect");
    {Statement r(db.db,"INSERT INTO local_receipts VALUES(?,?,?,?)");r.integer(1,request);r.integer(2,index);r.text(3,raw);r.text(4,outcome(status));r.done();}
    db.exec("COMMIT");
  }catch(...){try{db.exec("ROLLBACK");}catch(...){}throw;}
