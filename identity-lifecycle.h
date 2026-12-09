@@ -69,6 +69,20 @@ public:
   for(unsigned i=0;i<historyCount_;++i)if(history_[i]==certificate)return keys_[i];
   return {};
  }
+ // Later snapshots must preserve committed credential history exactly.
+ // This detects regressions relative to an already trusted local prefix,
+ // not rollback of the complete host or a Byzantine snapshot sender.
+ bool extends(const Registry& previous)const{
+  if(cluster_!=previous.cluster_||historyCount_<previous.historyCount_)return false;
+  for(unsigned i=0;i<previous.historyCount_;++i)
+   if(history_[i]!=previous.history_[i]||keys_[i]!=previous.keys_[i])return false;
+  for(unsigned i=0;i<slots;++i){
+   const auto& a=previous.records_[i];const auto& b=records_[i];
+   if(b.epoch<a.epoch||(a.revoked&&!b.revoked))return false;
+   if(a.epoch==b.epoch&&(a.active!=b.active||a.staged!=b.staged||a.revoked!=b.revoked))return false;
+  }
+  return true;
+ }
  // A challenge may be issued before the public key is verified. This is
  // a read-only eligibility check, not authorization or admission.
  bool eligible(unsigned slot,std::uint64_t epoch,Action action,const Pin& pin,unsigned voters)const{
