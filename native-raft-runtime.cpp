@@ -223,7 +223,7 @@ static Host parse(Db& db,int request,const std::string& raw){
  double to=INF;if(s.str(14)=="integer"){I t=s.number(15);if(t<-TIME||t>TIME)throw std::runtime_error("Timestamp out of range");to=double(t);}else if(!s.null(14)&&s.str(14)!="null")throw std::runtime_error("Invalid end time");
  if(!(from<to))throw std::runtime_error("Invalid span");
  std::string relation=s.str(9),key=s.str(11),op=s.str(7),json;validate_names(relation,key);
- std::string lower;for(char ch:relation)lower+=ch>='A'&&ch<='Z'?ch+32:ch;if(lower=="workflow_events"||lower=="workflow_timers")throw std::runtime_error("Reserved workflow relation");
+ std::string lower;for(char ch:relation)lower+=ch>='A'&&ch<='Z'?ch+32:ch;if(lower=="workflow_events"||lower=="workflow_timers"||lower=="workflow_activities")throw std::runtime_error("Reserved workflow relation");
  if(key.find('\0')!=std::string::npos||relation.find('\0')!=std::string::npos)throw std::runtime_error("NUL in identifier");
  bool set=op=="set";if(!set&&op!="delete")throw std::runtime_error("Invalid operation");
  if(set){if(s.str(16)!="object")throw std::runtime_error("Expected object");json=canonical_json(db,s.str(17));}
@@ -237,6 +237,7 @@ extern "C" void host_event(int kind,int,int index,int,int request){
  const auto* p=reinterpret_cast<const char*>(payload_ptr(index));if(!p)throw std::runtime_error("Missing committed command");
  std::size_t len=0;while(len<PAYLOAD_BYTES&&p[len])++len;if(len==0||len>=PAYLOAD_BYTES)throw std::runtime_error("Invalid committed command");
  std::string raw(p,len);
+ {Statement op(node->db.db,"SELECT CASE WHEN json_valid(?) THEN json_extract(?,'$.op') ELSE '' END");op.text(1,raw);op.text(2,raw);if(op.row()&&op.str(0)=="activity"){workflow_replication::apply_activity(node->db,request,index,raw);return;}}
  if(workflow_replication::is_command(node->db,raw)){workflow_replication::apply(node->db,request,index,raw);return;}
  auto c=parse(node->db,request,raw);c.forcedRevision=index;mutate(node->db,c,false);
  if(c.outcome!="applied")throw std::runtime_error("Replicated request conflict");
@@ -258,6 +259,8 @@ static void command_line(const std::string& line){
   std::istringstream input(line);std::string op;input>>op;
   if(op=="status"){
    std::cout<<"{\"id\":"<<node->id<<",\"role\":"<<get(1,0)<<",\"term\":"<<get(2,0)<<",\"last\":"<<get(4,0)<<",\"commit\":"<<get(5,0)<<",\"applied\":"<<get(6,0)<<",\"base\":"<<get(16,0)<<",\"snapshotBytes\":"<<host_snapshot_size()<<",\"transport\":"<<quote(node->tls?"mtls13":"udp-lab")<<",\"tlsReceived\":"<<(node->tls?node->tls->received():0)<<",\"tlsRejected\":"<<(node->tls?node->tls->denied():0)<<",\"tlsDropped\":"<<(node->tls?node->tls->lost():0)<<",\"revision\":"<<node->db.scalar("SELECT COALESCE(MAX(tx),0) FROM temporal_transactions")<<"}\n";
+  }else if(op=="ready-activities"){
+   std::string at,limit;input>>at>>limit;workflow_replication::ready_activities(node->db,integer(at,-TIME,TIME),integer(limit,1,100));
   }else if(op=="due-timers"){
    std::string at,limit;input>>at>>limit;workflow_replication::due_timers(node->db,integer(at,-TIME,TIME),integer(limit,1,100));
   }else if(op=="compact"){
@@ -265,7 +268,7 @@ static void command_line(const std::string& line){
   }else if(op=="submit"){
    std::string id,raw;input>>id;std::getline(input,raw);auto first=raw.find_first_not_of(" \t");if(first==std::string::npos)throw std::runtime_error("Missing command");raw.erase(0,first);
    int request=static_cast<int>(integer(id,1,2147483646));if(get(1,0)!=2)throw std::runtime_error("Not leader");
-   if(workflow_replication::is_command(node->db,raw))workflow_replication::parse(node->db,raw);else parse(node->db,request,raw);
+   {Statement kind(node->db.db,"SELECT CASE WHEN json_valid(?) THEN json_extract(?,'$.op') ELSE '' END");kind.text(1,raw);kind.text(2,raw);if(kind.row()&&kind.str(0)=="activity")workflow_replication::parse_activity(node->db,raw);else if(workflow_replication::is_command(node->db,raw))workflow_replication::parse(node->db,raw);else parse(node->db,request,raw);}
    std::string existing=receipt(request);
    if(!existing.empty()&&existing!=raw)throw std::runtime_error("Idempotency key conflict");
    if(existing.empty())for(int k=get(16,0)+1;k<=get(4,0);++k)if(get(13,k)==request){
