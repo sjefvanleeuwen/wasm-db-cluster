@@ -20,20 +20,29 @@
  }
  class UnifiedCluster{
   static async open(images=null,count=3){
-   const c=new UnifiedCluster(count);try{
-    for(let i=0;i<count;i++)c.nodes.push(await Replica.open(i,count,images?.[i]));
+   // v1 checkpoints were contiguous fixed clusters. v2 records original
+   // bootstrap voters, provisioned slots and retired identities separately.
+   const initial=images?.initialCount??(images?images.length:count),c=new UnifiedCluster(initial);
+   try{
+    if(images){
+     for(let i=0;i<images.length;i++){
+      c.nodes.push(null);if(!images[i])continue;
+      if(images.retired?.includes(i)){c.images.set(i,images[i]);c.retired.add(i);}
+      else c.nodes[i]=await Replica.open(i,initial,images[i]);
+     }
+    }else for(let i=0;i<initial;i++)c.nodes.push(await Replica.open(i,initial));
     c.step(1800);return c;
    }catch(e){c.close();throw e;}
   }
-  constructor(count){this.count=count;this.nodes=[];this.ms=0;this.blocked=new Set();this.queue=[];this.images=new Map();this.sequence=1;this.latency=0;this.loss=0;this.sent=0;this.dropped=0;this.events=[];this.pending=new Map();}
-  statuses(){return this.nodes.map((n,id)=>n?.up?n.call({op:'status'}):{id,up:false});}
+  constructor(count){this.count=count;this.initialCount=count;this.retired=new Set();this.nodes=[];this.ms=0;this.blocked=new Set();this.queue=[];this.images=new Map();this.sequence=1;this.latency=0;this.loss=0;this.sent=0;this.dropped=0;this.events=[];this.pending=new Map();}
+  statuses(){return this.nodes.map((n,id)=>n?.up?n.call({op:'status'}):{id,up:false,retired:this.retired.has(id)});}
   leaders(){return this.statuses().filter(n=>n.up&&n.role===2).map(n=>n.id);}
   leader(){const leaders=this.leaders();if(leaders.length!==1)throw Error('No unique leader');return leaders[0];}
   event(e){this.events.push([this.ms,...e]);if(this.events.length>256)this.events.shift();}
   network(latency,loss){if(!Number.isFinite(latency)||latency<0||latency>500||!Number.isFinite(loss)||loss<0||loss>100)throw Error('Invalid network settings');this.latency=latency;this.loss=loss;}
   collect(){for(const n of this.nodes)if(n?.up){
    for(const e of n.takeEvents())this.event(e);
-   for(const f of n.take()){this.sent++;if(this.queue.length>=16384||Math.random()*100<this.loss){this.dropped++;continue;}this.queue.push({from:n.id,due:this.ms+this.latency,...f});}
+   for(const f of n.take()){if(f.to>=this.nodes.length||(!this.nodes[f.to]&&!this.images.has(f.to))||this.retired.has(f.to))continue;this.sent++;if(this.queue.length>=16384||Math.random()*100<this.loss){this.dropped++;continue;}this.queue.push({from:n.id,due:this.ms+this.latency,...f});}
   }}
   pump(){
    this.collect();let work=0;
@@ -66,12 +75,64 @@
   isolate(id){this.blocked.add(id);this.event([14,id,0,0,0]);}
   heal(id){if(id===undefined)this.blocked.clear();else this.blocked.delete(id);this.event([15,id??0,0,0,0]);}
   crash(id){const n=this.nodes[id];if(!n?.up)return;this.images.set(id,n.image());n.close();this.nodes[id]=null;this.queue=this.queue.filter(f=>f.from!==id&&f.to!==id);this.event([12,id,0,0,0]);}
-  async restart(id){if(this.nodes[id]?.up)throw Error('Replica is already online');const image=this.images.get(id);if(!image)throw Error('No checkpoint');this.nodes[id]=await Replica.open(id,this.count,image);this.nodes[id].call({op:'tick',ms:this.ms});this.pump();this.event([13,id,0,0,0]);}
-  checkpoint(){if(this.nodes.some(n=>!n?.up))throw Error('All replicas must be online to checkpoint');return this.nodes.map(n=>n.image());}
+  async restart(id){if(this.retired.has(id))throw Error('Removed voter; use Add node to rejoin as learner');if(this.nodes[id]?.up)throw Error('Replica is already online');const image=this.images.get(id);if(!image)throw Error('No checkpoint');this.nodes[id]=await Replica.open(id,this.initialCount,image);this.nodes[id].call({op:'tick',ms:this.ms});this.pump();this.event([13,id,0,0,0]);}
+  // JS provisions transport endpoints and waits for C++ membership receipts.
+  // It never changes a voter mask itself or counts votes for consensus.
+  membership(){const s=this.statuses(),leader=s.find(n=>n.up&&n.role===2);if(leader)return leader;
+   return s.filter(n=>n.up).sort((a,b)=>b.committedConfigIndex-a.committedConfigIndex||b.term-a.term)[0]||null;}
+  visible(){const m=this.membership(),mask=m?(m.voters|m.jointVoters|m.committedVoters|m.committedJoint):0;
+   return this.statuses().filter(n=>!this.retired.has(n.id)&&((mask&(1<<n.id))||n.up||this.images.has(n.id)));}
+  settle(mask,removed=null){
+   return this.until(()=>{
+    let leader;try{leader=this.leader();}catch{return null;}
+    const s=this.statuses(),l=s[leader];if(l.committedVoters!==mask||l.committedJoint||l.jointVoters||l.configIndex!==l.committedConfigIndex)return null;
+    // Confirm all online target voters have the final committed config.
+    if(s.some(n=>n.up&&(mask&(1<<n.id))&&(n.committedVoters!==mask||n.committedJoint)))return null;
+    if(removed!==null){const r=s[removed];if(!r?.up||r.committedVoters!==mask||r.committedJoint)return null;}
+    return l;
+   },60000);
+  }
+  async addNode(){
+   const leader=this.leader(),s=this.statuses()[leader],mask=s.committedVoters;
+   if(s.jointVoters||s.committedJoint||s.configIndex!==s.committedConfigIndex)throw Error('Previous membership transition still in progress');
+   let id=-1;for(let i=0;i<7;i++)if(!(mask&(1<<i))){id=i;break;}
+   if(id<0)throw Error('Seven-node capacity reached');
+   if(!this.nodes[id]?.up){
+    // Reuse a retired identity only with its retained journal after the final
+    // removal was applied. A brand new slot starts outside the initial voters.
+    const image=this.images.get(id);
+    if((mask&(1<<id))||((1<<id)<(1<<this.initialCount)&&!image))throw Error('Missing retired node journal');
+    while(this.nodes.length<=id)this.nodes.push(null);
+    const fresh=await Replica.open(id,this.initialCount,image);
+    this.nodes[id]=fresh;this.retired.delete(id);fresh.call({op:'tick',ms:this.ms});this.pump();
+   }
+   this.event([23,id,0,0,0]);
+   this.until(()=>{let l;try{l=this.leader();}catch{return null;}const p=this.statuses()[l];return p.committedVoters===mask&&!p.jointVoters&&p.last===p.commit&&this.call(l,{op:'membership-match',id})>=p.commit?true:null;},60000);
+   this.call(this.leader(),{op:'membership-propose',mask:mask|(1<<id)});
+   this.settle(mask|(1<<id));return id;
+  }
+  async removeNode(id){
+   const leader=this.leader(),s=this.statuses()[leader],mask=s.committedVoters;
+   if(id===leader)throw Error('Transfer leadership by crashing/recovering first; serving leader removal is disabled');
+   if(!Number.isInteger(id)||!(mask&(1<<id))||!this.nodes[id]?.up)throw Error('Select an online voting follower');
+   if(mask.toString(2).replace(/0/g,'').length<=3)throw Error('Minimum three voting members');
+   if(s.jointVoters||s.committedJoint||s.configIndex!==s.committedConfigIndex)throw Error('Membership transition in progress');
+   this.until(()=>{const l=this.leader(),p=this.statuses()[l];return p.committedVoters===mask&&p.last===p.commit&&this.call(l,{op:'membership-match',id})>=p.commit?true:null;},60000);
+   const target=mask&~(1<<id);this.call(this.leader(),{op:'membership-propose',mask:target});this.settle(target,id);
+   // Keep the removed node's committed removal and term/vote on disk. A
+   // later rejoin never starts this identity from a blank old configuration.
+   this.images.set(id,this.nodes[id].image());this.nodes[id].close();this.nodes[id]=null;this.retired.add(id);this.blocked.delete(id);
+   this.queue=this.queue.filter(f=>f.from!==id&&f.to!==id);this.event([24,id,0,0,0]);return id;
+  }
+  checkpoint(){
+   if(this.nodes.some((n,id)=>!n?.up&&!this.retired.has(id)&&this.images.has(id)))throw Error('Recover all non-retired replicas before checkpoint');
+   const images=this.nodes.map((n,id)=>n?.up?n.image():this.retired.has(id)?this.images.get(id):null);
+   images.initialCount=this.initialCount;images.retired=[...this.retired];return images;
+  }
   close(){for(const n of this.nodes)n?.close();this.nodes=[];this.queue=[];}
  }
  function storage(){return new Promise((resolve,reject)=>{const req=indexedDB.open('raftdb-unified-checkpoints',1);req.onupgradeneeded=()=>req.result.createObjectStore('clusters');req.onerror=()=>reject(req.error);req.onsuccess=()=>resolve(req.result);});}
- async function saveCheckpoint(name,cluster){const images=cluster.checkpoint(),db=await storage();try{await new Promise((resolve,reject)=>{const tx=db.transaction('clusters','readwrite');tx.objectStore('clusters').put({version:1,images},name);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||Error('Checkpoint aborted'));});}finally{db.close();}}
- async function loadCheckpoint(name){const db=await storage();try{return await new Promise((resolve,reject)=>{const tx=db.transaction('clusters','readonly'),req=tx.objectStore('clusters').get(name);req.onerror=()=>reject(req.error);req.onsuccess=()=>{const v=req.result;if(!v)return resolve(null);if(v.version!==1||!Array.isArray(v.images)||v.images.length!==3)return reject(Error('Invalid checkpoint'));resolve(v.images);};});}finally{db.close();}}
+ async function saveCheckpoint(name,cluster){const images=cluster.checkpoint(),db=await storage();try{await new Promise((resolve,reject)=>{const tx=db.transaction('clusters','readwrite');tx.objectStore('clusters').put({version:2,images,initialCount:images.initialCount,retired:images.retired},name);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||Error('Checkpoint aborted'));});}finally{db.close();}}
+ async function loadCheckpoint(name){const db=await storage();try{return await new Promise((resolve,reject)=>{const tx=db.transaction('clusters','readonly'),req=tx.objectStore('clusters').get(name);req.onerror=()=>reject(req.error);req.onsuccess=()=>{const v=req.result;if(!v)return resolve(null);if(!Array.isArray(v.images)||v.images.length<3||v.images.length>7||![1,2].includes(v.version))return reject(Error('Invalid checkpoint'));if(v.version===2){if(!Number.isInteger(v.initialCount)||v.initialCount<3||v.initialCount>7||!Array.isArray(v.retired))return reject(Error('Invalid membership checkpoint'));v.images.initialCount=v.initialCount;v.images.retired=v.retired;}resolve(v.images);};});}finally{db.close();}}
  Object.assign(global,{UnifiedCluster,saveUnifiedCheckpoint:saveCheckpoint,loadUnifiedCheckpoint:loadCheckpoint});
 })(globalThis);

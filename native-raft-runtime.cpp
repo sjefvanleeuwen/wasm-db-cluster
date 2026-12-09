@@ -131,7 +131,14 @@ struct NodeHost {
   try{
    db.exec("CREATE TABLE IF NOT EXISTS native_raft_config(singleton INTEGER PRIMARY KEY CHECK(singleton=1),node_id INTEGER,peers INTEGER,base_port INTEGER);CREATE TABLE IF NOT EXISTS native_raft_state(singleton INTEGER PRIMARY KEY CHECK(singleton=1),data BLOB NOT NULL);CREATE TABLE IF NOT EXISTS native_raft_snapshot(singleton INTEGER PRIMARY KEY CHECK(singleton=1),base_index INTEGER NOT NULL,base_term INTEGER NOT NULL,base_state INTEGER NOT NULL,payload TEXT NOT NULL)");
    Statement q(db.db,"SELECT node_id,peers,base_port FROM native_raft_config");
-   if(q.row()){if(q.number(0)!=id||q.number(1)!=n||q.number(2)!=port)throw std::runtime_error("Native Raft identity mismatch");}
+   if(q.row()){
+    if(q.number(0)!=id||q.number(2)!=port)throw std::runtime_error("Native Raft identity mismatch");
+#if defined(RAFTDB_BROWSER)
+    if(q.number(1)!=n){if(q.number(1)!=browser_initial_peers)throw std::runtime_error("Browser Raft identity mismatch");Statement upgrade(db.db,"UPDATE native_raft_config SET peers=?");upgrade.integer(1,n);upgrade.done();}
+#else
+    if(q.number(1)!=n)throw std::runtime_error("Native Raft identity mismatch");
+#endif
+   }
    else{if(db.scalar("SELECT COUNT(*) FROM temporal_transactions")!=0)throw std::runtime_error("Refusing nonempty application without Raft configuration");Statement s(db.db,"INSERT INTO native_raft_config VALUES(1,?,?,?)");s.integer(1,id);s.integer(2,n);s.integer(3,port);s.done();}
    db.exec("CREATE TABLE IF NOT EXISTS native_raft_transport(singleton INTEGER PRIMARY KEY CHECK(singleton=1),manifest TEXT NOT NULL)");
 #if defined(RAFTDB_WASI_PIPE)
@@ -167,6 +174,9 @@ struct NodeHost {
     if(s.row()){snapshot={static_cast<int>(s.number(0)),static_cast<int>(s.number(1)),static_cast<int>(s.number(2)),s.str(3)};
      if(!base||snapshot.index!=base||snapshot.term!=get(11,base)||snapshot.state!=get(7,0))throw std::runtime_error("Durable snapshot boundary mismatch");
      snapshot_header(db,snapshot);
+#if defined(RAFTDB_BROWSER)
+    auto cfg=browser_snapshot_config(snapshot.bytes,snapshot.index);if(cfg[0]!=get(26,0)||cfg[1]!=get(27,0)||cfg[2]!=get(28,0))throw std::runtime_error("Snapshot membership mismatch");
+#endif
     }else if(base)throw std::runtime_error("Missing compacted snapshot");
    }
    if(db.scalar("SELECT COALESCE(MAX(tx),0) FROM temporal_transactions")>get(5,0))throw std::runtime_error("Application ahead of committed Raft state");
@@ -221,6 +231,9 @@ extern "C" int host_snapshot_create(int index,int term,int state){
  auto& c=*node;
  try{
   Snapshot next=capture(c.db,index,term,state);
+#if defined(RAFTDB_BROWSER)
+  auto payload=nlohmann::json::parse(next.bytes);payload["membership"]={get(20,0),get(21,0),get(23,0)};next.bytes=payload.dump();
+#endif
   if(next.bytes.size()>SNAPSHOT_LIMIT)return 0;
   snapshot_header(c.db,next);
   c.snapshot=std::move(next);c.snapshotDirty=true;c.installPending=false;return 1;
@@ -243,12 +256,19 @@ extern "C" int host_snapshot_receive(int sender,int leaderTerm,int index,int ter
  p.bytes.append(static_cast<const char*>(bytes),len);
  if(static_cast<int>(p.bytes.size())!=total)return static_cast<int>(p.bytes.size());
  Snapshot next{index,term,state,std::move(p.bytes)};p=Stage{};
- try{snapshot_header(c.db,next);}catch(...){return -1;}
+ try{snapshot_header(c.db,next);
+#if defined(RAFTDB_BROWSER)
+ browser_snapshot_config(next.bytes,next.index);
+#endif
+ }catch(...){return -1;}
  // Do not install here: Raft updates base/commit next, then invokes persist.
  // Persist atomically installs application, snapshot and new Raft journal.
  c.snapshot=std::move(next);c.snapshotDirty=true;c.installPending=true;
  return total;
 }
+#if defined(RAFTDB_BROWSER)
+extern "C" int host_snapshot_membership(int field){return browser_snapshot_config(node->snapshot.bytes,node->snapshot.index).at(field);}
+#endif
 // Only a single validated temporal set/delete per Raft entry is enabled.
 static Host parse(Db& db,int request,const std::string& raw){return parse_command(db,request,raw,true);}
 extern "C" void host_event(int kind,int who,int index,int value,int request){

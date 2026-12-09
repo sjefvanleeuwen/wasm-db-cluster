@@ -15,7 +15,7 @@ cp -R "$JSON_INCLUDE/nlohmann" .browser-build/include/
  make -j2 sqlite3.c
 )
 emcc -O2 -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_TEMP_STORE=3 -DSQLITE_DEFAULT_MEMSTATUS=0 -I"$SQLITE" -c "$SQLITE/sqlite3.c" -o .browser-build/sqlite3.o
-em++ -O2 -std=c++17 -fexceptions -DRAFTDB_LINKED_HOST \
+em++ -O2 -std=c++17 -fexceptions -DRAFTDB_LINKED_HOST -DRAFTDB_DYNAMIC_MEMBERSHIP \
  -I"$SQLITE" -I"$ROOT/.browser-build/include" \
  frontend/browser-runtime.cpp raft-node.cpp query-kernel.cpp .browser-build/sqlite3.o \
  --no-entry -sMODULARIZE=1 -sEXPORT_NAME=createRaftDb -sENVIRONMENT=web,worker \

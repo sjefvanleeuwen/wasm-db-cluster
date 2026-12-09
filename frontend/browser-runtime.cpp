@@ -5,6 +5,15 @@
 #include <cstring>
 #include <stdexcept>
 #include <cstdint>
+#include <nlohmann/json.hpp>
+static int browser_initial_peers=3;
+static std::array<int,3> browser_snapshot_config(const std::string& raw,int index){
+ auto j=nlohmann::json::parse(raw);if(!j.contains("membership"))return {(1<<browser_initial_peers)-1,0,0};
+ auto m=j.at("membership");if(!m.is_array()||m.size()!=3)throw std::runtime_error("Invalid snapshot membership");for(auto& x:m)if(!x.is_number_integer())throw std::runtime_error("Invalid snapshot membership");
+ auto a=m[0].get<int>(),b=m[1].get<int>(),i=m[2].get<int>();auto count=[](int v){int n=0;while(v>0){n+=v&1;v>>=1;}return n;};
+ if(a<1||a>127||count(a)<3||b<0||b>127||(b&&(count(b)<3||count(a^b)!=1))||i<0||i>index)throw std::runtime_error("Invalid snapshot membership");return {a,b,i};
+}
+extern "C" int membership_bootstrap(int);extern "C" int membership_propose(int);
 static std::deque<std::array<int,5>> browserEvents;
 static void browser_event(int kind,int who,int a,int b,int d){if(browserEvents.size()>=256)browserEvents.pop_front();browserEvents.push_back({kind,who,a,b,d});}
 static std::deque<std::array<unsigned char,552>> browserOut;
@@ -26,7 +35,7 @@ static J drain_events(){J out=J::array();while(!browserEvents.empty()){out.push_
 static const char* reply(J value){response=J{{"result",std::move(value)},{"frames",drain()},{"events",drain_events()}}.dump();return response.c_str();}
 static const char* failure(const char* msg){browserOut.clear();response=J{{"error",msg},{"fatal",faulted}}.dump();return response.c_str();}
 static I revision(const J& j,const char* key){const auto& v=j.at(key);native_query::require(v.is_number_integer()&&v.get<double>()>=0&&v.get<double>()<=SAFE,"Invalid revision");return v.get<I>();}
-static J status(){return {{"id",node->id},{"up",get(0,0)!=0},{"role",get(1,0)},{"term",get(2,0)},{"vote",get(3,0)},{"last",get(4,0)},{"commit",get(5,0)},{"applied",get(6,0)},{"base",get(16,0)},{"revision",native_domain::latest(node->db)},{"snapshotBytes",host_snapshot_size()},{"transport","browser-local"},{"runtime","unified-cpp-wasm"}};}
+static J status(){return {{"id",node->id},{"up",get(0,0)!=0},{"role",get(1,0)},{"term",get(2,0)},{"vote",get(3,0)},{"last",get(4,0)},{"commit",get(5,0)},{"applied",get(6,0)},{"base",get(16,0)},{"revision",native_domain::latest(node->db)},{"voters",get(18,0)},{"jointVoters",get(19,0)},{"committedVoters",get(20,0)},{"committedJoint",get(21,0)},{"configIndex",get(22,0)},{"committedConfigIndex",get(23,0)},{"snapshotBytes",host_snapshot_size()},{"transport","browser-local"},{"runtime","unified-cpp-wasm"}};}
 static J receipt_json(int id){Statement s(node->db.db,"SELECT log_index,outcome FROM local_receipts WHERE request_id=?");s.integer(1,id);if(!s.row())return nullptr;return {{"revision",s.number(0)},{"outcome",s.str(1)}};}
 static J submit_json(int request,const J& command){
  native_query::require(get(1,0)==2,"Not leader");auto raw=command.dump();parse(node->db,request,raw);
@@ -69,6 +78,8 @@ static J dashboard_inspect(){
 static J dispatch(const J& j){
  using namespace native_query;auto op=j.at("op").get<std::string>();
  if(op=="status")return status();
+ if(op=="membership-propose"){int mask=count(j.at("mask"),1,127);int index=membership_propose(mask);require(index>0,"Membership change not ready: stable leader, committed log and caught-up learner required");return {{"index",index}};}
+ if(op=="membership-match"){return get(14,count(j.at("id"),0,6));}
  if(op=="inspect")return dashboard_inspect();
  if(op=="facts"||op=="history")return temporal_facts(j,op=="history");
  if(op=="timeline")return diagnostic_rows("SELECT tx,request_id AS requestId,recorded_at AS recordedAt,logical FROM temporal_transactions ORDER BY tx");
@@ -126,10 +137,11 @@ extern "C" int br_abi(){return 1;}
 extern "C" const char* br_open(int id,int peers){
  try{
   if(browserNode)throw std::runtime_error("Replica already open");
-  if((peers!=3&&peers!=5&&peers!=7)||id<0||id>=peers)throw std::runtime_error("Invalid browser replica");
+  if(peers<3||peers>7||id<0||id>=7)throw std::runtime_error("Invalid browser replica");
+  browser_initial_peers=peers;if(!membership_bootstrap((1<<peers)-1))throw std::runtime_error("Invalid initial voters");
   faulted=false;browserOut.clear();browserEvents.clear();clientOperations.clear();
   browserDb=std::make_unique<Db>("/raft.db");browserDb->init();browserDb->exec("PRAGMA journal_mode=DELETE;PRAGMA synchronous=FULL");
-  browserNode=std::make_unique<NodeHost>(*browserDb,id,peers,12000);node=browserNode.get();node->configure();node->recover();return reply(status());
+  browserNode=std::make_unique<NodeHost>(*browserDb,id,7,12000);node=browserNode.get();node->configure();node->recover();return reply(status());
  }catch(const std::exception& e){faulted=true;node=nullptr;browserNode.reset();browserDb.reset();return failure(e.what());}
 }
 extern "C" const char* br_call(const char* raw){
