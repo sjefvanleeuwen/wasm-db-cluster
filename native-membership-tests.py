@@ -287,7 +287,7 @@ with tempfile.TemporaryDirectory() as d:
             wrong_key=[*extra[:2],certs/'node4.key',*extra[3:]]
             assert 'authorization rejected' in offline('--enrollment-import',*offline_args,*wrong_key,expected=1)
             assert not db.exists()
-            offline('--enrollment-import',*offline_args,*extra,expected=86,interrupt='after-pending')
+            offline('--enrollment-import',*offline_args,*extra,expected=86,interrupt='after-marker')
             reject(args(target),'pending recovery publication')
             published=offline('--recovery-resume',*offline_args)
             assert published=={'published':True,'slot':target,'checkpointIndex':generated['checkpointIndex'],
