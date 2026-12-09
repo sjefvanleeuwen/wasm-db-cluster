@@ -24,7 +24,7 @@ async function main() {
         async function readWith(value, message) {
             await token.fill(value);
             await submit.click();
-            await page.waitForFunction(expected => document.getElementById('status').textContent === expected, message);
+            await page.getByRole('status').and(page.getByText(message, {exact: true})).waitFor({state: 'visible'});
             assert.equal(await token.inputValue(), '');
         }
 
