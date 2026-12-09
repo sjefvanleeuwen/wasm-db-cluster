@@ -15,6 +15,7 @@
 #include <array>
 #include <csignal>
 #include "native-tls-transport.h"
+#include "native-client-gateway.h"
 extern "C" {
  void init(int,int,int); std::uintptr_t state_ptr();int state_capacity();int restore(int,int);void replay();
  std::uintptr_t inbox_ptr();void deliver(int,int);void tick(int);std::uintptr_t command_ptr();
@@ -87,6 +88,7 @@ struct NodeHost {
  Db& db;int id,n,port,fd=-1;bool initializing=false,fatal=false,installPending=false,snapshotDirty=false;
  Snapshot snapshot;Stage stage;
  std::unique_ptr<NativeTlsTransport> tls;
+ std::unique_ptr<NativeClientGateway> api;I nextClient=0;
  std::chrono::steady_clock::time_point start=std::chrono::steady_clock::now();
  NodeHost(Db& d,int i,int count,int p):db(d),id(i),n(count),port(p){}
  ~NodeHost(){if(fd>=0)::close(fd);}
@@ -226,6 +228,71 @@ static void receive_frames(){
   std::memcpy(reinterpret_cast<void*>(inbox_ptr()),frame.data(),FRAME);deliver(node->now(),FRAME);
  }
 }
+// Gateway work is serialized with the replicated state machine. A query
+// commits a fresh secFence before it can read any policy or application row.
+struct PendingClient {std::shared_ptr<NativeClientGateway::Request> request;int id,term;bool reading;};
+static std::vector<PendingClient> pendingClients;
+static int client_id(){
+ auto& n=*node;
+ if(!n.nextClient){I max=1000000000+n.id-8;Statement s(n.db.db,"SELECT COALESCE(MAX(request_id),0) FROM local_receipts WHERE request_id>=1000000000 AND request_id%8=?");s.integer(1,n.id);if(s.row())max=std::max(max,s.number(0));for(int k=get(16,0)+1;k<=get(4,0);++k){I id=get(13,k);if(id>=1000000000&&id%8==n.id)max=std::max(max,id);}n.nextClient=max+8;}
+ if(n.nextClient>2147483646)throw std::runtime_error("Client ID exhaustion");int id=int(n.nextClient);n.nextClient+=8;return id;
+}
+static void service_api(){
+ using J=native_query::J;using G=NativeClientGateway;
+ auto error=[](const char* s){return J{{"error",s}};};
+ if(auto q=node->api->take()){
+  if(G::Clock::now()>=q->deadline||get(1,0)!=2||pendingClients.size()>=8)G::finish(q,503,error("Leader/quorum unavailable"));
+  else try{
+   auto b=q->body;auto op=b.at("op").get<std::string>();
+   bool reading=op=="query"||op=="export";
+   if(b.contains("actor")||b.contains("ts")||b.contains("lc"))throw std::runtime_error("Reserved field");
+   auto ts=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+   J cmd={{"actor",q->actor},{"ts",ts}};
+   if(reading){cmd["op"]="secFence";if(!b.contains("plan"))throw std::runtime_error("Plan required");}
+   else {
+    if(op!="secWrite"&&op!="secIdentity"&&op!="secPolicy"&&op!="secConstraint")throw std::runtime_error("Unsupported operation");
+    cmd=b;cmd["actor"]=q->actor;cmd["ts"]=ts;if(!cmd.contains("ik"))throw std::runtime_error("Idempotency key required");
+   }
+   auto raw=cmd.dump();int id=client_id();parse(node->db,id,raw);
+   std::memcpy(reinterpret_cast<void*>(command_ptr()),raw.data(),raw.size());
+   int term=get(2,0);if(submit_command(id,int(raw.size()))!=id)G::finish(q,503,error("Leader/quorum unavailable"));else pendingClients.push_back({q,id,term,reading});
+  }catch(...){if(node->fatal)throw;G::finish(q,400,error("Invalid secured operation"));}
+ }
+ for(auto it=pendingClients.begin();it!=pendingClients.end();){
+  auto p=*it;auto q=p.request;bool finished=true;
+  if(G::Clock::now()>=q->deadline||get(1,0)!=2||get(2,0)!=p.term)G::finish(q,503,error("Quorum unavailable; retry with same idempotency key"));
+  else {
+   Statement s(node->db.db,"SELECT r.log_index,r.outcome,t.recorded_at FROM local_receipts r JOIN temporal_transactions t ON t.tx=r.log_index WHERE r.request_id=?");s.integer(1,p.id);
+   if(!s.row())finished=false;
+   else {
+    bool verified=false;try{verified=node->api->verify(q->token)==q->actor;}catch(...){}
+    if(!verified)G::finish(q,401,error("Unauthorized"));
+    else {
+     I rev=s.number(0),at=s.number(2);auto outcome=s.str(1);
+     if(outcome!="applied")G::finish(q,outcome=="rejected: authorization denied"?403:409,J{{"requestId",p.id},{"revision",rev},{"outcome",outcome}});
+     else if(!p.reading)G::finish(q,200,J{{"requestId",p.id},{"revision",rev},{"outcome",outcome}});
+     else try{
+      native_domain::Policy policy(node->db,rev,at,q->actor);if(!policy.present())G::finish(q,403,error("Authorization denied"));
+      else {
+       auto b=q->body;bool historical=b.contains("revision")||b.contains("at")||b.contains("from")||b.contains("to");
+       I dataRev=b.contains("revision")?b.at("revision").get<I>():rev;
+       if(b.contains("revision")&&!b.at("revision").is_number_integer())throw std::runtime_error("Invalid revision");
+       if(dataRev<0||dataRev>rev)throw std::runtime_error("Unavailable revision");
+       bool snapshot=!b.contains("from");if(b.contains("to")&&snapshot)throw std::runtime_error("Invalid interval");
+       double from=snapshot?(b.contains("at")?double(native_query::instant(b["at"])):double(at)):double(native_query::instant(b["from"]));
+       double to=snapshot?from+1:b.contains("to")&&!b["to"].is_null()?double(native_query::instant(b["to"])):INF;
+       bool exporting=b.at("op")=="export";
+       auto result=native_query::query(node->db,dataRev,from,to,snapshot,b.at("plan").dump(),[&](const std::string& table,const J& row){return policy.read(table,row,historical,exporting);});
+       G::finish(q,200,std::move(result));
+      }
+     }catch(...){G::finish(q,400,error("Invalid or unauthorized query"));}
+    }
+   }
+  }
+  if(finished)it=pendingClients.erase(it);else ++it;
+ }
+}
+
 static void command_line(const std::string& line){
  try{
   std::istringstream input(line);std::string op;input>>op;
@@ -235,7 +302,7 @@ static void command_line(const std::string& line){
    const int ok=compact_log();std::cout<<"{\"compacted\":"<<(ok?"true":"false")<<",\"base\":"<<get(16,0)<<"}\n";
   }else if(op=="submit"){
    std::string id,raw;input>>id;std::getline(input,raw);auto first=raw.find_first_not_of(" \t");if(first==std::string::npos)throw std::runtime_error("Missing command");raw.erase(0,first);
-   int request=static_cast<int>(integer(id,1,2147483646));if(get(1,0)!=2)throw std::runtime_error("Not leader");
+   int request=static_cast<int>(integer(id,1,node->api?999999999:2147483646));if(get(1,0)!=2)throw std::runtime_error("Not leader");
    auto validated=parse(node->db,request,raw);
    std::string existing=receipt(request);
    if(!existing.empty()&&existing!=raw)throw std::runtime_error("Idempotency key conflict");
@@ -271,18 +338,18 @@ static void command_line(const std::string& line){
 }
 int main(int argc,char** argv){
  try{
-  if(argc!=5&&(argc!=10||std::string(argv[5])!="--tls"))throw std::runtime_error("Usage: raftdb-raft-local DB NODE_ID PEERS BASE_PORT [--tls CA CERT KEY PIN_DIRECTORY]");
+  if(argc!=5&&((argc!=10&&argc!=18)||std::string(argv[5])!="--tls"||(argc==18&&std::string(argv[10])!="--api")))throw std::runtime_error("Usage: raftdb-raft-local DB NODE_ID PEERS BASE_PORT [--tls CA CERT KEY PIN_DIRECTORY [--api PORT CERT KEY JWT_PUBLIC_KEY ISSUER AUDIENCE KID]]");
   std::signal(SIGPIPE,SIG_IGN);
   int n=static_cast<int>(integer(argv[3],3,7));if(n!=3&&n!=5&&n!=7)throw std::runtime_error("Expected 3, 5 or 7 nodes");
   int id=static_cast<int>(integer(argv[2],0,n-1)),port=static_cast<int>(integer(argv[4],1024,65535-n));
-  Db db(argv[1]);db.init();db.exec("PRAGMA synchronous=FULL");NodeHost host(db,id,n,port);node=&host;if(argc==10)host.tls=std::make_unique<NativeTlsTransport>(id,n,port,argv[6],argv[7],argv[8],argv[9]);else host.open();host.configure();host.recover();
+  Db db(argv[1]);db.init();db.exec("PRAGMA synchronous=FULL");NodeHost host(db,id,n,port);node=&host;if(argc>=10)host.tls=std::make_unique<NativeTlsTransport>(id,n,port,argv[6],argv[7],argv[8],argv[9]);else host.open();host.configure();host.recover();if(argc==18)host.api=std::make_unique<NativeClientGateway>(int(integer(argv[11],1024,65535)),argv[12],argv[13],argv[14],argv[15],argv[16],argv[17]);
   std::cout<<"{\"ready\":"<<id<<"}\n"<<std::flush;
   std::string pending;bool running=true;
   while(running){
    pollfd fds[2]={{host.fd,POLLIN,0},{STDIN_FILENO,POLLIN,0}};
    int rc=poll(fds,2,10);if(rc<0&&errno!=EINTR)throw std::runtime_error("poll failed");
    if(host.tls||(rc>0&&fds[0].revents&POLLIN))receive_frames();
-   tick(host.now());
+   tick(host.now());if(host.api)service_api();
    if(rc>0&&fds[1].revents&(POLLIN|POLLHUP)){
     char bytes[2048];auto count=::read(STDIN_FILENO,bytes,sizeof bytes);
     if(count==0){running=false;continue;}if(count<0){if(errno==EINTR)continue;throw std::runtime_error("stdin failed");}

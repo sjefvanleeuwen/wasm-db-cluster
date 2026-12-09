@@ -1,0 +1,99 @@
+# Authenticated native HTTPS client integration, real Raft processes.
+import base64,http.client,json,select,socket,ssl,subprocess,sys,tempfile,time
+from pathlib import Path
+exe=str(Path(sys.argv[1]).resolve())
+def b64(b):return base64.urlsafe_b64encode(b).rstrip(b'=').decode()
+def port_range():
+    for _ in range(100):
+        ss=[socket.socket() for i in range(6)]
+        try:
+            ss[0].bind(('127.0.0.1',0));p=ss[0].getsockname()[1]
+            if p>65529:continue
+            for i in range(1,6):ss[i].bind(('127.0.0.1',p+i))
+            return p
+        except OSError:pass
+        finally:
+            for s in ss:s.close()
+    raise RuntimeError('No ports')
+with tempfile.TemporaryDirectory() as d:
+    p=Path(d);port=port_range();nodes={}
+    def openssl(*args):subprocess.run(['openssl',*map(str,args)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    openssl('req','-x509','-newkey','rsa:2048','-nodes','-days','2','-subj','/CN=Test CA','-keyout',p/'ca.key','-out',p/'ca.pem')
+    for i in range(3):
+        openssl('req','-newkey','rsa:2048','-nodes','-subj',f'/CN=node{i}','-keyout',p/f'node{i}.key','-out',p/f'node{i}.csr')
+        openssl('x509','-req','-in',p/f'node{i}.csr','-CA',p/'ca.pem','-CAkey',p/'ca.key','-CAcreateserial','-days','2','-out',p/f'node{i}.pem')
+    openssl('genpkey','-algorithm','RSA','-pkeyopt','rsa_keygen_bits:2048','-out',p/'jwt.key')
+    openssl('pkey','-in',p/'jwt.key','-pubout','-out',p/'jwt.pem')
+    def token(sub='alice',**kw):
+        h=b64(json.dumps({'alg':'RS256','kid':'test','typ':'JWT'}).encode())
+        payload=b64(json.dumps({'sub':sub,'iss':'test-issuer','aud':'raftdb','exp':int(time.time())+600,**kw}).encode())
+        raw=h+'.'+payload
+        sig=subprocess.run(['openssl','dgst','-sha256','-sign',str(p/'jwt.key')],input=raw.encode(),capture_output=True,check=True).stdout
+        return raw+'.'+b64(sig)
+    def read(q):
+        assert select.select([q.stdout],[],[],8)[0],'Node timeout'
+        line=q.stdout.readline();assert line,(q.poll(),q.stderr.read() if q.poll() is not None else '')
+        return json.loads(line)
+    def start(i):
+        a=[exe,str(p/f'node{i}.sqlite'),str(i),'3',str(port),'--tls',str(p/'ca.pem'),str(p/f'node{i}.pem'),str(p/f'node{i}.key'),str(p),'--api',str(port+3+i),str(p/f'node{i}.pem'),str(p/f'node{i}.key'),str(p/'jwt.pem'),'test-issuer','raftdb','test']
+        q=subprocess.Popen(a,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1);nodes[i]=q
+        assert read(q)=={'ready':i}
+    def call(i,line):
+        q=nodes[i];q.stdin.write(line+'\n');q.stdin.flush();return read(q)
+    def stop(i):
+        q=nodes.pop(i);q.kill();q.wait(timeout=5);q.stdin.close();q.stdout.close();q.stderr.close()
+    def until(f,seconds=12):
+        end=time.monotonic()+seconds
+        while time.monotonic()<end:
+            r=f()
+            if r is not None:return r
+            time.sleep(.05)
+        raise AssertionError('condition timeout')
+    def leader():
+        a=[i for i in nodes if call(i,'status')['role']==2]
+        return a[0] if len(a)==1 else None
+    ctx=ssl.create_default_context(cafile=str(p/'ca.pem'));ctx.check_hostname=False
+    def api(i,body,tok):
+        c=http.client.HTTPSConnection('127.0.0.1',port+3+i,context=ctx,timeout=8)
+        try:
+            c.request('POST','/v1/execute',json.dumps(body),{'Authorization':'Bearer '+tok,'Content-Type':'application/json'})
+            r=c.getresponse();return r.status,json.loads(r.read())
+        finally:c.close()
+    try:
+        for i in range(3):start(i)
+        l=until(leader);seq=0
+        def submit(op,**kw):
+            global seq
+            seq+=1
+            r=call(l,'submit '+str(seq)+' '+json.dumps({'op':op,'ts':1000+seq,**kw},separators=(',',':')))
+            assert r=={'accepted':seq},r
+            receipt=until(lambda:call(l,f'receipt {seq}'));assert receipt['outcome']=='applied',receipt
+            return receipt['revision']
+        submit('secBootstrap',subject='root',tenant='A')
+        submit('secIdentity',actor='root',subject='alice',value={'tenant':'A','roles':['writer']})
+        for action in ['read','write']:
+            submit('secPolicy',actor='root',key=action,value={'effect':'allow','action':action,'role':'writer','table':'records','columns':'*'})
+        submit('secPolicy',actor='root',key='deny-secret',value={'effect':'deny','action':'read','role':'writer','table':'records','columns':['secret']})
+        def change(k,tenant,v):return {'op':'set','table':'records','key':k,'from':0,'value':{'tenant':tenant,'v':v,'secret':99}}
+        rev=submit('temporal',changes=[change('a','A',1),change('b','B',2)])
+        tok=token();q={'op':'query','plan':{'op':'scan','table':'records'}}
+        code,r=api(l,q,tok);assert code==200 and [x['values'] for x in r['rows']]==[{'tenant':'A','v':1}],(code,r)
+        assert api(l,q,token(exp=1))[0]==401
+        assert api(l,q,token(aud='wrong'))[0]==401
+        assert api(l,q,tok[:-2]+'aa')[0]==401
+        assert api(l,{**q,'actor':'root'},tok)[0]==400
+        assert api(l,{'op':'secBootstrap','subject':'evil','tenant':'B'},tok)[0]==400
+        assert api(l,{**q,'revision':rev,'at':50},tok)[1]['rows']==[]
+        w={'op':'secWrite','ik':'client-0001','changes':[change('a','A',3)]}
+        assert api(l,w,tok)[0]==200
+        assert api(l,w,tok)[0]==200
+        assert api(l,{**w,'changes':[change('a','A',4)]},tok)[0]==409
+        assert api(l,{'op':'secWrite','ik':'client-0002','changes':[change('b','A',4)]},tok)[0]==403
+        assert api(l,q,tok)[1]['rows'][0]['values']['v']==3
+        assert api(next(i for i in nodes if i!=l),q,tok)[0]==503
+        stop(l);l=until(leader);assert api(l,q,tok)[0]==200
+        other=next(i for i in nodes if i!=l);stop(other)
+        assert api(l,q,tok)[0]==503
+        print('PASS: native HTTPS JWT RS256, tenant/column authorization, temporal history denial, idempotency, leader failover and fresh quorum read fence')
+    finally:
+        for i in list(nodes):stop(i)
