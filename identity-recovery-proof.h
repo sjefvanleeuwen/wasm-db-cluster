@@ -18,6 +18,7 @@ struct RecoveryFloor {
  Pin cluster{},nonce{},previousCertificate{},previousPublicKey{};
  unsigned slot=0,allowed=0;
  std::array<std::uint64_t,slots> epochs{};
+ std::array<Pin,slots> certificates{},keys{};
  std::uint32_t configIndex=0,commit=0,term=0;
 };
 struct RecoveryEndorsement {
@@ -93,7 +94,14 @@ inline bool verify_recovery_bundle(const RecoveryManifest& m,const RecoveryFloor
  if(target.epoch!=m.epoch||target.active!=m.certificate||registry.public_key(target.active)!=m.publicKey||target.staged!=Pin{})return false;
  // The old credential must occur in the trusted history, not disappear.
  if(registry.public_key(floor.previousCertificate)!=floor.previousPublicKey)return false;
- for(unsigned i=0;i<slots;++i)if(registry.records()[i].epoch<floor.epochs[i])return false;
+ for(unsigned i=0;i<slots;++i){
+  const auto& r=registry.records()[i];
+  if(r.epoch<floor.epochs[i])return false;
+  if(floor.certificates[i]!=Pin{}){
+   if(registry.public_key(floor.certificates[i])!=floor.keys[i])return false;
+   if(r.epoch==floor.epochs[i]&&(r.active!=floor.certificates[i]||registry.public_key(r.active)!=floor.keys[i]))return false;
+  }else if(floor.keys[i]!=Pin{})return false;
+ }
  // Authority signature is mandatory and must be from an independently
  // configured key, never a public key supplied by the bundle.
  if(!recovery_signature(trustedAuthority,message,authoritySignature))return false;
