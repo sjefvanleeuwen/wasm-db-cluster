@@ -14,6 +14,35 @@ struct Record {
 };
 enum class Action { enroll, stage, activate, cancel, revoke };
 struct Change { unsigned slot; std::uint64_t expected; Action action; Pin pin{}; };
+// Canonical command payload, not a proof of authorization or commitment.
+using Command=std::array<unsigned char,46>;
+inline bool encode(const Change& c,Command& out){
+ unsigned action=0;
+ switch(c.action){
+  case Action::enroll:action=1;break;
+  case Action::stage:action=2;break;
+  case Action::activate:action=3;break;
+  case Action::cancel:action=4;break;
+  case Action::revoke:action=5;break;
+  default:return false;
+ }
+ if(c.slot>=slots||((action<=3)==(c.pin==Pin{})))return false;
+ Command b{};b[0]='I';b[1]='D';b[2]='C';b[3]=1;
+ b[4]=static_cast<unsigned char>(c.slot);b[5]=static_cast<unsigned char>(action);
+ for(unsigned k=0;k<8;++k)b[6+k]=static_cast<unsigned char>(c.expected>>(8*(7-k)));
+ for(unsigned k=0;k<32;++k)b[14+k]=c.pin[k];
+ out=b;return true;
+}
+inline bool decode(const Command& b,Change& out){
+ if(b[0]!='I'||b[1]!='D'||b[2]!='C'||b[3]!=1||b[4]>=slots||b[5]<1||b[5]>5)return false;
+ Change c{};c.slot=b[4];
+ constexpr Action actions[]={Action::enroll,Action::stage,Action::activate,Action::cancel,Action::revoke};
+ c.action=actions[b[5]-1];
+ for(unsigned k=0;k<8;++k)c.expected=(c.expected<<8)|b[6+k];
+ for(unsigned k=0;k<32;++k)c.pin[k]=b[14+k];
+ Command canonical{};if(!encode(c,canonical)||canonical!=b)return false;
+ out=c;return true;
+}
 class Registry {
  std::array<Record,slots> records_{};
  static bool empty(const Pin& p){return p==Pin{};}
@@ -60,6 +89,9 @@ public:
  // Membership and proof of possession are external prerequisites.
  // Enrollment/revocation/activation are deliberately forbidden for a voter.
  // Stage does not authorize the staged credential.
+ bool apply_committed(const Command& bytes,unsigned committedVoters){
+  Change c{};return decode(bytes,c)&&apply(c,committedVoters);
+ }
  bool apply(const Change& c,unsigned committedVoters){
   if(c.slot>=slots||committedVoters>=128)return false;
   auto& r=records_[c.slot];
