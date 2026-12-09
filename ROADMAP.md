@@ -180,3 +180,13 @@ Architecture decisions: Raft replicates ciphertext, wrapped keys, version metada
 - **Batch F — R4c.6–7:** PKI integration, dashboard and full cross-platform verification, operational guidance and independent review gate.
 
 Delivery policy: treat each batch as a single work package rather than requiring a user decision at every small commit. Where tooling permits, group logically related changes, run regression gates, fix failures and continue within the same work session. Stop before unsafe activation, destructive migration or materially new architectural commitments; report exact commits, test evidence, blockers and next batch. Pending CI is not a pass. Never mark a milestone complete based on a standalone component or a plan alone.
+
+#### Batch A — shared proof service and authenticated inert staging
+
+Baseline verification: public-key history experimental CI 48360212043 and core CI 48360212059 both passed.
+
+Implementation increment (011e67a, 822e477, 81ecea3, b6471d7, 654ed44, 1671845, 4f6bc3c, 487a8ba): native and WASI sidecar share a host-side certificate proof service. The guest issues an internal proof ticket only after a fresh committed security-admin fence, and consumes a stage ticket only if the exact actor, nonce, term, authorization revision, slot, expected epoch and verified certificate/key fingerprints match. The new identityStage HTTPS operation can commit inert staged credential metadata through the actual Raft identity log. No active TLS pin, voting identity, certificate admission or transport authorization changes. HTTP 202 is acceptance, not commitment; poll authenticated membershipStatus. Durable intent is retained; a separate immutable completion audit is still outstanding. The existing pre-pinned genesis occupies all seven slots; enrollment of unconfigured slots and live activation remain disabled.
+
+The real native TLS regression step in run 48361496108 passed, including authenticated staged-credential commitment, exact intent, unchanged active pins, learner snapshot and restart recovery. Full native/sidecar-to-pipe CI run 48361516126 and core run 48361584557 were still in progress when recorded. Actual wasm32/Wasmer regression is now included in the existing Wasmer CI workflow and must pass before Batch A verification closes. Experimental binaries are not published as production artifacts. No additional dependencies or JavaScript introduced.
+
+Batch A status: implementation advanced through authenticated staging and shared proof bridge; verification pending, not complete. Batch B remains gated on verified transport enforcement and distributed identity recovery before any activation or live certificate substitution.
