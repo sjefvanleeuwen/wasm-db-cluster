@@ -3,6 +3,7 @@ on:
   push:
     branches: [main]
     paths:
+      - 'native-membership-tests.py'
       - 'identity-*.h'
       - 'identity-*-test.cpp'
       - 'raft-node.cpp'
@@ -40,3 +41,5 @@ jobs:
         run: |
           clang++ -O1 -std=c++17 -DRAFTDB_LINKED_HOST -DRAFTDB_WASI_PIPE -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT native-raft-runtime.cpp raft-node.cpp query-kernel.cpp -lsqlite3 -o /tmp/raftdb-identity-pipe-experiment
           bash -n wasmer-dynamic-guest.sh
+      - name: Verify experimental identity status and recovery over real TLS
+        run: python3 native-membership-tests.py /tmp/raftdb-identity-experiment --identity-experiment
