@@ -4,6 +4,7 @@
 #define main unused_local_main
 #include "native-runtime.cpp"
 #undef main
+#include "workflow/replicated_temporal.hpp"
 #include <chrono>
 #include <poll.h>
 #include <sys/socket.h>
@@ -13,6 +14,8 @@
 #include <cerrno>
 #include <sstream>
 #include <array>
+#include <csignal>
+#include "native-tls-transport.h"
 extern "C" {
  void init(int,int,int); std::uintptr_t state_ptr();int state_capacity();int restore(int,int);void replay();
  std::uintptr_t inbox_ptr();void deliver(int,int);void tick(int);std::uintptr_t command_ptr();
@@ -75,7 +78,7 @@ static void install_application(Db& db,const Snapshot& snap){
  for(auto q:inserts){Statement s(db.db,q);s.text(1,snap.bytes);s.done();}
  if(db.scalar("SELECT COALESCE(MAX(tx),0) FROM temporal_transactions")>snap.index||
     db.scalar("SELECT COUNT(*) FROM temporal_transactions WHERE tx<1 OR request_id<1 OR recorded_at NOT BETWEEN -8640000000000000 AND 8640000000000000 OR logical>9007199254740991")||
-    db.scalar("SELECT COUNT(*) FROM local_receipts r LEFT JOIN temporal_transactions t ON t.tx=r.log_index AND t.request_id=r.request_id WHERE t.tx IS NULL OR r.outcome!='applied'")||
+    db.scalar("SELECT COUNT(*) FROM local_receipts r LEFT JOIN temporal_transactions t ON t.tx=r.log_index AND t.request_id=r.request_id WHERE t.tx IS NULL OR r.outcome NOT IN ('applied','workflow-duplicate','workflow-conflict','workflow-invalid','workflow-missing','workflow-finished')")||
     db.scalar("SELECT COUNT(*) FROM temporal_transactions t LEFT JOIN local_receipts r ON r.log_index=t.tx AND r.request_id=t.request_id WHERE r.request_id IS NULL")||
     db.scalar("SELECT COUNT(*) FROM temporal_versions v LEFT JOIN temporal_transactions a ON a.tx=v.tx_from LEFT JOIN temporal_transactions b ON b.tx=v.tx_to WHERE a.tx IS NULL OR (v.tx_to IS NOT NULL AND b.tx IS NULL) OR v.valid_from NOT BETWEEN -8640000000000000 AND 8640000000000000 OR (v.valid_to IS NOT NULL AND v.valid_to NOT BETWEEN -8640000000000000 AND 8640000000000000) OR NOT json_valid(v.value_json)")||
     db.scalar("SELECT COUNT(*) FROM temporal_versions WHERE json_type(value_json)!='object'"))
@@ -84,6 +87,7 @@ static void install_application(Db& db,const Snapshot& snap){
 struct NodeHost {
  Db& db;int id,n,port,fd=-1;bool initializing=false,fatal=false,installPending=false,snapshotDirty=false;
  Snapshot snapshot;Stage stage;
+ std::unique_ptr<NativeTlsTransport> tls;
  std::chrono::steady_clock::time_point start=std::chrono::steady_clock::now();
  NodeHost(Db& d,int i,int count,int p):db(d),id(i),n(count),port(p){}
  ~NodeHost(){if(fd>=0)::close(fd);}
@@ -101,6 +105,15 @@ struct NodeHost {
    Statement q(db.db,"SELECT node_id,peers,base_port FROM native_raft_config");
    if(q.row()){if(q.number(0)!=id||q.number(1)!=n||q.number(2)!=port)throw std::runtime_error("Native Raft identity mismatch");}
    else{if(db.scalar("SELECT COUNT(*) FROM temporal_transactions")!=0)throw std::runtime_error("Refusing nonempty application without Raft configuration");Statement s(db.db,"INSERT INTO native_raft_config VALUES(1,?,?,?)");s.integer(1,id);s.integer(2,n);s.integer(3,port);s.done();}
+   db.exec("CREATE TABLE IF NOT EXISTS native_raft_transport(singleton INTEGER PRIMARY KEY CHECK(singleton=1),manifest TEXT NOT NULL)");
+   const std::string manifest=tls?tls->manifest():"udp-lab";
+   Statement mode(db.db,"SELECT manifest FROM native_raft_transport WHERE singleton=1");
+   if(mode.row()){if(mode.str(0)!=manifest)throw std::runtime_error("Native transport mode or peer pin mismatch");}
+   else {
+    // Pre-transport-manifest journals originated in the UDP-only lab.
+    if(tls&&db.scalar("SELECT COUNT(*) FROM native_raft_state")!=0)throw std::runtime_error("Explicit migration required for existing UDP database");
+    Statement w(db.db,"INSERT INTO native_raft_transport VALUES(1,?)");w.text(1,manifest);w.done();
+   }
    db.exec("COMMIT");
   }catch(...){db.exec("ROLLBACK");throw;}
  }
@@ -130,6 +143,7 @@ static int field(const void* bytes,int i){int v;std::memcpy(&v,static_cast<const
 extern "C" void host_send(const void* bytes,int len){
  if(!node||len!=FRAME||field(bytes,1)!=node->id)throw std::runtime_error("Invalid outgoing Raft frame");
  int to=field(bytes,2);if(to<0||to>=node->n||to==node->id)throw std::runtime_error("Invalid outgoing peer");
+ if(node->tls){node->tls->send(bytes,len,to);return;}
  sockaddr_in a{};a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);a.sin_port=htons(node->port+to);
  auto rc=sendto(node->fd,bytes,len,0,reinterpret_cast<sockaddr*>(&a),sizeof a);
  if(rc<0&&errno!=EAGAIN&&errno!=EWOULDBLOCK&&errno!=ENOBUFS&&errno!=EINTR)throw std::runtime_error("Loopback send failed");
@@ -209,6 +223,7 @@ static Host parse(Db& db,int request,const std::string& raw){
  double to=INF;if(s.str(14)=="integer"){I t=s.number(15);if(t<-TIME||t>TIME)throw std::runtime_error("Timestamp out of range");to=double(t);}else if(!s.null(14)&&s.str(14)!="null")throw std::runtime_error("Invalid end time");
  if(!(from<to))throw std::runtime_error("Invalid span");
  std::string relation=s.str(9),key=s.str(11),op=s.str(7),json;validate_names(relation,key);
+ std::string lower;for(char ch:relation)lower+=ch>='A'&&ch<='Z'?ch+32:ch;if(lower=="workflow_events")throw std::runtime_error("Reserved workflow relation");
  if(key.find('\0')!=std::string::npos||relation.find('\0')!=std::string::npos)throw std::runtime_error("NUL in identifier");
  bool set=op=="set";if(!set&&op!="delete")throw std::runtime_error("Invalid operation");
  if(set){if(s.str(16)!="object")throw std::runtime_error("Expected object");json=canonical_json(db,s.str(17));}
@@ -221,10 +236,13 @@ extern "C" void host_event(int kind,int,int index,int,int request){
  if(kind!=10||request==0)return;
  const auto* p=reinterpret_cast<const char*>(payload_ptr(index));if(!p)throw std::runtime_error("Missing committed command");
  std::size_t len=0;while(len<PAYLOAD_BYTES&&p[len])++len;if(len==0||len>=PAYLOAD_BYTES)throw std::runtime_error("Invalid committed command");
- auto c=parse(node->db,request,std::string(p,len));c.forcedRevision=index;mutate(node->db,c,false);
+ std::string raw(p,len);
+ if(workflow_replication::is_command(node->db,raw)){workflow_replication::apply(node->db,request,index,raw);return;}
+ auto c=parse(node->db,request,raw);c.forcedRevision=index;mutate(node->db,c,false);
  if(c.outcome!="applied")throw std::runtime_error("Replicated request conflict");
 }
 static void receive_frames(){
+ if(node->tls){NativeTlsTransport::Frame frame{};for(int i=0;i<256&&node->tls->receive(frame);++i){std::memcpy(reinterpret_cast<void*>(inbox_ptr()),frame.data(),FRAME);deliver(node->now(),FRAME);}return;}
  for(int i=0;i<256;++i){
   std::array<unsigned char,FRAME+1> frame{};sockaddr_in a{};socklen_t n=sizeof a;
   auto size=recvfrom(node->fd,frame.data(),frame.size(),0,reinterpret_cast<sockaddr*>(&a),&n);
@@ -239,13 +257,13 @@ static void command_line(const std::string& line){
  try{
   std::istringstream input(line);std::string op;input>>op;
   if(op=="status"){
-   std::cout<<"{\"id\":"<<node->id<<",\"role\":"<<get(1,0)<<",\"term\":"<<get(2,0)<<",\"last\":"<<get(4,0)<<",\"commit\":"<<get(5,0)<<",\"applied\":"<<get(6,0)<<",\"base\":"<<get(16,0)<<",\"snapshotBytes\":"<<host_snapshot_size()<<",\"revision\":"<<node->db.scalar("SELECT COALESCE(MAX(tx),0) FROM temporal_transactions")<<"}\n";
+   std::cout<<"{\"id\":"<<node->id<<",\"role\":"<<get(1,0)<<",\"term\":"<<get(2,0)<<",\"last\":"<<get(4,0)<<",\"commit\":"<<get(5,0)<<",\"applied\":"<<get(6,0)<<",\"base\":"<<get(16,0)<<",\"snapshotBytes\":"<<host_snapshot_size()<<",\"transport\":"<<quote(node->tls?"mtls13":"udp-lab")<<",\"tlsReceived\":"<<(node->tls?node->tls->received():0)<<",\"tlsRejected\":"<<(node->tls?node->tls->denied():0)<<",\"tlsDropped\":"<<(node->tls?node->tls->lost():0)<<",\"revision\":"<<node->db.scalar("SELECT COALESCE(MAX(tx),0) FROM temporal_transactions")<<"}\n";
   }else if(op=="compact"){
    const int ok=compact_log();std::cout<<"{\"compacted\":"<<(ok?"true":"false")<<",\"base\":"<<get(16,0)<<"}\n";
   }else if(op=="submit"){
    std::string id,raw;input>>id;std::getline(input,raw);auto first=raw.find_first_not_of(" \t");if(first==std::string::npos)throw std::runtime_error("Missing command");raw.erase(0,first);
    int request=static_cast<int>(integer(id,1,2147483646));if(get(1,0)!=2)throw std::runtime_error("Not leader");
-   auto validated=parse(node->db,request,raw);
+   if(workflow_replication::is_command(node->db,raw))workflow_replication::parse(node->db,raw);else parse(node->db,request,raw);
    std::string existing=receipt(request);
    if(!existing.empty()&&existing!=raw)throw std::runtime_error("Idempotency key conflict");
    if(existing.empty())for(int k=get(16,0)+1;k<=get(4,0);++k)if(get(13,k)==request){
@@ -266,16 +284,17 @@ static void command_line(const std::string& line){
 }
 int main(int argc,char** argv){
  try{
-  if(argc!=5)throw std::runtime_error("Usage: raftdb-raft-local DB NODE_ID PEERS BASE_UDP_PORT");
+  if(argc!=5&&(argc!=10||std::string(argv[5])!="--tls"))throw std::runtime_error("Usage: raftdb-raft-local DB NODE_ID PEERS BASE_PORT [--tls CA CERT KEY PIN_DIRECTORY]");
+  std::signal(SIGPIPE,SIG_IGN);
   int n=static_cast<int>(integer(argv[3],3,7));if(n!=3&&n!=5&&n!=7)throw std::runtime_error("Expected 3, 5 or 7 nodes");
   int id=static_cast<int>(integer(argv[2],0,n-1)),port=static_cast<int>(integer(argv[4],1024,65535-n));
-  Db db(argv[1]);db.init();db.exec("PRAGMA synchronous=FULL");NodeHost host(db,id,n,port);node=&host;host.open();host.configure();host.recover();
+  Db db(argv[1]);db.init();db.exec("PRAGMA synchronous=FULL");NodeHost host(db,id,n,port);node=&host;if(argc==10)host.tls=std::make_unique<NativeTlsTransport>(id,n,port,argv[6],argv[7],argv[8],argv[9]);else host.open();host.configure();host.recover();
   std::cout<<"{\"ready\":"<<id<<"}\n"<<std::flush;
   std::string pending;bool running=true;
   while(running){
    pollfd fds[2]={{host.fd,POLLIN,0},{STDIN_FILENO,POLLIN,0}};
    int rc=poll(fds,2,10);if(rc<0&&errno!=EINTR)throw std::runtime_error("poll failed");
-   if(rc>0&&fds[0].revents&POLLIN)receive_frames();
+   if(host.tls||(rc>0&&fds[0].revents&POLLIN))receive_frames();
    tick(host.now());
    if(rc>0&&fds[1].revents&(POLLIN|POLLHUP)){
     char bytes[2048];auto count=::read(STDIN_FILENO,bytes,sizeof bytes);
