@@ -289,7 +289,7 @@ Identity administration now validates slot numbers, canonical unsigned epoch str
 
 Batch B adds opt-in enrollment for slots declared empty in the immutable genesis. A security administrator commits the candidate's unique CA-issued credential after proof of possession. An external authority and a majority of the current voters attest the checkpoint used for offline first provisioning. The new host resumes as a restricted learner, then catches up and can be promoted through the authenticated membership API. Native, pipe-host and actual Wasmer integration gates cover enrollment, interrupted publication, replay, catch-up and promotion. See [RECOVERY.md](RECOVERY.md#first-enrollment-of-an-unconfigured-slot-experimental).
 
-The experimental identity workflow runs full native Raft failover, minority denial and snapshot catch-up over mTLS across three Linux network namespaces. The hosted runner gives each node its own network stack and DNS names. Physical multi-host and power-loss validation still require dedicated hardware. Independent-record loss and expired-publication repair also remain open. Batch C and R4c remain planned.
+The experimental identity workflow runs full native Raft failover, minority denial and snapshot catch-up over mTLS across three Linux network namespaces. The hosted runner gives each node its own network stack and DNS names. Physical multi-host and power-loss validation still require dedicated hardware. Expired pending publications support fresh quorum and independent authority approval for the exact verified file and checkpoint. Independent-record loss remains open. Batch C and R4c remain planned.
 
 ## Phase 4 — C++ analytical execution
 

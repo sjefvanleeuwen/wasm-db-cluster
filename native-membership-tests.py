@@ -245,9 +245,10 @@ with tempfile.TemporaryDirectory() as d:
             importer=os.environ['RAFTDB_RECOVERY_IMPORTER']
             runtime=os.getenv('RAFTDB_RECOVERY_RUNTIME','native')
             offline_args=[db,target,3,port,runtime,pins]
-            def offline(op,*args,expected=0,interrupt=None):
+            def offline(op,*args,expected=0,interrupt=None,now=None):
                 settings=env()
                 if interrupt:settings['RAFTDB_TEST_RECOVERY_INTERRUPT']=interrupt
+                if now is not None:settings['RAFTDB_TEST_RECOVERY_TIME']=str(now)
                 p=subprocess.run([importer,op,*map(str,args)],env=settings,capture_output=True,text=True,timeout=30)
                 assert p.returncode==expected,(op,p.returncode,p.stdout,p.stderr)
                 return json.loads(p.stdout) if expected==0 else p.stderr
@@ -295,7 +296,32 @@ with tempfile.TemporaryDirectory() as d:
             reject(args(target),'pending recovery publication')
             offline('--recovery-resume',*offline_args,expected=86,interrupt='after-floors')
             reject(args(target),'pending recovery publication')
-            published=offline('--recovery-resume',*offline_args)
+            assert 'Only expired' in offline('--recovery-renew-challenge',*offline_args,expected=1)
+            expired=challenge['expires']
+            assert 'authorization expired' in offline('--recovery-resume',*offline_args,expected=1,now=expired)
+            renewal=offline('--recovery-renew-challenge',*offline_args,now=expired)
+            assert renewal['firstEnrollment'] and renewal['nonce']!=challenge['nonce']
+            assert 'outstanding' in offline('--recovery-renew-challenge',*offline_args,expected=1,now=expired)
+            renewed=offline('--enrollment-manifest',checkpoint_paths[0],target,renewal['nonce'],
+                            renewal['issued'],renewal['expires'],now=expired)['manifest']
+            fresh_votes=[offline('--recovery-endorse',checkpoint_paths[i],renewed,certs/f'node{i}.pem',certs/f'node{i}.key',
+                                 now=expired) for i in range(2)]
+            old_bundle=bundle
+            bundle={**bundle,'manifest':renewed,'endorsements':fresh_votes,
+                    'authoritySignature':sign_enrollment('authority',bytes.fromhex(renewed))}
+            floors={name:(identity/('node3.'+name)).read_bytes() for name in ('hard-state','security-floor')}
+            write_enrollment(endorsements=fresh_votes[:1])
+            assert 'renewal authorization rejected' in offline('--recovery-renew',*offline_args,*extra,expected=1,now=expired)
+            altered={**exports[0],'snapshot':exports[0]['snapshot']+' '}
+            write_enrollment(checkpoint=altered)
+            assert 'renewal authorization rejected' in offline('--recovery-renew',*offline_args,*extra,expected=1,now=expired)
+            assert all((identity/('node3.'+name)).read_bytes()==data for name,data in floors.items())
+            write_enrollment()
+            offline('--recovery-renew',*offline_args,*extra,expected=86,interrupt='after-renewal',now=expired)
+            reject(args(target),'pending recovery publication')
+            published=offline('--recovery-resume',*offline_args,now=expired)
+            bundle=old_bundle
+            write_enrollment()
             assert published=={'published':True,'slot':target,'checkpointIndex':generated['checkpointIndex'],
                                'voting':False,'networkStarted':False},published
             assert 'absent database' in offline('--enrollment-import',*offline_args,*extra,expected=1)
@@ -322,7 +348,7 @@ with tempfile.TemporaryDirectory() as d:
             start(target)
             until(lambda:stable(15))
             assert call(target,'receipt 97')['outcome']=='applied'
-            print('PASS: unpinned slot proof, signed learner provisioning, interrupted publication, promotion and restart')
+            print('PASS: unpinned slot proof, signed learner provisioning, interrupted publication, renewed attestation, promotion and restart')
             sys.exit(0)
         if experimental:
             registry=config['identityRegistry']

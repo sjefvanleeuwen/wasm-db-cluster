@@ -74,39 +74,22 @@ inline bool recovery_signature(EVP_PKEY* key,const RecoveryMessage& msg,const st
      EVP_PKEY_CTX_set_rsa_pss_saltlen(ctx,RSA_PSS_SALTLEN_DIGEST)<=0))return false;
  return EVP_DigestVerify(md.get(),signature.data(),signature.size(),msg.data(),msg.size())==1;
 }
-inline bool verify_recovery_bundle(const RecoveryManifest& m,const RecoveryFloor& floor,const Registry& registry,
+inline bool verify_recovery_attestation(const RecoveryManifest& m,const Registry& registry,
  const void* snapshot,std::size_t snapshotSize,EVP_PKEY* trustedAuthority,
  const std::vector<unsigned char>& authoritySignature,X509_STORE* trust,
  const std::vector<RecoveryEndorsement>& endorsements,std::uint64_t now){
  RecoveryMessage message{};
- if(!trustedAuthority||!trust||!recovery_message(m,message)||m.cluster!=floor.cluster||m.cluster!=registry.cluster()||
-    m.nonce!=floor.nonce||m.slot!=floor.slot||floor.allowed>=128||
-    m.firstEnrollment!=floor.firstEnrollment||
-    m.epoch<=floor.epochs[m.slot]||m.configIndex<floor.configIndex||m.checkpointIndex<floor.commit||m.currentTerm<floor.term||
+ if(!trustedAuthority||!trust||!recovery_message(m,message)||m.cluster!=registry.cluster()||
     now<m.issued||now>=m.expires||now>static_cast<std::uint64_t>(std::numeric_limits<std::time_t>::max())||
     snapshotSize>16u*1024u*1024u||endorsements.size()>slots)return false;
  Pin actual{},registryHash{};
  const auto encodedRegistry=registry.snapshot();
  if(!recovery_digest(snapshot,snapshotSize,actual)||actual!=m.snapshotDigest||
     !recovery_digest(encodedRegistry.data(),encodedRegistry.size(),registryHash)||registryHash!=m.registryDigest)return false;
- unsigned allowed=active_mask(registry);
+ const auto allowed=active_mask(registry);
  if((m.voters&~allowed)||!(allowed&(1u<<m.slot)))return false;
- if(m.firstEnrollment){
-  if(floor.previousCertificate!=Pin{}||floor.previousPublicKey!=Pin{}||floor.epochs[m.slot]||
-     (floor.allowed&(1u<<m.slot)))return false;
- }else if(floor.previousCertificate==Pin{}||floor.previousPublicKey==Pin{}||
-    m.certificate==floor.previousCertificate||m.publicKey==floor.previousPublicKey||
-    registry.public_key(floor.previousCertificate)!=floor.previousPublicKey)return false;
  const auto& target=registry.records()[m.slot];
  if(target.epoch!=m.epoch||target.active!=m.certificate||registry.public_key(target.active)!=m.publicKey||target.staged!=Pin{})return false;
- for(unsigned i=0;i<slots;++i){
-  const auto& r=registry.records()[i];
-  if(r.epoch<floor.epochs[i]||((allowed&~floor.allowed)&(1u<<i)&&floor.epochs[i]))return false;
-  if(floor.certificates[i]!=Pin{}){
-   if(registry.public_key(floor.certificates[i])!=floor.keys[i])return false;
-   if(r.epoch==floor.epochs[i]&&(r.active!=floor.certificates[i]||registry.public_key(r.active)!=floor.keys[i]))return false;
-  }else if(floor.keys[i]!=Pin{})return false;
- }
  // Authority signature is mandatory and must be from an independently
  // configured key, never a public key supplied by the bundle.
  if(!recovery_signature(trustedAuthority,message,authoritySignature))return false;
@@ -126,5 +109,29 @@ inline bool verify_recovery_bundle(const RecoveryManifest& m,const RecoveryFloor
   seen|=1u<<e.slot;
  }
  return population(seen)>population(m.voters)/2;
+}
+inline bool verify_recovery_bundle(const RecoveryManifest& m,const RecoveryFloor& floor,const Registry& registry,
+ const void* snapshot,std::size_t snapshotSize,EVP_PKEY* trustedAuthority,
+ const std::vector<unsigned char>& authoritySignature,X509_STORE* trust,
+ const std::vector<RecoveryEndorsement>& endorsements,std::uint64_t now){
+ if(m.slot>=slots||m.cluster!=floor.cluster||m.nonce!=floor.nonce||m.slot!=floor.slot||floor.allowed>=128||
+    m.firstEnrollment!=floor.firstEnrollment||m.epoch<=floor.epochs[m.slot]||
+    m.configIndex<floor.configIndex||m.checkpointIndex<floor.commit||m.currentTerm<floor.term)return false;
+ const auto allowed=active_mask(registry);
+ if(m.firstEnrollment){
+  if(floor.previousCertificate!=Pin{}||floor.previousPublicKey!=Pin{}||floor.epochs[m.slot]||
+     (floor.allowed&(1u<<m.slot)))return false;
+ }else if(floor.previousCertificate==Pin{}||floor.previousPublicKey==Pin{}||
+    m.certificate==floor.previousCertificate||m.publicKey==floor.previousPublicKey||
+    registry.public_key(floor.previousCertificate)!=floor.previousPublicKey)return false;
+ for(unsigned i=0;i<slots;++i){
+  const auto& r=registry.records()[i];
+  if(r.epoch<floor.epochs[i]||((allowed&~floor.allowed)&(1u<<i)&&floor.epochs[i]))return false;
+  if(floor.certificates[i]!=Pin{}){
+   if(registry.public_key(floor.certificates[i])!=floor.keys[i])return false;
+   if(r.epoch==floor.epochs[i]&&(r.active!=floor.certificates[i]||registry.public_key(r.active)!=floor.keys[i]))return false;
+  }else if(floor.keys[i]!=Pin{})return false;
+ }
+ return verify_recovery_attestation(m,registry,snapshot,snapshotSize,trustedAuthority,authoritySignature,trust,endorsements,now);
 }
 }

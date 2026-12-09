@@ -174,6 +174,16 @@ static void install_application(Db& db,const Snapshot& snap){
    throw std::runtime_error("Invalid snapshot application history");
 }
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT) && !defined(RAFTDB_WASI_PIPE)
+static void verify_recovery_leaf(X509* localCert,X509_STORE* trust,std::uint64_t now){
+ // Validate the replacement leaf against both TLS purposes at trusted time.
+ for(int purpose:{X509_PURPOSE_SSL_CLIENT,X509_PURPOSE_SSL_SERVER}){
+  std::unique_ptr<X509_STORE_CTX,decltype(&X509_STORE_CTX_free)> verify(X509_STORE_CTX_new(),X509_STORE_CTX_free);
+  if(!localCert||X509_check_ca(localCert)!=0||!verify||X509_STORE_CTX_init(verify.get(),trust,localCert,nullptr)!=1||
+     X509_STORE_CTX_set_purpose(verify.get(),purpose)!=1)throw std::runtime_error("Invalid replacement certificate");
+  X509_VERIFY_PARAM_set_time(X509_STORE_CTX_get0_param(verify.get()),static_cast<std::time_t>(now));
+  if(X509_verify_cert(verify.get())!=1)throw std::runtime_error("Untrusted replacement certificate");
+ }
+}
 // Offline staging artifact only: never write the live enrolled path, token,
 // transport binding or native_raft_state table here. The distinct application
 // ID prevents ordinary hosts from opening this artifact as a live database.
@@ -197,14 +207,7 @@ static void stage_verified_recovery(Db& db,const std::string& exported,
  auto payload=checkpoint_payload(c);
  if(!verify_recovery_bundle(manifest,floor,c.registry,payload.data(),payload.size(),authority,authoritySignature,trust,endorsements,now))
   throw std::runtime_error("Recovery checkpoint authorization rejected");
- // Validate the replacement leaf against both TLS purposes at trusted time.
- for(int purpose:{X509_PURPOSE_SSL_CLIENT,X509_PURPOSE_SSL_SERVER}){
-  std::unique_ptr<X509_STORE_CTX,decltype(&X509_STORE_CTX_free)> verify(X509_STORE_CTX_new(),X509_STORE_CTX_free);
-  if(X509_check_ca(localCert)!=0||!verify||X509_STORE_CTX_init(verify.get(),trust,localCert,nullptr)!=1||
-     X509_STORE_CTX_set_purpose(verify.get(),purpose)!=1)throw std::runtime_error("Invalid replacement certificate");
-  X509_VERIFY_PARAM_set_time(X509_STORE_CTX_get0_param(verify.get()),static_cast<std::time_t>(now));
-  if(X509_verify_cert(verify.get())!=1)throw std::runtime_error("Untrusted replacement certificate");
- }
+ verify_recovery_leaf(localCert,trust,now);
  std::vector<unsigned char> bytes(state_capacity());
  int size=identity_recovery_journal(bytes.data(),static_cast<int>(bytes.size()),manifest.slot,c.index,c.term,c.state,c.voters,c.configIndex,
   manifest.currentTerm,floor.term,floorVote,floor.commit);
