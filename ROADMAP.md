@@ -28,7 +28,7 @@ Source revision `a38792f2806e3bc38ff06e2003ef4bafd39de538` passed the local Ubun
 | DNS peer routing | Both runtimes in the `60b1482` archive passed failover across three isolated Docker network namespaces. The former leader rejoined at a different IP under its existing DNS name, caught up by snapshot, and returned both historical revisions. |
 | Packages and upgrade | The `60b1482` identity archive passed signed enrollment, promotion and restart using both extracted runtimes. Native and Wasmer three-node clusters upgraded from `6898062` to that archive with historical reads, retained identity operations and independent election records intact. |
 
-The published baseline is `6898062` on `main`. The later preview candidate and its verification are local. Physical multi-host and power-loss validation are parked. Native database-level encryption remains deferred and R4c Key Vault is planned separately. Ontology stays in [PR #3](https://github.com/sjefvanleeuwen/wasm-db-cluster/pull/3). [Identity dashboard merge](https://github.com/sjefvanleeuwen/wasm-db-cluster/pull/14)
+The identity dashboard first reached `main` at `6898062`. The engine preview above was verified locally. Physical multi-host and power-loss validation are parked. Native database-level encryption remains deferred and R4c Key Vault is planned separately. Ontology stays in [PR #3](https://github.com/sjefvanleeuwen/wasm-db-cluster/pull/3). [Identity dashboard merge](https://github.com/sjefvanleeuwen/wasm-db-cluster/pull/14)
 
 ## Rules
 - Authorization is evaluated at current policy time and policy revision, independently of historical data query time. Auditors may inspect old policies only under current authorization.
