@@ -190,3 +190,17 @@ Implementation increment (011e67a, 822e477, 81ecea3, b6471d7, 654ed44, 1671845, 
 The real native TLS regression step in run 48361496108 passed, including authenticated staged-credential commitment, exact intent, unchanged active pins, learner snapshot and restart recovery. Full native/sidecar-to-pipe CI run 48361516126 and core run 48361584557 were still in progress when recorded. Actual wasm32/Wasmer regression is now included in the existing Wasmer CI workflow and must pass before Batch A verification closes. Experimental binaries are not published as production artifacts. No additional dependencies or JavaScript introduced.
 
 Batch A status: implementation advanced through authenticated staging and shared proof bridge; verification pending, not complete. Batch B remains gated on verified transport enforcement and distributed identity recovery before any activation or live certificate substitution.
+
+#### Batch B — committed fixed-pin transport policy, static endpoints and local security floor
+
+Batch A native/pipe CI 48361516126 and core CI 48361584557 passed. Downstream Wasmer workflow was skipped; a separate experimental push-triggered Wasmer job now builds the pinned SDK/SQLite and tests actual guest execution.
+
+Implemented (daaf9ed, ae67669, c0296e2, cbe8d0b, a7d66d9, ee55ca1, b111adf, 3184fb4): cluster-specific TLS ALPN, fail-closed authorization of the original pinned certificate subset derived from applied identity state, per-policy generation invalidation of sessions and queued frames, and explicit seven-slot IPv4 peer endpoint configuration. Real TLS and native/pipe process regression run 48363115929 passed. This does not allow replacement credentials or prove partitioned old-quorum fencing. Static addresses are not automatic discovery.
+
+Implemented (74acdef, 5c0bb50, 578b263, 0f38160): authenticated identityCancelStage with epoch/fingerprint CAS and retained credential history. Run 48363316166 failed on ambiguous C++ Change type; corrected by 0f38160, fresh verification required.
+
+Implemented (a2c12ad, 24ece7a, 574364b, 5f65e11): independent local token-bound monotonic security floor for per-slot epochs, committed configuration index and nonexpanding permitted fixed-pin mask. Native and WASI sidecar check fully replayed state before opening the transport gate; atomic fsynced publication precedes policy enablement. Experimental adoption and missing-floor resume denied. Real stale database backup and missing floor regressions added; not yet verified. No automatic migration of earlier experimental databases. Ordinary modes unchanged. This is not a distributed vote/term fence or protection if both volumes are rolled back.
+
+CI workflow (ee5f2b0, 5a5a02d) now directly schedules actual Wasmer verification, including pinned SQLite build; security boundaries documented (570d3a9).
+
+Batch B remains partial. No active credential rotation, live revocation, automatic discovery, remote multi-host verification or lost-disk voter replacement enabled. Need verified current CI plus a safe distributed reconfiguration/replacement protocol and adversarial partition tests before admission/rotation can be enabled. Existing fixed-pin TLS enforcement only narrows credentials; experimental APIs expose stage/cancel, not activation. Batch C and R4c remain planned.
