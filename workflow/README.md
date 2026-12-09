@@ -1,15 +1,16 @@
 # RaftDB workflow engine — parallel track W
 
-This module is independent of database migration track M. It uses portable C++17 with no third-party dependencies. The database never depends on the workflow engine.
+This module is independent of database migration track M. The portable execution kernel uses C++17 with no third-party dependencies. Native adapters use SQLite/OpenSSL, and the optional XML importer uses libxml2. The database storage layer does not depend on workflow semantics; the native Raft host integrates both.
 
 | Milestone | Scope | Status |
 |---|---|---|
 | W1 | Deterministic version-pinned state machine, start/signal, optimistic revision, command deduplication, independent tests | Verified: native CI run 48232327193 |
 | W2 | Native temporal store adapter, replicated atomic transitions, historical valid/transaction-time queries | Local adapter verified in CI run 48232956242; W2b native replicated adapter verified in CI run 48233437506 |
-| W3 | Durable timers, activities, retries, transactional outbox, fencing and recovery | W3a verified including causality refinement (48233896045); W3b activity queue verified in CI 48234320193; worker/outbox remain |
-| W4 | Parallel tokens, joins, compensation and subflows | Planned |
-| W5 | BPMN/DMN import and validation, human tasks, authorization and AI activities | Planned |
-| W6 | Browser WASM and WASI host integration, process mining, simulation and benchmarks | Planned |
+| W3 | Durable timers, activities, retries, transactional outbox, fencing and recovery | W3a/W3b verified; W3c leader scheduler verified in native CI 48235042276; worker adapter implemented, final CI pending; generalized business outbox outstanding |
+| W4 | Parallel tokens, joins, compensation and subflows | Bounded product graph and explicit subflow/compensation paths implemented; native tests passed 48235042276; independent durable child/activity tokens and automatic saga orchestration outstanding |
+| W5 | BPMN/DMN import and validation, human tasks, authorization and AI activities | Strict XML subset, decision tables and task-policy/worker interfaces implemented; native tests passed 48235042276; authenticated task enforcement and broader standard support outstanding |
+| W6 | Browser WASM and WASI/Wasmer host integration | Portable kernel passed Wasmer CI 48235215911; browser compiled, initial browser test blocked by missing frontend lockfile, fixed CI install; latest cross-target verification pending; full distributed DB adapters outstanding |
+| W7 | Temporal process mining, historical simulation, benchmarks | Native metrics and historical simulation verified 48235215911; benchmark added, latest CI pending |
 
 ## Build
 
@@ -64,3 +65,29 @@ A workflow start or signal can optionally include activity {id,kind,success,fail
 The trusted operator submits op activity with instance, id, worker, action and now. claim adds duration (1..86400000 ms); a committed claim's receipt revision is its fencing token. complete/fail/expire supply fence. Claims are serialized by Raft; expired leases may be reclaimed while attempts remain. Failure/expiry with remaining attempts returns the task to ready with fixed retry backoff. Exhaustion emits the failure event; completion emits the success event. Workflow transition, activity record and receipt are atomic. Wrong worker, old fence, premature expiry, stale revision and late completion cannot advance the workflow. The expiry command uses the recorded worker identity; it is a trusted scheduler operation, not a worker-authentication mechanism. All supplied times are explicit and must come from a trusted host. The state machine performs no external side effects.
 
 Workers must wait for an applied claim receipt, use the stable instance/activity ID as an external idempotency key and pass the fence to downstream systems that support it. External side effects are at-least-once, not exactly-once. A worker dispatcher, trusted time source, automatic lease renewals/expiry polling, result payloads, authenticated worker identity, generalized outbox, and atomic business mutations are not implemented. Full-history scans remain unoptimized. Native UDP/mTLS tests cover atomic creation, lease conflicts, expiry, retry delay, exhaustion, failover and snapshot recovery; all four native CTest suites passed in CI 48234320193. No browser/WASI claims.
+
+## W3c — scheduler and worker bridge
+
+The trusted native host exposes scheduler-tick NOW, scheduler-on and scheduler-off. When enabled on a node, its loop proposes due timer fires or expired activity leases every 250 ms, only when leader and fully applied through the current log. Replicas never read wall time in the state machine. Operator request IDs >= 2,000,000,000 are reserved for scheduler-generated requests; the allocator uses durable receipts and waits for prior proposals to settle. Enable on each intended native node after startup to allow automatic scheduling after failover. The toggle is process-local, not replicated. The wall-clock source is the native host OS clock; production clock validation and authenticated worker identities remain required. Do not enable on untrusted hosts.
+
+The activity journal is a specialized transactional work outbox: scheduling is atomic with workflow transition, claims and completion are quorum committed, and the C++ WorkerTransport/OperatorTransport adapter accepts a host-provided committed-submission callback and clock. The callback must allocate unique request IDs, wait for the receipt, and distinguish ambiguous outcomes. No external API or AI handler runs on a Raft replica; callers supply handlers and stable idempotency keys. A general outbox for arbitrary business mutations, durable worker service, payload/result data and heartbeat renewal remain outstanding.
+
+## W4 — bounded composition
+
+composition.hpp compiles reachable product states for independent branches (default maximum 24 states), names branch events b0_EVENT etc., and uses an AND join when every branch is terminal. It reuses the ordinary durable Engine and the existing Raft workflow command protocol. It does not launch multiple activities concurrently for one instance: current activity/timer bindings are single-workflow-revision based. The inline-subflow compiler namespaces child states and links a terminal parent call site via enter; child instances are not separately persisted. The compensation compiler creates explicit reverse-order undo paths; automatic compensation stack persistence, child-instance orchestration and arbitrary fork/join BPMN graphs are future work. The native integration test executes a two-branch product graph through Raft and verifies the join and temporal metrics.
+
+## W5 — process modeling and task governance
+
+workflow_model BPMN_FILE VERSION imports a bounded BPMN 2.0 XML subset (one process, start/end events, basic/user/service tasks, exclusive gateway, named sequence flows interpreted as explicit events). It emits the compact graph JSON for existing start commands. It rejects unsupported node semantics and DTDs, disables network resolution, and bounds input size. The graph must still fit the 511-byte native Raft envelope; large models require a future definition registry. It does not claim BPMN conformance, automatic gateway expression evaluation, or human task lifecycle. DMN import supports one decision table, exact quoted string matches or wildcard, one output, UNIQUE/FIRST hit policy; no general FEEL evaluator. Deny-by-default role/assignee checks and worker handler interfaces are portable helpers, not an authenticated gateway. AI and human handlers can be supplied by a trusted host; the native operator protocol is still not an authorization boundary.
+
+## W6 — portable builds
+
+The portable C++ workflow regression program is built natively, with Emscripten for actual Chromium execution, and with WASI SDK 34 for Wasmer 7.4.2. WASI uses standard WASM exception handling. Initial native and Wasmer CI passed (48235215911); browser compilation passed but npm ci failed because frontend has no lockfile. The pipeline now uses the repository's pinned Playwright dependency via npm install. Latest CI status must be checked before promotion. These are portable kernel tests with an in-memory store, not proof of replicated SQLite persistence in WASM. Full browser DB adapter, WASI SQLite VFS/network/crypto and production distributed runtime remain outstanding. JS is only test/browser host glue.
+
+## W7 — temporal process intelligence
+
+workflow-metrics DEFINITION VERSION TX VALID_AT reads the committed bitemporal event journal at both time coordinates, reports instance/completion/transition counts and per-edge mean effective-time dwell. workflow-simulate INSTANCE TX VALID_AT EVENT... uses the pinned historical graph and visible state and computes an alternate event path in memory without writes, external calls or policy changes. Both are local trusted diagnostics (not quorum-fenced or authorized); metrics has a 100,000-event result scan cap, simulation accepts at most 100 events. These are descriptive event-log metrics and deterministic what-if replay, not probabilistic forecasting, conformance checking or persisted scenario branches. workflow_benchmark measures 100,000 synthetic simulations and 200,000 event observations; run on controlled hardware before comparing targets. No performance guarantee.
+
+## Integration gate
+
+The workflow branch remains separate from the active database main branch. The current native workflow host includes the earlier mTLS baseline from main 2f8b078; main subsequently added native query/domain changes. Reconcile native host and core build-cache dependency tracking with the latest main, rerun full database/provider/browser regressions and complete security review before merging or production use. W3c–W7 have implemented baselines, not full production acceptance.
