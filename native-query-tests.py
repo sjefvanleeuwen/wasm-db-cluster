@@ -1,0 +1,46 @@
+import json,subprocess,sys,tempfile
+from pathlib import Path
+exe=str(Path(sys.argv[1]).resolve())
+with tempfile.TemporaryDirectory() as d:
+    db=str(Path(d)/'q.sqlite')
+    def run(*a,expected=0):
+        r=subprocess.run([exe,db,*map(str,a)],capture_output=True,text=True)
+        assert r.returncode==expected,(a,r.stdout,r.stderr)
+        return json.loads(r.stdout) if r.stdout.strip() else None
+    def apply(i,*changes):
+        return run('apply',i,json.dumps({'op':'temporal','ts':1000+i,'changes':list(changes)}))['revision']
+    def set_(table,key,value,from_=0,to=None):
+        return {'op':'set','table':table,'key':key,'value':value,'from':from_,'to':to}
+    def scan(table,alias=None):
+        return {'op':'scan','table':table,**({'alias':alias} if alias else {})}
+    def query(plan,rev=2,start=0,end=100):
+        return run('query',rev,start,end,json.dumps(plan))['rows']
+    def snap(plan,rev=2,at=50):
+        return run('snapshot',rev,at,json.dumps(plan))['rows']
+    def values(rows):return [r['values'] for r in rows]
+    assert apply(1,set_('products','a',{'id':1,'price':10,'name':'A','v':None}),set_('products','b',{'id':2,'price':20,'name':'B','v':1}),set_('orders','a',{'pid':1,'qty':3}),set_('orders','b',{'pid':2,'qty':4}),set_('edges','a',{'a':1,'b':2}),set_('edges','b',{'a':2,'b':3}))==1
+    assert apply(2,set_('products','a',{'id':1,'price':15,'name':'A','v':None},25,75))==2
+    assert values(snap(scan('products'),1))==[{'id':1,'price':10,'name':'A','v':None},{'id':2,'price':20,'name':'B','v':1}]
+    f={'op':'filter','input':scan('products'),'where':{'op':'and','args':[{'op':'ge','field':'price','value':15},{'op':'not','arg':{'op':'isNull','field':'v'}}]}}
+    assert values(snap(f))==[{'id':2,'price':20,'name':'B','v':1}]
+    j={'op':'join','left':scan('products','p'),'right':scan('orders','o'),'on':[{'left':'p.id','right':'o.pid'}]}
+    rows=query(j);assert len(rows)==4 and any(r['validFrom']==25 and r['validTo']==75 and r['values']['p.price']==15 for r in rows)
+    for op,n in [('leftJoin',4),('semiJoin',4),('antiJoin',0)]:
+        assert len(query({**j,'op':op,'rightFields':['o.pid','o.qty']}))==n
+    group={'op':'group','input':scan('products'),'by':[],'measures':[{'fn':'count','as':'n'},{'fn':'sum','field':'price','as':'total'},{'fn':'avg','field':'price','as':'avg'}]}
+    assert [(r['validFrom'],r['validTo'],r['values']['total']) for r in query(group)]==[(0,25,30),(25,75,35),(75,100,30)]
+    assert values(snap(group))==[{'n':2,'total':35,'avg':17.5}]
+    assert values(snap({'op':'sort','input':scan('products'),'by':[{'field':'price','direction':'desc'}]}))[0]['id']==2
+    assert len(query({'op':'traverse','input':scan('edges'),'fromField':'a','toField':'b','start':1}))==2
+    assert len(query({'op':'joinGraph','inputs':[scan('products','p'),scan('orders','o')],'edges':j['on']}))==4
+    for op,n in [('union',4),('intersect',4),('difference',0)]:
+        assert len(query({'op':op,'left':scan('products'),'right':scan('products')}))==n
+    plan={'op':'project','input':scan('products'),'fields':[{'field':'price','as':'amount'}]}
+    assert values(snap(plan))==[{'amount':15},{'amount':20}]
+    assert len(query({'op':'limit','count':1,'input':scan('products')}))==1
+    assert len(query({**scan('products'),'attribute':{'field':'id','equals':1}}))==3
+    run('snapshot',2,50,json.dumps({'op':'scan','table':'SecurityIdentity'}),expected=1)
+    run('snapshot',2,50,json.dumps({'op':'filter','input':scan('products'),'where':{'op':'eq','field':'missing','value':1}}),expected=1)
+    run('apply',3,json.dumps({'op':'temporal','ts':1003,'changes':[set_('products','c',{'id':3}),set_('products','c',{'id':4})]}),expected=1)
+    assert run('latest')==2
+    print('PASS: native C++ temporal algebra materialized scan/filter/project/sort/join/coverage/set/group/traverse/joinGraph, history, atomic batch validation')

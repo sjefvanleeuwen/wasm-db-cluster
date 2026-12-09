@@ -66,7 +66,7 @@ struct Change {std::string relation,key,json;I from;double to;bool set;};
 struct Version {I id,tx,from;double to;std::string json;};
 struct Host {
  Db& db;I request,revision=0,proposed,logical=0;std::string canonical,outcome="applied";Change change;
- std::vector<Version> rows;std::string error;bool open=false;I forcedRevision=0;
+ std::vector<Version> rows;std::string error;bool open=false;I forcedRevision=0;std::vector<Change> changes;
 };
 static Host* active=nullptr;
 template<class F> static i32 guard(F fn){
@@ -110,7 +110,10 @@ extern "C" i32 host_tx_record(){return guard([]{
 });}
 extern "C" i32 host_tx_replay(){return 0;}
 extern "C" i32 host_tx_savepoint(i32 action){return guard([&]{if(action<0||action>2)return -1;h().db.exec(action==0?"SAVEPOINT integrity_guard":action==1?"RELEASE integrity_guard":"ROLLBACK TO integrity_guard");return 0;});}
-extern "C" i32 host_tx_execute(i32 op){if(op!=2)return -1;auto& c=h();return state_replace(c.revision,c.change.from,c.change.to,c.change.set?1:0);}
+extern "C" i32 host_tx_execute(i32 op){
+ if(op!=2)return -1;auto& c=h();if(!c.changes.empty())return state_batch();
+ return state_replace(c.revision,c.change.from,c.change.to,c.change.set?1:0);
+}
 extern "C" i32 host_tx_integrity(){return 0;} // local format has no user-defined constraints
 extern "C" i32 host_tx_reject_integrity(){h().outcome="rejected: temporal referential integrity";return 0;}
 extern "C" i32 host_tx_receipt(i32){return guard([]{auto& c=h();Statement s(c.db.db,"INSERT INTO local_receipts VALUES(?,?,?,?)");s.integer(1,c.request);s.integer(2,c.revision);s.text(3,c.canonical);s.text(4,c.outcome);s.done();return 0;});}
@@ -132,8 +135,8 @@ extern "C" i32 host_sec_kind(i32){return -1;}
 extern "C" i32 host_sec_after_allowed(i32){return -1;}
 extern "C" i32 host_sec_apply(i32){return -1;}
 extern "C" i32 host_sec_reject(i32){return -1;}
-extern "C" i32 host_batch_count(){return -1;}
-extern "C" i32 host_batch_apply(i32){return -1;}
+extern "C" i32 host_batch_count(){return static_cast<i32>(h().changes.size());}
+extern "C" i32 host_batch_apply(i32 row){return guard([&]{auto& c=h();c.change=c.changes.at(row);return state_replace(c.revision,c.change.from,c.change.to,c.change.set?1:0);});}
 extern "C" i32 host_cascade_rules(){return -1;}
 extern "C" i32 host_cascade_prepare(i32){return -1;}
 extern "C" i32 host_cascade_child(i32){return -1;}
@@ -162,6 +165,25 @@ static std::string canonical_json(Db& db,const std::string& raw){
  if(raw.size()>65536)throw std::runtime_error("Local JSON limit");
  Statement v(db.db,"SELECT json_valid(?)");v.text(1,raw);if(!v.row()||v.number(0)!=1)throw std::runtime_error("Invalid JSON");
  Statement s(db.db,"SELECT json_type(?),json(?)");s.text(1,raw);s.text(2,raw);if(!s.row()||s.str(0)!="object")throw std::runtime_error("Expected JSON object");return s.str(1);
+}
+#include "native-query.h"
+static Host parse_temporal(Db& db,I request,const std::string& raw,bool replicated){
+ using namespace native_query;
+ require(raw.size()<(replicated?512u:65537u),"Command size invalid");auto j=parse(raw);
+ require(j.is_object()&&j.at("op")=="temporal","Only temporal command supported");
+ I recorded=instant(j.at("ts"));const auto& changes=j.at("changes");require(changes.is_array()&&!changes.empty()&&changes.size()<=8,"Expected 1–8 temporal changes");
+ std::set<std::pair<std::string,std::string>> seen;std::vector<Change> batch;
+ for(const auto& ch:changes){
+  require(ch.is_object()&&ch.at("op").is_string()&&ch.at("table").is_string()&&ch.at("key").is_string(),"Invalid temporal change");
+  auto op=ch.at("op").get<std::string>(),table=ch.at("table").get<std::string>(),k=ch.at("key").get<std::string>();validate_names(table,k);require(k.find('\0')==std::string::npos,"Invalid key");
+  require(seen.emplace(table,k).second,"At most one change per entity");
+  I from=ch.contains("from")?instant(ch.at("from")):recorded;double to=ch.contains("to")&&!ch.at("to").is_null()?double(instant(ch.at("to"))):INF;
+  require((!ch.contains("to")||ch.at("to").is_null()||ch.contains("from"))&&from<to,"Invalid temporal span");
+  bool set=op=="set";require(set||op=="delete","Invalid temporal operation");std::string v;
+  if(set){require(ch.at("value").is_object(),"Expected JSON object");v=normalized(ch.at("value")).dump();}
+  batch.push_back({table,k,v,from,to,set});
+ }
+ Host c{db,request,0,recorded,0,raw,"applied",batch.front()};c.changes=std::move(batch);return c;
 }
 static void mutate(Db& db,Host& c,bool emit=true){
  if(active)throw std::runtime_error("Reentrant native state");active=&c;
@@ -192,6 +214,9 @@ int main(int argc,char** argv){
    std::string command="["+quote(op)+","+std::to_string(recorded)+","+quote(relation)+","+quote(key)+","+std::to_string(from)+","+(to==INF?"null":std::to_string(static_cast<I>(to)))+","+(set?value:"null")+"]";
    Host c{db,request,0,recorded,0,command,"applied",{relation,key,value,from,to,set}};mutate(db,c);return c.outcome=="applied"?0:2;
   }
+  if(op=="apply"&&argc==5){auto c=parse_temporal(db,integer(argv[3],1,SAFE),argv[4],false);mutate(db,c);return c.outcome=="applied"?0:2;}
+  if(op=="query"&&argc==7){auto revision=integer(argv[3],0,SAFE),from=integer(argv[4],-TIME,TIME);double to=std::string(argv[5])=="null"?INF:double(integer(argv[5],-TIME,TIME));std::cout<<native_query::query(db,revision,from,to,false,argv[6]).dump()<<"\n";return 0;}
+  if(op=="snapshot"&&argc==6){auto revision=integer(argv[3],0,SAFE),at=integer(argv[4],-TIME,TIME);std::cout<<native_query::query(db,revision,at,double(at)+1,true,argv[5]).dump()<<"\n";return 0;}
   if(op=="get"&&argc==7){read(db,argv[3],argv[4],integer(argv[5],0,SAFE),integer(argv[6],-TIME,TIME),false);return 0;}
   if(op=="history"&&argc==5){read(db,argv[3],argv[4],0,0,true);return 0;}
   throw std::runtime_error("Unsupported local command");

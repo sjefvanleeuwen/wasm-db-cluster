@@ -1,0 +1,247 @@
+#pragma once
+// Shared C++ materialized algebra over a pinned SQLite revision. This file is
+// included by native-runtime.cpp after the provider and validation definitions.
+// Operator-only until a trusted authorization gateway is connected.
+#include <nlohmann/json.hpp>
+#include <algorithm>
+#include <map>
+#include <set>
+#include <functional>
+#include <cmath>
+#include <numeric>
+extern "C" {
+ int qk_capacity(); int qk_abi();
+ double* qk_lhs(); double* qk_rhs(); int* qk_kinds(); int* qk_index();
+ int qk_truth_reset(); int qk_truth_push(int,int); int qk_truth_combine(int,int); int qk_truth_finish(int);
+ int* qk_left_keys();int* qk_right_keys();double* qk_left_from();double* qk_left_to();double* qk_right_from();double* qk_right_to();
+ int* qk_out_left();int* qk_out_right();double* qk_out_from();double* qk_out_to();
+ int qk_join(int,int);int qk_coverage_join(int,int,int);int qk_coalesce(int);
+ int* qk_sort_ranks();int* qk_sort_directions();int qk_sort(int,int);
+ int* qk_group_fns();double* qk_group_values();int* qk_group_present();double* qk_group_results();int* qk_group_result_present();int qk_group(int,int,int);int qk_group_work();
+ double* qk_acc_input();int* qk_acc_present();double* qk_acc_output();int* qk_acc_output_present();
+ int qk_acc_reset(int);int qk_acc_add();int qk_acc_finish();
+ int qk_traverse(int,int,int,double,double);int* qk_path_nodes();int* qk_path_length();
+ double qk_estimate_pairs(int,int);
+}
+namespace native_query {
+using J=nlohmann::json;
+static constexpr int CAP=10000;
+struct Row {J values;double from,to;};
+using Rows=std::vector<Row>;
+using ScanFilter=std::function<J(const std::string&,const J&)>;
+static void require(bool b,const char* s){if(!b)throw std::runtime_error(s);}
+static void cap(const Rows& r){require(r.size()<=CAP,"Temporal query row limit exceeded");}
+static void check(int rc){require(rc>=0,"C++ query kernel rejected input or exceeded resource limit");}
+static std::string name(const J& j,bool field=false){
+ require(j.is_string(),"Expected identifier");auto s=j.get<std::string>();require(!s.empty()&&s.size()<=256,"Invalid identifier");
+ std::size_t p=0;do{
+  auto e=s.find('.',p);if(e==std::string::npos)e=s.size();auto part=s.substr(p,e-p);
+  require(!part.empty()&&part.size()<=48&&letter(part[0])&&part!="constructor"&&part!="prototype"&&part!="__proto__","Invalid identifier");
+  for(char c:part)require(letter(c)||(c>='0'&&c<='9')||c=='_',"Invalid identifier");
+  if(e==s.size())break;require(field,"Unexpected dotted identifier");p=e+1;
+ }while(true);return s;
+}
+static const J& get(const Row& r,const std::string& k){auto it=r.values.find(k);require(it!=r.values.end(),"Unavailable query field");return *it;}
+static double num(const J& v){require(v.is_number(),"Expected number");double d=v.get<double>();require(std::isfinite(d),"Nonfinite number");return d;}
+static bool scalar(const J& v){return v.is_null()||v.is_boolean()||v.is_number()||v.is_string();}
+static J normalized(const J& v,int depth=0){
+ require(depth<=32,"JSON depth exceeded");if(v.is_number()){double d=num(v);return d==0?J(0.0):J(d);}
+ if(v.is_array()){J a=J::array();for(const auto& x:v)a.push_back(normalized(x,depth+1));return a;}
+ if(v.is_object()){J a=J::object();for(auto it=v.begin();it!=v.end();++it)a[it.key()]=normalized(it.value(),depth+1);return a;}return v;
+}
+static std::string key(const J& v){return normalized(v).dump();}
+static std::u16string utf16(const std::string& s){
+ std::u16string out;
+ for(std::size_t i=0;i<s.size();){unsigned c=static_cast<unsigned char>(s[i++]);unsigned v=c;int n=0;
+  if(c>=0xf0){v=c&7;n=3;}else if(c>=0xe0){v=c&15;n=2;}else if(c>=0xc0){v=c&31;n=1;}
+  for(int j=0;j<n;++j){require(i<s.size(),"Invalid UTF8");v=(v<<6)|(static_cast<unsigned char>(s[i++])&63);}
+  if(v>0xffff){v-=0x10000;out.push_back(char16_t(0xd800+(v>>10)));out.push_back(char16_t(0xdc00+(v&1023)));}else out.push_back(char16_t(v));
+ }return out;
+}
+static int type(const J& j){return j.is_boolean()?0:j.is_number()?1:j.is_string()?2:j.is_null()?3:4;}
+static int cmp(const J& a,const J& b){
+ int t=type(a),u=type(b);if(t!=u)return t<u?-1:1;
+ if(t==0){bool x=a.get<bool>(),y=b.get<bool>();return int(x)-int(y);}
+ if(t==1){double x=num(a),y=num(b);return x==y?0:x<y?-1:1;}
+ if(t==2){auto x=utf16(a.get<std::string>()),y=utf16(b.get<std::string>());return x==y?0:x<y?-1:1;}
+ require(t==3,"Scalar comparison required");return 0;
+}
+static int count(const J& j,int lo,int hi){require(j.is_number_integer(),"Expected integer");auto n=j.get<double>();require(n>=lo&&n<=hi,"Integer out of range");return static_cast<int>(n);}
+static I instant(const J& j){require(j.is_number_integer(),"Expected UTC milliseconds");double n=j.get<double>();require(n>=-TIME&&n<=TIME,"Timestamp out of range");return static_cast<I>(n);}
+static J parse(const std::string& text){
+ require(text.size()<=65536,"JSON input exceeds limit");
+ // Reject duplicate keys rather than silently accepting ambiguous plans.
+ std::vector<std::set<std::string>> stack;
+ auto result=J::parse(text,[&](int depth,J::parse_event_t event,J& parsed){
+  require(depth<=40,"JSON depth exceeded");
+  if(event==J::parse_event_t::object_start)stack.emplace_back();
+  if(event==J::parse_event_t::key){require(!stack.empty()&&stack.back().insert(parsed.get<std::string>()).second,"Duplicate JSON key");}
+  if(event==J::parse_event_t::object_end)stack.pop_back();return true;
+ });return result;
+}
+struct Dict {
+ std::map<std::string,int> ids;std::vector<J> vals{J()};
+ int id(const J& v){auto k=key(v);auto it=ids.find(k);if(it!=ids.end())return it->second;int n=static_cast<int>(vals.size());ids.emplace(std::move(k),n);vals.push_back(v);return n;}
+};
+static Rows coalesce(const Rows& rows){
+ cap(rows);Dict d;for(int i=0;i<int(rows.size());++i){qk_left_keys()[i]=d.id(rows[i].values);qk_left_from()[i]=rows[i].from;qk_left_to()[i]=rows[i].to;}
+ int n=qk_coalesce(rows.size());check(n);Rows out;for(int i=0;i<n;++i)out.push_back({rows[qk_out_left()[i]].values,qk_out_from()[i],qk_out_to()[i]});return out;
+}
+struct Context {I revision;double from,to;bool snapshot;};
+class Engine {
+ Db& db;Context context;ScanFilter filter;int nodes=0,scans=0,predicates=0;long long planning=0;
+ std::map<std::string,Rows> cache;
+ Rows scan(const J& p){
+  auto table=name(p.at("table"));validate_names(table,"_");
+  std::string alias=p.contains("alias")?name(p.at("alias")):"",entity;
+  if(p.contains("key")){require(p["key"].is_string(),"Invalid entity key");entity=p["key"].get<std::string>();validate_names(table,entity);}
+  std::string attr;J expected;
+  if(p.contains("attribute")){attr=name(p.at("attribute").at("field"));expected=p.at("attribute").at("equals");require(scalar(expected),"Invalid attribute selector");}
+  std::string cacheKey=key(p);auto cached=cache.find(cacheKey);if(cached!=cache.end())return cached->second;
+  Statement s(db.db,context.snapshot?
+   "SELECT value_json,valid_from,valid_to FROM temporal_versions WHERE relation=? AND (?='' OR entity_key=?) AND tx_from<=? AND (tx_to IS NULL OR tx_to>?) AND valid_from<=? AND (valid_to IS NULL OR valid_to>?) ORDER BY entity_key,valid_from":
+   "SELECT value_json,valid_from,valid_to FROM temporal_versions WHERE relation=? AND (?='' OR entity_key=?) AND tx_from<=? AND (tx_to IS NULL OR tx_to>?) AND (? IS NULL OR valid_from<?) AND (valid_to IS NULL OR valid_to>?) ORDER BY entity_key,valid_from");
+  s.text(1,table);s.text(2,entity);s.text(3,entity);s.integer(4,context.revision);s.integer(5,context.revision);
+  if(context.snapshot){s.integer(6,static_cast<I>(context.from));s.integer(7,static_cast<I>(context.from));}
+  else {s.end(6,context.to);s.end(7,context.to);s.integer(8,static_cast<I>(context.from));}
+  Rows out;
+  while(s.row()){
+   require(++scans<=50000,"Raw temporal scan budget exceeded");
+   J values=J::parse(s.str(0));require(values.is_object(),"Invalid stored row");
+   if(filter){values=filter(table,values);if(values.is_null())continue;require(values.is_object(),"Invalid authorized row");}
+   if(!attr.empty()){auto it=values.find(attr);if(it==values.end()||!scalar(*it)||key(*it)!=key(expected))continue;}
+   if(!alias.empty()){J a=J::object();for(auto it=values.begin();it!=values.end();++it)a[alias+"."+it.key()]=it.value();values=std::move(a);}
+   double from=context.snapshot?context.from:std::max(context.from,double(s.number(1))),to=context.snapshot?context.to:std::min(context.to,s.null(2)?INF:double(s.number(2)));
+   if(from<to){out.push_back({std::move(values),from,to});cap(out);}
+  }cache.emplace(cacheKey,out);return out;
+ }
+ void predicate(const J& p,const Rows& rows,int depth){
+  require(p.is_object()&&depth<=32&&++predicates<=1024,"Invalid predicate");
+  auto op=p.at("op").get<std::string>();
+  if(op=="and"||op=="or"){
+   const auto& args=p.at("args");require(args.is_array()&&!args.empty()&&args.size()<=32,"Invalid predicate operands");
+   for(std::size_t i=0;i<args.size();++i){predicate(args[i],rows,depth+1);if(i)check(qk_truth_combine(rows.size(),op=="and"?0:1));}return;
+  }
+  if(op=="not"){predicate(p.at("arg"),rows,depth+1);check(qk_truth_combine(rows.size(),2));return;}
+  std::vector<std::string> ops={"eq","ne","lt","le","gt","ge","isNull"};auto at=std::find(ops.begin(),ops.end(),op);require(at!=ops.end(),"Unknown predicate");
+  int code=static_cast<int>(at-ops.begin());auto field=name(p.at("field"),true);std::string other;
+  if(code!=6&&p.contains("other"))other=name(p.at("other"),true);
+  for(int i=0;i<int(rows.size());++i){
+   const auto& a=get(rows[i],field);qk_kinds()[i]=a.is_null()?2:0;qk_lhs()[i]=qk_rhs()[i]=0;
+   if(code!=6){const auto& b=other.empty()?p.at("value"):get(rows[i],other);
+    if(!a.is_null()&&!b.is_null()&&scalar(a)&&scalar(b)&&type(a)==type(b)){qk_kinds()[i]=1;qk_lhs()[i]=cmp(a,b);}
+   }
+  }check(qk_truth_push(rows.size(),code));
+ }
+ static J tuple(const Row& r,const J& on,const char* side){
+  J vals=J::array();for(const auto& x:on){auto field=name(x.at(side),true);const auto& v=get(r,field);if(!scalar(v)||v.is_null())return nullptr;vals.push_back(v);}return vals;
+ }
+ static void joinKeys(const Rows& a,const Rows& b,const J& on,bool whole=false){
+  if(!whole){require(on.is_array()&&!on.empty()&&on.size()<=16,"Invalid join keys");for(const auto& x:on){name(x.at("left"),true);name(x.at("right"),true);}}
+  Dict d;
+  auto write=[&](const Rows& rows,bool left){auto* ids=left?qk_left_keys():qk_right_keys();auto* f=left?qk_left_from():qk_right_from();auto* t=left?qk_left_to():qk_right_to();
+   for(int i=0;i<int(rows.size());++i){J v=whole?rows[i].values:tuple(rows[i],on,left?"left":"right");ids[i]=v.is_null()?0:d.id(v);f[i]=rows[i].from;t[i]=rows[i].to;}
+  };write(a,true);write(b,false);
+ }
+ static Rows join(Rows a,Rows b,J on,const std::string& op,const J& fields=J::array()){
+  bool whole=op=="intersect"||op=="difference";
+  if(op=="join"&&b.size()>a.size()){std::swap(a,b);for(auto& x:on)std::swap(x["left"],x["right"]);}
+  joinKeys(a,b,on,whole);
+  int mode=op=="leftJoin"?0:op=="semiJoin"?2:1;
+  int n=(op=="join"||op=="intersect")?qk_join(a.size(),b.size()):qk_coverage_join(a.size(),b.size(),mode);check(n);
+  std::set<std::string> names;
+  if(op=="leftJoin"){require(fields.is_array()&&fields.size()<=64,"Invalid right fields");for(const auto& f:fields)require(names.insert(name(f,true)).second,"Duplicate right field");}
+  Rows out;for(int i=0;i<n;++i){
+   const auto& l=a[qk_out_left()[i]];int ri=qk_out_right()[i];J values=l.values;
+   if(op=="join"){for(auto it=b.at(ri).values.begin();it!=b.at(ri).values.end();++it){require(!values.contains(it.key()),"Use distinct scan aliases");values[it.key()]=it.value();}}
+   if(op=="leftJoin")for(const auto& f:names){require(!values.contains(f),"Use distinct scan aliases");values[f]=ri<0?J():get(b[ri],f);}
+   out.push_back({std::move(values),qk_out_from()[i],qk_out_to()[i]});
+  }
+  return whole?coalesce(out):out;
+ }
+ static Rows sort(const Rows& rows,const J& by){
+  require(by.is_array()&&!by.empty()&&by.size()<=16,"Invalid sort keys");
+  for(int j=0;j<int(by.size());++j){
+   auto f=name(by[j].at("field"),true),direction=by[j].value("direction","asc"),nulls=by[j].value("nulls","last");
+   require((direction=="asc"||direction=="desc")&&(nulls=="first"||nulls=="last"),"Invalid sort key");
+   std::vector<int> order(rows.size());std::iota(order.begin(),order.end(),0);
+   for(const auto& r:rows)require(scalar(get(r,f)),"Sort key must be scalar");
+   auto compare=[&](int a,int b){const auto& x=get(rows[a],f);const auto& y=get(rows[b],f);
+    if(x.is_null()||y.is_null()){if(x.is_null()&&y.is_null())return 0;return (x.is_null()?-1:1)*(nulls=="first"?1:-1);}int c=cmp(x,y);return direction=="desc"?-c:c;
+   };std::stable_sort(order.begin(),order.end(),[&](int a,int b){return compare(a,b)<0;});
+   int rank=0;for(int i=0;i<int(order.size());++i){if(i&&compare(order[i-1],order[i]))++rank;qk_sort_ranks()[j*CAP+order[i]]=rank;}qk_sort_directions()[j]=1;
+  }int n=qk_sort(rows.size(),by.size());check(n);Rows out;for(int i=0;i<n;++i)out.push_back(rows[qk_index()[i]]);return out;
+ }
+ Rows group(const Rows& rows,const J& by,const J& measures){
+  require(by.is_array()&&by.size()<=16&&measures.is_array()&&!measures.empty()&&measures.size()<=16,"Invalid grouping");
+  std::set<std::string> names;std::vector<std::string> fields;for(const auto& x:by){auto f=name(x,true);names.insert(f);fields.push_back(f);}
+  struct Measure {std::string as,field;int fn;};std::vector<Measure> ms;
+  const std::vector<std::string> fns={"count","sum","avg","min","max"};
+  for(const auto& m:measures){auto as=name(m.at("as"),true);auto fn=m.at("fn").get<std::string>();auto it=std::find(fns.begin(),fns.end(),fn);require(it!=fns.end()&&names.insert(as).second,"Invalid aggregate");ms.push_back({as,m.contains("field")?name(m.at("field"),true):fn=="count"?"":name(m.at("field"),true),static_cast<int>(it-fns.begin())});}
+  struct Group{J values;Rows rows;};std::vector<Group> groups;std::map<std::string,int> idx;
+  for(const auto& r:rows){J v=J::object();for(const auto& f:fields)v[f]=get(r,f);auto k=key(v);auto it=idx.find(k);if(it==idx.end()){int n=groups.size();idx[k]=n;groups.push_back({v,{}});it=idx.find(k);}groups[it->second].rows.push_back(r);}
+  if(groups.empty()&&fields.empty()&&context.snapshot)groups.push_back({J::object(),{}});
+  Rows out;int work=0;
+  auto value=[&](const Row& r,const Measure& m){return m.field.empty()?J(1):get(r,m.field);};
+  for(auto& g:groups){
+   for(int m=0;m<int(ms.size());++m)qk_group_fns()[m]=ms[m].fn;
+   if(context.snapshot){
+    check(qk_acc_reset(ms.size()));for(const auto& r:g.rows){
+     for(int m=0;m<int(ms.size());++m){auto v=value(r,ms[m]);qk_acc_present()[m]=!v.is_null();qk_acc_input()[m]=v.is_null()?0:ms[m].fn==0?1:num(v);}check(qk_acc_add());
+    }check(qk_acc_finish());J values=g.values;for(int m=0;m<int(ms.size());++m)values[ms[m].as]=qk_acc_output_present()[m]?J(qk_acc_output()[m]):J();out.push_back({values,context.from,context.to});
+   }else{
+    for(int i=0;i<int(g.rows.size());++i){const auto& r=g.rows[i];qk_left_from()[i]=r.from;qk_left_to()[i]=r.to;
+     for(int m=0;m<int(ms.size());++m){auto v=value(r,ms[m]);int x=m*CAP+i;qk_group_present()[x]=!v.is_null();qk_group_values()[x]=v.is_null()?0:ms[m].fn==0?1:num(v);}
+    }int n=qk_group(g.rows.size(),ms.size(),1000000-work);check(n);work+=qk_group_work();
+    for(int i=0;i<n;++i){J values=g.values;for(int m=0;m<int(ms.size());++m){int x=m*CAP+i;values[ms[m].as]=qk_group_result_present()[x]?J(qk_group_results()[x]):J();}out.push_back({values,qk_out_from()[i],qk_out_to()[i]});cap(out);}
+   }cap(out);
+  }return coalesce(out);
+ }
+ Rows traverse(const Rows& rows,const J& p){
+  auto from=name(p.at("fromField"),true),to=name(p.at("toField"),true);auto start=p.at("start");require(start.is_number()||start.is_string(),"Invalid graph root");
+  int depth=p.contains("maxDepth")?count(p["maxDepth"],1,8):4;Dict d;int root=d.id(start);
+  for(int i=0;i<int(rows.size());++i){const auto& a=get(rows[i],from);const auto& b=get(rows[i],to);require((a.is_string()||a.is_number())&&(b.is_string()||b.is_number()),"Invalid graph endpoint");qk_left_keys()[i]=d.id(a);qk_right_keys()[i]=d.id(b);qk_left_from()[i]=rows[i].from;qk_left_to()[i]=rows[i].to;}
+  int n=qk_traverse(rows.size(),root,depth,context.from,context.to);check(n);Rows out;
+  for(int i=0;i<n;++i){int len=qk_path_length()[i];J path=J::array();for(int j=0;j<len;++j)path.push_back(d.vals.at(qk_path_nodes()[i*9+j]));out.push_back({J{{"start",start},{"end",path.back()},{"depth",len-1},{"path",path}},qk_out_from()[i],qk_out_to()[i]});}
+  return coalesce(out);
+ }
+ Rows graph(const J& p,int depth){
+  const auto& inputs=p.at("inputs");const auto& edges=p.at("edges");
+  require(inputs.is_array()&&inputs.size()>=2&&inputs.size()<=8&&edges.is_array()&&!edges.empty()&&edges.size()<=32,"Invalid join graph");
+  std::vector<Rows> parts;std::vector<std::string> aliases;std::set<std::string> unique;
+  for(const auto& x:inputs){require(x.at("op")=="scan","Join graph requires scans");auto alias=name(x.at("alias"));require(unique.insert(alias).second,"Duplicate alias");aliases.push_back(alias);parts.push_back(eval(x,depth+1));}
+  auto owner=[&](const J& f){auto s=name(f,true);auto pos=s.find('.');require(pos!=std::string::npos&&s.find('.',pos+1)==std::string::npos&&unique.count(s.substr(0,pos)),"Unknown graph field");return s.substr(0,pos);};
+  for(const auto& e:edges){auto a=owner(e.at("left")),b=owner(e.at("right"));require(a!=b,"Invalid join edge");for(int i=0;i<int(parts.size());++i)for(const auto& r:parts[i]){if(aliases[i]==a)get(r,name(e["left"],true));if(aliases[i]==b)get(r,name(e["right"],true));}}
+  auto onFor=[&](const std::set<std::string>& used,const std::string& next){J on=J::array();for(const auto& e:edges){auto a=owner(e["left"]),b=owner(e["right"]);if(used.count(a)&&b==next)on.push_back(e);else if(used.count(b)&&a==next)on.push_back({{"left",e["right"]},{"right",e["left"]}});}return on;};
+  auto estimate=[&](const Rows& a,const Rows& b,const J& on){planning+=a.size()+b.size();require(planning<=1000000,"Join planning work limit");joinKeys(a,b,on);double pairs=qk_estimate_pairs(a.size(),b.size());require(pairs>=0,"Join estimation failed");return pairs;};
+  std::set<std::string> used;Rows result;int bi=-1,bj=-1;J best;double cost=0,priorPairs=0;
+  for(int i=0;i<int(parts.size());++i)for(int j=i+1;j<int(parts.size());++j){auto on=onFor({aliases[i]},aliases[j]);if(on.empty())continue;double pairs=estimate(parts[i],parts[j],on),c=parts[i].size()+parts[j].size()+pairs;if(bi<0||c<cost||(c==cost&&pairs<priorPairs)){bi=i;bj=j;best=on;cost=c;priorPairs=pairs;}}
+  require(bi>=0,"Disconnected join graph");result=join(parts[bi],parts[bj],best,"join");used.insert(aliases[bi]);used.insert(aliases[bj]);
+  while(used.size()<parts.size()){bj=-1;for(int j=0;j<int(parts.size());++j){if(used.count(aliases[j]))continue;auto on=onFor(used,aliases[j]);if(on.empty())continue;double pairs=estimate(result,parts[j],on),c=result.size()+parts[j].size()+pairs;if(bj<0||c<cost||(c==cost&&pairs<priorPairs)){bj=j;best=on;cost=c;priorPairs=pairs;}}require(bj>=0,"Disconnected join graph");result=join(std::move(result),parts[bj],best,"join");used.insert(aliases[bj]);}return result;
+ }
+ Rows eval(const J& p,int depth){
+  require(p.is_object()&&depth<=32&&++nodes<=128,"Invalid or oversized query plan");auto op=p.at("op").get<std::string>();
+  if(op=="scan")return scan(p);if(op=="joinGraph")return graph(p,depth);
+  if(op=="join"||op=="leftJoin"||op=="antiJoin"||op=="semiJoin"||op=="intersect"||op=="difference"||op=="union"){
+   auto a=eval(p.at("left"),depth+1),b=eval(p.at("right"),depth+1);
+   if(op=="union"){a.insert(a.end(),b.begin(),b.end());return coalesce(a);}
+   return join(std::move(a),std::move(b),p.value("on",J::array()),op,p.value("rightFields",J::array()));
+  }
+  if(op=="limit"){int n=count(p.at("count"),0,CAP);if(!n)return {};auto r=eval(p.at("input"),depth+1);if(r.size()>std::size_t(n))r.resize(n);return r;}
+  auto r=eval(p.at("input"),depth+1);
+  if(op=="filter"){predicates=0;check(qk_truth_reset());predicate(p.at("where"),r,0);int n=qk_truth_finish(r.size());check(n);Rows out;for(int i=0;i<n;++i)out.push_back(r[qk_index()[i]]);return out;}
+  if(op=="project"){const auto& f=p.at("fields");require(f.is_array()&&!f.empty()&&f.size()<=64,"Invalid projection");std::map<std::string,std::string> fields;
+   for(const auto& x:f){auto a=x.is_string()?name(x,true):name(x.at("as"),true),b=x.is_string()?name(x,true):name(x.at("field"),true);require(fields.emplace(a,b).second,"Duplicate projection alias");}
+   for(auto& x:r){J v=J::object();for(auto& f:fields)v[f.first]=get(x,f.second);x.values=std::move(v);}return r;
+  }
+  if(op=="sort")return sort(r,p.at("by"));if(op=="coalesce")return coalesce(r);if(op=="group")return group(r,p.at("by"),p.at("measures"));if(op=="traverse")return traverse(r,p);
+  throw std::runtime_error("Unsupported native query operator");
+ }
+public:
+ Engine(Db& d,Context c,ScanFilter f={}):db(d),context(c),filter(std::move(f)){require(qk_abi()==6&&qk_capacity()==CAP,"Native kernel ABI mismatch");require(c.revision>=0&&c.revision<=db.scalar("SELECT COALESCE(MAX(tx),0) FROM temporal_transactions")&&c.from<c.to,"Invalid query context");}
+ J run(const J& p){auto rows=eval(p,0);J out=J::array();for(const auto& r:rows)out.push_back({{"values",r.values},{"validFrom",r.from},{"validTo",r.to==INF?J():J(r.to)}});return {{"mode",context.snapshot?"snapshot":"interval"},{"revision",context.revision},{"rows",out}};}
+};
+static J query(Db& db,I revision,double from,double to,bool snapshot,const std::string& plan,ScanFilter filter={}){
+ Engine e(db,{revision,from,to,snapshot},std::move(filter));return e.run(parse(plan));
+}
+}

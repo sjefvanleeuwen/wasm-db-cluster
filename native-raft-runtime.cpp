@@ -205,30 +205,7 @@ extern "C" int host_snapshot_receive(int sender,int leaderTerm,int index,int ter
  return total;
 }
 // Only a single validated temporal set/delete per Raft entry is enabled.
-static Host parse(Db& db,int request,const std::string& raw){
- if(raw.empty()||raw.size()>=PAYLOAD_BYTES||raw.find('\0')!=std::string::npos)throw std::runtime_error("Command size invalid");
- Statement v(db.db,"SELECT json_valid(?)");v.text(1,raw);if(!v.row()||v.number(0)!=1)throw std::runtime_error("Invalid JSON");
- Statement s(db.db,R"SQL(WITH c(j) AS (VALUES(?)) SELECT
- json_type(j),json_extract(j,'$.op'),json_type(j,'$.ts'),json_extract(j,'$.ts'),
- json_type(j,'$.changes'),json_array_length(j,'$.changes'),json_type(j,'$.changes[0]'),
- json_extract(j,'$.changes[0].op'),json_type(j,'$.changes[0].table'),json_extract(j,'$.changes[0].table'),
- json_type(j,'$.changes[0].key'),json_extract(j,'$.changes[0].key'),
- json_type(j,'$.changes[0].from'),json_extract(j,'$.changes[0].from'),
- json_type(j,'$.changes[0].to'),json_extract(j,'$.changes[0].to'),
- json_type(j,'$.changes[0].value'),json_extract(j,'$.changes[0].value') FROM c)SQL");
- s.text(1,raw);if(!s.row()||s.str(0)!="object"||s.str(1)!="temporal"||s.str(2)!="integer"||s.str(4)!="array"||s.number(5)!=1||s.str(6)!="object"||s.str(8)!="text"||s.str(10)!="text"||s.str(12)!="integer")throw std::runtime_error("Only single explicit temporal mutations supported");
- I recorded=s.number(3),from=s.number(13);
- if(recorded<-TIME||recorded>TIME||from<-TIME||from>TIME)throw std::runtime_error("Timestamp out of range");
- double to=INF;if(s.str(14)=="integer"){I t=s.number(15);if(t<-TIME||t>TIME)throw std::runtime_error("Timestamp out of range");to=double(t);}else if(!s.null(14)&&s.str(14)!="null")throw std::runtime_error("Invalid end time");
- if(!(from<to))throw std::runtime_error("Invalid span");
- std::string relation=s.str(9),key=s.str(11),op=s.str(7),json;validate_names(relation,key);
- if(key.find('\0')!=std::string::npos||relation.find('\0')!=std::string::npos)throw std::runtime_error("NUL in identifier");
- bool set=op=="set";if(!set&&op!="delete")throw std::runtime_error("Invalid operation");
- if(set){if(s.str(16)!="object")throw std::runtime_error("Expected object");json=canonical_json(db,s.str(17));}
- // Reject duplicate fields anywhere to avoid divergent JSON interpretations.
- Statement unique(db.db,"SELECT 1 FROM json_tree(?) WHERE key IS NOT NULL GROUP BY parent,key HAVING COUNT(*)>1 LIMIT 1");unique.text(1,raw);if(unique.row())throw std::runtime_error("Duplicate JSON key");
- return Host{db,request,0,recorded,0,raw,"applied",{relation,key,json,from,to,set}};
-}
+static Host parse(Db& db,int request,const std::string& raw){return parse_temporal(db,request,raw,true);}
 extern "C" void host_event(int kind,int,int index,int,int request){
  if(kind==18)throw std::runtime_error("Raft invariant violation");
  if(kind!=10||request==0)return;
@@ -272,6 +249,10 @@ static void command_line(const std::string& line){
   }else if(op=="receipt"){
    std::string id;input>>id;Statement s(node->db.db,"SELECT log_index,outcome FROM local_receipts WHERE request_id=?");s.integer(1,integer(id,1,2147483646));
    if(s.row())std::cout<<"{\"revision\":"<<s.number(0)<<",\"outcome\":"<<quote(s.str(1))<<"}\n";else std::cout<<"null\n";
+  }else if(op=="query"||op=="snapshot"){
+   std::string rev,from,end,plan;input>>rev>>from;if(op=="query")input>>end;std::getline(input,plan);
+   auto revision=integer(rev,0,SAFE),at=integer(from,-TIME,TIME);double to=op=="snapshot"?double(at)+1:end=="null"?INF:double(integer(end,-TIME,TIME));
+   std::cout<<native_query::query(node->db,revision,at,to,op=="snapshot",plan).dump()<<"\n";
   }else if(op=="get"){
    std::string relation,key,rev,at;input>>relation>>key>>rev>>at;read(node->db,relation,key,integer(rev,0,SAFE),integer(at,-TIME,TIME),false);
   }else throw std::runtime_error("Unknown command");

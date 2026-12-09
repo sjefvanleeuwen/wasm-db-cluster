@@ -111,7 +111,7 @@ M3 state ABI v4: C++ typed structural command checks, recursive cascade control 
 Build independently of Node.js with a C++17 compiler and SQLite development headers:
 
 ```sh
-c++ -O2 -std=c++17 native-runtime.cpp -lsqlite3 -o raftdb-local
+c++ -O2 -std=c++17 native-runtime.cpp query-kernel.cpp -lsqlite3 -o raftdb-local
 ./raftdb-local local.sqlite init
 ./raftdb-local local.sqlite set 1 1000 products A 0 null '{"price":100}'
 ./raftdb-local local.sqlite set 2 1100 products A 100 200 '{"price":85}'
@@ -127,7 +127,7 @@ Local-only trusted operator CLI; separate plaintext SQLite format, no distribute
 ### Native Raft loopback lab
 
 ```sh
-c++ -O2 -std=c++17 native-raft-runtime.cpp raft-node.cpp -pthread -lsqlite3 -lssl -lcrypto -o raftdb-raft-local
+c++ -O2 -std=c++17 native-raft-runtime.cpp raft-node.cpp query-kernel.cpp -pthread -lsqlite3 -lssl -lcrypto -o raftdb-raft-local
 python3 native-raft-tests.py ./raftdb-raft-local ./raftdb-local
 ```
 
@@ -144,3 +144,5 @@ python3 native-raft-tests.py ./raftdb-raft-local ./raftdb-local --tls
 ```
 
 The pin directory must contain node0.pem through nodeN.pem (one distinct certificate for each configured node); peers use TLS 1.3 and the exact configured certificate. TLS transport remains loopback-only and separate from UDP mode. A persisted transport manifest rejects mode/pin changes. Application data is still plaintext SQLite. Native TLS CI passed (run 48232203333). Native database encryption at rest is NOT IMPLEMENTED and deferred due to anticipated performance overhead of full-image encryption per commit. Existing encrypted JS-hosted storage is unchanged. Use appropriate encrypted storage infrastructure before storing sensitive production data; TLS protects data in transit, not at rest. See ROADMAP.md.
+
+Native materialized algebra (requires nlohmann-json3-dev): `raftdb-local DB query REV FROM TO PLAN_JSON` or `raftdb-local DB snapshot REV VALID_AT PLAN_JSON`. The native Raft operator protocol supports the same explicit-revision query/snapshot commands. Plans use the existing temporal algebra AST. Native `apply ID COMMAND_JSON` supports bounded atomic temporal batches. Trusted operator use only; full cross-target parity and authorization gateway are not yet verified.

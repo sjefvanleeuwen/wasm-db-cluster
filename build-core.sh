@@ -8,9 +8,10 @@ mkdir -p core-dist/vendor/sqljs
 core-dist/query-kernel-native-test
 "${CXX:-clang++}" --target=wasm32 -O2 -std=c++17 -nostdlib -fno-builtin -Wl,--no-entry -Wl,--export-all -Wl,--allow-undefined -Wl,--strip-all state-machine.cpp -o state-machine.wasm
 "${CXX:-clang++}" -O2 -std=c++17 state-machine-native-test.cpp -lsqlite3 -o core-dist/state-machine-native-test
-"${CXX:-clang++}" -O2 -std=c++17 native-runtime.cpp -lsqlite3 -o core-dist/raftdb-local
+"${CXX:-clang++}" -O2 -std=c++17 native-runtime.cpp query-kernel.cpp -lsqlite3 -o core-dist/raftdb-local
 python3 native-runtime-tests.py core-dist/raftdb-local
-"${CXX:-clang++}" -O2 -std=c++17 native-raft-runtime.cpp raft-node.cpp -pthread -lsqlite3 -lssl -lcrypto -o core-dist/raftdb-raft-local
+python3 native-query-tests.py core-dist/raftdb-local
+"${CXX:-clang++}" -O2 -std=c++17 native-raft-runtime.cpp raft-node.cpp query-kernel.cpp -pthread -lsqlite3 -lssl -lcrypto -o core-dist/raftdb-raft-local
 python3 native-raft-tests.py core-dist/raftdb-raft-local core-dist/raftdb-local
 python3 native-raft-tests.py core-dist/raftdb-raft-local core-dist/raftdb-local --tls
 core-dist/state-machine-native-test
