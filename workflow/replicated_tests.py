@@ -112,11 +112,12 @@ with tempfile.TemporaryDirectory() as d:
             print('PASS: native TLS 1.3 mutual peer authentication, missing/unpinned certificate and forged sender rejection')
         # Workflow commands are interpreted only after Raft commit.
         graph={'id':'purchase','version':'1','initial':'review','steps':{'review':{'approve':'approved','reject':'rejected'},'approved':{},'rejected':{}}}
-        def wf(instance,event,expected,at,definition=None,timer=None,fire=None):
+        def wf(instance,event,expected,at,definition=None,timer=None,fire=None,activity=None):
             data={'op':'workflow','ts':1000+at,'at':at,'instance':instance,'expected':expected,'event':event}
             if definition is not None:data['definition']=definition
             if timer is not None:data['timer']=timer
             if fire is not None:data['fire']=fire
+            if activity is not None:data['activity']=activity
             return json.dumps(data,separators=(',',':'))
         def wf_submit(request,raw,outcome='applied'):
             current=until(leader)
@@ -144,6 +145,27 @@ with tempfile.TemporaryDirectory() as d:
         wf_submit(615,wf('future-stale','approve',1,700,fire='deadline'),'workflow-conflict')
         for i in nodes:
             assert 'future-stale' not in [x['instance'] for x in call(i,'due-timers 700 100')]
+        spec={'id':'job','kind':'charge','success':'approve','failure':'reject','attempts':3,'backoff':10}
+        def act(instance,action,now,worker='w1',**kwargs):
+            return json.dumps({'op':'activity','instance':instance,'id':'job','action':action,'now':now,'worker':worker,**kwargs},separators=(',',':'))
+        a0=wf_submit(701,wf('activity','',0,100,graph,activity=spec))
+        wf_submit(702,wf('invalid-activity','',0,100,graph,activity={**spec,'success':'bogus'}),'workflow-invalid')
+        a1=wf_submit(703,act('activity','claim',101,duration=20))
+        wf_submit(704,act('activity','claim',102,worker='w2',duration=20),'workflow-conflict')
+        wf_submit(705,act('activity','complete',102,worker='w2',fence=a1),'workflow-conflict')
+        a2=wf_submit(706,act('activity','claim',121,worker='w2',duration=20))
+        wf_submit(707,act('activity','complete',122,fence=a1),'workflow-conflict')
+        a3=wf_submit(708,act('activity','fail',123,worker='w2',fence=a2))
+        wf_submit(709,act('activity','claim',132,duration=20),'workflow-conflict')
+        a4=wf_submit(710,act('activity','claim',133,duration=20))
+        wf_submit(711,wf('exhausted','',0,100,graph,activity={**spec,'attempts':1}))
+        ex=wf_submit(712,act('exhausted','claim',101,duration=5))
+        wf_submit(713,act('exhausted','expire',105,fence=ex),'workflow-conflict')
+        exdone=wf_submit(714,act('exhausted','expire',106,fence=ex))
+        for i in nodes:
+            assert call(i,f'get workflow_events exhausted:2 {exdone} 106')[0]['value']['to']=='rejected'
+            assert call(i,'ready-activities 140 100')==[]
+            assert call(i,f'get workflow_activities activity:job:{a3} {a3} 123')[0]['value']['status']=='ready'
         w1=wf_submit(501,wf('order','',0,100,graph))
         w2=wf_submit(502,wf('order','approve',1,200))
         w3=wf_submit(503,wf('order','reject',1,201),'workflow-conflict')
@@ -180,6 +202,11 @@ with tempfile.TemporaryDirectory() as d:
         assert call(leader2,'submit 103 '+cmd(75,125,175,1100))=={'accepted':103}
         rev3=until(lambda: all_receipts(103))['revision']
         wf_submit(511,wf('second','reject',1,300))
+        adone=wf_submit(715,act('activity','complete',140,fence=a4))
+        wf_submit(716,act('activity','complete',141,fence=a4),'workflow-conflict')
+        for i in nodes:
+            assert call(i,f'get workflow_events activity:2 {adone} 140')[0]['value']['to']=='approved'
+            assert call(i,f'get workflow_activities activity:job:{adone} {adone} 140')[0]['value']['status']=='completed'
         t2=wf_submit(608,wf('timed','approve',1,500,fire='deadline'))
         wf_submit(609,wf('timed','approve',1,501,fire='deadline'),'workflow-invalid')
         for i in nodes:
@@ -226,6 +253,8 @@ with tempfile.TemporaryDirectory() as d:
         until(leader); assert until(lambda:all_receipts(104))['revision']==rev4
         for i in nodes: assert call(i,f'get products A {rev4} 150')[0]['value']=={'price':60}
         wf_submit(610,wf('snapshot-timer','',0,600,graph,timer={**timer,'due':2000}))
+        wf_submit(717,wf('snapshot-activity','',0,600,graph,activity=spec))
+        af=wf_submit(718,act('snapshot-activity','claim',601,duration=20))
         # Isolate a follower before the leader advances beyond the automatic
         # compaction threshold. Commit in bounded batches to exercise a
         # genuine retained-log gap, then explicitly compact at the boundary.
@@ -275,6 +304,15 @@ with tempfile.TemporaryDirectory() as d:
         for i in nodes:
             assert call(i,'due-timers 2000 100')==[]
             assert call(i,f'get workflow_events snapshot-timer:2 {tf} 2000')[0]['value']['to']=='approved'
+        for i in nodes:
+            assert [x['instance'] for x in call(i,'ready-activities 621 100')]==['snapshot-activity']
+        af2=wf_submit(719,act('snapshot-activity','claim',621,worker='w2',duration=20))
+        wf_submit(720,act('snapshot-activity','complete',622,fence=af),'workflow-conflict')
+        afinal=wf_submit(721,act('snapshot-activity','complete',623,worker='w2',fence=af2))
+        for i in nodes:
+            assert call(i,'ready-activities 1000 100')==[]
+            assert call(i,f'get workflow_events snapshot-activity:2 {afinal} 623')[0]['value']['to']=='approved'
+        print('PASS: durable activity scheduling, worker leases, fencing, retry delay, exhaustion, failover and snapshot recovery')
         # Compare application tables, not node-specific Raft metadata.
         def canonical(path):
             with sqlite3.connect(path) as db:
