@@ -19,7 +19,7 @@ int main(){
  auto bytes=r.snapshot();Registry restored;
  assert(restored.restore(bytes)&&restored.snapshot()==bytes);
  assert(!restored.apply({3,3,Action::stage,a},7));
- auto bad=bytes;bad[3]=2;
+ auto bad=bytes;bad[3]=3;
  assert(!restored.restore(bad)&&restored.snapshot()==bytes);
  bad=bytes;bad[4+3*73+72]=2;
  assert(!restored.restore(bad)&&restored.snapshot()==bytes);
@@ -53,4 +53,18 @@ int main(){
  Change wide{6,0xfedcba9876543210ULL,Action::stage,b},decoded{};
  assert(encode(wide,command)&&decode(command,decoded));
  assert(decoded.expected==wide.expected&&decoded.slot==6&&decoded.pin==b);
+ Registry genesis;Pin cluster{},other{},c{};cluster[0]=10;other[0]=11;c[0]=3;
+ std::array<Pin,slots> pins{};pins[0]=a;pins[1]=b;pins[2]=c;
+ assert(genesis.bootstrap(cluster,pins,7));
+ assert(!genesis.bootstrap(cluster,pins,7));
+ assert(!genesis.apply({3,0,Action::enroll,a},7));
+ Registry foreign;assert(foreign.bootstrap(other,pins,7));
+ assert(!genesis.restore(foreign.snapshot()));
+ assert(!staged.apply({4,0,Action::enroll,a},7));
+ Registry history;assert(history.restore(staged.snapshot()));
+ assert(!history.apply({4,0,Action::enroll,a},7));
+ Pin d{};d[0]=4;
+ assert(history.apply({3,3,Action::stage,d},7));
+ assert(history.apply({3,4,Action::cancel,{}},7));
+ assert(!history.apply({4,0,Action::enroll,d},7));
 }
