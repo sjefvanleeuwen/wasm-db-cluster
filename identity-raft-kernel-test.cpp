@@ -52,4 +52,19 @@ int main(){
  // A corrupted command must not be accepted as a durable journal.
  at(2).payload[0]=0;
  assert(!restore(100,int(saved.size())));
+ std::vector<unsigned char> seeded(state_capacity());
+ auto before=journal;
+ assert(!identity_recovery_journal(seeded.data(),int(seeded.size()),3,10,4,0,15,9,5,4,1,8));
+ assert(!identity_recovery_journal(seeded.data(),int(seeded.size()),3,7,4,0,7,6,5,4,1,8));
+ assert(!identity_recovery_journal(seeded.data(),int(seeded.size()),3,10,4,0,7,9,3,4,1,8));
+ int length=identity_recovery_journal(seeded.data(),int(seeded.size()),3,10,4,17,7,9,5,5,2,8);
+ assert(length>0&&journal==before); // offline serializer does not mutate or persist
+ init(3,7,43);std::memcpy(reinterpret_cast<void*>(state_ptr()),seeded.data(),length);
+ assert(restore(100,length));replay();
+ assert(get(16,0)==10&&get(5,0)==10&&get(6,0)==10&&get(7,0)==17);
+ assert(get(2,0)==5&&get(3,0)==2&&get(20,0)==7&&get(23,0)==9&&!get(29,0));
+ tick(2000);assert(get(1,0)==0&&get(2,0)==5&&get(3,0)==2);
+ length=identity_recovery_journal(seeded.data(),int(seeded.size()),3,10,4,17,7,9,6,5,2,8);
+ assert(length>0);std::memcpy(reinterpret_cast<void*>(state_ptr()),seeded.data(),length);
+ assert(restore(2000,length)&&get(3,0)==-1&&get(2,0)==6);
 }
