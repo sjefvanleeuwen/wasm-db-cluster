@@ -5,6 +5,12 @@ class TemporalIntegrityError extends Error {}
 function integrityName(n){if(typeof n!=='string'||!/^[A-Za-z][A-Za-z0-9_]{0,47}$/.test(n)||['constructor','prototype','__proto__'].includes(n))throw Error('Invalid constraint identifier');return n}
 function integrityReserved(n){return ['temporalconstraint','securityidentity','securitypolicy','sqlschema'].includes(String(n).toLowerCase())}
 function normalizeConstraint(c){
+ if(c?.kind==='unique'){
+  if(!Array.isArray(c.fields)||!c.fields.length||c.fields.length>8)throw Error('Invalid temporal uniqueness rule');
+  const table=integrityName(c.table),fields=c.fields.map(integrityName);if(integrityReserved(table)||new Set(fields).size!==fields.length)throw Error('Invalid temporal uniqueness fields');
+  return {kind:'unique',table,fields,tenantScoped:c.tenantScoped!==false};
+ }
+ if(c?.kind!==undefined&&c.kind!=='foreignKey')throw Error('Unknown constraint kind');
  if(!c||!Array.isArray(c.fields)||!Array.isArray(c.references)||!c.fields.length||c.fields.length!==c.references.length||c.fields.length>8)throw Error('Invalid temporal foreign key');
  const child=integrityName(c.child),parent=integrityName(c.parent);if(integrityReserved(child)||integrityReserved(parent))throw Error('Reserved constraint relation');
  const fields=c.fields.map(integrityName),references=c.references.map(integrityName);
@@ -26,7 +32,17 @@ function validateTemporalIntegrity(store,revision){
  const rules=store.query({table:INTEGRITY_RELATION,validAt:INTEGRITY_MIN,asOf:revision});let work=0;
  if(rules.length>64)throw new TemporalIntegrityError('Constraint count limit exceeded');
  for(const fact of rules){
-  const c=normalizeConstraint(fact.value),parents=store.during({table:c.parent,from:INTEGRITY_MIN,asOf:revision}),children=store.during({table:c.child,from:INTEGRITY_MIN,asOf:revision}),index=new Map();
+  const c=normalizeConstraint(fact.value);
+  if(c.kind==='unique'){
+   const rows=store.during({table:c.table,from:INTEGRITY_MIN,asOf:revision}),groups=new Map();
+   if(rows.length>20000)throw new TemporalIntegrityError('Constraint scan limit exceeded');
+   for(const r of rows){const key=integrityKey(r.value,c.fields,c.tenantScoped);if(key===null)continue;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(r)}
+   for(const group of groups.values()){
+    group.sort((a,b)=>a.validFrom-b.validFrom||(a.validTo??Infinity)-(b.validTo??Infinity));let end=-Infinity;
+    for(const r of group){if(++work>1000000)throw new TemporalIntegrityError('Constraint work limit exceeded');if(r.validFrom<end)throw new TemporalIntegrityError('Temporal uniqueness violation: '+fact.key);end=Math.max(end,r.validTo??Infinity)}
+   }continue;
+  }
+  const parents=store.during({table:c.parent,from:INTEGRITY_MIN,asOf:revision}),children=store.during({table:c.child,from:INTEGRITY_MIN,asOf:revision}),index=new Map();
   if(parents.length+children.length>20000)throw new TemporalIntegrityError('Constraint scan limit exceeded');
   for(const p of parents){const key=integrityKey(p.value,c.references,c.tenantScoped);if(key===null)continue;if(!index.has(key))index.set(key,[]);index.get(key).push([p.validFrom,p.validTo??Infinity])}
   for(const spans of index.values())spans.sort((a,b)=>a[0]-b[0]||a[1]-b[1]);

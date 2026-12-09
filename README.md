@@ -6,9 +6,9 @@ Three independent C++ Raft WASM instances communicate through a virtual WebSocke
 
 ## Independent pipelines
 
-- **RaftDB Core CI**: changes to consensus, transport, state machine, database adapters, core tests, or core dependencies trigger the core workflow. Builds C++ WASM, runs all 104 tests with native SQLite and all 104 with SQL.js WASM, then publishes a versioned core artifact and exact-content cache.
+- **RaftDB Core CI**: changes to consensus, transport, state machine, database adapters, core tests, or core dependencies trigger the core workflow. Builds C++ WASM, runs all 112 tests with native SQLite and all 112 with SQL.js WASM, then publishes a versioned core artifact and exact-content cache.
 - **RaftDB Frontend CI and Pages**: changes under `frontend/` trigger UI CI, not core CI. The dashboard consumes the exact content-hashed tested core assets from the cache. It packages the page and tests startup, local WASM assets, three replica views, data replication and partition recovery in Chromium. It publishes only after tests pass.
-- A successful main-branch core run also triggers frontend integration and deployment, including all 104 in-browser tests.
+- A successful main-branch core run also triggers frontend integration and deployment, including all 112 in-browser tests.
 - On a cache miss (first build, eviction, or changed core source), the frontend workflow builds and runs both core suites before saving and using the assets. No stale-key fallback. This can duplicate work if core and frontend workflows start simultaneously, but it never publishes untested core binaries.
 - Pull requests test without deploying. Both workflows can be dispatched manually. The runner is pinned to Ubuntu 24.04 for Chromium compatibility.
 
@@ -39,7 +39,7 @@ npm run build:frontend
 python3 -m http.server 8080 --directory dist
 ```
 
-Open http://localhost:8080. After changing only UI code, run `npm run build:frontend` again; no C++ compilation is needed. To run browser tests, install Chromium with `npm --prefix frontend exec -- playwright install --with-deps chromium`, then use `npm run test:browser` with the server running. Set `RAFTDB_FULL_BROWSER_TESTS=1` to additionally run the 104 core tests in Chromium. `npm run build` builds both core and frontend.
+Open http://localhost:8080. After changing only UI code, run `npm run build:frontend` again; no C++ compilation is needed. To run browser tests, install Chromium with `npm --prefix frontend exec -- playwright install --with-deps chromium`, then use `npm run test:browser` with the server running. Set `RAFTDB_FULL_BROWSER_TESTS=1` to additionally run the 112 core tests in Chromium. `npm run build` builds both core and frontend.
 
 The SQL.js dependency is vendored in the published site; no CDN is needed for the default provider. The optional official SQLite provider requires a compatible distribution under `dist/vendor/official/` or network access to its CDN. Its actual WASM integration has not been verified. Provider selection is at initialization, not live migration.
 
@@ -66,3 +66,6 @@ See [ROADMAP.md](ROADMAP.md), [SECURITY.md](SECURITY.md) and [ALGEBRA.md](ALGEBR
 
 
 Phase 2/3 extensions: secure SQL read snapshots, permission-gated JSON export, temporal foreign key constraints, temporal outer/anti joins, native JWT authentication, durable audit, HTTPS gateway and mutual TLS peer transport. See SECURITY.md and ALGEBRA.md. The native security tests exercise real local TLS sockets, independently of the browser pipeline.
+
+
+The next phase 2/3 increment adds AES-256-GCM Raft persistence, an independent native SQL.js node host with mTLS, temporal uniqueness, interval intersection/semi-joins and per-query scan reuse. The native process integration is tested separately from browser CI. See SECURITY.md and ALGEBRA.md.

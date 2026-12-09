@@ -12,7 +12,7 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
  await page.locator('#sql-demo').click();await page.waitForFunction(()=>document.querySelector('#managed-output').textContent.includes('PASS: temporal SQL time travel'),{},{timeout:30000});
  await page.locator('#policy-demo').click();await page.waitForFunction(()=>document.querySelector('#policy-output').textContent.includes('PASS: tenant isolation, column masking and historical revocation'),{},{timeout:30000});
  assert.equal(await page.locator('#tests').isEnabled(),true);
- if(process.env.RAFTDB_FULL_BROWSER_TESTS==='1'){await page.locator('#tests').click();await page.waitForFunction(()=>document.querySelector('#results').textContent.includes('104/104 passed'),{},{timeout:30000});console.log('PASS: 104 in-browser core tests');}
+ if(process.env.RAFTDB_FULL_BROWSER_TESTS==='1'){await page.locator('#tests').click();await page.waitForFunction(()=>document.querySelector('#results').textContent.includes('112/112 passed'),{},{timeout:30000});console.log('PASS: 112 in-browser core tests');}
  await page.locator('#durable-name').fill('ci-recovery');
  await page.locator('#durable-open').click();await page.waitForFunction(()=>document.querySelector('#durable-status').textContent==='New durable cluster');
  await page.locator('#seed').click();await page.waitForFunction(()=>[...document.querySelectorAll('#nodes article')].length===3&&[...document.querySelectorAll('#nodes article')].every(x=>x.textContent.includes('SSD-01'))&&document.querySelector('#sync').textContent==='Equal');

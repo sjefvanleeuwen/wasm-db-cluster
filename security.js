@@ -71,6 +71,7 @@ function applySecurityCommand(state,index,at,previous,c){
  }
  if(op==='secWrite'){
   const managed=new Set(sqlSchemas(t,{validAt:at,asOf:previous}).map(s=>s.name));
+  if(cmd.changes.some(ch=>managed.has(ch.table.toLowerCase())&&!managed.has(ch.table)))return 'rejected: authorization denied';
   const hasManaged=cmd.changes.some(ch=>managed.has(ch.table));
   if(hasManaged&&cmd.changes.some(ch=>!managed.has(ch.table)))return 'rejected: mixed managed and generic writes';
   for(const ch of cmd.changes){
@@ -114,8 +115,12 @@ class SecurityGateway {
   throw Error('Quorum unavailable; authorization failed closed');
  }
  authenticated(token,action,fn){
-  let actor=null;try{actor=secName(this.identityProvider.authenticate(token));const result=fn(actor);this.audit.append({actor,action,outcome:'allowed',at:this.clock()});return result}
-  catch(e){this.audit.append({actor,action,outcome:'denied',at:this.clock()});throw e}
+  let actor=null,attempted=false;
+  try{
+   actor=secName(this.identityProvider.authenticate(token));
+   this.audit.append({actor,action,outcome:'attempted',at:this.clock()});attempted=true;
+   const result=fn(actor);this.audit.append({actor,action,outcome:'allowed',at:this.clock()});return result;
+  }catch(e){if(attempted||actor===null)this.audit.append({actor,action,outcome:'denied',at:this.clock()});throw e}
  }
  bootstrap(subject,tenant){return this.commit({op:'secBootstrap',subject,tenant})}
  setIdentity(token,subject,value,interval={}){return this.authenticated(token,'manage-identity',actor=>this.commit({op:'secIdentity',actor,subject,value,...secInterval(interval)}))}

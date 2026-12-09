@@ -91,12 +91,17 @@ function algGraph(edges,p,context){
 }
 class TemporalAlgebra {
  constructor(scan,context){if(typeof scan!=='function')throw Error('Scan provider required');this.scan=scan;this.context=context;}
- execute(plan){this.nodes=0;const rows=this.eval(plan,0);return {mode:this.context.mode,revision:this.context.revision,rows:rows.map(r=>({values:r.values,validFrom:r.from,validTo:r.to}))}}
+ execute(plan){this.nodes=0;this.scanCache=new Map();this.metrics={scans:0,scanRows:0,cacheHits:0};const rows=this.eval(plan,0);return {mode:this.context.mode,revision:this.context.revision,rows:rows.map(r=>({values:r.values,validFrom:r.from,validTo:r.to}))}}
+ explain(plan){const result=this.execute(optimizeTemporalPlan(plan));return {plan:optimizeTemporalPlan(plan),mode:result.mode,revision:result.revision,outputRows:result.rows.length,metrics:{...this.metrics}}}
  eval(p,depth){
   if(!p||typeof p!=='object'||depth>ALG_DEPTH||++this.nodes>128)throw Error('Invalid or oversized query plan');
   const input=()=>this.eval(p.input,depth+1),left=()=>this.eval(p.left,depth+1),right=()=>this.eval(p.right,depth+1);
   switch(p.op){
-   case'scan':return algCap(this.scan(algName(p.table),p.alias));
+   case'scan':{
+    const table=algName(p.table),alias=p.alias===undefined?undefined:algName(p.alias),key=JSON.stringify([table,alias??null]);
+    if(this.scanCache.has(key)){this.metrics.cacheHits++;return this.scanCache.get(key)}
+    const rows=algCap(this.scan(table,alias));this.metrics.scans++;this.metrics.scanRows+=rows.length;if(this.metrics.scanRows>50000)throw Error('Query scan budget exceeded');this.scanCache.set(key,rows);return rows;
+   }
    case'filter':return input().filter(r=>algPredicate(p.where,r));
    case'project':{if(!Array.isArray(p.fields)||!p.fields.length||p.fields.length>64)throw Error('Invalid projection');const fields=p.fields.map(v=>typeof v==='string'?{field:algField(v),as:algField(v)}:{field:algField(v.field),as:algField(v.as)});if(new Set(fields.map(f=>f.as)).size!==fields.length)throw Error('Duplicate projection alias');return input().map(r=>({...r,values:Object.fromEntries(fields.map(f=>[f.as,algGet(r,f.field)]))}))}
    case'join':return algJoin(left(),right(),p.on);
@@ -112,6 +117,19 @@ class TemporalAlgebra {
     }
     const gaps=algSubtract(l,hits);if(p.op==='antiJoin')out.push(...gaps);else for(const gap of gaps){if(fields.some(k=>Object.hasOwn(gap.values,k)))throw Error('Use distinct scan aliases');out.push({...gap,values:{...gap.values,...Object.fromEntries(fields.map(k=>[k,null]))}})}algCap(out);
     }return out;
+   }
+   case'intersect':{
+    const a=left(),b=right(),index=new Map(),out=[];let work=0;
+    for(const r of b){const k=algKey(r.values);if(!index.has(k))index.set(k,[]);index.get(k).push(r)}
+    for(const l of a)for(const r of index.get(algKey(l.values))||[]){if(++work>1000000)throw Error('Intersection work limit exceeded');const span=algIntersect(l,r);if(span){out.push({values:l.values,...span});algCap(out)}}
+    return algCoalesce(out);
+   }
+   case'semiJoin':{
+    const a=left(),b=right(),on=p.on;if(!Array.isArray(on)||!on.length||on.length>16)throw Error('Join keys required');on.forEach(k=>{algField(k.left);algField(k.right)});
+    const index=new Map(),key=(r,side)=>{const v=on.map(k=>algGet(r,k[side]));return v.some(x=>x===null||typeof x==='object')?null:algKey(v)};
+    for(const r of b){const k=key(r,'right');if(k===null)continue;if(!index.has(k))index.set(k,[]);index.get(k).push(r)}
+    let work=0;const out=[];for(const l of a){const k=key(l,'left');if(k===null)continue;const spans=[];for(const r of index.get(k)||[]){if(++work>1000000)throw Error('Semi join work limit exceeded');const span=algIntersect(l,r);if(span){spans.push({values:l.values,...span});algCap(spans)}}out.push(...algCoalesce(spans));algCap(out)}
+    return out;
    }
    case'union':return algCoalesce(algCap([...left(),...right()]));
    case'difference':{const a=left(),b=right(),index=new Map();for(const r of b){const k=algKey(r.values);if(!index.has(k))index.set(k,[]);index.get(k).push(r)}let out=[],work=0;for(const r of a){const hits=index.get(algKey(r.values))||[];work+=hits.length;if(work>1000000)throw Error('Difference work limit exceeded');out.push(...algSubtract(r,hits));algCap(out)}return algCoalesce(out)}
