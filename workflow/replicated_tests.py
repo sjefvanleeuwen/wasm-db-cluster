@@ -313,6 +313,45 @@ with tempfile.TemporaryDirectory() as d:
             assert call(i,'ready-activities 1000 100')==[]
             assert call(i,f'get workflow_events snapshot-activity:2 {afinal} 623')[0]['value']['to']=='approved'
         print('PASS: durable activity scheduling, worker leases, fencing, retry delay, exhaustion, failover and snapshot recovery')
+        # A compact product-state graph compiled by the W4 algorithm.
+        pg={'id':'parallel','version':'1','initial':'p0','steps':{'p0':{'b0_done':'p1','b1_done':'p2'},'p1':{'b1_done':'p3'},'p2':{'b0_done':'p3'},'p3':{}}}
+        p0=wf_submit(801,wf('parallel-a','',0,100,pg))
+        p1=wf_submit(802,wf('parallel-a','b1_done',1,110))
+        p2=wf_submit(803,wf('parallel-a','b0_done',2,150))
+        for i in nodes:
+            m=call(i,f'workflow-metrics parallel 1 {p1} 999')
+            assert m['instances']==1 and m['completed']==0 and m['transitions']==1,m
+            m=call(i,f'workflow-metrics parallel 1 {p2} 999')
+            assert m['completed']==1 and m['transitions']==2,m
+        wf_submit(804,wf('auto-timer','',0,100,graph,timer={**timer,'due':2000}))
+        current=until(leader)
+        def tick_scheduler():
+            leader_id=leader()
+            if leader_id is None:return None
+            result=call(leader_id,'scheduler-tick 2000')
+            return result['accepted'] or None
+        sr=until(tick_scheduler)
+        assert sr>=2000000000
+        st=until(lambda:all_receipts(sr))['revision']
+        for i in nodes:
+            assert call(i,f'get workflow_events auto-timer:2 {st} 2000')[0]['value']['to']=='approved'
+        wf_submit(805,wf('auto-expire','',0,100,graph,activity={**spec,'attempts':1}))
+        wf_submit(806,act('auto-expire','claim',101,duration=5))
+        sr2=until(tick_scheduler)
+        assert sr2>sr
+        ex=until(lambda:all_receipts(sr2))['revision']
+        for i in nodes:
+            assert call(i,f'get workflow_events auto-expire:2 {ex} 2000')[0]['value']['to']=='rejected'
+        wall=int(time.time()*1000)
+        wf_submit(807,wf('wall-timer','',0,wall,graph,timer={**timer,'due':wall+200}))
+        current=until(leader);assert call(current,'scheduler-on')=={'enabled':True}
+        def wall_receipt():
+            return all_receipts(sr2+1)
+        wrev=until(wall_receipt)['revision']
+        assert call(current,'scheduler-off')=={'enabled':False}
+        for i in nodes:
+            assert call(i,f'get workflow_events wall-timer:2 {wrev} {wall+10000}')[0]['value']['to']=='approved'
+        print('PASS: parallel product graph, historical metrics, automatic timer scheduler and activity expiry')
         # Compare application tables, not node-specific Raft metadata.
         def canonical(path):
             with sqlite3.connect(path) as db:
