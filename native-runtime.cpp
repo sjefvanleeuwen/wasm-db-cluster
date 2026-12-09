@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <memory>
 #include <cstring>
+#include <nlohmann/json.hpp>
 #include "state-machine.cpp"
 using I=sqlite3_int64;
 static constexpr I SAFE=9007199254740991LL, TIME=8640000000000000LL;
@@ -62,13 +63,15 @@ struct Db {
   }catch(...){exec("ROLLBACK");throw;}
  }
 };
-struct Change {std::string relation,key,json;I from;double to;bool set;};
+struct Change {std::string relation,key,json;I from;double to;bool set;bool implicitFrom=false;};
 struct Version {I id,tx,from;double to;std::string json;};
 struct Host {
  Db& db;I request,revision=0,proposed,logical=0;std::string canonical,outcome="applied";Change change;
  std::vector<Version> rows;std::string error;bool open=false;I forcedRevision=0;std::vector<Change> changes;
+ nlohmann::json body;I previous=0,at=0,proposedLogical=0;int operation=2,securityOp=-1;
 };
 static Host* active=nullptr;
+static i32 domain_execute(Host&,i32);static i32 domain_integrity(Host&);static i32 domain_replay(Host&);
 template<class F> static i32 guard(F fn){
  if(!active)return -1;
  try{return fn();}catch(const std::exception& e){active->error=e.what();return -1;}catch(...){active->error="Unknown native host error";return -1;}
@@ -101,20 +104,20 @@ extern "C" i32 host_tx_prior(){return guard([]{
  if(s.str(1)!=c.canonical){c.outcome="rejected: idempotency key conflict";return 1;}c.outcome=s.str(2);return 1;
 });}
 extern "C" i32 host_tx_record(){return guard([]{
- auto& c=h();I last=0,physical=c.proposed,l=0;
+ auto& c=h();I last=0,physical=c.proposed,l=c.proposedLogical;
  Statement s(c.db.db,"SELECT tx,recorded_at,logical FROM temporal_transactions ORDER BY tx DESC LIMIT 1");
- if(s.row()){last=s.number(0);if(s.number(1)>=physical){physical=s.number(1);l=s.number(2)+1;}}
+ if(s.row()){last=s.number(0);if(s.number(1)>physical){physical=s.number(1);l=s.number(2)+1;}else if(s.number(1)==physical)l=std::max(l,s.number(2))+1;}
  if(last>=SAFE||l>SAFE)throw std::runtime_error("Revision or logical clock overflow");
- c.revision=c.forcedRevision?c.forcedRevision:last+1;if(c.revision<=last||c.revision>SAFE)throw std::runtime_error("Non-monotonic replicated revision");c.logical=l;
+ c.revision=c.forcedRevision?c.forcedRevision:last+1;if(c.revision<=last||c.revision>SAFE)throw std::runtime_error("Non-monotonic replicated revision");c.logical=l;c.previous=last;c.at=physical;
  Statement w(c.db.db,"INSERT INTO temporal_transactions VALUES(?,?,?,?)");w.integer(1,c.revision);w.integer(2,c.request);w.integer(3,physical);w.integer(4,l);w.done();return 0;
 });}
-extern "C" i32 host_tx_replay(){return 0;}
+extern "C" i32 host_tx_replay(){return guard([]{return domain_replay(h());});}
 extern "C" i32 host_tx_savepoint(i32 action){return guard([&]{if(action<0||action>2)return -1;h().db.exec(action==0?"SAVEPOINT integrity_guard":action==1?"RELEASE integrity_guard":"ROLLBACK TO integrity_guard");return 0;});}
 extern "C" i32 host_tx_execute(i32 op){
- if(op!=2)return -1;auto& c=h();if(!c.changes.empty())return state_batch();
+ auto& c=h();if(op!=2)return domain_execute(c,op);if(!c.changes.empty())return state_batch();
  return state_replace(c.revision,c.change.from,c.change.to,c.change.set?1:0);
 }
-extern "C" i32 host_tx_integrity(){return 0;} // local format has no user-defined constraints
+extern "C" i32 host_tx_integrity(){return guard([]{return domain_integrity(h());});}
 extern "C" i32 host_tx_reject_integrity(){h().outcome="rejected: temporal referential integrity";return 0;}
 extern "C" i32 host_tx_receipt(i32){return guard([]{auto& c=h();Statement s(c.db.db,"INSERT INTO local_receipts VALUES(?,?,?,?)");s.integer(1,c.request);s.integer(2,c.revision);s.text(3,c.canonical);s.text(4,c.outcome);s.done();return 0;});}
 // Unsupported domains fail closed. These bindings exist to link the shared
@@ -123,24 +126,8 @@ extern "C" double host_tx_inventory_get(i32){return -1;}
 extern "C" i32 host_tx_inventory_write(i32,i32,double){return -1;}
 extern "C" i32 host_tx_inventory_history(i32){return -1;}
 extern "C" i32 host_tx_inventory_reject(i32){return -1;}
-extern "C" i32 host_sec_bootstrapped(){return -1;}
-extern "C" i32 host_sec_identity(){return -1;}
-extern "C" i32 host_sec_admin(){return -1;}
-extern "C" i32 host_sec_metadata(i32){return -1;}
-extern "C" i32 host_sec_count(){return -1;}
-extern "C" i32 host_sec_managed(i32){return -1;}
-extern "C" i32 host_sec_before(i32){return -1;}
-extern "C" i32 host_sec_before_allowed(i32){return -1;}
-extern "C" i32 host_sec_kind(i32){return -1;}
-extern "C" i32 host_sec_after_allowed(i32){return -1;}
-extern "C" i32 host_sec_apply(i32){return -1;}
-extern "C" i32 host_sec_reject(i32){return -1;}
 extern "C" i32 host_batch_count(){return static_cast<i32>(h().changes.size());}
-extern "C" i32 host_batch_apply(i32 row){return guard([&]{auto& c=h();c.change=c.changes.at(row);return state_replace(c.revision,c.change.from,c.change.to,c.change.set?1:0);});}
-extern "C" i32 host_cascade_rules(){return -1;}
-extern "C" i32 host_cascade_prepare(i32){return -1;}
-extern "C" i32 host_cascade_child(i32){return -1;}
-extern "C" i32 host_cascade_delete(i32){return -1;}
+extern "C" i32 host_batch_apply(i32 row){return guard([&]{auto& c=h();c.change=c.changes.at(row);if(c.change.implicitFrom)c.change.from=c.at;return state_replace(c.revision,c.change.from,c.change.to,c.change.set?1:0);});}
 extern "C" i32 host_sql_savepoint(i32){return -1;}
 extern "C" i32 host_sql_mutate(){return -1;}
 extern "C" i32 host_sql_boundaries(){return -1;}
@@ -181,13 +168,14 @@ static Host parse_temporal(Db& db,I request,const std::string& raw,bool replicat
   require((!ch.contains("to")||ch.at("to").is_null()||ch.contains("from"))&&from<to,"Invalid temporal span");
   bool set=op=="set";require(set||op=="delete","Invalid temporal operation");std::string v;
   if(set){require(ch.at("value").is_object(),"Expected JSON object");v=normalized(ch.at("value")).dump();}
-  batch.push_back({table,k,v,from,to,set});
+  batch.push_back({table,k,v,from,to,set,!ch.contains("from")});
  }
- Host c{db,request,0,recorded,0,raw,"applied",batch.front()};c.changes=std::move(batch);return c;
+ Host c{db,request,0,recorded,0,raw,"applied",batch.front()};c.changes=std::move(batch);c.body=j;if(j.contains("lc")){require(j["lc"].is_number_integer()&&j["lc"].get<double>()>=0&&j["lc"].get<double>()<=SAFE,"Invalid logical clock");c.proposedLogical=j["lc"].get<I>();}return c;
 }
+#include "native-domain.h"
 static void mutate(Db& db,Host& c,bool emit=true){
  if(active)throw std::runtime_error("Reentrant native state");active=&c;
- try{if(state_apply(2,0)!=0)throw std::runtime_error(c.error.empty()?"C++ state apply failed":c.error);active=nullptr;}
+ try{if(state_apply(c.operation,0)!=0)throw std::runtime_error(c.error.empty()?"C++ state apply failed":c.error);active=nullptr;}
  catch(...){if(c.open){try{db.exec("ROLLBACK");}catch(...){}}active=nullptr;throw;}
  if(emit)std::cout<<"{\"revision\":"<<c.revision<<",\"outcome\":"<<quote(c.outcome)<<"}\n";
 }
@@ -214,8 +202,10 @@ int main(int argc,char** argv){
    std::string command="["+quote(op)+","+std::to_string(recorded)+","+quote(relation)+","+quote(key)+","+std::to_string(from)+","+(to==INF?"null":std::to_string(static_cast<I>(to)))+","+(set?value:"null")+"]";
    Host c{db,request,0,recorded,0,command,"applied",{relation,key,value,from,to,set}};mutate(db,c);return c.outcome=="applied"?0:2;
   }
-  if(op=="apply"&&argc==5){auto c=parse_temporal(db,integer(argv[3],1,SAFE),argv[4],false);mutate(db,c);return c.outcome=="applied"?0:2;}
+  if(op=="apply"&&argc==5){auto c=parse_command(db,integer(argv[3],1,SAFE),argv[4],false);mutate(db,c);return c.outcome=="applied"?0:2;}
   if(op=="query"&&argc==7){auto revision=integer(argv[3],0,SAFE),from=integer(argv[4],-TIME,TIME);double to=std::string(argv[5])=="null"?INF:double(integer(argv[5],-TIME,TIME));std::cout<<native_query::query(db,revision,from,to,false,argv[6]).dump()<<"\n";return 0;}
+  if(op=="secure-query"&&argc==8){auto subject=native_domain::sec_name(native_query::J(argv[3]));auto revision=integer(argv[4],0,SAFE),from=integer(argv[5],-TIME,TIME);double to=std::string(argv[6])=="null"?INF:double(integer(argv[6],-TIME,TIME));std::cout<<native_domain::secured_query(db,subject,revision,from,to,false,true,argv[7]).dump()<<"\n";return 0;}
+  if(op=="secure-snapshot"&&argc==7){auto subject=native_domain::sec_name(native_query::J(argv[3]));auto revision=integer(argv[4],0,SAFE),at=integer(argv[5],-TIME,TIME);std::cout<<native_domain::secured_query(db,subject,revision,at,double(at)+1,true,true,argv[6]).dump()<<"\n";return 0;}
   if(op=="snapshot"&&argc==6){auto revision=integer(argv[3],0,SAFE),at=integer(argv[4],-TIME,TIME);std::cout<<native_query::query(db,revision,at,double(at)+1,true,argv[5]).dump()<<"\n";return 0;}
   if(op=="get"&&argc==7){read(db,argv[3],argv[4],integer(argv[5],0,SAFE),integer(argv[6],-TIME,TIME),false);return 0;}
   if(op=="history"&&argc==5){read(db,argv[3],argv[4],0,0,true);return 0;}

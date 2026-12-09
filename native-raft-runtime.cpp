@@ -77,7 +77,7 @@ static void install_application(Db& db,const Snapshot& snap){
  for(auto q:inserts){Statement s(db.db,q);s.text(1,snap.bytes);s.done();}
  if(db.scalar("SELECT COALESCE(MAX(tx),0) FROM temporal_transactions")>snap.index||
     db.scalar("SELECT COUNT(*) FROM temporal_transactions WHERE tx<1 OR request_id<1 OR recorded_at NOT BETWEEN -8640000000000000 AND 8640000000000000 OR logical>9007199254740991")||
-    db.scalar("SELECT COUNT(*) FROM local_receipts r LEFT JOIN temporal_transactions t ON t.tx=r.log_index AND t.request_id=r.request_id WHERE t.tx IS NULL OR r.outcome!='applied'")||
+    db.scalar("SELECT COUNT(*) FROM local_receipts r LEFT JOIN temporal_transactions t ON t.tx=r.log_index AND t.request_id=r.request_id WHERE t.tx IS NULL OR r.outcome NOT IN ('applied','rejected: authorization denied','rejected: security already initialized','rejected: temporal referential integrity','rejected: mixed managed and generic writes','rejected: idempotency key conflict')")||
     db.scalar("SELECT COUNT(*) FROM temporal_transactions t LEFT JOIN local_receipts r ON r.log_index=t.tx AND r.request_id=t.request_id WHERE r.request_id IS NULL")||
     db.scalar("SELECT COUNT(*) FROM temporal_versions v LEFT JOIN temporal_transactions a ON a.tx=v.tx_from LEFT JOIN temporal_transactions b ON b.tx=v.tx_to WHERE a.tx IS NULL OR (v.tx_to IS NOT NULL AND b.tx IS NULL) OR v.valid_from NOT BETWEEN -8640000000000000 AND 8640000000000000 OR (v.valid_to IS NOT NULL AND v.valid_to NOT BETWEEN -8640000000000000 AND 8640000000000000) OR NOT json_valid(v.value_json)")||
     db.scalar("SELECT COUNT(*) FROM temporal_versions WHERE json_type(value_json)!='object'"))
@@ -205,14 +205,14 @@ extern "C" int host_snapshot_receive(int sender,int leaderTerm,int index,int ter
  return total;
 }
 // Only a single validated temporal set/delete per Raft entry is enabled.
-static Host parse(Db& db,int request,const std::string& raw){return parse_temporal(db,request,raw,true);}
+static Host parse(Db& db,int request,const std::string& raw){return parse_command(db,request,raw,true);}
 extern "C" void host_event(int kind,int,int index,int,int request){
  if(kind==18)throw std::runtime_error("Raft invariant violation");
  if(kind!=10||request==0)return;
  const auto* p=reinterpret_cast<const char*>(payload_ptr(index));if(!p)throw std::runtime_error("Missing committed command");
  std::size_t len=0;while(len<PAYLOAD_BYTES&&p[len])++len;if(len==0||len>=PAYLOAD_BYTES)throw std::runtime_error("Invalid committed command");
  auto c=parse(node->db,request,std::string(p,len));c.forcedRevision=index;mutate(node->db,c,false);
- if(c.outcome!="applied")throw std::runtime_error("Replicated request conflict");
+ if(c.revision!=index) {if(c.outcome=="rejected: idempotency key conflict")throw std::runtime_error("Replicated request conflict");}
 }
 static void receive_frames(){
  if(node->tls){NativeTlsTransport::Frame frame{};for(int i=0;i<256&&node->tls->receive(frame);++i){std::memcpy(reinterpret_cast<void*>(inbox_ptr()),frame.data(),FRAME);deliver(node->now(),FRAME);}return;}
@@ -249,6 +249,10 @@ static void command_line(const std::string& line){
   }else if(op=="receipt"){
    std::string id;input>>id;Statement s(node->db.db,"SELECT log_index,outcome FROM local_receipts WHERE request_id=?");s.integer(1,integer(id,1,2147483646));
    if(s.row())std::cout<<"{\"revision\":"<<s.number(0)<<",\"outcome\":"<<quote(s.str(1))<<"}\n";else std::cout<<"null\n";
+  }else if(op=="secure-query"||op=="secure-snapshot"){
+   std::string actor,rev,from,end,plan;input>>actor>>rev>>from;if(op=="secure-query")input>>end;std::getline(input,plan);
+   auto revision=integer(rev,0,SAFE),at=integer(from,-TIME,TIME);double to=op=="secure-snapshot"?double(at)+1:end=="null"?INF:double(integer(end,-TIME,TIME));
+   std::cout<<native_domain::secured_query(node->db,native_domain::sec_name(native_query::J(actor)),revision,at,to,op=="secure-snapshot",true,plan).dump()<<"\n";
   }else if(op=="query"||op=="snapshot"){
    std::string rev,from,end,plan;input>>rev>>from;if(op=="query")input>>end;std::getline(input,plan);
    auto revision=integer(rev,0,SAFE),at=integer(from,-TIME,TIME);double to=op=="snapshot"?double(at)+1:end=="null"?INF:double(integer(end,-TIME,TIME));

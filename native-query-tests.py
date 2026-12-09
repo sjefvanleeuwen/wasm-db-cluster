@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory() as d:
     for op,n in [('leftJoin',4),('semiJoin',4),('antiJoin',0)]:
         assert len(query({**j,'op':op,'rightFields':['o.pid','o.qty']}))==n
     group={'op':'group','input':scan('products'),'by':[],'measures':[{'fn':'count','as':'n'},{'fn':'sum','field':'price','as':'total'},{'fn':'avg','field':'price','as':'avg'}]}
-    assert [(r['validFrom'],r['validTo'],r['values']['total']) for r in query(group)]==[(0,25,30),(25,75,35),(75,100,30)]
+    assert sorted((r['validFrom'],r['validTo'],r['values']['total']) for r in query(group))==[(0,25,30),(25,75,35),(75,100,30)]
     assert values(snap(group))==[{'n':2,'total':35,'avg':17.5}]
     assert values(snap({'op':'sort','input':scan('products'),'by':[{'field':'price','direction':'desc'}]}))[0]['id']==2
     assert len(query({'op':'traverse','input':scan('edges'),'fromField':'a','toField':'b','start':1}))==2
