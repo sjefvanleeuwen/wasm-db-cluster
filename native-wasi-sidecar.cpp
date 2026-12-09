@@ -3,6 +3,9 @@
 #include "native-tls-transport.h"
 #include "raft-pipe-codec.h"
 #include "native-client-gateway.h"
+#if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
+#include "native-identity-fence.h"
+#endif
 #include <nlohmann/json.hpp>
 #include <iostream>
 #include <charconv>
@@ -27,13 +30,22 @@ static std::string manifest(const std::string& dir,int n){
 struct Child {
  int input=-1,output=-1;pid_t pid=-1;std::string buffered;
  ~Child(){if(input>=0)::close(input);if(output>=0)::close(output);if(pid>0){kill(pid,SIGTERM);int status;while(waitpid(pid,&status,0)<0&&errno==EINTR){}}}
- void spawn(const std::string& runner,char** argv,const std::string& pins){
+ void spawn(const std::string& runner,char** argv,const std::string& pins
+#if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
+ ,const NativeIdentityFence& fence
+#endif
+ ){
   int in[2],out[2];if(pipe(in)!=0)throw std::runtime_error("Pipe failed");if(pipe(out)!=0){::close(in[0]);::close(in[1]);throw std::runtime_error("Pipe failed");}
   pid=fork();if(pid<0){for(int f:in)::close(f);for(int f:out)::close(f);throw std::runtime_error("fork failed");}
   if(pid==0){
    if(dup2(in[0],STDIN_FILENO)<0||dup2(out[1],STDOUT_FILENO)<0)_exit(126);
    for(int f:in)::close(f);for(int f:out)::close(f);
-   execlp(runner.c_str(),runner.c_str(),argv[1],argv[2],argv[3],argv[4],pins.c_str(),static_cast<char*>(nullptr));_exit(127);
+#if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
+   execlp(runner.c_str(),runner.c_str(),fence.path().c_str(),argv[2],argv[3],argv[4],pins.c_str(),fence.mode().c_str(),fence.token().c_str(),static_cast<char*>(nullptr));
+#else
+   execlp(runner.c_str(),runner.c_str(),argv[1],argv[2],argv[3],argv[4],pins.c_str(),static_cast<char*>(nullptr));
+#endif
+   _exit(127);
   }
   ::close(in[0]);::close(out[1]);input=in[1];output=out[0];cloexec(input);cloexec(output);nonblock(input);nonblock(output);
  }
@@ -68,7 +80,12 @@ int main(int argc,char** argv){
 #else
    "./wasmer-raft-guest.sh";
 #endif
+#if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
+  NativeIdentityFence fence(argv[1],id,integer(argv[3],3,7),port,pins,"wasmer");
+  Child child;child.spawn(runner,argv,pins,fence);
+#else
   Child child;child.spawn(runner,argv,pins);
+#endif
   NativeTlsTransport tls(id,n,port,argv[6],argv[7],argv[8],argv[9]);if(tls.manifest()!=pins)throw std::runtime_error("Pin manifest changed");
   auto exchange=[&](const std::string& line,bool bridge,bool first=false){
    auto deadline=Clock::now()+std::chrono::seconds(first?20:5);if(!first)child.write_line(line,deadline);

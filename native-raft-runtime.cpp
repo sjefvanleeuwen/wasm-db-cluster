@@ -19,6 +19,9 @@
 #include <csignal>
 #include "native-tls-transport.h"
 #include "native-client-gateway.h"
+#if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
+#include "native-identity-fence.h"
+#endif
 #endif
 #include "raft-pipe-codec.h"
 extern "C" {
@@ -29,6 +32,13 @@ extern "C" {
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
 extern "C" int membership_bootstrap(int);extern "C" int membership_propose(int);
 static int dynamic_initial_peers=3;
+#if !defined(RAFTDB_BROWSER)
+static std::string dynamic_identity_mode,dynamic_identity_token;
+static void identity_parameters(const std::string& mode,const std::string& token){
+ if((mode!="new"&&mode!="adopt"&&mode!="resume")||token.size()!=64||token.find_first_not_of("0123456789abcdef")!=std::string::npos)throw std::runtime_error("Invalid identity fence parameters");
+ dynamic_identity_mode=mode;dynamic_identity_token=token;
+}
+#endif
 static std::array<int,3> membership_snapshot(const std::string& raw,int index){
  auto j=nlohmann::json::parse(raw);
 #if defined(RAFTDB_BROWSER)
@@ -185,6 +195,18 @@ struct NodeHost {
     if(secure&&db.scalar("SELECT COUNT(*) FROM native_raft_state")!=0)throw std::runtime_error("Explicit migration required for existing UDP database");
     Statement w(db.db,"INSERT INTO native_raft_transport VALUES(1,?)");w.text(1,manifest);w.done();
    }
+#if defined(RAFTDB_DYNAMIC_MEMBERSHIP) && !defined(RAFTDB_BROWSER)
+   db.exec("CREATE TABLE IF NOT EXISTS native_raft_identity(singleton INTEGER PRIMARY KEY CHECK(singleton=1),token TEXT NOT NULL)");
+   const auto journalCount=db.scalar("SELECT COUNT(*) FROM native_raft_state");
+   Statement identity(db.db,"SELECT token FROM native_raft_identity WHERE singleton=1");
+   bool bound=identity.row();
+   if(dynamic_identity_mode=="resume"){
+    if(!bound||identity.str(0)!=dynamic_identity_token||journalCount!=1)throw std::runtime_error("Identity fence: missing journal or database token mismatch");
+   }else{
+    if(bound||(dynamic_identity_mode=="new"?journalCount!=0:journalCount!=1))throw std::runtime_error("Identity fence: enrollment does not match journal state");
+    Statement bind(db.db,"INSERT INTO native_raft_identity VALUES(1,?)");bind.text(1,dynamic_identity_token);bind.done();
+   }
+#endif
    db.exec("COMMIT");
   }catch(...){db.exec("ROLLBACK");throw;}
  }
@@ -472,7 +494,12 @@ static void command_line(const std::string& line){
 #elif defined(RAFTDB_WASI_PIPE)
 int main(int argc,char** argv){
  try{
+#if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
+  if(argc!=8)throw std::runtime_error("Dynamic guest requires identity mode and token from its sidecar");
+  identity_parameters(argv[6],argv[7]);
+#else
   if(argc!=6)throw std::runtime_error("Usage: raftdb-wasi-guest DB NODE_ID PEERS BASE_PORT TRANSPORT_MANIFEST");
+#endif
   int n=int(integer(argv[3],3,7));
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
   dynamic_initial_peers=n;if(!membership_bootstrap((1<<n)-1))throw std::runtime_error("Invalid initial voters");n=7;
@@ -513,7 +540,15 @@ int main(int argc,char** argv){
   if(n!=3&&n!=5&&n!=7)throw std::runtime_error("Expected 3, 5 or 7 nodes");
 #endif
   int id=static_cast<int>(integer(argv[2],0,n-1)),port=static_cast<int>(integer(argv[4],1024,65535-n));
-  Db db(argv[1]);db.init();db.exec("PRAGMA synchronous=FULL");NodeHost host(db,id,n,port);node=&host;if(argc>=10)host.tls=std::make_unique<NativeTlsTransport>(id,n,port,argv[6],argv[7],argv[8],argv[9]);else host.open();host.configure();host.recover();if(argc==18)host.api=std::make_unique<NativeClientGateway>(int(integer(argv[11],1024,65535)),argv[12],argv[13],argv[14],argv[15],argv[16],argv[17]);
+#if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
+  auto tls=std::make_unique<NativeTlsTransport>(id,n,port,argv[6],argv[7],argv[8],argv[9]);
+  NativeIdentityFence fence(argv[1],id,dynamic_initial_peers,port,tls->manifest(),"native");
+  identity_parameters(fence.mode(),fence.token());
+  Db db(fence.path());db.init();db.exec("PRAGMA synchronous=FULL");NodeHost host(db,id,n,port);node=&host;host.tls=std::move(tls);
+#else
+  Db db(argv[1]);db.init();db.exec("PRAGMA synchronous=FULL");NodeHost host(db,id,n,port);node=&host;if(argc>=10)host.tls=std::make_unique<NativeTlsTransport>(id,n,port,argv[6],argv[7],argv[8],argv[9]);else host.open();
+#endif
+  host.configure();host.recover();if(argc==18)host.api=std::make_unique<NativeClientGateway>(int(integer(argv[11],1024,65535)),argv[12],argv[13],argv[14],argv[15],argv[16],argv[17]);
   std::cout<<"{\"ready\":"<<id<<"}\n"<<std::flush;
   std::string pending;bool running=true;
   while(running){

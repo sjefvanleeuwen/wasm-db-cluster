@@ -1,7 +1,7 @@
 # Shared real-process test for the native dynamic host and Wasmer sidecar.
 # All seven TLS identities are pinned before bootstrap; only the initial
 # three voters are running. No JavaScript or simulated transport.
-import json, os, select, socket, subprocess, sys, tempfile, time
+import json, os, select, socket, subprocess, sys, tempfile, time, sqlite3, shutil
 from pathlib import Path
 exe=str(Path(sys.argv[1]).resolve())
 def choose_port():
@@ -19,6 +19,10 @@ def choose_port():
     raise RuntimeError('No contiguous TLS ports')
 with tempfile.TemporaryDirectory() as d:
     root=Path(d);certs=root/'certs';certs.mkdir();port=choose_port()
+    identity=root/'identities';identity.mkdir(mode=0o700)
+    enrolled=set()
+    def env(mode='resume',directory=identity):
+        return dict(os.environ,RAFTDB_IDENTITY_DIR=str(directory),RAFTDB_IDENTITY_MODE=mode)
     def ssl(*args):
         subprocess.run(['openssl',*map(str,args)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     ssl('req','-x509','-newkey','rsa:2048','-nodes','-days','2','-subj','/CN=Dynamic Raft CA','-keyout',certs/'ca.key','-out',certs/'ca.pem')
@@ -35,8 +39,8 @@ with tempfile.TemporaryDirectory() as d:
         assert line,(p.poll(),p.stderr.read() if p.poll() is not None else '')
         return json.loads(line)
     def start(i):
-        p=subprocess.Popen(args(i),stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
-        nodes[i]=p;assert read(p)=={'ready':i}
+        p=subprocess.Popen(args(i),stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1,env=env('resume' if i in enrolled else 'new'))
+        nodes[i]=p;assert read(p)=={'ready':i};enrolled.add(i)
     def stop(i):
         p=nodes.pop(i)
         # Graceful stdin EOF first, then kill if the host cannot stop. This
@@ -45,6 +49,9 @@ with tempfile.TemporaryDirectory() as d:
         try:p.wait(timeout=10)
         except subprocess.TimeoutExpired:p.kill();p.wait(timeout=5)
         p.stdout.close();p.stderr.close()
+    def reject(command,fragment,mode='resume',directory=identity):
+        p=subprocess.run(command,input='',capture_output=True,text=True,timeout=30,env=env(mode,directory))
+        assert p.returncode!=0 and fragment.lower() in p.stderr.lower(),(p.returncode,p.stdout,p.stderr,fragment)
     def call(i,line):
         p=nodes[i];p.stdin.write(line+'\n');p.stdin.flush();return read(p)
     def until(fn,timeout=40):
@@ -89,7 +96,12 @@ with tempfile.TemporaryDirectory() as d:
             return receipt_all(r)
         return until(submit)
     try:
+        # A fresh slot needs explicit enrollment, even if its certificate is pinned.
+        reject(args(0),'slot not enrolled')
+        assert not (root/'node0.sqlite').exists()
         for i in range(3):start(i)
+        duplicate=args(0);duplicate[4]=str(choose_port())
+        reject(duplicate,'slot already in use')
         l=until(leader);until(lambda:stable(7))
         first=commit(101,1)['revision']
         for i in nodes:call(i,'compact')
@@ -114,8 +126,30 @@ with tempfile.TemporaryDirectory() as d:
         for i in list(nodes):call(i,'compact')
         for i in list(nodes):stop(i)
         # Bootstrap mismatch must not silently reinterpret an existing journal.
-        p=subprocess.run(args(0,4),input='',capture_output=True,text=True,timeout=30)
-        assert p.returncode!=0,(p.returncode,p.stdout,p.stderr)
+        reject(args(0,4),'identity binding mismatch')
+        # The independent registry survives loss of a database. Neither normal
+        # resume nor explicit new enrollment may silently create that voter.
+        db=root/'node0.sqlite';saved=root/'node0.saved'
+        db.rename(saved)
+        reject(args(0),'enrolled database missing')
+        reject(args(0),'slot already enrolled',mode='new')
+        assert not db.exists()
+        shutil.copy2(saved,db)
+        with sqlite3.connect(db) as conn:conn.execute("UPDATE native_raft_identity SET token=?",('0'*64,))
+        reject(args(0),'identity fence')
+        db.unlink();saved.rename(db)
+        # Bind an intact pre-registry R4a journal explicitly; an already bound
+        # database may not be adopted again under a fresh registry.
+        migration=root/'adoption';migration.mkdir(mode=0o700)
+        adopted=root/'adopted.sqlite';shutil.copy2(db,adopted)
+        adopt_args=args(0);adopt_args[1]=str(adopted)
+        reject(adopt_args,'slot not enrolled',directory=migration)
+        with sqlite3.connect(adopted) as conn:conn.execute("DROP TABLE native_raft_identity")
+        p=subprocess.run(adopt_args,input='',capture_output=True,text=True,timeout=30,env=env('adopt',migration))
+        assert p.returncode==0 and json.loads(p.stdout.splitlines()[0])=={'ready':0},(p.returncode,p.stdout,p.stderr)
+        p=subprocess.run(adopt_args,input='',capture_output=True,text=True,timeout=30,env=env('resume',migration))
+        assert p.returncode==0,(p.returncode,p.stdout,p.stderr)
+        print('PASS: independent identity registry, explicit enrollment, exclusive slot lease, missing database rejection, mismatched token rejection and intact R4a journal adoption')
         for i in range(5):start(i)
         until(leader);until(lambda:stable(31));until(lambda:receipt_all(104))
         for i in nodes:
