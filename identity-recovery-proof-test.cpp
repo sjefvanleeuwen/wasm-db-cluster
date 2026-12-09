@@ -1,5 +1,5 @@
 // Proof of possession regression tests using real OpenSSL signatures and CA.
-#include "identity-recovery-proof.h"
+#include "identity-recovery-checkpoint.h"
 #include <cassert>
 #include <string>
 #include <openssl/ec.h>
@@ -94,4 +94,30 @@ int main(){
  auto m=manifest;m.voters=15;RecoveryMessage bytes{};assert(!recovery_message(m,bytes));
  m=manifest;m.checkpointIndex=11;
  assert(!verify(m,floor,registry,snapshot,authority.get(),rootSig,endorsements,now));
+ using J=nlohmann::json;
+ auto payload=J{{"v",1},{"index",10},{"term",4},{"state",0},{"transactions",J::array()},
+  {"versions",J::array()},{"receipts",J::array()},{"membership",{7,0,9}},{"identityRegistry",registry.snapshot()}};
+ auto exported=J{{"format","raftdb-recovery-checkpoint-v1"},{"sourceSlot",0},{"currentTerm",5},{"snapshot",payload.dump()}};
+ RecoveryCheckpoint checkpoint{};assert(parse_recovery_checkpoint(exported.dump(),checkpoint));
+ RecoveryManifest fromExport{};assert(checkpoint_manifest(checkpoint,3,nonce,now,now+120,fromExport));
+ RecoveryMessage wire{};assert(recovery_message(fromExport,wire));
+ RecoveryManifest decoded{};assert(decode_recovery_message(wire,decoded));
+ RecoveryMessage reencoded{};assert(recovery_message(decoded,reencoded)&&reencoded==wire);
+ auto corrupt=wire;corrupt[3]=9;assert(!decode_recovery_message(corrupt,decoded));
+ assert(!checkpoint_manifest(checkpoint,0,nonce,now,now+120,decoded));
+ std::vector<unsigned char> endorsement;
+ assert(endorse_recovery_checkpoint(checkpoint,fromExport,certificates[0].get(),keys[0].get(),now,endorsement));
+ assert(recovery_signature(keys[0].get(),wire,endorsement));
+ assert(!endorse_recovery_checkpoint(checkpoint,fromExport,certificates[1].get(),keys[1].get(),now,endorsement));
+ assert(!endorse_recovery_checkpoint(checkpoint,fromExport,certificates[0].get(),keys[1].get(),now,endorsement));
+ assert(!endorse_recovery_checkpoint(checkpoint,fromExport,certificates[0].get(),keys[0].get(),now+120,endorsement));
+ exported["sourceSlot"]=1;RecoveryCheckpoint second{};assert(parse_recovery_checkpoint(exported.dump(),second));
+ std::vector<unsigned char> secondSig;assert(endorse_recovery_checkpoint(second,fromExport,certificates[1].get(),keys[1].get(),now,secondSig));
+ std::vector<unsigned char> authoritySig;assert(sign_recovery_message(authority.get(),wire,authoritySig));
+ std::vector<RecoveryEndorsement> signedExports={{0,certificates[0].get(),endorsement},{1,certificates[1].get(),secondSig}};
+ assert(verify(fromExport,floor,registry,checkpoint.snapshot,authority.get(),authoritySig,signedExports,now));
+ payload["state"]=1;exported["snapshot"]=payload.dump();assert(parse_recovery_checkpoint(exported.dump(),second));
+ assert(!endorse_recovery_checkpoint(second,fromExport,certificates[1].get(),keys[1].get(),now,secondSig));
+ payload["membership"]={7,15,9};exported["snapshot"]=payload.dump();assert(!parse_recovery_checkpoint(exported.dump(),second));
 }
+
