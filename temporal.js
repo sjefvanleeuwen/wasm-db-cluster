@@ -57,14 +57,24 @@ class TemporalStore {
   return tx;
  }
  decode(r,history=false){return {table:r.relation,key:r.entity_key,value:JSON.parse(r.value_json),validFrom:r.valid_from,validTo:r.valid_to,txFrom:r.tx_from,txTo:history?r.tx_to:null};}
- query(o){
-  const table=temporalRelation(o.table),key=o.key===undefined?null:temporalKey(o.key),tx=this.resolve(o),at=temporalInstant(o.validAt??this.clock());
-  return this.db.all('SELECT * FROM temporal_versions WHERE relation=? AND (? IS NULL OR entity_key=?) AND tx_from<=? AND (tx_to IS NULL OR tx_to>?) AND valid_from<=? AND (valid_to IS NULL OR valid_to>?) ORDER BY entity_key,valid_from',table,key,key,tx,tx,at,at).map(r=>this.decode(r));
+ scanStatement(o,interval=false){
+  const table=temporalRelation(o.table),key=o.key===undefined?undefined:temporalKey(o.key),tx=this.resolve(o);
+  let sql='SELECT * FROM temporal_versions WHERE relation=?'+(key===undefined?'':' AND entity_key=?')+' AND tx_from<=? AND (tx_to IS NULL OR tx_to>?)';
+  const params=key===undefined?[table,tx,tx]:[table,key,tx,tx];
+  if(interval){const from=temporalInstant(o.from),to=o.to==null?null:temporalInstant(o.to);if(to!==null&&to<=from)throw Error('Invalid query interval');
+   sql+=' AND (valid_to IS NULL OR valid_to>?)';params.push(from);
+   if(to!==null){sql+=' AND valid_from<?';params.push(to)}
+  }else{const at=temporalInstant(o.validAt??this.clock());sql+=' AND valid_from<=? AND (valid_to IS NULL OR valid_to>?)';params.push(at,at)}
+  return {sql:sql+' ORDER BY entity_key,valid_from',params};
  }
- during(o){
-  const table=temporalRelation(o.table),key=o.key===undefined?null:temporalKey(o.key),tx=this.resolve(o),from=temporalInstant(o.from),to=o.to==null?null:temporalInstant(o.to);if(to!==null&&to<=from)throw Error('Invalid query interval');
-  return this.db.all('SELECT * FROM temporal_versions WHERE relation=? AND (? IS NULL OR entity_key=?) AND tx_from<=? AND (tx_to IS NULL OR tx_to>?) AND (valid_to IS NULL OR valid_to>?) AND (? IS NULL OR valid_from<?) ORDER BY entity_key,valid_from',table,key,key,tx,tx,from,to,to).map(r=>this.decode(r));
+ *scanFacts(o,interval=false){
+  const {sql,params}=this.scanStatement(o,interval);
+  const rows=typeof this.db.iterate==='function'?this.db.iterate(sql,...params):this.db.all(sql,...params);
+  for(const row of rows)yield this.decode(row);
  }
+ query(o){return [...this.scanFacts(o)]}
+ during(o){return [...this.scanFacts(o,true)]}
+ explainScan(o,interval=false){const {sql,params}=this.scanStatement(o,interval);return this.db.all('EXPLAIN QUERY PLAN '+sql,...params);}
  history(table,key){table=temporalRelation(table);key=key===undefined?null:temporalKey(key);return this.db.all('SELECT * FROM temporal_versions WHERE relation=? AND (? IS NULL OR entity_key=?) ORDER BY tx_from,entity_key,valid_from,version_id',table,key,key).map(r=>this.decode(r,true));}
  timeline(){return this.db.all('SELECT tx,request_id AS requestId,recorded_at AS recordedAt,logical FROM temporal_transactions ORDER BY tx');}
  relations(){return this.db.all('SELECT DISTINCT relation AS name FROM temporal_versions ORDER BY relation').map(r=>r.name);}

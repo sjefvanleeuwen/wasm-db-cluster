@@ -29,15 +29,28 @@ function algebraContext(store,o={},maxRevision=store.latest().tx){
  if(o.mode==='interval'){const from=temporalInstant(o.from??ALG_MIN),to=o.to==null?null:temporalInstant(o.to);if(to!==null&&to<=from)throw Error('Invalid interval');return {mode:'interval',from,to,revision,explicitTime:true}}
  const validAt=temporalInstant(o.validAt??store.clock());return {mode:'snapshot',validAt,from:validAt,to:validAt+1,revision,explicitTime};
 }
-function algebraScan(store,c,table,alias,filter=x=>x){
+function* algebraScanRows(store,c,table,alias,filter=x=>x,key=undefined){
  algName(table);if(alias!==undefined)algName(alias);
- const raw=c.mode==='interval'?store.during({table,from:c.from,to:c.to,asOf:c.revision}):store.query({table,validAt:c.validAt,asOf:c.revision});
- const out=[];for(const fact of raw){
+ const o=c.mode==='interval'?{table,from:c.from,to:c.to,asOf:c.revision}:{table,validAt:c.validAt,asOf:c.revision};
+ if(key!==undefined)o.key=temporalKey(key);
+ let work=0;
+ for(const fact of store.scanFacts(o,c.mode==='interval')){
+  if(++work>50000)throw Error('Raw temporal scan budget exceeded');
   const values=filter(fact.value);if(!values)continue;
   const span=c.mode==='snapshot'?{from:c.from,to:c.to}:algIntersect({from:fact.validFrom,to:fact.validTo},c);if(!span)continue;
-  out.push({values:alias?Object.fromEntries(Object.entries(values).map(([k,v])=>[alias+'.'+k,v])):values,...span});
- }return algCap(out);
+  yield {values:alias?Object.fromEntries(Object.entries(values).map(([k,v])=>[alias+'.'+k,v])):values,...span};
+ }
 }
+function algebraScan(store,c,table,alias,filter=x=>x,key=undefined){
+ const out=[];for(const row of algebraScanRows(store,c,table,alias,filter,key)){out.push(row);algCap(out)}return out;
+}
+function algProjection(fields){
+ if(!Array.isArray(fields)||!fields.length||fields.length>64)throw Error('Invalid projection');
+ const f=fields.map(v=>typeof v==='string'?{field:algField(v),as:algField(v)}:{field:algField(v.field),as:algField(v.as)});
+ if(new Set(f.map(x=>x.as)).size!==f.length)throw Error('Duplicate projection alias');return f;
+}
+function algProject(row,fields){return {...row,values:Object.fromEntries(fields.map(f=>[f.as,algGet(row,f.field)]))}}
+function algStreamable(p,depth=0){return !!p&&depth<=ALG_DEPTH&&(p.op==='scan'||(['filter','project','limit'].includes(p.op)&&algStreamable(p.input,depth+1)))}
 function algCoalesce(rows){
  const groups=new Map();for(const r of rows){const k=algKey(r.values);if(!groups.has(k))groups.set(k,[]);groups.get(k).push(r)}
  const result=[];for(const a of groups.values()){
@@ -90,18 +103,35 @@ function algGraph(edges,p,context){
  }return algCoalesce(out);
 }
 class TemporalAlgebra {
- constructor(scan,context){if(typeof scan!=='function')throw Error('Scan provider required');this.scan=scan;this.context=context;}
+ constructor(scan,context,scanIterator=null){if(typeof scan!=='function')throw Error('Scan provider required');this.scan=scan;this.context=context;this.scanIterator=scanIterator;}
  execute(plan){this.nodes=0;this.scanCache=new Map();this.metrics={scans:0,scanRows:0,cacheHits:0};const rows=this.eval(plan,0);return {mode:this.context.mode,revision:this.context.revision,rows:rows.map(r=>({values:r.values,validFrom:r.from,validTo:r.to}))}}
  explain(plan){const result=this.execute(optimizeTemporalPlan(plan));return {plan:optimizeTemporalPlan(plan),mode:result.mode,revision:result.revision,outputRows:result.rows.length,metrics:{...this.metrics}}}
+ *stream(p,depth){
+  if(!p||depth>ALG_DEPTH||++this.nodes>128)throw Error('Invalid or oversized query plan');
+  if(p.op==='scan'){
+   const table=algName(p.table),alias=p.alias===undefined?undefined:algName(p.alias),key=p.key===undefined?undefined:temporalKey(p.key);
+   this.metrics.scans++;
+   for(const r of (this.scanIterator||this.scan)(table,alias,key)){if(++this.metrics.scanRows>50000)throw Error('Query scan budget exceeded');yield r}
+   return;
+  }
+  if(p.op==='filter'){for(const r of this.stream(p.input,depth+1))if(algPredicate(p.where,r)===true)yield r;return}
+  if(p.op==='project'){const fields=algProjection(p.fields);for(const r of this.stream(p.input,depth+1))yield algProject(r,fields);return}
+  if(p.op==='limit'){
+   if(!Number.isInteger(p.count)||p.count<0||p.count>ALG_LIMIT)throw Error('Invalid limit');
+   if(p.count===0)return;let n=0;for(const r of this.stream(p.input,depth+1)){yield r;if(++n===p.count)return}return;
+  }
+  throw Error('Unsupported streaming operator');
+ }
  eval(p,depth){
   if(!p||typeof p!=='object'||depth>ALG_DEPTH||++this.nodes>128)throw Error('Invalid or oversized query plan');
   const input=()=>this.eval(p.input,depth+1),left=()=>this.eval(p.left,depth+1),right=()=>this.eval(p.right,depth+1);
   switch(p.op){
    case'scan':{
-    const table=algName(p.table),alias=p.alias===undefined?undefined:algName(p.alias),key=JSON.stringify([table,alias??null]);
+    const table=algName(p.table),alias=p.alias===undefined?undefined:algName(p.alias),entityKey=p.key===undefined?undefined:temporalKey(p.key),key=JSON.stringify([table,alias??null,entityKey??null]);
     if(this.scanCache.has(key)){this.metrics.cacheHits++;return this.scanCache.get(key)}
-    const rows=algCap(this.scan(table,alias));this.metrics.scans++;this.metrics.scanRows+=rows.length;if(this.metrics.scanRows>50000)throw Error('Query scan budget exceeded');this.scanCache.set(key,rows);return rows;
+    const rows=algCap(this.scan(table,alias,entityKey));this.metrics.scans++;this.metrics.scanRows+=rows.length;if(this.metrics.scanRows>50000)throw Error('Query scan budget exceeded');this.scanCache.set(key,rows);return rows;
    }
+   case'limit':{if(!Number.isInteger(p.count)||p.count<0||p.count>ALG_LIMIT)throw Error('Invalid limit');if(this.scanIterator&&algStreamable(p.input)){const out=[];for(const row of this.stream(p.input,depth+1)){out.push(row);if(out.length>=p.count)break}return p.count?out:[]}return input().slice(0,p.count);}
    case'filter':return input().filter(r=>algPredicate(p.where,r));
    case'project':{if(!Array.isArray(p.fields)||!p.fields.length||p.fields.length>64)throw Error('Invalid projection');const fields=p.fields.map(v=>typeof v==='string'?{field:algField(v),as:algField(v)}:{field:algField(v.field),as:algField(v.as)});if(new Set(fields.map(f=>f.as)).size!==fields.length)throw Error('Duplicate projection alias');return input().map(r=>({...r,values:Object.fromEntries(fields.map(f=>[f.as,algGet(r,f.field)]))}))}
    case'join':return algJoin(left(),right(),p.on);
@@ -147,4 +177,4 @@ function optimizeTemporalPlan(plan,depth=0){
  // No predicate pushdown across policy scans: hidden-field errors must not be bypassed.
  return p;
 }
-if(typeof module!=='undefined')module.exports={TemporalAlgebra,algebraContext,algebraScan,algIntersect,optimizeTemporalPlan};
+if(typeof module!=='undefined')module.exports={TemporalAlgebra,algebraContext,algebraScan,algebraScanRows,algIntersect,optimizeTemporalPlan};

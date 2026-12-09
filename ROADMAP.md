@@ -4,9 +4,9 @@ Security-first, provider-neutral, temporal-by-default architecture. Keep core an
 
 | Phase | Deliverable | Status |
 |---|---|---|
-| 1 | Stabilize Raft, SQLite, persistence, snapshots and temporal SQL; verify native, WASM and browser pipelines | Core, cross-process persistence and browser deployment passed (104 tests/provider) |
-| 2 | Identity provider, RBAC, ABAC, row/column and tenant policies, temporal grants, audit, secure execution boundary; authenticated transport and production host | 104-test baseline and native JWT/audit/HTTPS/mTLS integration passed; encrypted persistence, independent native database nodes and audit preflight added; new CI pending |
-| 3 | Language-neutral temporal relational algebra: selection, projection, interval joins, union/difference, grouping, graph traversal, integrity, planner | 104-test baseline passed; temporal uniqueness, intersection/semi-join and scan reuse/explain added; new CI pending |
+| 1 | Stabilize Raft, SQLite, persistence, snapshots and temporal SQL; verify native, WASM and browser pipelines | Core, cross-process persistence and browser deployment passed (112 tests/provider) |
+| 2 | Identity provider, RBAC, ABAC, row/column and tenant policies, temporal grants, audit, secure execution boundary; authenticated transport and production host | 112-test baseline, encrypted three-process recovery and TLS passed; asynchronous native gateway and replicated client request keys added; CI pending |
+| 3 | Language-neutral temporal relational algebra: selection, projection, interval joins, union/difference, grouping, graph traversal, integrity, planner | 112-test baseline passed; indexed entity scans and bounded cursor execution added; CI pending |
 | 4 | Analytical provider, temporal OLAP, window functions, cubes/materialized views, forecasting and scenario analysis | Planned |
 | 5 | Temporal SPARQL and ontology engine, semantic relationships and inference | Planned |
 | 6 | Governed AI agents, tool access, decision provenance and temporal context | Planned |

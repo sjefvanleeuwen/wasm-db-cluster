@@ -20,7 +20,7 @@ function secPolicy(p){
  return {effect:p.effect,action:p.action,table,...(p.role!==undefined?{role:secName(p.role)}:{subject:secName(p.subject)}),columns,...(where?{where}:{})};
 }
 function secInterval(c){const from=c.from===undefined?undefined:temporalInstant(c.from),to=c.to==null?null:temporalInstant(c.to);if(to!==null&&(from===undefined||to<=from))throw Error('Invalid grant interval');return {...(from!==undefined?{from}:{}),...(to!==null?{to}:{})}}
-function validateSecurityCommand(c){
+function securityCommandBody(c){
  if(c.op==='secBootstrap')return {op:c.op,subject:secName(c.subject),tenant:secName(c.tenant)};
  const actor=secName(c.actor);
  if(c.op==='secFence')return {op:c.op,actor};
@@ -29,6 +29,37 @@ function validateSecurityCommand(c){
  if(c.op==='secConstraint')return {op:c.op,actor,key:secName(c.key),value:c.value==null?null:normalizeConstraint(c.value)};
  if(c.op==='secWrite')return {op:c.op,actor,changes:temporalChanges(c.changes)};
  throw Error('Invalid security command');
+}
+function validateSecurityCommand(c){
+ const body=securityCommandBody(c);
+ if(c.ik!==undefined){
+  if(!['secIdentity','secPolicy','secConstraint','secWrite'].includes(body.op)||typeof c.ik!=='string'||!/^[A-Za-z0-9_-]{8,64}$/.test(c.ik))throw Error('Invalid client request key');
+  body.ik=c.ik;
+ }return body;
+}
+function securityClientRequest(c){
+ if(c.ik===undefined)return null;
+ const body=validateSecurityCommand(c),key=body.ik;delete body.ik;
+ return {actor:body.actor,key,canonical:JSON.stringify(temporalJSON(body))};
+}
+function securityReplayAllowed(store,at,revision,c){
+ const policy=new TemporalPolicyEngine(store,at,revision);
+ return c.op==='secWrite'?!!policy.identity(c.actor):policy.admin(c.actor);
+}
+function securedAlgebra(store,policy,identity,context,exporting=false){
+ const filter=(table,row)=>{
+  const read=policy.read(identity,table,row,context.explicitTime);
+  if(!read||!exporting)return read;
+  const cols=new Set(policy.columns(identity,table,'export',row));
+  const values=Object.fromEntries(Object.entries(read).filter(([k])=>cols.has(k)));
+  return Object.keys(values).length?values:null;
+ };
+ const guard=table=>{if(securityReserved(table))throw Error('Authorization denied')};
+ return new TemporalAlgebra(
+  (table,alias,key)=>{guard(table);return algebraScan(store,context,table,alias,row=>filter(table,row),key)},
+  context,
+  (table,alias,key)=>{guard(table);return algebraScanRows(store,context,table,alias,row=>filter(table,row),key)}
+ );
 }
 class TemporalPolicyEngine {
  constructor(store,at,revision){this.store=store;this.at=temporalInstant(at);this.revision=revision;this.context={validAt:this.at,asOf:revision};}
@@ -126,7 +157,7 @@ class SecurityGateway {
  setIdentity(token,subject,value,interval={}){return this.authenticated(token,'manage-identity',actor=>this.commit({op:'secIdentity',actor,subject,value,...secInterval(interval)}))}
  setPolicy(token,key,value,interval={}){return this.authenticated(token,'manage-policy',actor=>this.commit({op:'secPolicy',actor,key,value,...secInterval(interval)}))}
  setConstraint(token,key,value){return this.authenticated(token,'manage-constraint',actor=>this.commit({op:'secConstraint',actor,key,value}))}
- write(token,changes){return this.authenticated(token,'write',actor=>this.commit({op:'secWrite',actor,changes}))}
+ write(token,changes,ik){return this.authenticated(token,'write',actor=>this.commit({op:'secWrite',actor,changes,...(ik===undefined?{}:{ik})}))}
  fence(actor){
   const result=this.commit({op:'secFence',actor}),store=this.cluster.databases[result.node].temporal,latest=store.latest();
   const policy=new TemporalPolicyEngine(store,Math.max(temporalInstant(this.clock()),latest.recordedAt??0),latest.tx),identity=policy.identity(actor);
@@ -135,12 +166,8 @@ class SecurityGateway {
  }
  query(token,plan,options={}){return this.authenticated(token,'query',actor=>{
   const {store,policy,identity,revision}=this.fence(actor);
-  const context=algebraContext(store,options,revision),historical=context.mode==='interval'||context.explicitTime;
-  const engine=new TemporalAlgebra((table,alias)=>{
-   if(securityReserved(table))throw Error('Authorization denied');
-   return algebraScan(store,context,table,alias,row=>policy.read(identity,table,row,historical));
-  },context);
-  return engine.execute(optimizeTemporalPlan(plan));
+  const context=algebraContext(store,options,revision);
+  return securedAlgebra(store,policy,identity,context).execute(optimizeTemporalPlan(plan));
  })}
  sql(token,request,options={}){return this.authenticated(token,'sql-read',actor=>{
   const {store,policy,identity,revision,node}=this.fence(actor),context=algebraContext(store,options,revision);
@@ -148,14 +175,10 @@ class SecurityGateway {
   return secureSqlRead(this.cluster.databases[node],store,policy,identity,context,request);
  })}
  export(token,plan,options={}){return this.authenticated(token,'export',actor=>{
-  const {store,policy,identity,revision}=this.fence(actor),context=algebraContext(store,options,revision),historical=context.explicitTime;
-  const engine=new TemporalAlgebra((table,alias)=>{if(securityReserved(table))throw Error('Authorization denied');return algebraScan(store,context,table,alias,row=>{
-   const read=policy.read(identity,table,row,historical);if(!read)return null;
-   const cols=new Set(policy.columns(identity,table,'export',row));const values=Object.fromEntries(Object.entries(read).filter(([k])=>cols.has(k)));return Object.keys(values).length?values:null;
-  })},context);
-  return JSON.stringify(engine.execute(optimizeTemporalPlan(plan)));
+  const {store,policy,identity,revision}=this.fence(actor),context=algebraContext(store,options,revision);
+  return JSON.stringify(securedAlgebra(store,policy,identity,context,true).execute(optimizeTemporalPlan(plan)));
  })}
  policyHistory(token){return this.authenticated(token,'policy-history',actor=>{const {store,policy}=this.fence(actor);if(!policy.admin(actor))throw Error('Authorization denied');return {identities:store.history(SECURITY_IDENTITIES),policies:store.history(SECURITY_POLICIES)}})}
  auditTrail(token){return this.authenticated(token,'audit',actor=>{const {policy}=this.fence(actor);if(!policy.admin(actor))throw Error('Authorization denied');return this.audit.list()})}
 }
-if(typeof module!=='undefined')module.exports={securityReserved,validateSecurityCommand,applySecurityCommand,TemporalPolicyEngine,StaticIdentityProvider,SecurityAudit,SecurityGateway,SECURITY_IDENTITIES,SECURITY_POLICIES};
+if(typeof module!=='undefined')module.exports={securityReserved,validateSecurityCommand,securityClientRequest,securityReplayAllowed,securedAlgebra,secInterval,applySecurityCommand,TemporalPolicyEngine,StaticIdentityProvider,SecurityAudit,SecurityGateway,SECURITY_IDENTITIES,SECURITY_POLICIES};

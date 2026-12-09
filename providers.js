@@ -7,6 +7,7 @@ class SQLJsProvider {
  create(nodeId){const d=new this.SQL.Database();return {
   exec(sql){d.run(sql);},run(sql,...params){d.run(sql,params);},
   all(sql,...params){const stmt=d.prepare(sql);try{if(params.length)stmt.bind(params);const rows=[];while(stmt.step())rows.push(stmt.getAsObject());return rows;}finally{stmt.free();}},
+  *iterate(sql,...params){const stmt=d.prepare(sql);try{if(params.length)stmt.bind(params);while(stmt.step())yield stmt.getAsObject();}finally{stmt.free();}},
   export(){return d.export().slice();},close(){d.close();}
  };}
 }
