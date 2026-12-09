@@ -627,7 +627,24 @@ with tempfile.TemporaryDirectory() as d:
                         wrong_key=extra.copy();wrong_key[2]=certs/(previous_name+'.key')
                         assert 'authorization rejected' in offline('--recovery-import',wrong_key,False)
                         assert not lost_db.exists()
-                        result=offline('--recovery-import',extra)
+                        boundary='after-floors' if cycle==0 else 'after-rename'
+                        interrupted_env=dict(env(),RAFTDB_TEST_RECOVERY_INTERRUPT=boundary)
+                        interrupted=subprocess.run([importer,'--recovery-import',*recovery_args,*map(str,extra)],env=interrupted_env,capture_output=True,text=True,timeout=30)
+                        assert interrupted.returncode==86,(boundary,interrupted.returncode,interrupted.stdout,interrupted.stderr)
+                        assert lost_db.exists()==(cycle==1)
+                        reject(args(lost),'pending recovery publication')
+                        pending_file=identity/f'node{lost}.recovery-pending'
+                        pending=json.loads(pending_file.read_text())
+                        prepared=lost_db if lost_db.exists() else Path(pending['scratch'])
+                        # Alter one byte and confirm continuation rejects the
+                        # changed file without removing the startup fence.
+                        with prepared.open('r+b') as f:
+                            f.seek(100);original_byte=f.read(1);f.seek(100);f.write(bytes([original_byte[0]^1]))
+                        assert 'changed' in offline('--recovery-resume',ok=False)
+                        with prepared.open('r+b') as f:
+                            f.seek(100);f.write(original_byte)
+                        result=offline('--recovery-resume')
+                        assert not pending_file.exists()
                         assert result=={'published':True,'slot':lost,'checkpointIndex':snap['index'],'voting':False,'networkStarted':False},result
                         assert lost_db.exists() and not (lost_db.stat().st_mode&0o077)
                         assert 'absent database' in offline('--recovery-import',extra,False)
