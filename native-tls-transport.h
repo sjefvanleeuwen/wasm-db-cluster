@@ -52,6 +52,9 @@ private:
  int id,n,port;
  SSL_CTX* ctx=nullptr;Socket listener;
  std::vector<Pin> pins;
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+ std::vector<Pin> keyPins;
+#endif
  std::vector<std::unique_ptr<Peer>> peers;
  std::vector<Reader> readers;
  std::thread acceptor;
@@ -199,9 +202,6 @@ private:
 public:
  NativeTlsTransport(int self,int count,int base,const std::string& ca,const std::string& cert,const std::string& key,const std::string& directory):id(self),n(count),port(base){
   try{
-#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
-   std::vector<Pin> keyPins;
-#endif
    for(int i=0;i<n;++i){
     const auto path=directory+"/node"+std::to_string(i)+".pem";
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
@@ -239,6 +239,13 @@ public:
   for(const auto& pin:pins){for(auto b:pin){value+=hex[b>>4];value+=hex[b&15];}value+=':';}
   return value;
  }
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+ std::string key_manifest()const{
+  static const char* hex="0123456789abcdef";std::string value="tls13:";
+  for(const auto& pin:keyPins){for(auto b:pin){value+=hex[b>>4];value+=hex[b&15];}value+=':';}
+  return value;
+ }
+#endif
  void send(const void* bytes,int len,int peer){
   if(len!=552||peer<0||peer>=n||peer==id)throw std::runtime_error("Invalid TLS frame");
   Frame f{};std::memcpy(f.data(),bytes,f.size());auto& p=*peers[peer];
