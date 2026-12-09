@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory() as d:
         if rotation:result['RAFTDB_ROTATION_EXPERIMENT']='1'
         if enrollment:result['RAFTDB_GENESIS_EMPTY_MASK']='24'
         return result
-    def registry(slot,directory=identity):
+    def read_mirrored_registry(slot,directory=identity):
         return json.loads((directory/f'node{slot}.identity').read_text())
     def ssl(*args):
         subprocess.run(['openssl',*map(str,args)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -309,8 +309,8 @@ with tempfile.TemporaryDirectory() as d:
             # The next start must preserve the newer, consumed challenge.
             (identity/binding_name).write_bytes(before_floors)
             reject(args(target),'pending recovery publication')
-            assert registry(target)['challenge']['consumed']
-            assert registry(target)==registry(target,floor_mirror)
+            assert read_mirrored_registry(target)['challenge']['consumed']
+            assert read_mirrored_registry(target)==read_mirrored_registry(target,floor_mirror)
             expired=challenge['expires']
             assert 'Only expired' in offline('--recovery-renew-challenge',*offline_args,expected=1,now=expired-1)
             assert not db.exists()
@@ -883,13 +883,13 @@ with tempfile.TemporaryDirectory() as d:
                             # The marker is durable but the authorization has
                             # not yet been consumed. Resume until the next
                             # interruption boundary, after floor fsync.
-                            assert not registry(lost)['challenge']['consumed']
+                            assert not read_mirrored_registry(lost)['challenge']['consumed']
                             interrupted=subprocess.run([importer,'--recovery-resume',*recovery_args],env=dict(env(slot=lost),RAFTDB_TEST_RECOVERY_INTERRUPT='after-floors'),capture_output=True,text=True,timeout=30)
                             assert interrupted.returncode==86,(interrupted.returncode,interrupted.stdout,interrupted.stderr)
-                            assert registry(lost)['challenge']['consumed']
+                            assert read_mirrored_registry(lost)['challenge']['consumed']
                             assert not lost_db.exists()
                             reject(args(lost),'pending recovery publication')
-                        pending=registry(lost)['pending']
+                        pending=read_mirrored_registry(lost)['pending']
                         prepared=lost_db if lost_db.exists() else Path(pending['scratch'])
                         # Alter one byte and confirm continuation rejects the
                         # changed file without removing the startup fence.
@@ -899,8 +899,8 @@ with tempfile.TemporaryDirectory() as d:
                         with prepared.open('r+b') as f:
                             f.seek(100);f.write(original_byte)
                         result=offline('--recovery-resume')
-                        assert registry(lost)['pending'] is None
-                        assert registry(lost)==registry(lost,floor_mirror)
+                        assert read_mirrored_registry(lost)['pending'] is None
+                        assert read_mirrored_registry(lost)==read_mirrored_registry(lost,floor_mirror)
                         assert all((identity/name).read_bytes()==(floor_mirror/name).read_bytes() for name in floor_names)
                         assert result=={'published':True,'slot':lost,'checkpointIndex':snap['index'],'voting':False,'networkStarted':False},result
                         assert lost_db.exists() and not (lost_db.stat().st_mode&0o077)
