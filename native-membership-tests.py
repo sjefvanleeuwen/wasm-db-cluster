@@ -89,6 +89,15 @@ with tempfile.TemporaryDirectory() as d:
     def leader():
         a=[i for i in nodes if call(i,'status')['role']==2]
         return a[0] if len(a)==1 else None
+    def denied_on_leader(body,tok,expected):
+        def attempt():
+            l=leader()
+            if l is None:return None
+            code,reply=api(l,body,tok)
+            if code==503:return None
+            assert code==expected,(code,reply,body.get('op'),expected,call(l,'membership'))
+            return True
+        until(attempt)
     def stable(mask,ids=None):
         ids=list(nodes) if ids is None else ids
         for i in ids:
@@ -445,18 +454,19 @@ with tempfile.TemporaryDirectory() as d:
                 expected_records[rotating].update(epoch=staged_epoch,stagedFingerprint=new_fp,stagedPublicKeyFingerprint=new_key)
                 until(lambda:all(call(i,'membership')['identityRegistry']['records']==expected_records for i in nodes))
                 activate={'op':'identityActivate','slot':rotating,'expectedEpoch':staged_epoch,'stagedFingerprint':new_fp}
-                assert api(l,activate,alice_token)[0]==403
-                assert api(l,activate,root_token)[0]==409 # cannot activate a voting slot
+                denied_on_leader(activate,alice_token,403)
+                denied_on_leader(activate,root_token,409) # cannot activate a voting slot
                 change(without)
                 assert not call(rotating,'membership')['voting']
                 stop(rotating);l=until(leader)
-                assert api(l,{**activate,'expectedEpoch':epoch},root_token)[0]==409
+                denied_on_leader({**activate,'expectedEpoch':epoch},root_token,409)
+                l=until(leader)
                 code,p=api(l,activate,root_token);assert code==202 and not p['committed'],(code,p)
                 expected_records[rotating].update(epoch=str(int(staged_epoch)+1),activeFingerprint=new_fp,activePublicKeyFingerprint=new_key,stagedFingerprint='0'*64,stagedPublicKeyFingerprint='0'*64)
                 until(lambda:all(call(i,'membership')['identityRegistry']['records']==expected_records for i in nodes))
                 assert call(l,'membership')['identityRegistry']['activeAllowedMask']==allowed
                 assert call(l,'membership')['identityRegistry']['fixedAllowedMask']==allowed&~(1<<rotating)
-                assert api(l,activate,root_token)[0]==409
+                denied_on_leader(activate,root_token,409)
                 start(rotating) # old certificate still sees a stale learner journal
                 old=call(rotating,'status')['commit']
                 remaining=[i for i in nodes if i!=rotating]
