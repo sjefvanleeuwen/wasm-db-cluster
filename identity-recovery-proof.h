@@ -33,7 +33,7 @@ inline unsigned population(unsigned mask){unsigned n=0;for(;mask;mask>>=1)n+=mas
 inline bool recovery_message(const RecoveryManifest& m,RecoveryMessage& out){
  if(m.slot>=slots||m.voters>=128||population(m.voters)<3||(m.voters&(1u<<m.slot))||
     !m.epoch||(m.firstEnrollment&&m.epoch!=1)||!m.issued||m.expires<=m.issued||m.expires-m.issued>300||
-    !m.configIndex||m.configIndex>m.checkpointIndex||m.checkpointIndex>=2147483647u||
+    m.configIndex>m.checkpointIndex||!m.checkpointIndex||m.checkpointIndex>=2147483647u||
     !m.checkpointTerm||m.checkpointTerm>m.currentTerm||m.currentTerm>2147483647u||
     m.cluster==Pin{}||m.nonce==Pin{}||m.snapshotDigest==Pin{}||m.registryDigest==Pin{}||
     m.certificate==Pin{}||m.publicKey==Pin{})return false;

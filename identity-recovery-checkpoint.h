@@ -41,7 +41,9 @@ inline bool parse_recovery_checkpoint(const std::string& raw,RecoveryCheckpoint&
   c.index=bounded(p.at("index"),1,2147483646);c.term=bounded(p.at("term"),1,2147483647);
   c.state=bounded(p.at("state"),std::numeric_limits<int>::min(),std::numeric_limits<int>::max());
   auto membership=p.at("membership");if(!membership.is_array()||membership.size()!=3)return false;
-  c.voters=bounded(membership[0],1,127);c.configIndex=bounded(membership[2],1,static_cast<int>(c.index));
+  c.voters=bounded(membership[0],1,127);
+  c.configIndex=bounded(membership[2],c.genesisBinding.empty()?1:0,static_cast<int>(c.index));
+  if(!c.configIndex&&c.voters!=((1u<<(c.genesisBinding[0]-'0'))-1))return false;
   if(bounded(membership[1],0,127)!=0||population(c.voters)<3||!(c.voters&(1u<<c.source))||c.term>c.currentTerm)return false;
   const auto& data=p.at("identityRegistry");Registry::Snapshot bytes{};
   if(!data.is_array()||data.size()!=bytes.size())return false;

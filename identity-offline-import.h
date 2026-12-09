@@ -170,6 +170,7 @@ static int offline_recovery_main(int argc,char** argv){
  if(firstEnrollment&&!(emptySlots&(1u<<slot)))throw std::runtime_error("Enrollment requires an empty genesis slot");
  auto manifests=recovery_genesis_manifests(argv[7],emptySlots);
  auto genesis=identity_genesis(manifests.first,manifests.second,initial,true);
+ if(!membership_bootstrap((1u<<initial)-1))throw std::runtime_error("Invalid offline recovery genesis voters");
  NativeIdentityFence fence(argv[2],slot,initial,port,manifests.first+":"+manifests.second+":"+cluster,
   runtime+"-rotation-experiment",true,resume,firstEnrollment,firstEnrollment&&challenge);
  if(resume){recovery_complete_publication(fence,fence.pending_recovery_publication(),slot,expected_cluster);return 0;}

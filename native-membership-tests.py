@@ -283,7 +283,8 @@ with tempfile.TemporaryDirectory() as d:
             extra=[certs/'ca.pem',certs/'node3.pem',certs/'node3.key',certs/'authority.pem',bundle_path]
             write_enrollment(endorsements=endorsements[:1])
             assert 'authorization rejected' in offline('--enrollment-import',*offline_args,*extra,expected=1)
-            wrong_genesis={**exports[0],'genesisBinding':'4'+exports[0]['genesisBinding'][1:]}
+            binding=exports[0]['genesisBinding']
+            wrong_genesis={**exports[0],'genesisBinding':binding[:-2]+('0' if binding[-2]!='0' else '1')+':'}
             write_enrollment(checkpoint=wrong_genesis)
             assert 'authorization rejected' in offline('--enrollment-import',*offline_args,*extra,expected=1)
             write_enrollment()

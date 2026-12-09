@@ -1063,7 +1063,7 @@ static void command_line(const std::string& line){
    std::string extra;if(input>>extra)throw std::runtime_error("Unexpected recovery checkpoint arguments");
    int index=get(5,0),term=get(11,index),current=get(2,0),voters=get(20,0),config=get(23,0);
    if(!node->rotationMode||!node->localEnabled||node->catchupOnly||!(voters&(1<<node->id))||
-      get(19,0)||get(21,0)||get(4,0)!=index||get(6,0)!=index||term<=0||current<term||config<=0)
+      get(19,0)||get(21,0)||get(4,0)!=index||get(6,0)!=index||term<=0||current<term||(!config&&node->genesisBinding.empty()))
     throw std::runtime_error("Stable committed rotation checkpoint unavailable");
    auto snap=capture(node->db,index,term,get(7,0));
    auto payload=ClientJson::parse(snap.bytes);

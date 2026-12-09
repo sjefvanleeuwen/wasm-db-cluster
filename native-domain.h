@@ -168,8 +168,8 @@ static J security_body(const J& j){
     const auto v=m.at(field).get<std::string>();
     require(v.size()==64&&v.find_first_not_of("0123456789abcdef")==std::string::npos&&v.find_first_not_of('0')!=std::string::npos,"Invalid identity fingerprint");
    };
-   if(op=="identityChallenge"||op=="identityStage"){
-    require(m.size()==(op=="identityStage"?6:5),"Invalid credential intent");count(m.at("slot"),0,6);
+   if(op=="identityChallenge"||op=="identityStage"||op=="identityEnroll"){
+    require(m.size()==(op=="identityChallenge"?5:6),"Invalid credential intent");count(m.at("slot"),0,6);
     auto epoch=m.at("expectedEpoch").get<std::string>();
     require(!epoch.empty()&&epoch.size()<=20&&epoch.find_first_not_of("0123456789")==std::string::npos&&(epoch.size()==1||epoch[0]!='0')&&(epoch.size()<20||epoch<="18446744073709551615"),"Invalid identity epoch");
     if(op=="identityChallenge"){
