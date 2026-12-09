@@ -41,8 +41,40 @@ static std::pair<std::string,std::string> recovery_genesis_manifests(const std::
 static void recovery_absent(const std::string& path){
  struct stat st{};if(lstat(path.c_str(),&st)==0||errno!=ENOENT)throw std::runtime_error("Recovery destination or sidecar exists");
 }
+static std::uint64_t recovery_decimal(const std::string& value){
+ if(value.empty()||value.size()>20||value.find_first_not_of("0123456789")!=std::string::npos)throw std::runtime_error("Invalid recovery timestamp");
+ auto result=std::stoull(value);if(std::to_string(result)!=value)throw std::runtime_error("Noncanonical recovery timestamp");
+ return result;
+}
 static int offline_recovery_main(int argc,char** argv){
  using namespace raft_identity;using J=nlohmann::json;
+ std::string op=argv[1];
+ if(op=="--recovery-manifest"||op=="--recovery-endorse"){
+  bool manifest=op=="--recovery-manifest";
+  if(argc!=(manifest?7:6))throw std::runtime_error("Usage: --recovery-manifest CHECKPOINT SLOT NONCE ISSUED EXPIRES; --recovery-endorse CHECKPOINT MANIFEST_HEX CERT KEY");
+  RecoveryCheckpoint c{};if(!parse_recovery_checkpoint(recovery_read_private(argv[2]),c))throw std::runtime_error("Invalid local recovery checkpoint");
+  RecoveryManifest m{};RecoveryMessage bytes{};
+  auto now=recovery_now();
+  if(manifest){
+   unsigned slot=static_cast<unsigned>(integer(argv[3],0,6));
+   auto issued=recovery_decimal(argv[5]),expires=recovery_decimal(argv[6]);
+   if(now<issued||now>=expires||!checkpoint_manifest(c,slot,identity_pin(argv[4]),issued,expires,m)||!recovery_message(m,bytes))throw std::runtime_error("Recovery manifest construction rejected");
+   std::cout<<J{{"manifest",recovery_hex(bytes.data(),bytes.size())},{"slot",slot},{"checkpointIndex",m.checkpointIndex}}.dump()<<"\n";
+  }else{
+   auto raw=recovery_unhex(J(argv[3]),bytes.size());
+   if(raw.size()!=bytes.size())throw std::runtime_error("Invalid recovery manifest length");
+   std::copy(raw.begin(),raw.end(),bytes.begin());
+   auto cert=recovery_cert_file(argv[4]);auto key=recovery_key_file(argv[5],true);
+   std::vector<unsigned char> signature;
+   if(!decode_recovery_message(bytes,m)||!endorse_recovery_checkpoint(c,m,cert.get(),key.get(),now,signature))throw std::runtime_error("Recovery endorsement rejected");
+   int size=i2d_X509(cert.get(),nullptr);
+   if(size<=0||size>16384)throw std::runtime_error("Recovery signer certificate size");
+   std::vector<unsigned char> der(static_cast<std::size_t>(size));auto* out=der.data();
+   if(i2d_X509(cert.get(),&out)!=size)throw std::runtime_error("Recovery signer certificate encoding failed");
+   std::cout<<J{{"slot",c.source},{"certificateDer",recovery_hex(der.data(),der.size())},{"signature",recovery_hex(signature.data(),signature.size())}}.dump()<<"\n";
+  }
+  return 0;
+ }
  bool challenge=std::string(argv[1])=="--recovery-challenge";
  if(argc!=(challenge?8:13))throw std::runtime_error("Usage: --recovery-challenge DB SLOT INITIAL PORT native|wasmer PIN_DIR; --recovery-import DB SLOT INITIAL PORT native|wasmer PIN_DIR CA REPLACEMENT_CERT REPLACEMENT_KEY AUTHORITY_PUBLIC_KEY BUNDLE");
  const char* rotation=std::getenv("RAFTDB_ROTATION_EXPERIMENT"),*cluster=std::getenv("RAFTDB_CLUSTER_ID");
