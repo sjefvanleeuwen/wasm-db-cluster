@@ -216,8 +216,13 @@ static void apply(Db& db,int request,int index,const std::string& raw){
        // A timer is bound to the workflow revision which created it.
        // Only a superseded revision is permanently stale, not an early/malformed fire.
        auto current=journal.load(c.instance);
-       if(!current.empty()&&current.back().revision!=static_cast<std::uint64_t>(firing->revision))
-         timer_record(db,c,index,c.fire,*firing,"stale");
+       if(!current.empty()&&current.back().revision!=static_cast<std::uint64_t>(firing->revision)){
+         // Do not record staleness at an effective time preceding its cause.
+         Statement v(db.db,"SELECT valid_from FROM temporal_versions WHERE relation='workflow_events' AND entity_key=? AND tx_to IS NULL");
+         v.text(1,c.instance+":"+std::to_string(current.back().revision));
+         if(!v.row())throw std::runtime_error("Missing superseding workflow event");
+         if(c.effective>=v.number(0))timer_record(db,c,index,c.fire,*firing,"stale");
+       }
      }
    }
    db.exec("RELEASE workflow_effect");
