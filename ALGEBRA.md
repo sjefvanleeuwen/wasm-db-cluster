@@ -21,9 +21,9 @@ gateway.query(sessionToken,plan,{mode:'interval',from:0,to:100000});
 
 Queries have plan-depth, node-count, result-row and operator-work limits. These are basic safeguards, not a complete resource sandbox. Remaining phase 3 work: temporal foreign-key/coverage constraints at mutation time, richer predicates and SQL null semantics, outer/anti joins, cost-based optimization, indexed pushdown, streaming execution and query-language compilation. Eleven initial algebra tests cover boundaries, joins, interval sets, aggregation, historical revisions, graph traversal and invalid plans.
 
-## Columnar snapshot grouping
+## Columnar temporal grouping
 
-Use the shared C++ plan operator `columnarGroup` with a snapshot query in the native, Wasmer or unified browser runtime. The authenticated query API applies current row and column policy before grouping historical or current facts. The operator reads the requested revision and valid instant and keeps its working state in memory for the duration of the query.
+Use the shared C++ plan operator `columnarGroup` with snapshot and interval queries in the native, Wasmer or unified browser runtime. The authenticated query API applies current row and column policy before grouping historical or current facts. The operator reads the requested revision and valid time and keeps its working state in memory for the duration of the query.
 
 ```json
 {
@@ -37,7 +37,9 @@ Use the shared C++ plan operator `columnarGroup` with a snapshot query in the na
 }
 ```
 
-`by` may be empty for a global aggregate. Use up to 16 group fields and 16 measures. Supported measures are `count`, `sum`, `avg`, `min` and `max`. Field-based measures skip nulls. `count` without a field counts rows. Groups appear in first-input order. Use `sort` to choose another output order. The operator accepts up to 50,000 input rows, 10,000 groups and 4 MiB of encoded distinct group keys. Other plan limits, such as the raw scan budget, still apply. Use the existing `group` operator for valid-time interval queries.
+`by` may be empty for a global aggregate. Use up to 16 scalar group fields and 16 measures. Supported measures are `count`, `sum`, `avg`, `min` and `max`. Field-based measures skip nulls. `count` without a field counts rows. Snapshot groups appear in first-input order. Interval results use half-open slices, omit gaps with no input rows and coalesce adjacent equal results. Use `sort` to choose an output order.
+
+The operator accepts up to 50,000 input rows, 10,000 groups and 4 MiB of encoded distinct group keys. An interval group is capped at 10,000 input slices, and results and interval work share the existing query kernel limits.
 
 ## Snapshot window functions
 

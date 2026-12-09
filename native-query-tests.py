@@ -34,7 +34,9 @@ with tempfile.TemporaryDirectory() as d:
     assert snap(columnar)==snap(group)
     assert snap(columnar,rev=1)==snap(group,rev=1)
     assert snap(columnar,at=75)==snap(group,at=75)
-    run('query',2,0,100,json.dumps(columnar),expected=1)
+    assert query(columnar)==query(group)
+    assert query(columnar,rev=1)==query(group,rev=1)
+    assert query(columnar,start=75,end='null')==query(group,start=75,end='null')
     all_measures=[
         {'fn':'count','field':'v','as':'present'},
         {'fn':'min','field':'v','as':'lowest'},
@@ -50,6 +52,7 @@ with tempfile.TemporaryDirectory() as d:
     empty={**columnar,'input':scan('missing')}
     assert values(snap(empty))==[{'n':0,'total':None,'avg':None}]
     assert not snap({**empty,'by':['id']})
+    assert not query(empty)
     for invalid in [
         {**nullable,'by':['id','id']},
         {**nullable,'measures':[{'fn':'sum','as':'x','field':'name'}]},
@@ -84,7 +87,7 @@ with tempfile.TemporaryDirectory() as d:
     import sqlite3
     with sqlite3.connect(db) as fixture:
         fixture.executemany("INSERT INTO temporal_versions(relation,entity_key,valid_from,valid_to,tx_from,tx_to,value_json) VALUES('big',?,0,NULL,2,NULL,?)",
-            [(f'{i:05}',json.dumps({'id':i,'v':i})) for i in range(12000)])
+            [(f'{i:05}',json.dumps({'id':i,'v':i,'bucket':i%3})) for i in range(12000)])
         ranks=[('a','X',20),('b','X',10),('c','X',20),('d','Y',3),('e','X',None)]
         fixture.executemany("INSERT INTO temporal_versions(relation,entity_key,valid_from,valid_to,tx_from,tx_to,value_json) VALUES('ranking',?,0,NULL,2,NULL,?)",
             [(k,json.dumps({'id':k,'region':region,'score':score})) for k,region,score in ranks])
@@ -101,7 +104,12 @@ with tempfile.TemporaryDirectory() as d:
     big_filter={'op':'filter','where':{'op':'ge','field':'v','value':11000},'input':scan('big')}
     assert values(snap({**big_group,'input':big_filter}))==[{'n':1000,'total':11499500}]
     run('snapshot',2,50,json.dumps({**big_group,'by':['id']}),expected=1)
-    print('PASS: snapshot columnar grouping, history, aggregate parity, nulls and group budgets')
+    run('query',2,0,100,json.dumps(big_group),expected=1)
+    interval_buckets=values(query({**big_group,'by':['bucket']}))
+    assert sorted((v['bucket'],v['n'],v['total']) for v in interval_buckets)==[
+        (bucket,4000,sum(range(bucket,12000,3))) for bucket in range(3)
+    ]
+    print('PASS: columnar snapshot and interval grouping, history, aggregate parity, nulls and group budgets')
 
     window={'op':'window','input':scan('ranking'),'partitionBy':['region'],
             'orderBy':[{'field':'score','direction':'desc','nulls':'last'}],

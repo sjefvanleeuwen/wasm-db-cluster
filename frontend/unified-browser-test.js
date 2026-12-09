@@ -35,6 +35,8 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
   const analytics={op:'query',revision:b,at:150,plan:grouped};
   const aggregate=c.client('alice',analytics,1300);
   check(aggregate.status===200&&aggregate.body.rows[0].values.n===1&&aggregate.body.rows[0].values.total===55,'secured columnar grouping');
+  const interval=c.client('alice',{op:'query',revision:b,from:50,to:250,plan:grouped},1300);
+  check(interval.status===200&&interval.body.rows.sort((a,b)=>a.validFrom-b.validFrom).map(r=>r.values.total).join(',')==='100,55,100','secured columnar intervals');
   const hidden={...grouped,measures:[{fn:'sum',field:'secret',as:'total'}]};
   check(c.client('alice',{...analytics,plan:hidden},1300).status===400,'denied columnar measure');
   const window={op:'window',input:scan('products'),partitionBy:[],orderBy:[{field:'price',direction:'desc'}],

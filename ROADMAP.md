@@ -10,7 +10,7 @@ Security-first, provider-neutral, temporal-by-default architecture. Keep core an
 | M | C++/WASM migration of database runtime; native and portable WASM ABI, differential parity | ACTIVE — M1 verified (157 tests/provider); M2 ABI v3 verified (167 tests/provider); M3 ABI v5 verified (175 tests/provider); State ABI v2 verified (180 tests/provider); state ABI v3 verified (183 tests/provider); ABI v4 verified (186 tests/provider); M4 standalone local native C++/SQLite verified; native three-process loopback Raft host verified; atomic native snapshots, compaction and catch-up verified; native mutual TLS 1.3 peer transport verified (186 tests/provider); native materialized algebra, atomic batches, temporal security policies and integrity/cascade bindings verified; native managed SQL verified; standalone WASI/Wasmer local persistence/algebra/domain/SQL verified; browser Pages verified; native authenticated HTTPS, streaming limits and opt-in native scratch sort/join/group verified; native external event sweep and spill-aware DP join graph verified; distributed WASI guest and native mTLS sidecar verified (48278356832); cross-target command/query differential harness initialization fixed; legacy inventory native integration passed; native SELECT compiler and 200 core differential assertions verified (48281030280); shared native/WASI authenticated client protocol verified; unified Emscripten browser integration verified (48284679658); default unified browser and shared 100-assertion browser differential gate verified (48285720971); JS engine moved into reference/, default build requires unified engine; core reference-isolation CI passed (48286902971); original dashboard restored and verified (48288556328); dynamic browser Raft membership implemented, CI pending | 
 | R | Dynamic Raft membership: learners, replicated joint consensus, dynamic dashboard, durable configuration and snapshot recovery | R1/R2 browser membership verified (48290306405); R3 interrupted transition recovery verified (48296378444); R4a pre-pinned native/WASI dynamic deployment verified; R4b.1 local identity registry native verification passed; R4b.2 guarded membership API implemented, CI pending |
 | R4c | Distributed Key Vault and Secrets Management: encrypted versioned secrets, cryptographic operations, key providers, temporal authorization and audit | Planned — after R4b.3 distributed identity and transport verification; no vault implemented yet |
-| 4 | C++ analytical provider, columnar temporal OLAP, vectorized execution, windows and materialized views | ACTIVE — opt-in batched snapshot aggregation and snapshot window functions implemented; browser and Wasmer CI gates added |
+| 4 | C++ analytical provider, columnar temporal OLAP, vectorized execution, windows and materialized views | ACTIVE — opt-in columnar snapshot and interval aggregation and snapshot window functions implemented; browser and Wasmer CI gates added |
 | 5 | Temporal ontology engine, semantic relationships and inference | Planned |
 | 6 | Extended GraphQL and Prisma-style typed nested SDK | Planned |
 | 7 | Governed AI agents, tool access, decision provenance and temporal context | Planned |
@@ -285,12 +285,23 @@ CI-only fault injection hooks (6710eec, ad52d7e) and integration tests (6465bd3,
 
 Verification update: [experimental run 48381418501](https://github.com/sjefvanleeuwen/wasm-db-cluster/actions/runs/48381418501) passed on a40843a, including native, pipe-host, actual Wasmer and network namespace jobs. [Core run 48381306041](https://github.com/sjefvanleeuwen/wasm-db-cluster/actions/runs/48381306041) passed on 23b3df4, which includes the interrupted-publication integration changes.
 
+Identity administration now validates slot numbers, canonical unsigned epoch strings and explicit proof actions before recording an authorization intent. Native TLS process tests cover malformed requests alongside valid staging, cancellation and membership transitions.
+
 Remaining Batch B: define safe dynamic enrollment of unconfigured slots and corresponding immutable genesis, provisioning and catch-up rules. Physical multi-host and power-loss validation remain open, along with independent-record loss and expired-publication repair. Batch C and R4c remain planned.
 
 ## Phase 4 — C++ analytical execution
 
-The explicit `columnarGroup` plan operator runs snapshot groups in fixed-size typed batches. It reads the requested data revision and valid-time instant through the existing scan path, after current authorization for authenticated queries. The operator streams eligible inputs and bounds the input rows, group count and group-key memory. Native tests compare aggregate values with the row engine and run a 12,000-row scan. HTTPS tests check tenant and field authorization. Browser and Wasmer tests exercise the shared C++ plan entry points.
+The explicit `columnarGroup` plan operator runs snapshot groups in fixed-size typed batches and interval groups using typed columns and the existing interval sweep. It reads the requested data revision and valid time through the existing scan path, after current authorization for authenticated queries. The operator streams eligible inputs and bounds the input rows, group count and group-key memory. Native tests compare aggregate values with the row engine and run a 12,000-row scan. HTTPS tests check tenant and field authorization. Browser and Wasmer tests exercise the shared C++ plan entry points.
 
 The `window` operator adds partitioned ranking and running aggregates over authorized snapshot rows. Ordering is stable and explicit. Tests cover tied ranks, null ordering, historical snapshots and tenant/column enforcement.
 
-Remaining acceptance gates include interval analytics, analytical materialized views with revision freshness and rebuild semantics, additional window frames, profiling and comparative performance measurements. The SQLite/Raft store remains the source of temporal data.
+Reproduce the native aggregation comparison with `python3 analytics-benchmark.py core-dist/raftdb-local`. Each timed query runs in a separate process, and the benchmark checks result parity before reporting latency percentiles, CPU time and peak RSS. The first 30-round comparison used an AMD EPYC 9V74 Linux x86-64 host and a GCC 14.2 `-O1` build.
+
+| Synthetic workload | Columnar median | Comparison median |
+|---|---:|---:|
+| 8,192 rows, snapshot | 20.14 ms | 25.72 ms, in-memory row engine |
+| 8,192 rows, interval | 22.86 ms | 27.84 ms, in-memory row engine |
+| 32,768 rows, snapshot | 71.75 ms | 214.31 ms, SQLite spill engine |
+| 32,768 rows, interval | 78.63 ms | 402.11 ms, SQLite spill engine |
+
+Remaining acceptance gates include analytical materialized views with revision freshness and rebuild semantics, additional window frames, and comparative profiling on browser, Wasmer and distributed hosts. The SQLite/Raft store remains the source of temporal data.

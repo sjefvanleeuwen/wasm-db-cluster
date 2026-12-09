@@ -101,6 +101,9 @@ with tempfile.TemporaryDirectory() as d:
         assert api(l,{**q,'actor':'root'},tok)[0]==400
         assert api(l,{'op':'secBootstrap','subject':'evil','tenant':'B'},tok)[0]==400
         assert api(l,{**q,'revision':rev,'at':50},tok)[1]['rows']==[]
+        submit('secPolicy',actor='root',key='history',value={'effect':'allow','action':'history','role':'writer','table':'records','columns':'*'})
+        code,r=api(l,{**q,'plan':analytics,'revision':rev,'from':0,'to':100},tok)
+        assert code==200 and r['rows']==[{'values':{'n':1,'total':1},'validFrom':0,'validTo':100}],(code,r)
         w={'op':'secWrite','ik':'client-0001','changes':[change('a','A',3)]}
         assert api(l,w,tok)[0]==200
         assert api(l,w,tok)[0]==200

@@ -116,20 +116,40 @@ static J aggregate_output(const raftdb_aggregate::Acc& accumulator,int fn){
  require(std::isfinite(value),"Nonfinite aggregate");
  return value;
 }
+static void append_interval_aggregates(Rows& result,const J& group,const std::vector<Measure>& measures,int count){
+ for(int i=0;i<count;++i){
+  auto values=group;
+  for(std::size_t m=0;m<measures.size();++m){
+   auto offset=m*CAP+i;
+   values[measures[m].as]=qk_group_result_present()[offset]?J(qk_group_results()[offset]):J();
+  }
+  result.push_back({std::move(values),qk_out_from()[i],qk_out_to()[i]});
+  cap(result);
+ }
+}
 
 class ColumnarGroups {
  static constexpr std::size_t batchSize=256,inputLimit=50000,keyBudget=4*1024*1024;
+ struct Series {
+  std::vector<double> values;
+  std::vector<unsigned char> present;
+ };
  struct Column {
-  Measure measure;
   std::array<double,batchSize> values{};
   std::array<bool,batchSize> present{};
   std::vector<raftdb_aggregate::Acc> accumulators;
-  explicit Column(Measure m):measure(std::move(m)){}
+  std::vector<Series> series;
  };
+ struct Group {
+  J values;
+  std::vector<std::pair<double,double>> intervals;
+ };
+ Context context;
  std::vector<std::string> fields;
+ std::vector<Measure> measures;
  std::vector<Column> columns;
  std::map<std::string,std::size_t> groupIds;
- std::vector<J> groups;
+ std::vector<Group> groups;
  std::array<std::size_t,batchSize> batchGroups{};
  std::size_t pending=0,consumed=0,keyBytes=0;
 
@@ -141,22 +161,48 @@ class ColumnarGroups {
   auto id=groups.size();
   keyBytes+=keyText.size();
   groupIds.emplace(std::move(keyText),id);
-  groups.push_back(std::move(values));
-  for(auto& column:columns)column.accumulators.emplace_back();
+  groups.push_back({std::move(values),{}});
+  for(auto& column:columns){
+   if(context.snapshot)column.accumulators.emplace_back();
+   else column.series.emplace_back();
+  }
   return id;
  }
  void flush(){
-  for(auto& column:columns){
+  for(std::size_t m=0;m<columns.size();++m){
+   auto& column=columns[m];
    for(std::size_t i=0;i<pending;++i){
     if(column.present[i]){
-     raftdb_aggregate::acc_add(column.accumulators[batchGroups[i]],column.values[i],column.measure.fn);
+     raftdb_aggregate::acc_add(column.accumulators[batchGroups[i]],column.values[i],measures[m].fn);
     }
    }
   }
   pending=0;
  }
+ Rows finish_intervals(){
+  Rows result;
+  int work=0;
+  for(std::size_t id=0;id<groups.size();++id){
+   const auto& group=groups[id];
+   for(std::size_t i=0;i<group.intervals.size();++i){
+    qk_left_from()[i]=group.intervals[i].first;
+    qk_left_to()[i]=group.intervals[i].second;
+   }
+   for(std::size_t m=0;m<columns.size();++m){
+    const auto& series=columns[m].series[id];
+    qk_group_fns()[m]=measures[m].fn;
+    std::copy(series.values.begin(),series.values.end(),qk_group_values()+m*CAP);
+    std::copy(series.present.begin(),series.present.end(),qk_group_present()+m*CAP);
+   }
+   int n=qk_group(group.intervals.size(),columns.size(),1000000-work);
+   check(n);
+   work+=qk_group_work();
+   append_interval_aggregates(result,group.values,measures,n);
+  }
+  return coalesce(result);
+ }
 public:
- ColumnarGroups(const J& by,const J& measures){
+ ColumnarGroups(const J& by,const J& specification,Context queryContext):context(queryContext){
   require(by.is_array()&&by.size()<=16,"Invalid grouping");
   std::set<std::string> names;
   for(const auto& field:by){
@@ -164,35 +210,51 @@ public:
    require(names.insert(fieldName).second,"Duplicate group field");
    fields.push_back(std::move(fieldName));
   }
-  for(auto& measure:group_measures(measures,names))columns.emplace_back(std::move(measure));
-  if(fields.empty())group_id(J::object());
+  measures=group_measures(specification,names);
+  columns.resize(measures.size());
+  if(fields.empty()&&context.snapshot)group_id(J::object());
  }
  void add(const Row& row){
   require(++consumed<=inputLimit,"Columnar group input budget exceeded");
   J groupValues=J::object();
-  for(const auto& field:fields)groupValues[field]=get(row,field);
-  batchGroups[pending]=group_id(std::move(groupValues));
-  for(auto& column:columns){
-   const auto& measure=column.measure;
-   if(measure.field.empty()){
-    column.present[pending]=true;
-    column.values[pending]=1;
-    continue;
-   }
-   const auto& value=get(row,measure.field);
-   column.present[pending]=!value.is_null();
-   if(column.present[pending])column.values[pending]=measure.fn==0?1:num(value);
+  for(const auto& field:fields){
+   const auto& value=get(row,field);
+   require(scalar(value),"Columnar group field must be scalar");
+   groupValues[field]=value;
   }
-  if(++pending==batchSize)flush();
+  auto id=group_id(std::move(groupValues));
+  if(context.snapshot)batchGroups[pending]=id;
+  else{
+   auto& intervals=groups[id].intervals;
+   require(intervals.size()<CAP,"Columnar interval group row limit exceeded");
+   intervals.emplace_back(row.from,row.to);
+  }
+  for(std::size_t m=0;m<columns.size();++m){
+   auto& column=columns[m];
+   const auto& measure=measures[m];
+   const auto* value=measure.field.empty()?nullptr:&get(row,measure.field);
+   bool present=!value||!value->is_null();
+   double numeric=present?(measure.fn==0?1:num(*value)):0;
+   if(context.snapshot){
+    column.present[pending]=present;
+    column.values[pending]=numeric;
+   }else{
+    auto& series=column.series[id];
+    series.present.push_back(present);
+    series.values.push_back(numeric);
+   }
+  }
+  if(context.snapshot&&++pending==batchSize)flush();
  }
- Rows finish(const Context& context){
+ Rows finish(){
+  if(!context.snapshot)return finish_intervals();
   flush();
   Rows result;
   result.reserve(groups.size());
   for(std::size_t id=0;id<groups.size();++id){
-   auto values=std::move(groups[id]);
-   for(const auto& column:columns){
-    values[column.measure.as]=aggregate_output(column.accumulators[id],column.measure.fn);
+   auto values=std::move(groups[id].values);
+   for(std::size_t m=0;m<columns.size();++m){
+    values[measures[m].as]=aggregate_output(columns[m].accumulators[id],measures[m].fn);
    }
    result.push_back({std::move(values),context.from,context.to});
   }
@@ -389,7 +451,7 @@ class Engine {
     for(int i=0;i<int(g.rows.size());++i){const auto& r=g.rows[i];qk_left_from()[i]=r.from;qk_left_to()[i]=r.to;
      for(int m=0;m<int(ms.size());++m){auto v=value(r,ms[m]);int x=m*CAP+i;qk_group_present()[x]=!v.is_null();qk_group_values()[x]=v.is_null()?0:ms[m].fn==0?1:num(v);}
     }int n=qk_group(g.rows.size(),ms.size(),1000000-work);check(n);work+=qk_group_work();
-    for(int i=0;i<n;++i){J values=g.values;for(int m=0;m<int(ms.size());++m){int x=m*CAP+i;values[ms[m].as]=qk_group_result_present()[x]?J(qk_group_results()[x]):J();}out.push_back({values,qk_out_from()[i],qk_out_to()[i]});cap(out);}
+    append_interval_aggregates(out,g.values,ms,n);
    }cap(out);
   }return coalesce(out);
  }
@@ -582,10 +644,9 @@ class Engine {
   require(p.is_object()&&depth<=32&&++nodes<=128,"Invalid or oversized query plan");auto op=p.at("op").get<std::string>();
   if(op=="scan")return scan(p);if(op=="joinGraph"&&!external)return graph(p,depth);
   if(op=="columnarGroup"){
-   require(context.snapshot,"Columnar grouping requires a snapshot query");
-   ColumnarGroups groups(p.at("by"),p.at("measures"));
+   ColumnarGroups groups(p.at("by"),p.at("measures"),context);
    input_each(p.at("input"),depth+1,[&](Row row){groups.add(row);return true;});
-   return groups.finish(context);
+   return groups.finish();
   }
   if(op=="window"){
    require(context.snapshot,"Window functions require a snapshot query");

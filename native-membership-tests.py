@@ -182,6 +182,17 @@ with tempfile.TemporaryDirectory() as d:
             der=subprocess.run(['openssl','x509','-in',str(certs/'candidate.pem'),'-outform','DER'],capture_output=True,check=True).stdout
             fingerprint=hashlib.sha256(der).hexdigest()
             request={'op':'identityChallenge','slot':3,'expectedEpoch':'1','action':'stage','certificateFingerprint':fingerprint}
+            for invalid in (
+                {'action':'unknown'},
+                {'slot':3.5},
+                {'slot':-1},
+                {'slot':7},
+                {'expectedEpoch':1},
+                {'expectedEpoch':'01'},
+                {'expectedEpoch':'1x'},
+                {'expectedEpoch':'18446744073709551616'},
+            ):
+                denied_on_leader({**request,**invalid},root_token,400)
             denied_on_leader(request,alice_token,403)
             denied_on_leader(request,revoked_token,403)
             assert api(l,request,token('root',exp=1))[0]==401
@@ -336,6 +347,7 @@ with tempfile.TemporaryDirectory() as d:
             with sqlite3.connect(root/'node0.sqlite') as src, sqlite3.connect(stale) as dst:src.backup(dst)
             l=until(leader)
             cancel={'op':'identityCancelStage','slot':3,'expectedEpoch':'2','stagedFingerprint':fingerprint}
+            denied_on_leader({**cancel,'expectedEpoch':'2x'},root_token,400)
             denied_on_leader(cancel,alice_token,403)
             denied_on_leader({**cancel,'expectedEpoch':'1'},root_token,409)
             code,cancelled=api(l,cancel,root_token)
