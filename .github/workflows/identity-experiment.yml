@@ -44,6 +44,10 @@ jobs:
           /tmp/identity-peer-discovery-test
           clang++ -std=c++17 -O1 -g -fsanitize=address,undefined identity-recovery-proof-test.cpp -lcrypto -o /tmp/identity-recovery-proof-test
           /tmp/identity-recovery-proof-test
+      - name: Verify signed recovery staging transaction
+        run: |
+          clang++ -O1 -g -std=c++17 -DRAFTDB_LINKED_HOST -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT identity-recovery-staging-test.cpp raft-node.cpp query-kernel.cpp -pthread -lsqlite3 -lssl -lcrypto -o /tmp/identity-recovery-staging-test
+          /tmp/identity-recovery-staging-test
       - name: Compile experimental native host and sidecar
         run: |
           clang++ -O1 -std=c++17 -DRAFTDB_LINKED_HOST -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT native-raft-runtime.cpp raft-node.cpp query-kernel.cpp -pthread -lsqlite3 -lssl -lcrypto -o /tmp/raftdb-identity-experiment
