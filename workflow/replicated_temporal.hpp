@@ -2,6 +2,7 @@
 // Only invoked while applying an authoritative committed Raft entry.
 #pragma once
 #include "engine.hpp"
+#include "activity.hpp"
 namespace workflow_replication {
 using namespace raftdb::workflow;
 static bool is_command(Db& db,const std::string& raw){
@@ -33,7 +34,8 @@ static Definition definition(Db& db,const std::string& raw){
 }
 struct TimerSpec { std::string id,event; I due=0; };
 struct Command { I recorded, effective, expected;std::string instance,event,graph;
- std::optional<TimerSpec> timer;std::string fire; };
+ std::optional<TimerSpec> timer;std::string fire;
+ std::optional<Activity> activity;std::string activity_id; };
 static Command parse(Db& db,const std::string& raw){
  if(raw.empty()||raw.size()>=512||raw.find('\0')!=std::string::npos)throw std::runtime_error("Invalid workflow payload");
  Statement valid(db.db,"SELECT json_valid(?)");valid.text(1,raw);if(!valid.row()||valid.number(0)!=1)throw std::runtime_error("Invalid workflow JSON");
@@ -69,7 +71,41 @@ static Command parse(Db& db,const std::string& raw){
    if(extra.str(7)!="text"||c.event.empty()||c.timer)throw std::runtime_error("Invalid timer fire");
    c.fire=extra.str(8);name(c.fire);
  }
+ Statement a(db.db,R"SQL(WITH c(j) AS (VALUES(?)) SELECT
+ json_type(j,'$.activity'),json_type(j,'$.activity.id'),json_extract(j,'$.activity.id'),
+ json_type(j,'$.activity.kind'),json_extract(j,'$.activity.kind'),
+ json_type(j,'$.activity.success'),json_extract(j,'$.activity.success'),
+ json_type(j,'$.activity.failure'),json_extract(j,'$.activity.failure'),
+ json_type(j,'$.activity.attempts'),json_extract(j,'$.activity.attempts'),
+ json_type(j,'$.activity.backoff'),json_extract(j,'$.activity.backoff') FROM c)SQL");
+ a.text(1,raw);if(!a.row())throw std::runtime_error("Invalid activity fields");
+ if(!a.null(0)){
+   if(a.str(0)!="object"||a.str(1)!="text"||a.str(3)!="text"||a.str(5)!="text"||a.str(7)!="text"||a.str(9)!="integer"||a.str(11)!="integer"||c.timer||!c.fire.empty())throw std::runtime_error("Invalid activity specification");
+   Activity v; c.activity_id=a.str(2);v.kind=a.str(4);v.success=a.str(6);v.failure=a.str(8);
+   name(c.activity_id);name(v.kind);name(v.success);name(v.failure);
+   v.max_attempts=a.number(10);v.backoff=a.number(12);v.available=v.changed=c.effective;
+   if(v.max_attempts<1||v.max_attempts>20||v.backoff<0||v.backoff>86400000)throw std::runtime_error("Invalid retry policy");
+   c.activity=std::move(v);
+ }
  return c;
+}
+static std::optional<Activity> load_activity(Db& db,const std::string& instance,const std::string& id){
+ Statement q(db.db,R"SQL(SELECT json_extract(value_json,'$.kind'),json_extract(value_json,'$.success'),
+ json_extract(value_json,'$.failure'),json_extract(value_json,'$.worker'),json_extract(value_json,'$.status'),
+ json_extract(value_json,'$.expected'),json_extract(value_json,'$.attempt'),json_extract(value_json,'$.maxAttempts'),
+ json_extract(value_json,'$.backoff'),json_extract(value_json,'$.available'),json_extract(value_json,'$.expires'),
+ json_extract(value_json,'$.fence'),json_extract(value_json,'$.changed') FROM temporal_versions
+ WHERE relation='workflow_activities' AND tx_to IS NULL AND json_extract(value_json,'$.instance')=? AND json_extract(value_json,'$.id')=? ORDER BY tx_from DESC LIMIT 1)SQL");
+ q.text(1,instance);q.text(2,id);if(!q.row())return {};
+ return Activity{q.str(0),q.str(1),q.str(2),q.str(3),q.str(4),q.number(5),q.number(6),q.number(7),q.number(8),q.number(9),q.number(10),q.number(11),q.number(12)};
+}
+static void record_activity(Db& db,const std::string& instance,const std::string& id,I index,const Activity& a){
+ Statement q(db.db,R"SQL(INSERT INTO temporal_versions(relation,entity_key,valid_from,valid_to,tx_from,tx_to,value_json)
+ VALUES('workflow_activities',?,?,NULL,?,NULL,json_object('instance',?,'id',?,'kind',?,'success',?,'failure',?,'worker',?,'status',?,'expected',?,'attempt',?,'maxAttempts',?,'backoff',?,'available',?,'expires',?,'fence',?,'changed',?)))SQL");
+ q.text(1,instance+":"+id+":"+std::to_string(index));q.integer(2,a.changed);q.integer(3,index);
+ q.text(4,instance);q.text(5,id);q.text(6,a.kind);q.text(7,a.success);q.text(8,a.failure);q.text(9,a.worker);q.text(10,a.status);
+ q.integer(11,a.expected);q.integer(12,a.attempt);q.integer(13,a.max_attempts);q.integer(14,a.backoff);
+ q.integer(15,a.available);q.integer(16,a.expires);q.integer(17,a.fence);q.integer(18,a.changed);q.done();
 }
 struct TimerState { std::string event; I due, revision; };
 static std::string timer_key(const std::string& instance,const std::string& id,int n){
@@ -155,6 +191,7 @@ static std::string outcome(Status s){
  }
  throw std::runtime_error("Unknown workflow outcome");
 }
+#include "replicated_activity.inc"
 static void apply(Db& db,int request,int index,const std::string& raw){
  auto c=parse(db,raw);
  db.exec("BEGIN IMMEDIATE");
@@ -209,6 +246,18 @@ static void apply(Db& db,int request,int index,const std::string& raw){
      if(!step.transitions.count(t.event)||timer_exists(db,timer_key(c.instance,t.id,1))){
        db.exec("ROLLBACK TO workflow_effect");status=Status::invalid;
      }else timer_record(db,c,index,t.id,{t.event,t.due,static_cast<I>(history.back().revision)},"pending");
+   }
+   if(status==Status::applied&&c.activity){
+     const auto history=journal.load(c.instance);
+     auto d=definition(db,c.event.empty()?c.graph:pinned);
+     const auto& step=d.steps.at(history.back().to);
+     auto& a=*c.activity;
+     if(!step.transitions.count(a.success)||!step.transitions.count(a.failure)||load_activity(db,c.instance,c.activity_id)){
+       db.exec("ROLLBACK TO workflow_effect");status=Status::invalid;
+     }else{
+       a.expected=static_cast<I>(history.back().revision);
+       record_activity(db,c.instance,c.activity_id,index,a);
+     }
    }
    if(fire_allowed&&firing){
      if(status==Status::applied)timer_record(db,c,index,c.fire,*firing,"fired");
