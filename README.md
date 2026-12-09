@@ -175,3 +175,7 @@ The default home page preserves the original RaftDB dashboard layout and control
 ### Dynamic browser Raft membership
 
 The restored dashboard now has **+ Add node** and **Remove node** controls. The browser build supports 3–7 voters and stable node identities. New nodes catch up as learners before C++ joint consensus promotes them; the final configuration is persisted in the log and compacted snapshots. Remove an online follower (minimum three voters); the serving leader cannot be removed directly in this version. Native and Wasmer remain fixed membership pending authenticated peer provisioning. Browser checkpoints retain membership and retired journals. CI pending; see ROADMAP.md R1–R4.
+
+### R3 — Interrupted membership recovery
+
+R1/R2 verified: core 48289964794, browser 48290306405, Wasmer 48290306720. Added durable host intent, Resume membership change UI, v3 IndexedDB checkpoints with v1/v2 compatibility, learner and retired-node guards, outgoing-leader final commit before stepdown, native C++ membership kernel checks and browser interrupted joint/final failover and restart tests. Native/Wasmer deployed configurations remain fixed; expanded CI pending.

@@ -5,6 +5,7 @@ on:
     paths:
       - 'reference/**'
       - 'raft-node.cpp'
+      - 'membership-kernel-test.cpp'
       - 'query-kernel.cpp'
       - 'state-machine.cpp'
       - 'native-runtime.cpp'
@@ -91,6 +92,7 @@ on:
     paths:
       - 'reference/**'
       - 'raft-node.cpp'
+      - 'membership-kernel-test.cpp'
       - 'query-kernel.cpp'
       - 'state-machine.cpp'
       - 'native-runtime.cpp'

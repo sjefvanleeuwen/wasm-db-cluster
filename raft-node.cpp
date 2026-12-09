@@ -124,7 +124,10 @@ static void advance(int i){
  if(s.role==2&&latest.newMask&&committed.index==latest.index&&termAt(s.commit)==s.term&&s.len-s.base<L&&s.len<2147483646){
   s.log[++s.len-s.base]={s.term,FINAL_TAG-latest.newMask,0};save();event(22,i,s.len,latest.newMask);broadcast(i);
  }
- if(s.role==2&&!(members(configAt(s.len))&(1<<i)))follower(i,s.term);
+ // A leader from the outgoing configuration may finish a committed joint
+ // transition after failover. Replicate the final entry under the new
+ // quorum, then announce its commit before stepping down.
+ if(s.role==2&&!(members(configAt(s.commit))&(1<<i))){broadcast(i);follower(i,s.term);}
 #endif
 }
 static void win(int i){auto&s=local;s.role=2;event(5,i,s.term);for(int j=0;j<n;j++){s.next[j]=s.len+1;s.match[j]=0;s.offset[j]=0;}if(s.len-s.base<L){s.log[++s.len-s.base]={s.term,0,0};save();}broadcast(i);}
@@ -194,7 +197,7 @@ API int restore(int time,int bytes){
  // and the original voter set are retained. The next durable write is v3.
  if(s.magic==MAGIC){
   constexpr int oldOffset=__builtin_offsetof(Node,log)-3*sizeof(int);
-  if(s.nodeId!=self||s.peers<3||s.peers>7||s.peers!=count(initialMask)||s.len<s.base||s.len-s.base>L||bytes!=oldOffset+(s.len-s.base+1)*int(sizeof(Entry)))return 0;
+  if(s.nodeId!=self||s.peers<3||s.peers>7||s.peers!=count(initialMask)||s.base<0||s.len<s.base||s.len-s.base>L||bytes!=oldOffset+(s.len-s.base+1)*int(sizeof(Entry)))return 0;
   memmove(reinterpret_cast<char*>(&s)+__builtin_offsetof(Node,log),reinterpret_cast<char*>(&s)+oldOffset,bytes-oldOffset);
   bytes+=3*sizeof(int);s.magic=DYNAMIC_MAGIC;s.peers=n;s.baseOld=initialMask;s.baseNew=0;s.baseConfigIndex=0;
  }
@@ -205,7 +208,8 @@ API int restore(int time,int bytes){
  if(s.nodeId!=self||s.peers!=n||s.term<0||s.vote< -1||s.vote>=n||s.base<0||s.baseTerm<0||s.baseTerm>s.term||s.len<s.base||s.len-s.base>L||s.commit<s.base||s.commit>s.len||bytes!=sizeFor(s.len-s.base)||s.log[0].term!=s.baseTerm)return 0;
  for(int k=s.base+1;k<=s.len;k++)if(termAt(k)<termAt(k-1)||termAt(k)>s.term)return 0;
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
- if(!validConfig(configAt(s.len)))return 0;
+ if(!validConfig(configAt(s.len))||!validConfig(configAt(s.commit)))return 0;
+ if(!s.baseConfigIndex&&(s.baseOld!=initialMask||s.baseNew))return 0;
 #endif
  now=time;s.up=1;s.role=0;s.ballots=0;s.applied=s.base;s.state=s.baseState;memset(s.next,0,sizeof s.next);memset(s.match,0,sizeof s.match);memset(s.offset,0,sizeof s.offset);timer(self);return 1;
 }
@@ -216,7 +220,7 @@ API void deliver(int time,int bytes){if(bytes!=sizeof(Msg)||time<now)return;now=
 API void tick(int time){if(time<now)return;now=time;auto&s=local;if(!s.up)return;if(s.role==2){if(now>=s.heartbeat)broadcast(self);}else if(now>=s.deadline)election(self);}
 API void crash(){auto&s=local;s.up=0;s.role=0;s.ballots=0;event(12,self);}
 API void recover(int time){now=time;local.up=1;local.role=0;timer(self);event(13,self,local.term);}
-static bool canSubmit(int id){auto&s=local;return s.up&&s.role==2&&id>0&&s.len-s.base<L&&s.len<2147483646;}
+static bool canSubmit(int id){auto&s=local;return s.up&&s.role==2&&(members(configAt(s.len))&(1<<self))&&id>0&&s.len-s.base<L&&s.len<2147483646;}
 API int submit(int value,int id){auto&s=local;if(!s.up||s.role!=2||id<=0)return 0;if(host_seen(id))return id;for(int k=s.base+1;k<=s.len;k++)if(at(k).id==id)return id;if(!canSubmit(id))return 0;s.len++;at(s.len)={s.term,value,id};save();event(16,self,s.len,value,id);broadcast(self);return id;}
 API RaftPtr command_ptr(){return reinterpret_cast<RaftPtr>(command);}
 API RaftPtr payload_ptr(int k){return k>local.base&&k<=local.len?reinterpret_cast<RaftPtr>(at(k).payload):0;}
@@ -235,6 +239,6 @@ API int membership_propose(int target){
 API void force_timeout(){if(local.up&&local.role!=2)local.deadline=now;}
 API int get(int f,int j){auto&s=local;switch(f){case 0:return s.up;case 1:return s.role;case 2:return s.term;case 3:return s.vote;case 4:return s.len;case 5:return s.commit;case 6:return s.applied;case 7:return s.state;case 8:return max(0,s.deadline-now);case 9:return count(s.ballots);case 11:return termAt(j);case 12:return j>s.base&&j<=s.len?at(j).value:0;case 13:return j>s.base&&j<=s.len?at(j).id:0;case 14:return j>=0&&j<n?s.match[j]:0;case 15:return j>=0&&j<n?s.next[j]:0;case 16:return s.base;case 17:return s.len-s.base;case 18:return configAt(s.len).oldMask;case 19:return configAt(s.len).newMask;case 20:return configAt(s.commit).oldMask;case 21:return configAt(s.commit).newMask;case 22:return configAt(s.len).index;case 23:return configAt(s.commit).index;
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
-case 26:return s.baseOld;case 27:return s.baseNew;case 28:return s.baseConfigIndex;
+case 26:return s.baseOld;case 27:return s.baseNew;case 28:return s.baseConfigIndex;case 29:return (members(configAt(s.len))&(1<<self))?1:0;
 #endif
 }return 0;}
