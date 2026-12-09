@@ -1,6 +1,7 @@
 // Proof of possession regression tests using real OpenSSL signatures and CA.
 #include "identity-recovery-proof.h"
 #include <cassert>
+#include <string>
 #include <openssl/ec.h>
 using namespace raft_identity;
 using Key=std::unique_ptr<EVP_PKEY,decltype(&EVP_PKEY_free)>;
