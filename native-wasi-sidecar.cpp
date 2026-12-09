@@ -24,6 +24,14 @@ using Clock=std::chrono::steady_clock;
 #if !defined(RAFTDB_DYNAMIC_MEMBERSHIP)
 #error Experimental identity sidecar requires dynamic membership
 #endif
+static std::pair<std::string,std::string> local_credential(const std::string& path){
+ std::unique_ptr<FILE,decltype(&fclose)> f(fopen(path.c_str(),"rb"),&fclose);
+ if(!f)throw std::runtime_error("Missing local certificate");
+ std::unique_ptr<X509,decltype(&X509_free)> x(PEM_read_X509(f.get(),nullptr,nullptr,nullptr),&X509_free);
+ raft_identity::VerifiedCredential verified{};
+ if(!raft_identity::credential_fingerprints(x.get(),verified))throw std::runtime_error("Invalid local credential");
+ return {raft_pipe::hex(verified.certificate.data(),32),raft_pipe::hex(verified.publicKey.data(),32)};
+}
 static std::string cluster_id(){
  const char* raw=std::getenv("RAFTDB_CLUSTER_ID");std::string value=raw?raw:"";
  if(value.size()!=64||value.find_first_not_of("0123456789abcdef")!=std::string::npos||value.find_first_not_of('0')==std::string::npos)throw std::runtime_error("Invalid RAFTDB_CLUSTER_ID");
@@ -47,7 +55,7 @@ struct Child {
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
  ,const NativeIdentityFence& fence
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
- ,const std::string& keys
+ ,const std::string& keys,const std::pair<std::string,std::string>& local,bool rotation
 #endif
 #endif
  ){
@@ -58,7 +66,7 @@ struct Child {
    for(int f:in)::close(f);for(int f:out)::close(f);
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
-   execlp(runner.c_str(),runner.c_str(),fence.path().c_str(),argv[2],argv[3],argv[4],pins.c_str(),fence.mode().c_str(),fence.token().c_str(),std::getenv("RAFTDB_CLUSTER_ID"),keys.c_str(),static_cast<char*>(nullptr));
+   execlp(runner.c_str(),runner.c_str(),fence.path().c_str(),argv[2],argv[3],argv[4],pins.c_str(),fence.mode().c_str(),fence.token().c_str(),std::getenv("RAFTDB_CLUSTER_ID"),keys.c_str(),local.first.c_str(),local.second.c_str(),rotation?"1":"0",static_cast<char*>(nullptr));
 #else
    execlp(runner.c_str(),runner.c_str(),fence.path().c_str(),argv[2],argv[3],argv[4],pins.c_str(),fence.mode().c_str(),fence.token().c_str(),static_cast<char*>(nullptr));
 #endif
@@ -103,22 +111,31 @@ int main(int argc,char** argv){
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
   const auto cluster=cluster_id();
-  const auto keys=manifest(argv[9],n,true);
-  NativeIdentityFence fence(argv[1],id,integer(argv[3],3,7),port,pins+":"+keys+":"+cluster,"wasmer-identity-experiment");
+  const auto keys=manifest(argv[9],n,true);const auto local=local_credential(argv[7]);
+  const char* rotationEnv=std::getenv("RAFTDB_ROTATION_EXPERIMENT");
+  if(rotationEnv&&std::string(rotationEnv)!="1")throw std::runtime_error("Invalid rotation experiment mode");
+  bool rotation=rotationEnv!=nullptr;
+  if((!rotation||!std::getenv("RAFTDB_IDENTITY_MODE")||std::string(std::getenv("RAFTDB_IDENTITY_MODE"))!="resume")&&
+     (local.first!=pins.substr(6+65*id,64)||local.second!=keys.substr(6+65*id,64)))throw std::runtime_error("TLS configuration or local certificate pin mismatch");
+  NativeIdentityFence fence(argv[1],id,integer(argv[3],3,7),port,pins+":"+keys+":"+cluster,rotation?"wasmer-rotation-experiment":"wasmer-identity-experiment");
 #else
   NativeIdentityFence fence(argv[1],id,integer(argv[3],3,7),port,pins,"wasmer");
 #endif
   Child child;child.spawn(runner,argv,pins,fence
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
-  ,keys
+  ,keys,local,rotation
 #endif
   );
 #else
   Child child;child.spawn(runner,argv,pins);
 #endif
-  NativeTlsTransport tls(id,n,port,argv[6],argv[7],argv[8],argv[9]);if(tls.manifest()!=pins)throw std::runtime_error("Pin manifest changed");
+  NativeTlsTransport tls(id,n,port,argv[6],argv[7],argv[8],argv[9]
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
-  if(tls.key_manifest()!=keys)throw std::runtime_error("Public-key manifest changed");
+  ,rotation&&fence.mode()=="resume"
+#endif
+  );if(tls.manifest()!=pins)throw std::runtime_error("Pin manifest changed");
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+  if(tls.key_manifest()!=keys||raft_pipe::hex(tls.local_certificate().data(),32)!=local.first||raft_pipe::hex(tls.local_public_key().data(),32)!=local.second)throw std::runtime_error("Public-key or local credential manifest changed");
 #endif
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
   bool transportFault=false;
@@ -143,7 +160,7 @@ int main(int argc,char** argv){
     if(s.rfind("@identity-policy ",0)==0){
      try{
       auto policy=J::parse(s.substr(17));
-      if(!policy.is_object()||policy.size()!=3||!policy.at("allowed").is_number_integer()||!policy.at("configIndex").is_number_integer()||
+      if(!policy.is_object()||policy.size()!=(rotation?6:3)||!policy.at("allowed").is_number_integer()||!policy.at("configIndex").is_number_integer()||
          !policy.at("epochs").is_array()||policy.at("epochs").size()!=7)throw std::runtime_error("Invalid guest security floor");
       auto mask=policy.at("allowed").get<long long>(),config=policy.at("configIndex").get<long long>();
       if(mask<0||mask>=128||config<0||config>2147483646)throw std::runtime_error("Invalid guest security floor range");
@@ -154,7 +171,14 @@ int main(int argc,char** argv){
        epochs[k]=std::stoull(value);if(std::to_string(epochs[k])!=value)throw std::runtime_error("Noncanonical guest security epoch");
       }
       fence.observe_security_floor(epochs,static_cast<int>(config),static_cast<unsigned>(mask));
-      tls.publish_policy(static_cast<unsigned>(mask));
+      if(rotation){
+       if(!policy.at("localEnabled").is_boolean()||!policy.at("certificates").is_array()||!policy.at("keys").is_array()||
+          policy.at("certificates").size()!=7||policy.at("keys").size()!=7)throw std::runtime_error("Invalid guest active credential map");
+       std::vector<raft_identity::Pin> certificates,publicKeys;
+       auto pin=[](const J& j){auto value=j.get<std::string>();return value==std::string(64,'0')?raft_identity::Pin{}:raft_identity::proof_pin(value);};
+       for(unsigned k=0;k<7;++k){certificates.push_back(pin(policy.at("certificates")[k]));publicKeys.push_back(pin(policy.at("keys")[k]));}
+       tls.publish_credentials(policy.at("localEnabled").get<bool>()?static_cast<unsigned>(mask):0,certificates,publicKeys);
+      }else tls.publish_policy(static_cast<unsigned>(mask));
      }catch(...){transportFault=true;tls.publish_policy(0);throw;}
      continue;
     }
