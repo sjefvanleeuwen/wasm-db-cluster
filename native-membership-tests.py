@@ -34,6 +34,8 @@ with tempfile.TemporaryDirectory() as d:
         name=f'node{i}'
         ssl('req','-newkey','rsa:2048','-nodes','-subj','/CN='+name,'-keyout',certs/(name+'.key'),'-out',certs/(name+'.csr'))
         ssl('x509','-req','-in',certs/(name+'.csr'),'-CA',certs/'ca.pem','-CAkey',certs/'ca.key','-CAcreateserial','-days','2','-out',certs/(name+'.pem'))
+    if experimental and os.getenv('RAFTDB_IDENTITY_TRANSPORT_TEST'):
+        subprocess.run([os.environ['RAFTDB_IDENTITY_TRANSPORT_TEST'],str(certs),str(port)],check=True,timeout=45)
     ssl('genpkey','-algorithm','RSA','-pkeyopt','rsa_keygen_bits:2048','-out',certs/'jwt.key')
     ssl('pkey','-in',certs/'jwt.key','-pubout','-out',certs/'jwt.pem')
     def token(actor,**extra):
