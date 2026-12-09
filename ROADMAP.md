@@ -287,7 +287,9 @@ Verification update: [experimental run 48381418501](https://github.com/sjefvanle
 
 Identity administration now validates slot numbers, canonical unsigned epoch strings and explicit proof actions before recording an authorization intent. Native TLS process tests cover malformed requests alongside valid staging, cancellation and membership transitions.
 
-Remaining Batch B: define safe dynamic enrollment of unconfigured slots and corresponding immutable genesis, provisioning and catch-up rules. Physical multi-host and power-loss validation remain open, along with independent-record loss and expired-publication repair. Batch C and R4c remain planned.
+Batch B adds opt-in enrollment for slots declared empty in the immutable genesis. A security administrator commits the candidate's unique CA-issued credential after proof of possession. An external authority and a majority of the current voters attest the checkpoint used for offline first provisioning. The new host resumes as a restricted learner, then catches up and can be promoted through the authenticated membership API. Native, pipe-host and actual Wasmer integration gates cover enrollment, interrupted publication, replay, catch-up and promotion. See [RECOVERY.md](RECOVERY.md#first-enrollment-of-an-unconfigured-slot-experimental).
+
+Remaining Batch B work includes physical multi-host and power-loss validation, independent-record loss and expired-publication repair. Batch C and R4c remain planned.
 
 ## Phase 4 — C++ analytical execution
 

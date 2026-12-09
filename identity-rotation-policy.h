@@ -34,6 +34,13 @@ inline RotationView rotation_view(const Registry& registry,unsigned self,const P
  v.certificates[self]=localCert;v.keys[self]=localKey;v.localEnabled=true;v.catchupOnly=true;
  return v;
 }
+// A newly admitted credential can acknowledge replication while excluded.
+ // An excluded learner does not advance another node's term.
+inline bool admitted_learner_frame(unsigned emptyGenesisSlots,unsigned voters,int kind,int from,int term,int currentTerm){
+ if(from<0||from>=static_cast<int>(slots))return false;
+ if(!(emptyGenesisSlots&~voters&(1u<<from)))return true;
+ return (kind==4||kind==6)&&term==currentTerm;
+}
 inline bool catchup_inbound(bool enabled,bool catchup,int kind,int from,unsigned voters){
  return enabled&&(!catchup||((kind==3||kind==5)&&from>=0&&from<7&&(voters&(1u<<from))));
 }

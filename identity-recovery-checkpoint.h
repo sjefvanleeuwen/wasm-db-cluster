@@ -41,11 +41,11 @@ inline bool parse_recovery_checkpoint(const std::string& raw,RecoveryCheckpoint&
   out=std::move(c);return true;
  }catch(const std::exception&){return false;}
 }
-inline bool checkpoint_manifest(const RecoveryCheckpoint& c,unsigned target,const Pin& nonce,std::uint64_t issued,std::uint64_t expires,RecoveryManifest& out){
+inline bool checkpoint_manifest(const RecoveryCheckpoint& c,unsigned target,const Pin& nonce,std::uint64_t issued,std::uint64_t expires,RecoveryManifest& out,bool firstEnrollment=false){
  if(target>=slots||c.source>=slots||!(c.voters&(1u<<c.source))||(c.voters&(1u<<target)))return false;
  const auto& r=c.registry.records()[target];
  if(!r.epoch||r.revoked||r.staged!=Pin{})return false;
- RecoveryManifest m{};m.cluster=c.registry.cluster();m.nonce=nonce;m.slot=target;m.voters=c.voters;
+ RecoveryManifest m{};m.firstEnrollment=firstEnrollment;m.cluster=c.registry.cluster();m.nonce=nonce;m.slot=target;m.voters=c.voters;
  m.epoch=r.epoch;m.certificate=r.active;m.publicKey=c.registry.public_key(r.active);
  m.configIndex=c.configIndex;m.checkpointIndex=c.index;m.checkpointTerm=c.term;m.currentTerm=c.currentTerm;
  m.issued=issued;m.expires=expires;
@@ -74,7 +74,7 @@ inline bool sign_recovery_message(EVP_PKEY* key,const RecoveryMessage& message,s
 inline bool endorse_recovery_checkpoint(const RecoveryCheckpoint& c,const RecoveryManifest& m,X509* cert,EVP_PKEY* key,
  std::uint64_t now,std::vector<unsigned char>& signature){
  RecoveryManifest expected{};RecoveryMessage actual{},canonical{};
- if(now<m.issued||now>=m.expires||!checkpoint_manifest(c,m.slot,m.nonce,m.issued,m.expires,expected)||
+ if(now<m.issued||now>=m.expires||!checkpoint_manifest(c,m.slot,m.nonce,m.issued,m.expires,expected,m.firstEnrollment)||
     !recovery_message(expected,canonical)||!recovery_message(m,actual)||canonical!=actual||!cert||!key||
     X509_check_private_key(cert,key)!=1)return false;
  VerifiedCredential fp{};

@@ -13,6 +13,7 @@ struct RecoveryManifest {
  unsigned slot=0,voters=0;
  std::uint64_t epoch=0,issued=0,expires=0;
  std::uint32_t configIndex=0,checkpointIndex=0,checkpointTerm=0,currentTerm=0;
+ bool firstEnrollment=false;
 };
 struct RecoveryFloor {
  Pin cluster{},nonce{},previousCertificate{},previousPublicKey{};
@@ -20,6 +21,7 @@ struct RecoveryFloor {
  std::array<std::uint64_t,slots> epochs{};
  std::array<Pin,slots> certificates{},keys{};
  std::uint32_t configIndex=0,commit=0,term=0;
+ bool firstEnrollment=false;
 };
 struct RecoveryEndorsement {
  unsigned slot;
@@ -30,13 +32,13 @@ using RecoveryMessage=std::array<unsigned char,238>;
 inline unsigned population(unsigned mask){unsigned n=0;for(;mask;mask>>=1)n+=mask&1;return n;}
 inline bool recovery_message(const RecoveryManifest& m,RecoveryMessage& out){
  if(m.slot>=slots||m.voters>=128||population(m.voters)<3||(m.voters&(1u<<m.slot))||
-    !m.epoch||!m.issued||m.expires<=m.issued||m.expires-m.issued>300||
+    !m.epoch||(m.firstEnrollment&&m.epoch!=1)||!m.issued||m.expires<=m.issued||m.expires-m.issued>300||
     !m.configIndex||m.configIndex>m.checkpointIndex||m.checkpointIndex>=2147483647u||
     !m.checkpointTerm||m.checkpointTerm>m.currentTerm||m.currentTerm>2147483647u||
     m.cluster==Pin{}||m.nonce==Pin{}||m.snapshotDigest==Pin{}||m.registryDigest==Pin{}||
     m.certificate==Pin{}||m.publicKey==Pin{})return false;
  RecoveryMessage b{};unsigned p=0;
- b[p++]='R';b[p++]='I';b[p++]='R';b[p++]=1;
+ b[p++]='R';b[p++]='I';b[p++]='R';b[p++]=m.firstEnrollment?2:1;
  b[p++]=static_cast<unsigned char>(m.slot);b[p++]=static_cast<unsigned char>(m.voters);
  auto u64=[&](std::uint64_t v){for(int k=7;k>=0;--k)b[p++]=static_cast<unsigned char>(v>>(8*k));};
  auto u32=[&](std::uint32_t v){for(int k=3;k>=0;--k)b[p++]=static_cast<unsigned char>(v>>(8*k));};
@@ -47,8 +49,8 @@ inline bool recovery_message(const RecoveryManifest& m,RecoveryMessage& out){
  out=b;return true;
 }
 inline bool decode_recovery_message(const RecoveryMessage& bytes,RecoveryManifest& out){
- if(bytes[0]!='R'||bytes[1]!='I'||bytes[2]!='R'||bytes[3]!=1)return false;
- RecoveryManifest m{};unsigned p=4;m.slot=bytes[p++];m.voters=bytes[p++];
+ if(bytes[0]!='R'||bytes[1]!='I'||bytes[2]!='R'||(bytes[3]!=1&&bytes[3]!=2))return false;
+ RecoveryManifest m{};m.firstEnrollment=bytes[3]==2;unsigned p=4;m.slot=bytes[p++];m.voters=bytes[p++];
  for(auto* pin:{&m.cluster,&m.nonce,&m.snapshotDigest,&m.registryDigest,&m.certificate,&m.publicKey})for(auto& v:*pin)v=bytes[p++];
  auto u64=[&](){std::uint64_t v=0;for(int k=0;k<8;++k)v=(v<<8)|bytes[p++];return v;};
  auto u32=[&](){std::uint32_t v=0;for(int k=0;k<4;++k)v=(v<<8)|bytes[p++];return v;};
@@ -79,8 +81,7 @@ inline bool verify_recovery_bundle(const RecoveryManifest& m,const RecoveryFloor
  RecoveryMessage message{};
  if(!trustedAuthority||!trust||!recovery_message(m,message)||m.cluster!=floor.cluster||m.cluster!=registry.cluster()||
     m.nonce!=floor.nonce||m.slot!=floor.slot||floor.allowed>=128||
-    floor.previousCertificate==Pin{}||floor.previousPublicKey==Pin{}||
-    m.certificate==floor.previousCertificate||m.publicKey==floor.previousPublicKey||
+    m.firstEnrollment!=floor.firstEnrollment||
     m.epoch<=floor.epochs[m.slot]||m.configIndex<floor.configIndex||m.checkpointIndex<floor.commit||m.currentTerm<floor.term||
     now<m.issued||now>=m.expires||now>static_cast<std::uint64_t>(std::numeric_limits<std::time_t>::max())||
     snapshotSize>16u*1024u*1024u||endorsements.size()>slots)return false;
@@ -89,14 +90,18 @@ inline bool verify_recovery_bundle(const RecoveryManifest& m,const RecoveryFloor
  if(!recovery_digest(snapshot,snapshotSize,actual)||actual!=m.snapshotDigest||
     !recovery_digest(encodedRegistry.data(),encodedRegistry.size(),registryHash)||registryHash!=m.registryDigest)return false;
  unsigned allowed=active_mask(registry);
- if((m.voters&~allowed)||(allowed&~floor.allowed)||!(allowed&(1u<<m.slot)))return false;
+ if((m.voters&~allowed)||!(allowed&(1u<<m.slot)))return false;
+ if(m.firstEnrollment){
+  if(floor.previousCertificate!=Pin{}||floor.previousPublicKey!=Pin{}||floor.epochs[m.slot]||
+     (floor.allowed&(1u<<m.slot)))return false;
+ }else if(floor.previousCertificate==Pin{}||floor.previousPublicKey==Pin{}||
+    m.certificate==floor.previousCertificate||m.publicKey==floor.previousPublicKey||
+    registry.public_key(floor.previousCertificate)!=floor.previousPublicKey)return false;
  const auto& target=registry.records()[m.slot];
  if(target.epoch!=m.epoch||target.active!=m.certificate||registry.public_key(target.active)!=m.publicKey||target.staged!=Pin{})return false;
- // The old credential must occur in the trusted history, not disappear.
- if(registry.public_key(floor.previousCertificate)!=floor.previousPublicKey)return false;
  for(unsigned i=0;i<slots;++i){
   const auto& r=registry.records()[i];
-  if(r.epoch<floor.epochs[i])return false;
+  if(r.epoch<floor.epochs[i]||((allowed&~floor.allowed)&(1u<<i)&&floor.epochs[i]))return false;
   if(floor.certificates[i]!=Pin{}){
    if(registry.public_key(floor.certificates[i])!=floor.keys[i])return false;
    if(r.epoch==floor.epochs[i]&&(r.active!=floor.certificates[i]||registry.public_key(r.active)!=floor.keys[i]))return false;

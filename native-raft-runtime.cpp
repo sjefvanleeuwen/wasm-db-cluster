@@ -47,14 +47,21 @@ static raft_identity::Pin identity_pin(const std::string& hex){
  if(pin==raft_identity::Pin{})throw std::runtime_error("Zero identity fingerprint");
  return pin;
 }
+static raft_identity::Pin genesis_pin(const std::string& manifest,unsigned slot){
+ auto value=manifest.substr(6+65*slot,64);
+ return value==std::string(64,'0')?raft_identity::Pin{}:identity_pin(value);
+}
 extern "C" int identity_propose(int);
 extern "C" void identity_reset_peer(int);
 extern "C" int identity_recovery_journal(void*,int,int,int,int,int,int,int,int,int,int,int);
 static raft_identity::Pin expected_cluster{};
-static raft_identity::Registry identity_genesis(const std::string& pins,const std::string& keys,int initial){
+static raft_identity::Registry identity_genesis(const std::string& pins,const std::string& keys,int initial,bool rotation){
  if(initial<3||initial>7||!raft_pipe::valid_manifest(pins,7)||!raft_pipe::valid_manifest(keys,7))throw std::runtime_error("Invalid identity genesis manifest");
  std::array<raft_identity::Pin,7> credentials{},publicKeys{};
- for(unsigned i=0;i<credentials.size();++i){credentials[i]=identity_pin(pins.substr(6+65*i,64));publicKeys[i]=identity_pin(keys.substr(6+65*i,64));}
+ for(unsigned i=0;i<credentials.size();++i){
+  credentials[i]=genesis_pin(pins,i);publicKeys[i]=genesis_pin(keys,i);
+  if(!rotation&&credentials[i]==raft_identity::Pin{})throw std::runtime_error("Empty genesis slots require rotation mode");
+ }
  raft_identity::Registry result;
  if(!result.bootstrap(expected_cluster,credentials,publicKeys,(1u<<initial)-1))throw std::runtime_error("Invalid identity genesis");
  return result;
@@ -179,8 +186,9 @@ static void stage_verified_recovery(Db& db,const std::string& exported,
  using namespace raft_identity;
  RecoveryCheckpoint c{};RecoveryManifest expected{};RecoveryMessage actual{},canonical{};
  VerifiedCredential local{};
- if(!parse_recovery_checkpoint(exported,c)||!c.registry.extends(genesis)||
-    !checkpoint_manifest(c,manifest.slot,manifest.nonce,manifest.issued,manifest.expires,expected)||
+ if(!parse_recovery_checkpoint(exported,c)||!c.registry.extends(genesis)||manifest.slot>=slots||
+    (manifest.firstEnrollment&&genesis.records()[manifest.slot].epoch)||
+    !checkpoint_manifest(c,manifest.slot,manifest.nonce,manifest.issued,manifest.expires,expected,manifest.firstEnrollment)||
     !recovery_message(expected,canonical)||!recovery_message(manifest,actual)||canonical!=actual||
     !localCert||!localKey||X509_check_private_key(localCert,localKey)!=1||
     !credential_fingerprints(localCert,local)||local.certificate!=manifest.certificate||local.publicKey!=manifest.publicKey||
@@ -273,6 +281,7 @@ struct NodeHost {
  MaterializedReads materializedReads;
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
  raft_identity::Registry identities;
+ unsigned emptyGenesisSlots=0;
  bool identityRecovery=true,rotationMode=false,localEnabled=false,catchupOnly=false;int publishedConfig=-1;unsigned fixedAllowed=0,activeAllowed=0;
  raft_identity::Pin localCertificate{},localPublicKey{};
  int hardTerm=-1,hardVote=-1,hardCommit=-1;
@@ -332,8 +341,8 @@ struct NodeHost {
   unsigned mask=0;
   for(unsigned i=0;i<raft_identity::slots;++i){
    const auto& r=registry.records()[i];
-   if(r.epoch&&!r.revoked&&r.active==identity_pin(pins.substr(6+65*i,64))&&
-      registry.public_key(r.active)==identity_pin(keys.substr(6+65*i,64)))mask|=1u<<i;
+   if(r.epoch&&!r.revoked&&r.active==genesis_pin(pins,i)&&
+      registry.public_key(r.active)==genesis_pin(keys,i))mask|=1u<<i;
   }
   return mask;
  }
@@ -389,10 +398,11 @@ struct NodeHost {
     ":"+tls->key_manifest();
 #endif
 #if defined(RAFTDB_WASI_PIPE)
-   identities=identity_genesis(pipeManifest,pipeKeyManifest,dynamic_initial_peers);
+   identities=identity_genesis(pipeManifest,pipeKeyManifest,dynamic_initial_peers,rotationMode);
 #else
-   identities=identity_genesis(tls->manifest(),tls->key_manifest(),dynamic_initial_peers);
+   identities=identity_genesis(tls->manifest(),tls->key_manifest(),dynamic_initial_peers,rotationMode);
 #endif
+   emptyGenesisSlots=127u&~raft_identity::active_mask(identities);
 #else
    const auto& boundManifest=manifest;
 #endif
@@ -420,9 +430,9 @@ struct NodeHost {
  void recover(){
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
 #if defined(RAFTDB_WASI_PIPE)
-  identities=identity_genesis(pipeManifest,pipeKeyManifest,dynamic_initial_peers);
+  identities=identity_genesis(pipeManifest,pipeKeyManifest,dynamic_initial_peers,rotationMode);
 #else
-  identities=identity_genesis(tls->manifest(),tls->key_manifest(),dynamic_initial_peers);
+  identities=identity_genesis(tls->manifest(),tls->key_manifest(),dynamic_initial_peers,rotationMode);
 #endif
 #endif
   std::vector<unsigned char> data;
@@ -453,8 +463,7 @@ struct NodeHost {
 };
 static NodeHost* node=nullptr;
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
-// This gate can narrow the original TLS pin set, never expand it.
-// A staged or replacement certificate is not a transport credential.
+// Publish only durable consensus state to the transport.
 static void publish_hard_state(){
  auto& c=*node;if(c.identityRecovery)return;
  int term=get(2,0),vote=get(3,0),commit=get(5,0);
@@ -474,7 +483,12 @@ static void publish_identity_transport(){
  unsigned fixed=c.fixed_mask(c.identities),allowed=c.rotationMode?raft_identity::active_mask(c.identities):fixed;
  auto view=raft_identity::rotation_view(c.identities,c.id,c.localCertificate,c.localPublicKey,
   static_cast<unsigned>(get(20,0)),static_cast<unsigned>(get(21,0)),static_cast<unsigned>(get(18,0)),static_cast<unsigned>(get(19,0)));
- if(c.rotationMode){c.localEnabled=view.localEnabled;c.catchupOnly=view.catchupOnly;}
+ if(c.rotationMode){
+  c.localEnabled=view.localEnabled;
+  const auto localSlot=1u<<c.id;
+  const unsigned voters=get(18,0)|get(19,0)|get(20,0)|get(21,0);
+  c.catchupOnly=view.catchupOnly||((c.emptyGenesisSlots&localSlot)&&!(voters&localSlot));
+ }
  else {c.localEnabled=(fixed&(1u<<c.id))!=0;c.catchupOnly=false;}
  std::array<std::uint64_t,7> epochs{};
  std::array<std::string,7> committedCertificates{},committedKeys{};
@@ -521,13 +535,15 @@ static void publish_identity_transport(){
 #endif
 static int field(const void* bytes,int i){int v;std::memcpy(&v,static_cast<const unsigned char*>(bytes)+i*4,4);return v;}
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
-static bool allow_inbound(int kind,int from){
+static bool allow_inbound(int kind,int from,int term){
  if(!node->rotationMode)return true;
- return raft_identity::catchup_inbound(node->localEnabled,node->catchupOnly,kind,from,static_cast<unsigned>(get(20,0)));
+ const unsigned voters=get(18,0)|get(19,0)|get(20,0)|get(21,0);
+ if(!raft_identity::admitted_learner_frame(node->emptyGenesisSlots,voters,kind,from,term,get(2,0)))return false;
+ return raft_identity::catchup_inbound(node->localEnabled,node->catchupOnly,kind,from,static_cast<unsigned>(get(20,0)|get(21,0)));
 }
 static bool allow_outbound(int kind,int to){
  if(!node->rotationMode)return true;
- return raft_identity::catchup_outbound(node->localEnabled,node->catchupOnly,kind,to,static_cast<unsigned>(get(20,0)));
+ return raft_identity::catchup_outbound(node->localEnabled,node->catchupOnly,kind,to,static_cast<unsigned>(get(20,0)|get(21,0)));
 }
 static bool allow_tick(){return !node->rotationMode||(node->localEnabled&&!node->catchupOnly);}
 #endif
@@ -651,8 +667,11 @@ extern "C" void host_event(int kind,int who,int index,int value,int request){
   std::memcpy(bytes.data(),reinterpret_cast<const void*>(p),bytes.size());
   raft_identity::Change decoded{};
   if(!raft_identity::decode(bytes,decoded)){node->fatal=true;throw std::runtime_error("Malformed committed identity operation");}
+  if(decoded.action==raft_identity::Action::enroll&&!(node->emptyGenesisSlots&(1u<<decoded.slot))){
+   node->fatal=true;throw std::runtime_error("Enrollment entry targets a configured slot");
+  }
   if(node->identities.apply(decoded,static_cast<unsigned>(value))){
-   if(decoded.action==raft_identity::Action::activate||decoded.action==raft_identity::Action::revoke)identity_reset_peer(static_cast<int>(decoded.slot));
+   if(decoded.action==raft_identity::Action::enroll||decoded.action==raft_identity::Action::activate||decoded.action==raft_identity::Action::revoke)identity_reset_peer(static_cast<int>(decoded.slot));
    publish_identity_transport();
   }
   return;
@@ -669,7 +688,7 @@ extern "C" void host_event(int kind,int who,int index,int value,int request){
 static void receive_frames(){
  if(node->tls){NativeTlsTransport::Frame frame{};for(int i=0;i<256&&node->tls->receive(frame);++i){
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
- if(!allow_inbound(field(frame.data(),0),field(frame.data(),1)))continue;
+ if(!allow_inbound(field(frame.data(),0),field(frame.data(),1),field(frame.data(),3)))continue;
 #endif
  std::memcpy(reinterpret_cast<void*>(inbox_ptr()),frame.data(),FRAME);deliver(node->now(),FRAME);}return;}
  for(int i=0;i<256;++i){
@@ -749,7 +768,7 @@ static ClientJson membership_status(){
  const auto& cluster=node->identities.cluster();
  result["identityRegistry"]={{"clusterId",raft_pipe::hex(cluster.data(),cluster.size())},
   {"records",std::move(identities)},{"appliedIndex",get(6,0)},
-  {"transportEnforced",false},{"fixedPinPolicyEnforced",true},{"clusterTlsBinding",true},{"localSecurityFloor",true},{"localHardStateFloor",true},{"fixedAllowedMask",node->fixedAllowed},{"activeAllowedMask",node->activeAllowed},{"rotationExperiment",node->rotationMode},{"localCredentialEnabled",node->localEnabled},{"catchupOnly",node->catchupOnly},{"experimental",true}};
+  {"transportEnforced",false},{"fixedPinPolicyEnforced",true},{"clusterTlsBinding",true},{"localSecurityFloor",true},{"localHardStateFloor",true},{"fixedAllowedMask",node->fixedAllowed},{"activeAllowedMask",node->activeAllowed},{"rotationExperiment",node->rotationMode},{"emptyGenesisMask",node->emptyGenesisSlots},{"localCredentialEnabled",node->localEnabled},{"catchupOnly",node->catchupOnly},{"experimental",true}};
 #endif
  return result;
 }
@@ -772,7 +791,7 @@ static ClientJson membership_intent(const ClientJson& b){
 #endif
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
 static bool identity_proof_request(const ClientJson& b){
- auto op=b.at("op").get<std::string>();return op=="identityChallenge"||op=="identityVerify"||op=="identityStage"||op=="identityCancelStage"||op=="identityRetire"||op=="identityActivate";
+ auto op=b.at("op").get<std::string>();return op=="identityChallenge"||op=="identityVerify"||op=="identityStage"||op=="identityEnroll"||op=="identityCancelStage"||op=="identityRetire"||op=="identityActivate";
 }
 static std::vector<unsigned char> identity_bytes(const ClientJson& j,std::size_t limit){
  auto text=j.get<std::string>();
@@ -800,10 +819,10 @@ static ClientJson identity_proof_intent(const ClientJson& b){
   }
   return b;
  }
- native_query::require((op=="identityVerify"&&b.size()==4)||(op=="identityStage"&&b.size()==8),"Invalid proof fields");
+ native_query::require((op=="identityVerify"&&b.size()==4)||((op=="identityStage"||op=="identityEnroll")&&b.size()==8),"Invalid proof fields");
  identity_bytes(b.at("certificateDer"),16384);identity_bytes(b.at("signature"),8192);
  ClientJson result={{"op",op},{"nonce",b.at("nonce")}};
- if(op=="identityStage"){
+ if(op=="identityStage"||op=="identityEnroll"){
   admin_slot(b.at("slot"));
   admin_epoch(b.at("expectedEpoch"));
   identity_pin(b.at("certificateFingerprint").get<std::string>());
@@ -812,16 +831,18 @@ static ClientJson identity_proof_intent(const ClientJson& b){
  }
  return result;
 }
-// Only an inert staged credential can be committed through this API.
-// The active TLS pin, voting membership and process identity are unchanged.
-static ClientJson identity_stage_propose(const std::string& actor,const std::string& nonce,int rev,int term,const raft_identity::Change& change){
+// Commit only the credential operation named by the fresh authorization receipt.
+static ClientJson identity_proof_propose(const std::string& actor,const std::string& nonce,int rev,int term,const raft_identity::Change& change){
  using namespace raft_identity;using J=ClientJson;
  if(get(1,0)!=2||get(2,0)!=term||get(4,0)!=rev||get(5,0)!=rev||get(6,0)!=rev||get(19,0)||get(21,0))return client_error(409,"Authorization fence superseded");
- if(change.action!=Action::stage)return client_error(409,"Only staging is enabled");
+ const bool enrolling=change.action==Action::enroll;
+ if(enrolling){
+  if(!node->rotationMode||!(node->emptyGenesisSlots&(1u<<change.slot)))return client_error(409,"Enrollment requires an empty genesis slot");
+ }else if(change.action!=Action::stage)return client_error(409,"Unsupported credential proof proposal");
  Statement s(node->db.db,"SELECT r.command,r.outcome,t.recorded_at FROM local_receipts r JOIN temporal_transactions t ON t.tx=r.log_index WHERE r.log_index=?");
  s.integer(1,rev);if(!s.row()||s.str(1)!="applied")return client_error(403,"Authorization receipt unavailable");
  auto record=J::parse(s.str(0));auto intent=record.at("identityIntent");
- J expected={{"op","identityStage"},{"nonce",nonce},{"slot",change.slot},{"expectedEpoch",std::to_string(change.expected)},
+ J expected={{"op",enrolling?"identityEnroll":"identityStage"},{"nonce",nonce},{"slot",change.slot},{"expectedEpoch",std::to_string(change.expected)},
  {"certificateFingerprint",raft_pipe::hex(change.pin.data(),32)},{"publicKeyFingerprint",raft_pipe::hex(change.publicKey.data(),32)}};
  if(record.at("actor")!=actor||intent!=expected)return client_error(403,"Proof does not match authorized credential intent");
  native_domain::Policy policy(node->db,rev,s.number(2),actor);
@@ -857,7 +878,7 @@ static ClientJson identity_cancel_stage(const ClientJson& b,int rev){
 static ClientJson identity_proof_finish(const std::string& actor,const ClientJson& b,int rev,int term){
  if(!node->enrollmentProofs)return client_error(503,"Proof service unavailable");
  auto result=node->enrollmentProofs->execute(actor,b,node->identities,static_cast<unsigned>(get(20,0)),get(19,0)||get(21,0),rev);
- if(result.stage&&result.status==200)return identity_stage_propose(actor,b.at("nonce").get<std::string>(),rev,term,result.change);
+ if(result.propose&&result.status==200)return identity_proof_propose(actor,b.at("nonce").get<std::string>(),rev,term,result.change);
  return client_result(result.status,std::move(result.body));
 }
 #else
@@ -871,7 +892,7 @@ static ClientJson identity_stage_bridge(const ClientJson& j){
   raft_identity::Command bytes{};if(raw.size()!=bytes.size())return client_error(400,"Invalid stage command");
   std::memcpy(bytes.data(),raw.data(),bytes.size());raft_identity::Change change{};
   if(!raft_identity::decode(bytes,change))return client_error(400,"Invalid stage command");
-  return identity_stage_propose(actor,nonce,rev,term,change);
+  return identity_proof_propose(actor,nonce,rev,term,change);
  }catch(...){if(node->fatal)throw;return client_error(400,"Invalid stage proposal");}
 }
 #endif
@@ -935,7 +956,7 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
    if(get(4,0)!=rev||get(5,0)!=rev||get(6,0)!=rev)return finish(client_error(409,"Authorization fence superseded"));
    if(it->body.at("op")=="identityCancelStage"||it->body.at("op")=="identityRetire"||it->body.at("op")=="identityActivate")return finish(identity_cancel_stage(it->body,int(rev)));
 #if defined(RAFTDB_WASI_PIPE)
-   if(it->body.at("op")=="identityStage"){
+   if(it->body.at("op")=="identityStage"||it->body.at("op")=="identityEnroll"){
     node->proofStageRevision=int(rev);node->proofStageTerm=it->term;
     node->proofStageActor=it->actor;node->proofStageNonce=it->body.at("nonce").get<std::string>();
    }
@@ -1136,9 +1157,9 @@ int main(int argc,char** argv){
   host.identityRecovery=false;publish_hard_state();publish_identity_transport();
   if(host.rotationMode&&!host.localEnabled){
 #if defined(RAFTDB_WASI_PIPE)
-   const auto original=identity_pin(host.pipeManifest.substr(6+65*id,64));
+   const auto original=genesis_pin(host.pipeManifest,id);
 #else
-   const auto original=identity_pin(host.tls->manifest().substr(6+65*id,64));
+   const auto original=genesis_pin(host.tls->manifest(),id);
 #endif
    if(host.localCertificate!=original)throw std::runtime_error("Local replacement credential is neither active nor an eligible staged learner");
   }
@@ -1156,7 +1177,7 @@ int main(int argc,char** argv){
     if(from<0||from>=n||from==id||to!=id||kind<1||kind>6)throw std::runtime_error("Invalid inbound bridge frame");
 
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
-    if(allow_inbound(kind,from))
+    if(allow_inbound(kind,from,raft_pipe::field(frame,3)))
 #endif
     {std::memcpy(reinterpret_cast<void*>(inbox_ptr()),frame.data(),FRAME);deliver(host.logicalTime,FRAME);}std::cout<<"{\"bridgeAck\":true}\n"<<std::flush;
    }else if(line.rfind("@api-start ",0)==0){
@@ -1180,7 +1201,7 @@ int main(int argc,char** argv){
 int main(int argc,char** argv){
  try{
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
-  if(argc>1&&(std::string(argv[1])=="--recovery-challenge"||std::string(argv[1])=="--recovery-import"||std::string(argv[1])=="--recovery-manifest"||std::string(argv[1])=="--recovery-endorse"||std::string(argv[1])=="--recovery-resume"))
+  if(argc>1&&(std::string_view(argv[1]).rfind("--recovery-",0)==0||std::string_view(argv[1]).rfind("--enrollment-",0)==0))
    return offline_recovery_main(argc,argv);
 #endif
   if(argc!=5&&((argc!=10&&argc!=18)||std::string(argv[5])!="--tls"||(argc==18&&std::string(argv[10])!="--api")))throw std::runtime_error("Usage: raftdb-raft-local DB NODE_ID PEERS BASE_PORT [--tls CA CERT KEY PIN_DIRECTORY [--api PORT CERT KEY JWT_PUBLIC_KEY ISSUER AUDIENCE KID]]");
@@ -1196,14 +1217,14 @@ int main(int argc,char** argv){
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
   auto tls=std::make_unique<NativeTlsTransport>(id,n,port,argv[6],argv[7],argv[8],argv[9]
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
-   ,std::getenv("RAFTDB_ROTATION_EXPERIMENT")&&std::getenv("RAFTDB_IDENTITY_MODE")&&std::string(std::getenv("RAFTDB_IDENTITY_MODE"))=="resume"
+   ,std::getenv("RAFTDB_ROTATION_EXPERIMENT")&&(!std::getenv("RAFTDB_IDENTITY_MODE")||std::string(std::getenv("RAFTDB_IDENTITY_MODE"))=="resume"),dynamic_initial_peers
 #endif
   );
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
   const char* cluster=std::getenv("RAFTDB_CLUSTER_ID");
   if(!cluster)throw std::runtime_error("RAFTDB_CLUSTER_ID required");
   expected_cluster=identity_pin(cluster);
-  identity_genesis(tls->manifest(),tls->key_manifest(),dynamic_initial_peers);
+  identity_genesis(tls->manifest(),tls->key_manifest(),dynamic_initial_peers,std::getenv("RAFTDB_ROTATION_EXPERIMENT")!=nullptr);
   NativeIdentityFence fence(argv[1],id,dynamic_initial_peers,port,tls->manifest()+":"+tls->key_manifest()+":"+cluster,std::getenv("RAFTDB_ROTATION_EXPERIMENT")?"native-rotation-experiment":"native-identity-experiment");
 #else
   NativeIdentityFence fence(argv[1],id,dynamic_initial_peers,port,tls->manifest(),"native");
@@ -1223,9 +1244,9 @@ int main(int argc,char** argv){
   host.identityRecovery=false;publish_hard_state();publish_identity_transport();
   if(host.rotationMode&&!host.localEnabled){
 #if defined(RAFTDB_WASI_PIPE)
-   const auto original=identity_pin(host.pipeManifest.substr(6+65*id,64));
+   const auto original=genesis_pin(host.pipeManifest,id);
 #else
-   const auto original=identity_pin(host.tls->manifest().substr(6+65*id,64));
+   const auto original=genesis_pin(host.tls->manifest(),id);
 #endif
    if(host.localCertificate!=original)throw std::runtime_error("Local replacement credential is neither active nor an eligible staged learner");
   }
