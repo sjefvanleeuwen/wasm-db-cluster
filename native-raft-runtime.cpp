@@ -846,6 +846,24 @@ static void command_line(const std::string& line){
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
   else if(op=="membership"){
    std::cout<<membership_status().dump()<<"\n";
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+  }else if(op=="recovery-checkpoint"){
+   // Trusted local operator only. Export a committed checkpoint, never an
+   // uncommitted suffix, private key, local fence token or donor journal.
+   std::string extra;if(input>>extra)throw std::runtime_error("Unexpected recovery checkpoint arguments");
+   int index=get(5,0),term=get(11,index),current=get(2,0),voters=get(20,0),config=get(23,0);
+   if(!node->rotationMode||!node->localEnabled||node->catchupOnly||!(voters&(1<<node->id))||
+      get(19,0)||get(21,0)||get(4,0)!=index||get(6,0)!=index||term<=0||current<term||config<=0)
+    throw std::runtime_error("Stable committed rotation checkpoint unavailable");
+   auto snap=capture(node->db,index,term,get(7,0));
+   auto payload=ClientJson::parse(snap.bytes);
+   payload["membership"]={voters,0,config};payload["identityRegistry"]=node->identities.snapshot();
+   snap.bytes=payload.dump();snapshot_header(node->db,snap);
+   if(snap.bytes.size()>1024*1024)throw std::runtime_error("Recovery checkpoint export limit");
+   auto exported=ClientJson{{"format","raftdb-recovery-checkpoint-v1"},{"sourceSlot",node->id},{"currentTerm",current},{"snapshot",snap.bytes}}.dump();
+   if(exported.size()>4*1024*1024)throw std::runtime_error("Recovery checkpoint bridge limit");
+   std::cout<<exported<<"\n";
+#endif
   }else if(op=="membership-propose"){
    std::string raw,extra;input>>raw;if(input>>extra)throw std::runtime_error("Expected one target voter mask");
    int target=int(integer(raw,1,127));
