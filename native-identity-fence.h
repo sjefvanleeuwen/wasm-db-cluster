@@ -177,15 +177,18 @@ public:
   security.erase("token");hard.erase("token");
   return J{{"security",security},{"hardState",hard}};
  }
- std::string issue_recovery_nonce(std::uint64_t now,unsigned ttl=120){
-  require_recovery_inspection();if(continuation)fail("pending publication cannot issue another challenge");if(!enrollmentOnly)(void)recovery_floors();
+ std::string issue_recovery_nonce(std::uint64_t now,unsigned ttl=120,const std::string& expiredPublicationNonce={}){
+  require_recovery_inspection();
+  if(continuation!=!expiredPublicationNonce.empty())fail("pending publication requires explicit renewal");
+  if(!continuation&&!enrollmentOnly)(void)recovery_floors();
   if(!now||!ttl||ttl>300||now>UINT64_MAX-ttl)fail("invalid recovery challenge time");
-  auto previous=read_recovery_record(recoveryRecord,true);
+  auto previous=read_recovery_record(recoveryRecord,!continuation);
   if(!previous.is_null()){
    if(previous.size()!=7||!previous.at("consumed").is_boolean()||!previous.at("expires").is_number_unsigned()||!previous.at("issued").is_number_unsigned()||
       !valid_token(previous.at("nonce").get<std::string>()))fail("invalid recovery challenge");
    if(previous.at("issued").get<std::uint64_t>()>now)fail("recovery challenge clock rollback");
-   if(!previous.at("consumed").get<bool>()&&previous.at("expires").get<std::uint64_t>()>now)fail("recovery challenge already outstanding");
+   if(!previous.at("consumed").get<bool>()&&previous.at("expires").get<std::uint64_t>()>now&&
+      previous.at("nonce")!=expiredPublicationNonce)fail("recovery challenge already outstanding");
   }
   auto nonce=random_token();
   publish_recovery_record(J{{"version",1},{"token",tokenValue},{"nonce",nonce},{"issued",now},{"expires",now+ttl},{"consumed",false},{"manifestDigest",""}},recoveryRecord);
@@ -210,6 +213,14 @@ public:
  J pending_recovery_publication(){
   require_recovery_inspection();auto j=read_recovery_record(pendingRecord);
   j.erase("token");j.erase("version");return j;
+ }
+ void renew_recovery_publication(const std::string& previous,const std::string& renewed){
+  require_recovery_inspection();
+  if(!continuation)fail("offline publication continuation required");
+  auto pending=read_recovery_record(pendingRecord);
+  if(pending.at("manifest")!=previous)fail("pending manifest changed");
+  pending["manifest"]=renewed;
+  publish_recovery_record(pending,pendingRecord);
  }
  void finish_recovery_publication(){
   if(!recoveryOnly)fail("offline recovery publication required");
