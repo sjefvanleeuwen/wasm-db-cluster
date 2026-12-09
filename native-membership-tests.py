@@ -241,7 +241,19 @@ with tempfile.TemporaryDirectory() as d:
         proposal={'op':'membershipPropose','targetMask':15,'expectedMask':7,'expectedConfigIndex':m['committedConfigIndex']}
         assert api(l,proposal,alice_token)[0]==403
         assert api(l,proposal,revoked_token)[0]==403
-        assert api(l,{**proposal,'expectedConfigIndex':m['committedConfigIndex']+1},root_token)[0]==409
+        # A stale CAS must be rejected even if a concurrent election causes
+        # a transient 503. Re-resolve the leader only for this known-invalid
+        # request; never retry an unexpected successful mutation.
+        stale_proposal={**proposal,'expectedConfigIndex':m['committedConfigIndex']+1}
+        def stale_denied():
+            current_leader=leader()
+            if current_leader is None:return None
+            code,reply=api(current_leader,stale_proposal,root_token)
+            if code==503:return None
+            assert code==409,(code,reply,stale_proposal,call(current_leader,'membership'))
+            return True
+        until(stale_denied)
+        l=until(leader)
         code,accepted=api(l,proposal,root_token)
         assert code==202 and accepted['accepted'] and not accepted['committed'] and accepted['proposalIndex']>accepted['authorizationRevision'],(code,accepted)
         until(lambda:stable(15))
