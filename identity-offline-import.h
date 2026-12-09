@@ -216,10 +216,6 @@ static void verify_recovery_rebuild(const raft_identity::RecoveryManifest& prior
  if(now<prior.expires||replacement.issued<prior.expires||replacement.nonce==prior.nonce||
     replacement.cluster!=prior.cluster||replacement.slot!=prior.slot||replacement.firstEnrollment!=prior.firstEnrollment||
     replacement.epoch!=prior.epoch||replacement.certificate!=prior.certificate||replacement.publicKey!=prior.publicKey||
-    replacement.checkpointTerm<prior.checkpointTerm||
-    (replacement.configIndex==prior.configIndex&&replacement.voters!=prior.voters)||
-    (replacement.checkpointIndex==prior.checkpointIndex&&
-     (replacement.snapshotDigest!=prior.snapshotDigest||replacement.registryDigest!=prior.registryDigest))||
     checkpoint.genesisBinding!=genesisBinding||!checkpoint.registry.extends(genesis)||
     (prior.firstEnrollment&&genesis.records()[prior.slot].epoch)||
     !checkpoint_manifest(checkpoint,replacement.slot,replacement.nonce,replacement.issued,replacement.expires,expected,replacement.firstEnrollment)||
@@ -231,7 +227,11 @@ static void verify_recovery_rebuild(const raft_identity::RecoveryManifest& prior
  verify_recovery_leaf(cert,trust,now);
  floor.configIndex=prior.configIndex;floor.commit=prior.checkpointIndex;floor.term=prior.currentTerm;
  read_recovery_history(pending,genesis,floor);
- if(floor.epochs[prior.slot]!=prior.epoch||floor.certificates[prior.slot]!=prior.certificate||
+ if(replacement.checkpointTerm<prior.checkpointTerm||
+    (replacement.configIndex==prior.configIndex&&replacement.voters!=prior.voters)||
+    (replacement.checkpointIndex==prior.checkpointIndex&&
+     (replacement.snapshotDigest!=prior.snapshotDigest||replacement.registryDigest!=prior.registryDigest))||
+    floor.epochs[prior.slot]!=prior.epoch||floor.certificates[prior.slot]!=prior.certificate||
     floor.keys[prior.slot]!=prior.publicKey||!(floor.allowed&(1u<<prior.slot))||
     !extends_recovery_floor(replacement,floor,checkpoint.registry))
   throw std::runtime_error("Recovery rebuild checkpoint regresses the pending publication");

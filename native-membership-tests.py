@@ -244,7 +244,6 @@ with tempfile.TemporaryDirectory() as d:
             denied_on_leader({**request,'slot':4},root_token,409)
             reject(args(target),'slot not enrolled')
             assert not (root/'node3.sqlite').exists()
-            commit(95,5)
             db=root/'node3.sqlite'
             importer=os.environ['RAFTDB_RECOVERY_IMPORTER']
             runtime=os.getenv('RAFTDB_RECOVERY_RUNTIME','native')
@@ -267,6 +266,8 @@ with tempfile.TemporaryDirectory() as d:
                 if any('snapshot' not in e for e in exports):return None
                 if len({(e['snapshot'],e['currentTerm'],e['genesisBinding']) for e in exports})!=1:return None
                 return exports
+            older_exports=until(matching_checkpoints)
+            commit(95,5)
             exports=until(matching_checkpoints)
             checkpoint_paths=[]
             for e in exports:
@@ -343,9 +344,18 @@ with tempfile.TemporaryDirectory() as d:
             lost_scratch.unlink()
             reject(args(target),'pending recovery publication')
             assert 'publication file missing' in offline('--recovery-resume',*offline_args,expected=1,now=expired)
+            assert 'challenge is for a different operation' in offline('--recovery-rebuild',*offline_args,*extra,expected=1,now=rebuild_time)
             rebuild=offline('--recovery-rebuild-challenge',*offline_args,now=rebuild_time)
             assert rebuild['firstEnrollment'] and rebuild['nonce']!=renewal['nonce']
             assert 'outside local challenge' in offline('--recovery-rebuild',*offline_args,*extra,expected=1,now=rebuild_time)
+            for path,export in zip(checkpoint_paths,older_exports):path.write_text(json.dumps(export))
+            stale=offline('--enrollment-manifest',checkpoint_paths[0],target,rebuild['nonce'],
+                          rebuild['issued'],rebuild['expires'],now=rebuild_time)['manifest']
+            stale_votes=[offline('--recovery-endorse',checkpoint_paths[i],stale,certs/f'node{i}.pem',certs/f'node{i}.key',
+                                 now=rebuild_time) for i in range(2)]
+            write_enrollment(checkpoint=older_exports[0],manifest=stale,endorsements=stale_votes,
+                             authoritySignature=sign_enrollment('authority',bytes.fromhex(stale)))
+            assert 'regresses the pending publication' in offline('--recovery-rebuild',*offline_args,*extra,expected=1,now=rebuild_time)
             commit(96,6)
             latest=until(matching_checkpoints)
             for path,export in zip(checkpoint_paths,latest):path.write_text(json.dumps(export))
