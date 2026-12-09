@@ -14,6 +14,18 @@ static double probeFrom=0,probeTo=0;
 static double planCounts[8],planRates[32],planCost[256],planRows[256];
 static i32 planX[32],planY[32],planPrev[256],planAdded[256],planOrder[8];
 static double planResult[3];
+static double groupValues[N*MAX_KEYS],groupResults[N*MAX_KEYS],eventTimes[2*N],accInput[MAX_KEYS],accOutput[MAX_KEYS];
+static i32 groupPresent[N*MAX_KEYS],groupFns[MAX_KEYS],groupResultPresent[N*MAX_KEYS],eventOrder[2*N],eventScratch[2*N],accPresent[MAX_KEYS],accOutputPresent[MAX_KEYS];
+static u32 activeBits[(N+31)/32];
+struct Acc { double sum,min,max; i32 count; };
+static Acc accum[MAX_KEYS];
+static i32 accMeasures=0,groupWork=0;
+static bool finite(double x){return x==x&&x<=1.7976931348623157e308&&x>=-1.7976931348623157e308;}
+static void acc_add(Acc& a,double x,i32 fn){
+ if(!a.count){a.min=x;a.max=x;}else{if(x<a.min)a.min=x;if(x>a.max)a.max=x;}
+ if(fn==1||fn==2)a.sum+=x;++a.count;
+}
+static double acc_value(const Acc& a,i32 fn){return fn==0?a.count:fn==1?a.sum:fn==2?(a.count?a.sum/a.count:0):fn==3?a.min:a.max;}
 template<class Less> static void order_indices(i32* order,i32* tmp,i32 n,Less less){
  for(i32 width=1;width<n;width*=2){
   for(i32 start=0;start<n;start+=2*width){
@@ -37,7 +49,7 @@ static bool size_ok(i32 n){return n>=0&&n<=N;}
 static u32 hash(i32 k){return (u32(k)*2654435761u)&(H-1);}
 static i32 find_slot(i32 k){u32 p=hash(k);while(slot[p]&&slot[p]!=k)p=(p+1)&(H-1);return i32(p);}
 extern "C" {
-i32 qk_abi(){return 3;} i32 qk_capacity(){return N;}
+i32 qk_abi(){return 4;} i32 qk_capacity(){return N;}
 double* qk_lhs(){return lhs;} double* qk_rhs(){return rhs;}
 i32* qk_kinds(){return kinds;} i32* qk_index(){return idx;}
 double* qk_numbers(){return nums;} double* qk_result(){return result;}
@@ -242,5 +254,59 @@ i32 qk_plan(i32 n,i32 edges){
  if(planPrev[all]<0)return -2;
  i32 mask=all;for(i32 i=n-1;i>=0;--i){planOrder[i]=planAdded[mask];mask=planPrev[mask];}
  planResult[0]=planCost[all];planResult[1]=planRows[all];planResult[2]=states;return n;
+}
+double* qk_group_values(){return groupValues;} i32* qk_group_present(){return groupPresent;}
+i32* qk_group_fns(){return groupFns;} double* qk_group_results(){return groupResults;}
+i32* qk_group_result_present(){return groupResultPresent;} i32 qk_group_work(){return groupWork;}
+// Group-local event sweep. Equal-time ends precede starts. An active bitset
+// enumerates rows in original input order (preserving JS floating-point sum).
+i32 qk_group(i32 n,i32 measures,i32 budget){
+ if(!size_ok(n)||measures<1||measures>MAX_KEYS||budget<0)return -1;
+ for(i32 m=0;m<measures;++m)if(groupFns[m]<0||groupFns[m]>4)return -1;
+ for(i32 i=0;i<n;++i){
+  if(!(lf[i]<lt[i]))return -1;eventTimes[2*i]=lf[i];eventTimes[2*i+1]=lt[i];
+  eventOrder[2*i]=2*i;eventOrder[2*i+1]=2*i+1;
+ }
+ for(i32 i=0;i<(n+31)/32;++i)activeBits[i]=0;
+ order_indices(eventOrder,eventScratch,2*n,[](i32 a,i32 b){if(eventTimes[a]!=eventTimes[b])return eventTimes[a]<eventTimes[b];return (a&1)>(b&1);});
+ i32 count=0,active=0,pos=0;groupWork=0;
+ while(pos<2*n){
+  const double from=eventTimes[eventOrder[pos]];i32 end=pos;
+  while(end<2*n&&eventTimes[eventOrder[end]]==from)++end;
+  if(end==2*n)break; // last boundary has no following segment
+  for(i32 j=pos;j<end;++j){
+   i32 e=eventOrder[j],r=e/2;u32 bit=1u<<(r%32);
+   if(e&1){activeBits[r/32]&=~bit;--active;}else{activeBits[r/32]|=bit;++active;}
+  }
+  groupWork+=end-pos+active*measures;if(groupWork>budget)return -3;
+  if(active){
+   if(count==N)return -2;
+   Acc state[MAX_KEYS]={};
+   for(i32 word=0;word<(n+31)/32;++word){u32 bits=activeBits[word];while(bits){
+    i32 r=word*32+__builtin_ctz(bits);bits&=bits-1;
+    for(i32 m=0;m<measures;++m){i32 at=m*N+r;if(groupPresent[at])acc_add(state[m],groupValues[at],groupFns[m]);}
+   }}
+   for(i32 m=0;m<measures;++m){i32 at=m*N+count,fn=groupFns[m];bool valid=fn==0||state[m].count>0;double v=acc_value(state[m],fn);if(valid&&!finite(v))return -4;groupResultPresent[at]=valid;groupResults[at]=valid?v:0;}
+   outFrom[count]=from;outTo[count]=eventTimes[eventOrder[end]];++count;
+  }pos=end;
+ }return count;
+}
+// Isolated per-stream accumulator; one child WASM instance owns its state.
+double* qk_acc_input(){return accInput;} i32* qk_acc_present(){return accPresent;}
+double* qk_acc_output(){return accOutput;} i32* qk_acc_output_present(){return accOutputPresent;}
+i32 qk_acc_reset(i32 measures){
+ if(measures<1||measures>MAX_KEYS)return -1;
+ for(i32 m=0;m<measures;++m){if(groupFns[m]<0||groupFns[m]>4)return -1;accum[m]={0,0,0,0};}
+ accMeasures=measures;return 0;
+}
+i32 qk_acc_add(){
+ if(!accMeasures)return -1;
+ for(i32 m=0;m<accMeasures;++m)if(accPresent[m]){if(!finite(accInput[m])||accum[m].count>=100000)return -1;acc_add(accum[m],accInput[m],groupFns[m]);}
+ return 0;
+}
+i32 qk_acc_finish(){
+ if(!accMeasures)return -1;
+ for(i32 m=0;m<accMeasures;++m){bool valid=groupFns[m]==0||accum[m].count>0;double v=acc_value(accum[m],groupFns[m]);if(valid&&!finite(v))return -4;accOutputPresent[m]=valid;accOutput[m]=valid?v:0;}
+ return 0;
 }
 }

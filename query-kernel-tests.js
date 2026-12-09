@@ -7,7 +7,7 @@ function runQueryKernelTests(module,provider){
   const a=e().execute(plan),b=withReferenceQueryKernel(()=>e().execute(plan));same(a,b);
  };
  test('WASM ABI loaded and materialized scalar comparisons run in C++',()=>{
-  const k=currentQueryKernel();check(k?.x.qk_abi()===3,'WASM not active');const before=k.calls.filter;
+  const k=currentQueryKernel();check(k?.x.qk_abi()===4,'WASM not active');const before=k.calls.filter;
   const data={a:[row({v:1}),row({v:'1'}),row({v:null}),row({v:2}),row({v:true}),row({v:'β'}),row({v:'😀'})]};
   for(const op of ['eq','ne','lt','le','gt','ge','isNull'])for(const value of [1,'β',null,true])differential(data,{op:'filter',input:scan('a'),where:{op,field:'v',value}});
   check(k.calls.filter>before,'filter never called WASM');
@@ -23,7 +23,7 @@ function runQueryKernelTests(module,provider){
  test('C++ aggregate matches reference numeric order and temporal groups',()=>{
   const k=currentQueryKernel(),before=k.calls.aggregate,data={a:[row({v:10},0,50),row({v:-3},20,100),row({v:null},30,null),row({v:5},50,null)]};
   const p={op:'group',input:scan('a'),by:[],measures:['sum','avg','min','max'].map(fn=>({fn,field:'v',as:fn}))};
-  differential(data,p,{mode:'interval',from:0,to:null,revision:1});check(k.calls.aggregate>before,'aggregate not called');
+  differential(data,p,{mode:'interval',from:0,to:null,revision:1});check(k.calls.aggregate>before||k.calls.group>0,'aggregate not called');
  });
  test('C++ hash join differential across randomized intervals and duplicate keys',()=>{
   let seed=42;const rand=n=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed%n},k=currentQueryKernel(),before=k.calls.join;
@@ -101,6 +101,28 @@ function runQueryKernelTests(module,provider){
   const e=()=>new TemporalAlgebra(t=>data[t],context,t=>data[t].values(),{spillFactory:factory,spillOptions:{runRows:2,partitions:4}});
   const p={op:'sort',input:{op:'join',left:scan('a'),right:scan('b'),on:[{left:'a',right:'b'}]},by:[{field:'v',direction:'desc'}]},k=currentQueryKernel(),before={...k.calls};
   same(e().execute(p),withReferenceQueryKernel(()=>e().execute(p)));check(k.calls.sort>before.sort&&k.calls.stream>before.stream,'spill operators not migrated');
+ });
+ test('C++ interval sweep matches reference across randomized events and NULL measures',()=>{
+  let seed=17;const rand=n=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed%n},k=currentQueryKernel(),before=k.calls.group;
+  for(let z=0;z<20;z++){const data={a:Array.from({length:25},(_,i)=>{const f=rand(30);return row({g:rand(3),v:rand(5)===0?null:rand(20)-10},f,rand(6)===0?null:f+1+rand(20))})};
+   const p={op:'group',input:scan('a'),by:['g'],measures:[{fn:'count',as:'n'},{fn:'count',field:'v',as:'nn'},...['sum','avg','min','max'].map(fn=>({fn,field:'v',as:fn}))]};differential(data,p,{mode:'interval',from:0,to:null,revision:1});
+  }check(k.calls.group>before,'interval sweep not called');
+ });
+ test('C++ interval group preserves floating-point order and half-open boundary semantics',()=>{
+  const data={a:[row({v:1e16},0,10),row({v:1},0,10),row({v:-1e16},0,10),row({v:7},10,null)]};
+  differential(data,{op:'group',input:scan('a'),by:[],measures:[{fn:'sum',field:'v',as:'s'}]},{mode:'interval',from:0,to:null,revision:1});
+ });
+ test('C++ spill snapshot accumulators isolate nested states and preserve empty/null counts',()=>{
+  const k=currentQueryKernel(),before=k.calls.accumulator,m=[{fn:'count',as:'n'},{fn:'sum',field:'v',as:'s'}],get=(r,f)=>r.values[f];
+  const a=k.accumulator(m,get),b=k.accumulator(m,get);a.add(row({v:2}));b.add(row({v:7}));a.add(row({v:null}));
+  same(a.finish(),{n:2,s:2});same(b.finish(),{n:1,s:7});a.reset();same(a.finish(),{n:0,s:null});check(k.calls.accumulator===before+2,'accumulator missing');
+ });
+ test('C++ snapshot spill aggregation matches reference with multiple groups',()=>{
+  const data={a:[row({g:'a',v:3}),row({g:'b',v:null}),row({g:'a',v:8}),row({g:'b',v:-2})]};
+  const factory=()=>{const m=new Map();return {append(k,v){if(!m.has(k))m.set(k,[]);m.get(k).push(JSON.parse(JSON.stringify(v)))},*read(k){yield* m.get(k)||[]},close(){m.clear()}}};
+  const e=()=>new TemporalAlgebra(t=>data[t],context,t=>data[t].values(),{spillFactory:factory,spillOptions:{runRows:2}});
+  const p={op:'group',input:scan('a'),by:['g'],measures:[{fn:'count',as:'n'},...['sum','avg','min','max'].map(fn=>({fn,field:'v',as:fn}))]};
+  same(e().execute(p),withReferenceQueryKernel(()=>e().execute(p)));
  });
  return results;
 }

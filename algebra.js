@@ -212,6 +212,10 @@ function algGroup(rows,by,measures,context){
  const out=[];let work=0;
  for(const g of groups.values()){
   if(context.mode==='snapshot'){out.push({values:{...g.values,...algAggregate(g.rows,measures)},from:context.from,to:context.to});continue}
+  const kernel=currentQueryKernel();
+  if(kernel){const result=kernel.intervalGroup(g.rows,measures,1000000-work,algGet);work+=result.work;
+   for(const r of result.rows){out.push({...r,values:{...g.values,...r.values}});algCap(out)}continue;
+  }
   const events=new Map(),event=t=>{if(!events.has(t))events.set(t,{start:[],end:[]});return events.get(t)};
   for(let i=0;i<g.rows.length;i++){const r=g.rows[i];event(r.from).start.push(i);event(algEnd(r.to)).end.push(i)}
   const points=[...events.keys()].sort((a,b)=>a-b),active=new Set();

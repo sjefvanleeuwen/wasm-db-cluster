@@ -2,7 +2,7 @@
  * One synchronous instance per host; no await/reentrancy within a call.
  * The reference engine remains available for differential testing. */
 class WasmQueryKernel{
- constructor(module){this.module=module;const x=new WebAssembly.Instance(module,{}).exports;if(x.qk_abi()!==3)throw Error('Unsupported query kernel ABI');this.x=x;this.capacity=x.qk_capacity();this.calls={filter:0,aggregate:0,sort:0,join:0,compound:0,coalesce:0,coverage:0,traverse:0,stream:0,estimate:0,plan:0};}
+ constructor(module){this.module=module;const x=new WebAssembly.Instance(module,{}).exports;if(x.qk_abi()!==4)throw Error('Unsupported query kernel ABI');this.x=x;this.capacity=x.qk_capacity();this.calls={filter:0,aggregate:0,sort:0,join:0,compound:0,coalesce:0,coverage:0,traverse:0,stream:0,estimate:0,plan:0,group:0,accumulator:0};}
  view(name,Type,length=this.capacity){return new Type(this.x.memory.buffer,this.x[name](),length)}
  check(n){if(n<0||n>this.capacity)throw Error('Query kernel capacity exceeded')}
  encodeComparison(rows,p,get){
@@ -102,6 +102,38 @@ class WasmQueryKernel{
   const n=this.x.qk_plan(counts.length,edges.length);if(n===-2)throw Error('Disconnected join graph');if(n<0)throw Error('Invalid join graph estimates');
   this.calls.plan++;const [cost,rows,states]=this.view('qk_plan_result',Float64Array,3);
   return {order:Array.from(this.view('qk_plan_order',Int32Array,n)),cost,rows,states};
+ }
+ measureFns(measures){
+  const map={count:0,sum:1,avg:2,min:3,max:4};return measures.map(m=>map[m.fn]);
+ }
+ measureValue(row,m,get){
+  const v=m.field===undefined?1:get(row,m.field);if(v===null)return [0,0];
+  if(m.fn==='count')return [1,1];
+  if(typeof v!=='number'||!Number.isFinite(v))throw Error('Numeric aggregation requires numbers');return [1,v];
+ }
+ intervalGroup(rows,measures,budget,get){
+  this.check(rows.length);const n=rows.length,x=this.x,cap=this.capacity,values=this.view('qk_group_values',Float64Array,cap*16),present=this.view('qk_group_present',Int32Array,cap*16);
+  this.view('qk_group_fns',Int32Array,16).set(this.measureFns(measures));
+  this.encodeIntervals(rows,'left',()=>1);
+  for(let m=0;m<measures.length;m++)for(let i=0;i<n;i++){const [p,v]=this.measureValue(rows[i],measures[m],get);present[m*cap+i]=p;values[m*cap+i]=v}
+  const count=x.qk_group(n,measures.length,budget);if(count===-2)throw Error('Temporal query row limit exceeded');if(count===-3)throw Error('Group work limit exceeded');if(count===-4)throw Error('Aggregate overflow');if(count<0)throw Error('Query kernel grouping failed');
+  this.calls.group++;
+  const result=this.view('qk_group_results',Float64Array,cap*16),valid=this.view('qk_group_result_present',Int32Array,cap*16),from=this.view('qk_out_from',Float64Array,count),to=this.view('qk_out_to',Float64Array,count);
+  return {work:x.qk_group_work(),rows:Array.from({length:count},(_,i)=>({values:Object.fromEntries(measures.map((m,j)=>[m.as,valid[j*cap+i]?result[j*cap+i]:null])),from:from[i],to:to[i]===Infinity?null:to[i]}))};
+ }
+ accumulator(measures,get){
+  const child=new WasmQueryKernel(this.module),x=child.x,parent=this;
+  child.view('qk_group_fns',Int32Array,16).set(this.measureFns(measures));this.calls.accumulator++;
+  const reset=()=>{if(x.qk_acc_reset(measures.length)!==0)throw Error('Query accumulator reset failed')};reset();
+  return {reset,add(row){
+   const values=child.view('qk_acc_input',Float64Array,16),present=child.view('qk_acc_present',Int32Array,16);
+   for(let i=0;i<measures.length;i++){const [p,v]=parent.measureValue(row,measures[i],get);values[i]=v;present[i]=p}
+   if(x.qk_acc_add()!==0)throw Error('Query accumulator input limit exceeded');
+  },finish(){
+   const rc=x.qk_acc_finish();if(rc===-4)throw Error('Aggregate overflow');if(rc!==0)throw Error('Query accumulator failed');
+   const values=child.view('qk_acc_output',Float64Array,16),present=child.view('qk_acc_output_present',Int32Array,16);
+   return Object.fromEntries(measures.map((m,i)=>[m.as,present[i]?values[i]:null]));
+  }};
  }
  aggregate(values,fn){
   this.check(values.length);this.view('qk_numbers',Float64Array,values.length).set(values);if(this.x.qk_aggregate(values.length)!==0)throw Error('Query kernel aggregate failed');this.calls.aggregate++;

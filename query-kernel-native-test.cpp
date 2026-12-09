@@ -3,7 +3,7 @@
 #include <limits>
 #include "query-kernel.cpp"
 int main(){
- assert(qk_abi()==3&&qk_capacity()==10000);
+ assert(qk_abi()==4&&qk_capacity()==10000);
  qk_lhs()[0]=1;qk_rhs()[0]=2;qk_kinds()[0]=1;
  qk_lhs()[1]=2;qk_rhs()[1]=2;qk_kinds()[1]=1;qk_kinds()[2]=0;
  assert(qk_filter(3,2)==1&&qk_index()[0]==0);assert(qk_filter(-1,0)==-1);
@@ -31,5 +31,10 @@ int main(){
  qk_plan_x()[0]=0;qk_plan_y()[0]=1;qk_plan_rates()[0]=0.1;qk_plan_x()[1]=1;qk_plan_y()[1]=2;qk_plan_rates()[1]=0.001;
  assert(qk_plan(3,2)==3&&qk_plan_order()[2]==0);
  assert(qk_plan(3,1)==-2);
+ qk_left_from()[0]=0;qk_left_to()[0]=10;qk_left_from()[1]=5;qk_left_to()[1]=15;
+ qk_group_fns()[0]=1;qk_group_present()[0]=1;qk_group_present()[1]=1;qk_group_values()[0]=2;qk_group_values()[1]=4;
+ assert(qk_group(2,1,100)==3&&qk_group_results()[0]==2&&qk_group_results()[1]==6&&qk_group_results()[2]==4);
+ assert(qk_group(2,1,1)==-3);
+ qk_group_fns()[0]=2;assert(qk_acc_reset(1)==0);qk_acc_present()[0]=1;qk_acc_input()[0]=2;assert(qk_acc_add()==0);qk_acc_input()[0]=4;assert(qk_acc_add()==0);assert(qk_acc_finish()==0&&qk_acc_output()[0]==3);
  puts("PASS: native C++ query kernel ABI, filter, aggregates, stable sort and temporal hash join");
 }

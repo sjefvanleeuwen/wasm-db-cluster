@@ -91,10 +91,11 @@ function* externalTemporalGroup(input,by,measures,context,factory,options,stats)
   }
  }
  const sorted=externalTemporalSort(events(),[{field:'key'},{field:'at',nulls:'last'},{field:'kind'},{field:'seq'}],factory,{...options,maxRows:Math.min(100000,c.maxRows*(context.mode==='interval'?2:1))},sortStats);
+ const kernel=currentQueryKernel(),nativeAcc=context.mode==='snapshot'&&kernel?kernel.accumulator(measures,algGet):null;
  let key,group,at,active=new Map(),acc=[],pending=null,work=0,seen=false;
- const reset=()=>{active=new Map();acc=measures.map(()=>({n:0,sum:0,min:Infinity,max:-Infinity}));at=undefined};
- const accumulate=r=>{for(let i=0;i<measures.length;i++){const m=measures[i],a=acc[i],v=m.field===undefined?1:algGet(r,m.field);if(v===null)continue;a.n++;if(m.fn==='sum'||m.fn==='avg')a.sum+=v;if(m.fn==='min')a.min=Math.min(a.min,v);if(m.fn==='max')a.max=Math.max(a.max,v)}};
- const finish=()=>Object.fromEntries(measures.map((m,i)=>{const a=acc[i],v=m.fn==='count'?a.n:!a.n?null:m.fn==='sum'?a.sum:m.fn==='avg'?a.sum/a.n:m.fn==='min'?a.min:a.max;if(v!==null&&!Number.isFinite(v))throw Error('Aggregate overflow');return [m.as,v]}));
+ const reset=()=>{active=new Map();nativeAcc?.reset();acc=measures.map(()=>({n:0,sum:0,min:Infinity,max:-Infinity}));at=undefined};
+ const accumulate=r=>{if(nativeAcc){nativeAcc.add(r);return}for(let i=0;i<measures.length;i++){const m=measures[i],a=acc[i],v=m.field===undefined?1:algGet(r,m.field);if(v===null)continue;a.n++;if(m.fn==='sum'||m.fn==='avg')a.sum+=v;if(m.fn==='min')a.min=Math.min(a.min,v);if(m.fn==='max')a.max=Math.max(a.max,v)}};
+ const finish=()=>nativeAcc?nativeAcc.finish():Object.fromEntries(measures.map((m,i)=>{const a=acc[i],v=m.fn==='count'?a.n:!a.n?null:m.fn==='sum'?a.sum:m.fn==='avg'?a.sum/a.n:m.fn==='min'?a.min:a.max;if(v!==null&&!Number.isFinite(v))throw Error('Aggregate overflow');return [m.as,v]}));
  function* emit(r){if(pending&&pending.to===r.from&&algKey(pending.values)===algKey(r.values)){pending.to=r.to;return}if(pending){stats.outputRows++;yield pending}pending=r}
  function* flush(){if(pending){stats.outputRows++;yield pending;pending=null}}
  try{
