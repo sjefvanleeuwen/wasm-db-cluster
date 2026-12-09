@@ -89,7 +89,7 @@ jobs:
           node-version: '22'
       - name: Install Chromium for the identity dashboard test
         run: |
-          npm --prefix frontend ci --no-audit --no-fund
+          if [ -f frontend/package-lock.json ]; then npm --prefix frontend ci --no-audit --no-fund; else npm --prefix frontend install --no-audit --no-fund; fi
           npm --prefix frontend exec -- playwright install --with-deps chromium
       - name: Verify controlled rotation and lost-disk recovery in native processes
         env:
