@@ -1,0 +1,9 @@
+<!doctype html><meta charset="utf-8"><title>Workflow WASM regression</title>
+<body><pre id="output"></pre><script>
+var Module = {
+ print: function(s){document.getElementById('output').textContent += s+'\n';},
+ printErr: function(s){console.error(s);},
+ onExit: function(code){document.body.dataset.result=String(code);},
+ onAbort: function(){document.body.dataset.result='abort';}
+};
+</script><script src="extension_tests.js"></script></body>
