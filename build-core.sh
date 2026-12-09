@@ -6,6 +6,9 @@ mkdir -p core-dist/vendor/sqljs
 "${CXX:-clang++}" --target=wasm32 -O3 -std=c++17 -nostdlib -fno-builtin -Wl,--no-entry -Wl,--export-all -Wl,--strip-all query-kernel.cpp -o query-kernel.wasm
 "${CXX:-clang++}" -O3 -std=c++17 query-kernel-native-test.cpp -o core-dist/query-kernel-native-test
 core-dist/query-kernel-native-test
-cp raft-node.wasm query-kernel.wasm core-dist/
+"${CXX:-clang++}" --target=wasm32 -O2 -std=c++17 -nostdlib -fno-builtin -Wl,--no-entry -Wl,--export-all -Wl,--allow-undefined -Wl,--strip-all state-machine.cpp -o state-machine.wasm
+"${CXX:-clang++}" -O2 -std=c++17 state-machine-native-test.cpp -lsqlite3 -o core-dist/state-machine-native-test
+core-dist/state-machine-native-test
+cp raft-node.wasm query-kernel.wasm state-machine.wasm core-dist/
 cp node_modules/sql.js/dist/sql-wasm.js node_modules/sql.js/dist/sql-wasm.wasm core-dist/vendor/sqljs/
 cp node_modules/sql.js/LICENSE core-dist/vendor/sqljs/ || true

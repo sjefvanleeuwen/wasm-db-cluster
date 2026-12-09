@@ -27,6 +27,9 @@ static Acc accum[MAX_KEYS];
 static i32 accMeasures=0,groupWork=0;
 static i32 polAction[N],polTable[N],polSubject[N],polRole[N],polActual[N],polExpected[N],polCondition[N],polRoles[16];
 static i32 polEffect[N],polColCount[N],polCols[N*32],polFields[N],polDecision[N];
+constexpr i32 IN=20000;
+static double intFrom[IN],intTo[IN],intGapFrom[IN+1],intGapTo[IN+1];
+static i32 intKeys[IN],intOrder[IN],intScratch[IN],intWork=0;
 static bool finite(double x){return x==x&&x<=1.7976931348623157e308&&x>=-1.7976931348623157e308;}
 static void acc_add(Acc& a,double x,i32 fn){
  if(!a.count){a.min=x;a.max=x;}else{if(x<a.min)a.min=x;if(x>a.max)a.max=x;}
@@ -56,7 +59,7 @@ static bool size_ok(i32 n){return n>=0&&n<=N;}
 static u32 hash(i32 k){return (u32(k)*2654435761u)&(H-1);}
 static i32 find_slot(i32 k){u32 p=hash(k);while(slot[p]&&slot[p]!=k)p=(p+1)&(H-1);return i32(p);}
 extern "C" {
-i32 qk_abi(){return 5;} i32 qk_capacity(){return N;}
+i32 qk_abi(){return 6;} i32 qk_capacity(){return N;}
 double* qk_lhs(){return lhs;} double* qk_rhs(){return rhs;}
 i32* qk_kinds(){return kinds;} i32* qk_index(){return idx;}
 double* qk_numbers(){return nums;} double* qk_result(){return result;}
@@ -359,5 +362,55 @@ i32 qk_surgery(i32 n,double from,double to){
   if(!(lf[i]<lt[i])||!(lf[i]<to&&from<lt[i]))return -1;
   idx[i]=(lf[i]<from?1:0)|(to<lt[i]?2:0);
  }return n;
+}
+i32 qk_integrity_capacity(){return IN;} double* qk_integrity_from(){return intFrom;} double* qk_integrity_to(){return intTo;}
+i32* qk_integrity_keys(){return intKeys;} double* qk_integrity_gap_from(){return intGapFrom;} double* qk_integrity_gap_to(){return intGapTo;}
+i32 qk_integrity_work(){return intWork;}
+static bool integrity_input(i32 n){
+ if(n<0||n>IN)return false;
+ for(i32 i=0;i<n;++i)if(intKeys[i]<0||!(intFrom[i]<intTo[i]))return false;
+ return true;
+}
+static void integrity_sort(i32 n){
+ for(i32 i=0;i<n;++i)intOrder[i]=i;
+ order_indices(intOrder,intScratch,n,[](i32 a,i32 b){if(intKeys[a]!=intKeys[b])return intKeys[a]<intKeys[b];if(intFrom[a]!=intFrom[b])return intFrom[a]<intFrom[b];return intTo[a]<intTo[b];});
+}
+// Return 0 valid, 1 violation, negative invalid input / exceeded budget.
+i32 qk_integrity_unique(i32 n,i32 budget){
+ if(!integrity_input(n)||budget<0)return -1;intWork=0;integrity_sort(n);
+ i32 key=0;double end=0;
+ for(i32 i=0;i<n;++i){i32 j=intOrder[i];if(!intKeys[j])continue;
+  if(++intWork>budget)return -3;
+  if(intKeys[j]==key&&intFrom[j]<end)return 1;
+  key=intKeys[j];end=intTo[j];
+ }return 0;
+}
+// Parent and child rows share a dictionary; parents occupy [0,parents).
+// Sort parents only, preserving child validation order and existing quota.
+i32 qk_integrity_fk(i32 parents,i32 children,i32 budget){
+ if(parents<0||children<0||parents>IN||children>IN-parents||!integrity_input(parents+children)||budget<0)return -1;
+ intWork=0;integrity_sort(parents);
+ for(i32 i=parents;i<parents+children;++i){
+  i32 key=intKeys[i];if(!key)continue;
+  i32 lo=0,hi=parents;while(lo<hi){i32 mid=lo+(hi-lo)/2;if(intKeys[intOrder[mid]]<key)lo=mid+1;else hi=mid;}
+  double cursor=intFrom[i],end=intTo[i];
+  for(i32 k=lo;k<parents&&intKeys[intOrder[k]]==key;++k){
+   if(++intWork>budget)return -3;i32 j=intOrder[k];
+   if(intFrom[j]>cursor)break;if(intTo[j]>cursor)cursor=intTo[j];if(cursor>=end)break;
+  }if(cursor<end)return 1;
+ }return 0;
+}
+// Given a child's span and matching parent spans, return uncovered subspans.
+// Inputs sorted in C++; the caller retains recursive cascade orchestration.
+i32 qk_integrity_gaps(i32 n,double from,double to,i32 budget){
+ if(!integrity_input(n)||!(from<to)||budget<0)return -1;
+ intWork=0;integrity_sort(n);double cursor=from;i32 count=0;
+ for(i32 k=0;k<n;++k){i32 j=intOrder[k];if(++intWork>budget)return -3;
+  double a=intFrom[j],b=intTo[j];if(b<=cursor)continue;if(a>=to)break;
+  if(a>cursor){intGapFrom[count]=cursor;intGapTo[count]=a<to?a:to;++count;}
+  if(b>cursor)cursor=b;if(cursor>=to)break;
+ }
+ if(cursor<to){intGapFrom[count]=cursor;intGapTo[count]=to;++count;}
+ return count;
 }
 }

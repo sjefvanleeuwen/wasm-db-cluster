@@ -38,9 +38,11 @@ function applyTemporalCascades(state,revision,previous,at,command){
  if(!rules.length)return;
  const explicit=new Set(command.changes.map(c=>JSON.stringify([c.table,c.key])));
  const policy=command.op==='secWrite'?new TemporalPolicyEngine(s,at,previous):null,identity=policy?.identity(command.actor);
- let work=0,mutations=0;
+ let work=0,mutations=0;const kernel=typeof currentQueryKernel==='function'?currentQueryKernel():null;
  const spans=(rows,c,key)=>rows.filter(p=>integrityKey(p.value,c.references,c.tenantScoped)===key).map(p=>[p.validFrom,p.validTo??Infinity]).sort((a,b)=>a[0]-b[0]);
- const gaps=(from,to,parents)=>{const end=to??Infinity,out=[];let cursor=from;
+ const gaps=(from,to,parents)=>{
+  if(kernel){const r=kernel.integrityGaps(from,to,parents,1000000-work);work+=r.work;if(r.code<0)throw new TemporalIntegrityError('Cascade work limit');return r.gaps}
+  const end=to??Infinity,out=[];let cursor=from;
   for(const [a,b] of parents){if(++work>1000000)throw new TemporalIntegrityError('Cascade work limit');if(b<=cursor)continue;if(a>=end)break;if(a>cursor)out.push([cursor,Math.min(a,end)]);cursor=Math.max(cursor,b);if(cursor>=end)break}
   if(cursor<end)out.push([cursor,end]);return out;
  };
@@ -61,13 +63,14 @@ function applyTemporalCascades(state,revision,previous,at,command){
  }throw new TemporalIntegrityError('Cascade depth limit');
 }
 function validateTemporalIntegrity(store,revision){
- const rules=store.query({table:INTEGRITY_RELATION,validAt:INTEGRITY_MIN,asOf:revision});let work=0;
+ const rules=store.query({table:INTEGRITY_RELATION,validAt:INTEGRITY_MIN,asOf:revision});let work=0;const kernel=typeof currentQueryKernel==='function'?currentQueryKernel():null;
  if(rules.length>64)throw new TemporalIntegrityError('Constraint count limit exceeded');
  for(const fact of rules){
   const c=normalizeConstraint(fact.value);
   if(c.kind==='unique'){
    const rows=store.during({table:c.table,from:INTEGRITY_MIN,asOf:revision}),groups=new Map();
    if(rows.length>20000)throw new TemporalIntegrityError('Constraint scan limit exceeded');
+   if(kernel){const r=kernel.integrity(rows,null,v=>integrityKey(v,c.fields,c.tenantScoped),null,1000000-work);work+=r.work;if(r.code<0)throw new TemporalIntegrityError('Constraint work limit exceeded');if(r.code===1)throw new TemporalIntegrityError('Temporal uniqueness violation: '+fact.key);continue;}
    for(const r of rows){const key=integrityKey(r.value,c.fields,c.tenantScoped);if(key===null)continue;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(r)}
    for(const group of groups.values()){
     group.sort((a,b)=>a.validFrom-b.validFrom||(a.validTo??Infinity)-(b.validTo??Infinity));let end=-Infinity;
@@ -76,6 +79,7 @@ function validateTemporalIntegrity(store,revision){
   }
   const parents=store.during({table:c.parent,from:INTEGRITY_MIN,asOf:revision}),children=store.during({table:c.child,from:INTEGRITY_MIN,asOf:revision}),index=new Map();
   if(parents.length+children.length>20000)throw new TemporalIntegrityError('Constraint scan limit exceeded');
+  if(kernel){const r=kernel.integrity(parents,children,v=>integrityKey(v,c.references,c.tenantScoped),v=>integrityKey(v,c.fields,c.tenantScoped),1000000-work);work+=r.work;if(r.code<0)throw new TemporalIntegrityError('Constraint work limit exceeded');if(r.code===1)throw new TemporalIntegrityError('Temporal foreign key coverage violation: '+fact.key);continue;}
   for(const p of parents){const key=integrityKey(p.value,c.references,c.tenantScoped);if(key===null)continue;if(!index.has(key))index.set(key,[]);index.get(key).push([p.validFrom,p.validTo??Infinity])}
   for(const spans of index.values())spans.sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
   for(const child of children){

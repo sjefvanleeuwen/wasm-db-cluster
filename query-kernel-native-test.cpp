@@ -3,7 +3,7 @@
 #include <limits>
 #include "query-kernel.cpp"
 int main(){
- assert(qk_abi()==5&&qk_capacity()==10000);
+ assert(qk_abi()==6&&qk_capacity()==10000);
  qk_lhs()[0]=1;qk_rhs()[0]=2;qk_kinds()[0]=1;
  qk_lhs()[1]=2;qk_rhs()[1]=2;qk_kinds()[1]=1;qk_kinds()[2]=0;
  assert(qk_filter(3,2)==1&&qk_index()[0]==0);assert(qk_filter(-1,0)==-1);
@@ -41,5 +41,10 @@ int main(){
  qk_policy_effect()[0]=1;qk_policy_col_count()[0]=-1;qk_policy_effect()[1]=2;qk_policy_col_count()[1]=1;qk_policy_cols()[32]=8;
  qk_policy_fields()[0]=8;qk_policy_fields()[1]=9;assert(qk_policy_columns(2,2)==2&&qk_policy_decisions()[0]==3&&qk_policy_decisions()[1]==1);
  qk_left_from()[0]=0;qk_left_to()[0]=100;assert(qk_surgery(1,25,75)==1&&qk_index()[0]==3);
+ qk_integrity_keys()[0]=1;qk_integrity_keys()[1]=1;qk_integrity_from()[0]=0;qk_integrity_to()[0]=50;qk_integrity_from()[1]=50;qk_integrity_to()[1]=100;
+ assert(qk_integrity_unique(2,10)==0);qk_integrity_from()[1]=49;assert(qk_integrity_unique(2,10)==1);qk_integrity_from()[1]=50;
+ qk_integrity_keys()[2]=1;qk_integrity_from()[2]=0;qk_integrity_to()[2]=100;assert(qk_integrity_fk(2,1,10)==0);
+ qk_integrity_from()[1]=60;assert(qk_integrity_fk(2,1,10)==1);
+ assert(qk_integrity_gaps(2,0,100,10)==1&&qk_integrity_gap_from()[0]==50&&qk_integrity_gap_to()[0]==60);
  puts("PASS: native C++ query kernel ABI, filter, aggregates, stable sort and temporal hash join");
 }

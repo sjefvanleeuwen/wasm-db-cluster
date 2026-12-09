@@ -7,7 +7,7 @@ function runQueryKernelTests(module,provider){
   const a=e().execute(plan),b=withReferenceQueryKernel(()=>e().execute(plan));same(a,b);
  };
  test('WASM ABI loaded and materialized scalar comparisons run in C++',()=>{
-  const k=currentQueryKernel();check(k?.x.qk_abi()===5,'WASM not active');const before=k.calls.filter;
+  const k=currentQueryKernel();check(k?.x.qk_abi()===6,'WASM not active');const before=k.calls.filter;
   const data={a:[row({v:1}),row({v:'1'}),row({v:null}),row({v:2}),row({v:true}),row({v:'β'}),row({v:'😀'})]};
   for(const op of ['eq','ne','lt','le','gt','ge','isNull'])for(const value of [1,'β',null,true])differential(data,{op:'filter',input:scan('a'),where:{op,field:'v',value}});
   check(k.calls.filter>before,'filter never called WASM');
@@ -144,9 +144,37 @@ function runQueryKernelTests(module,provider){
  });
  test('Replicated C++ temporal surgery preserves history and reference parity',()=>{
   const build=()=>new DatabaseCluster(module,provider,42,()=>1000);
-  const x=build(),y=build(),k=currentQueryKernel(),before=k.calls.surgery;
+  const x=build(),y=build(),k=currentStateMachine(),before=k.calls;
   const run=c=>{c.step(3500);for(const ch of [{op:'set',table:'records',key:'A',from:0,value:{v:1}},{op:'set',table:'records',key:'A',from:100,to:200,value:{v:2}},{op:'delete',table:'records',key:'A',from:150,to:250}]){const id=c.submitTemporal(c.leaders()[0],[ch]);c.step(3500);same(c.status(id).outcome,'applied')}return c.databases[0].temporal.canonical()};
-  try{same(run(x),withReferenceQueryKernel(()=>run(y)));check(x.equal()&&y.equal()&&k.calls.surgery>before,'replication or surgery parity failed')}finally{x.close();y.close()}
+  try{same(run(x),withReferenceQueryKernel(()=>run(y)));check(x.equal()&&y.equal()&&k.calls>before,'replication or surgery parity failed')}finally{x.close();y.close()}
+ });
+ test('C++ integrity coverage and uniqueness preserve null, adjacency and open-end semantics',()=>{
+  const k=currentQueryKernel(),before=k.calls.integrity,make=(v,validFrom,validTo)=>({value:{v},validFrom,validTo}),key=v=>v.v===null?null:JSON.stringify(v.v);
+  const parents=[make(1,0,50),make(1,50,null),make(null,0,null)];
+  same(k.integrity(parents,null,key,null,100).code,0);
+  same(k.integrity([...parents,make(1,49,60)],null,key,null,100).code,1);
+  same(k.integrity(parents,[make(1,0,null),make(null,0,null)],key,key,100).code,0);
+  same(k.integrity(parents,[make(2,0,10)],key,key,100).code,1);
+  same(k.integrityGaps(0,100,[[0,10],[20,30],[25,50],[70,100]],100).gaps,[[10,20],[50,70]]);
+  check(k.calls.integrity>=before+5,'integrity kernels not called');
+ });
+ test('C++ constraint kernels match reference replicated acceptance and rollback',()=>{
+  const x=new DatabaseCluster(module,provider,42,()=>1000),y=new DatabaseCluster(module,provider,42,()=>1000);
+  const run=c=>{c.step(3500);const ids=new StaticIdentityProvider();ids.register('admin-token','root');const g=new SecurityGateway(c,ids);g.bootstrap('root','A');
+   g.setConstraint('admin-token','uniq',{kind:'unique',table:'parents',fields:['id']});g.setConstraint('admin-token','fk',{child:'children',parent:'parents',fields:['pid'],references:['id'],onDelete:'cascade'});
+   const put=changes=>{const id=c.submitTemporal(c.leaders()[0],changes);c.step(3500);return c.status(id).outcome};
+   const outcomes=[put([{op:'set',table:'parents',key:'p',from:0,value:{tenant:'A',id:1}}]),put([{op:'set',table:'parents',key:'q',from:0,value:{tenant:'A',id:1}}]),put([{op:'set',table:'children',key:'c',from:0,value:{tenant:'A',pid:1}}]),put([{op:'set',table:'children',key:'d',from:0,value:{tenant:'A',pid:2}}]),put([{op:'delete',table:'parents',key:'p',from:100,to:200}])];return {outcomes,history:c.databases[0].temporal.canonical()};
+  };
+  try{const a=run(x),b=withReferenceQueryKernel(()=>run(y));same(a,b);same(a.outcomes,['applied','rejected: temporal referential integrity','applied','rejected: temporal referential integrity','applied']);check(x.equal()&&y.equal(),'replica mismatch')}finally{x.close();y.close()}
+ });
+ test('WASM state mutation sequence is active and preserves same-revision fragments',()=>{
+  const x=new DatabaseCluster(module,provider,42,()=>1000),machine=currentStateMachine(),before=machine.calls;
+  try{x.step(3500);const put=changes=>{const id=x.submitTemporal(x.leaders()[0],changes);x.step(3500);same(x.status(id).outcome,'applied')};
+   put([{op:'set',table:'records',key:'a',from:0,value:{v:1}}]);put([{op:'set',table:'records',key:'a',from:100,to:200,value:{v:2}}]);
+   const s=x.databases[0].temporal,revision=s.latest().tx;put([{op:'delete',table:'records',key:'a',from:125,to:175}]);
+   same(s.query({table:'records',asOf:revision,validAt:150}).map(r=>r.value),[{v:2}]);same(s.query({table:'records',validAt:150}),[]);
+   check(machine.calls>before&&x.equal(),'state sequencer not active or replicas diverged');
+  }finally{x.close()}
  });
  return results;
 }

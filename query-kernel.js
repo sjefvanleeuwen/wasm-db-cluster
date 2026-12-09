@@ -2,7 +2,7 @@
  * One synchronous instance per host; no await/reentrancy within a call.
  * The reference engine remains available for differential testing. */
 class WasmQueryKernel{
- constructor(module){this.module=module;const x=new WebAssembly.Instance(module,{}).exports;if(x.qk_abi()!==5)throw Error('Unsupported query kernel ABI');this.x=x;this.capacity=x.qk_capacity();this.calls={filter:0,aggregate:0,sort:0,join:0,compound:0,coalesce:0,coverage:0,traverse:0,stream:0,estimate:0,plan:0,group:0,accumulator:0,policyMatch:0,policyColumns:0,surgery:0};}
+ constructor(module){this.module=module;const x=new WebAssembly.Instance(module,{}).exports;if(x.qk_abi()!==6)throw Error('Unsupported query kernel ABI');this.x=x;this.capacity=x.qk_capacity();this.calls={filter:0,aggregate:0,sort:0,join:0,compound:0,coalesce:0,coverage:0,traverse:0,stream:0,estimate:0,plan:0,group:0,accumulator:0,policyMatch:0,policyColumns:0,surgery:0,integrity:0};}
  view(name,Type,length=this.capacity){return new Type(this.x.memory.buffer,this.x[name](),length)}
  check(n){if(n<0||n>this.capacity)throw Error('Query kernel capacity exceeded')}
  encodeComparison(rows,p,get){
@@ -173,6 +173,23 @@ class WasmQueryKernel{
    const n=this.x.qk_surgery(part.length,from,to===null?Infinity:to);if(n!==part.length)throw Error('Temporal surgery kernel rejected input');this.calls.surgery++;
    result.push(...this.view('qk_index',Int32Array,n));
   }return result;
+ }
+ integrity(rows,children,keyParent,keyChild,budget){
+  const n=rows.length+(children?.length??0),cap=this.x.qk_integrity_capacity();if(n>cap)throw Error('Constraint scan limit exceeded');
+  const keys=this.view('qk_integrity_keys',Int32Array,cap),f=this.view('qk_integrity_from',Float64Array,cap),t=this.view('qk_integrity_to',Float64Array,cap),dict=new Map();
+  const encode=(list,key,offset)=>{for(let i=0;i<list.length;i++){const r=list[i],k=key(r.value);if(k!==null&&!dict.has(k))dict.set(k,dict.size+1);keys[offset+i]=k===null?0:dict.get(k);f[offset+i]=r.validFrom;t[offset+i]=r.validTo===null?Infinity:r.validTo}};
+  encode(rows,keyParent,0);if(children!==null)encode(children,keyChild,rows.length);
+  const rc=children===null?this.x.qk_integrity_unique(n,budget):this.x.qk_integrity_fk(rows.length,children.length,budget);
+  this.calls.integrity++;return {code:rc,work:this.x.qk_integrity_work()};
+ }
+ integrityGaps(from,to,spans,budget){
+  const cap=this.x.qk_integrity_capacity();if(spans.length>cap)throw Error('Cascade scan limit');
+  const f=this.view('qk_integrity_from',Float64Array,cap),t=this.view('qk_integrity_to',Float64Array,cap),k=this.view('qk_integrity_keys',Int32Array,cap);
+  for(let i=0;i<spans.length;i++){f[i]=spans[i][0];t[i]=spans[i][1];k[i]=1}
+  const n=this.x.qk_integrity_gaps(spans.length,from,to??Infinity,budget);this.calls.integrity++;
+  if(n<0)return {code:n,work:this.x.qk_integrity_work(),gaps:[]};
+  const a=this.view('qk_integrity_gap_from',Float64Array,n),b=this.view('qk_integrity_gap_to',Float64Array,n);
+  return {code:0,work:this.x.qk_integrity_work(),gaps:Array.from({length:n},(_,i)=>[a[i],b[i]])};
  }
  aggregate(values,fn){
   this.check(values.length);this.view('qk_numbers',Float64Array,values.length).set(values);if(this.x.qk_aggregate(values.length)!==0)throw Error('Query kernel aggregate failed');this.calls.aggregate++;

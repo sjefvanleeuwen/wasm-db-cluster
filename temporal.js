@@ -1,3 +1,4 @@
+if(typeof module!=='undefined')Object.assign(global,require('./state-machine'));
 /* Bitemporal relation store. Valid time: UTC ms. System time: Raft log index.
  * All changes are called inside the committed application SQL transaction. */
 const TEMPORAL_SCHEMA = `
@@ -56,6 +57,8 @@ class TemporalStore {
  replace(tx,table,key,from,to,value){
   table=temporalRelation(table);key=temporalKey(key);from=temporalInstant(from);to=to==null?null:temporalInstant(to);
   if(to!==null&&to<=from)throw Error('Invalid valid-time interval');
+  const machine=typeof currentStateMachine==='function'?currentStateMachine():null;
+  if(machine&&(typeof currentQueryKernel!=='function'||currentQueryKernel())){machine.replace(this,tx,table,key,from,to,value===undefined?undefined:JSON.stringify(temporalJSON(value)));return;}
   const d=this.db,old=d.all('SELECT version_id,valid_from,valid_to,value_json,tx_from FROM temporal_versions WHERE relation=? AND entity_key=? AND tx_to IS NULL AND (valid_to IS NULL OR valid_to>?) AND (? IS NULL OR valid_from<?) ORDER BY valid_from',table,key,from,to,to);
   const kernel=typeof currentQueryKernel==='function'?currentQueryKernel():null,flags=kernel?kernel.surgery(old,from,to):old.map(r=>(r.valid_from<from?1:0)|(to!==null&&(r.valid_to===null||r.valid_to>to)?2:0));
   for(let i=0;i<old.length;i++){const r=old[i];if(r.tx_from===tx)d.run('DELETE FROM temporal_versions WHERE version_id=?',r.version_id);else d.run('UPDATE temporal_versions SET tx_to=? WHERE version_id=?',tx,r.version_id);if(flags[i]&1)this.insert(table,key,r.valid_from,from,tx,r.value_json);if(flags[i]&2)this.insert(table,key,to,r.valid_to,tx,r.value_json);}
