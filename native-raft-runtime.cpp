@@ -217,6 +217,32 @@ static void stage_verified_recovery(Db& db,const std::string& exported,
   db.exec("PRAGMA application_id=1380205110;COMMIT");
  }catch(...){try{db.exec("ROLLBACK");}catch(...){}throw;}
 }
+static void prepare_live_recovery(Db& db,const raft_identity::RecoveryManifest& m,int state,int port,
+ const std::string& binding,const std::string& token){
+ // Only called on a private scratch file freshly produced by the verified
+ // staging function. Never accept an externally supplied staging database.
+ raft_identity::RecoveryMessage wire{};if(!raft_identity::recovery_message(m,wire))throw std::runtime_error("Invalid publication manifest");
+ db.exec("BEGIN IMMEDIATE");
+ try{
+  if(db.scalar("PRAGMA application_id")!=1380205110)throw std::runtime_error("Not a recovery staging database");
+  {Statement q(db.db,"SELECT manifest FROM recovery_staging WHERE singleton=1");
+   if(!q.row()||sqlite3_column_bytes(q.s,0)!=static_cast<int>(wire.size())||
+      std::memcmp(sqlite3_column_blob(q.s,0),wire.data(),wire.size()))throw std::runtime_error("Recovery publication manifest mismatch");
+  }
+  db.exec("CREATE TABLE native_raft_config(singleton INTEGER PRIMARY KEY CHECK(singleton=1),node_id INTEGER,peers INTEGER,base_port INTEGER);"
+   "CREATE TABLE native_raft_state(singleton INTEGER PRIMARY KEY CHECK(singleton=1),data BLOB NOT NULL);"
+   "CREATE TABLE native_raft_snapshot(singleton INTEGER PRIMARY KEY CHECK(singleton=1),base_index INTEGER NOT NULL,base_term INTEGER NOT NULL,base_state INTEGER NOT NULL,payload TEXT NOT NULL);"
+   "CREATE TABLE native_raft_transport(singleton INTEGER PRIMARY KEY CHECK(singleton=1),manifest TEXT NOT NULL);"
+   "CREATE TABLE native_raft_identity(singleton INTEGER PRIMARY KEY CHECK(singleton=1),token TEXT NOT NULL);"
+   "INSERT INTO native_raft_state SELECT 1,journal FROM recovery_staging WHERE singleton=1;");
+  {Statement q(db.db,"INSERT INTO native_raft_config VALUES(1,?,7,?)");q.integer(1,m.slot);q.integer(2,port);q.done();}
+  {Statement q(db.db,"INSERT INTO native_raft_snapshot SELECT 1,?,?,?,snapshot FROM recovery_staging WHERE singleton=1");
+   q.integer(1,m.checkpointIndex);q.integer(2,m.checkpointTerm);q.integer(3,state);q.done();}
+  {Statement q(db.db,"INSERT INTO native_raft_transport VALUES(1,?)");q.text(1,binding);q.done();}
+  {Statement q(db.db,"INSERT INTO native_raft_identity VALUES(1,?)");q.text(1,token);q.done();}
+  db.exec("DROP TABLE recovery_staging;PRAGMA application_id=1380205109;COMMIT");
+ }catch(...){try{db.exec("ROLLBACK");}catch(...){}throw;}
+}
 #endif
 struct NodeHost {
  Db& db;int id,n,port,fd=-1;bool initializing=false,fatal=false,installPending=false,snapshotDirty=false;
