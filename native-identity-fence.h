@@ -25,15 +25,16 @@ class NativeIdentityFence {
  std::string dbPath,tokenValue,modeValue;
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
  Fd mirrorDirectory, mirrorLease;
- std::string securityRecord,hardStateRecord,recoveryRecord,pendingRecord;bool floorSeen=false,hardStateSeen=false,recoveryOnly=false,continuation=false,enrollmentOnly=false,creatingFloors=false;
+ J mirroredRegistry;
+ std::string bindingRecord,securityRecord,hardStateRecord,recoveryRecord,pendingRecord;bool floorSeen=false,hardStateSeen=false,recoveryOnly=false,continuation=false,enrollmentOnly=false,creatingFloors=false;
  int hardTerm=-1,hardVote=-1,hardCommit=-1;
 #endif
  static void fail(const char* msg){throw std::runtime_error(std::string("Identity fence: ")+msg);}
  static void private_file(int fd){
   struct stat st{};if(fstat(fd,&st)!=0||!S_ISREG(st.st_mode)||st.st_uid!=geteuid()||st.st_nlink!=1||(st.st_mode&0077))fail("registry file must be private, regular and owned by this user");
  }
- static std::string read_all(int fd){
-  std::string out;char b[1024];for(;;){ssize_t n=::read(fd,b,sizeof b);if(n<0&&errno==EINTR)continue;if(n<0)fail("registry read failed");if(!n)break;out.append(b,n);if(out.size()>8192)fail("registry record limit");}return out;
+ static std::string read_all(int fd,std::size_t limit=8192){
+  std::string out;char b[1024];for(;;){ssize_t n=::read(fd,b,sizeof b);if(n<0&&errno==EINTR)continue;if(n<0)fail("registry read failed");if(!n)break;out.append(b,n);if(out.size()>limit)fail("registry record limit");}return out;
  }
  static void write_all(int fd,const std::string& text){
   std::size_t off=0;while(off<text.size()){ssize_t n=::write(fd,text.data()+off,text.size()-off);if(n<0&&errno==EINTR)continue;if(n<=0)fail("registry write failed");off+=n;}
@@ -68,7 +69,7 @@ public:
   struct stat ds{};if(directory.v<0||fstat(directory.v,&ds)!=0||ds.st_uid!=geteuid()||(ds.st_mode&0077))fail("registry directory must exist and be private (0700)");
   std::string slot="node"+std::to_string(id),lock=slot+".lock",record=slot+".identity";
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
-  securityRecord=slot+".security-floor";hardStateRecord=slot+".hard-state";recoveryRecord=slot+".recovery-challenge";pendingRecord=slot+".recovery-pending";
+  bindingRecord=record;securityRecord=slot+".security-floor";hardStateRecord=slot+".hard-state";recoveryRecord=slot+".recovery-challenge";pendingRecord=slot+".recovery-pending";
 #endif
   lease.v=openat(directory.v,lock.c_str(),O_RDWR|O_CREAT|O_NOFOLLOW|O_CLOEXEC,0600);
   if(lease.v<0)fail("cannot open slot lease");private_file(lease.v);
@@ -97,6 +98,7 @@ public:
      fail("offline enrollment requires a slot without prior floors");
    }
   }
+  if(mirrorDirectory.v>=0&&open_mirrored_registry(binding,exists))return;
 #endif
   Fd existing(openat(directory.v,record.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK));
   if(existing.v>=0){
@@ -109,15 +111,15 @@ public:
    legacy.erase("floorMirror");
    bool enableMirror=mirrorDirectory.v>=0&&!recoveryOnly&&r==legacy;
    if(!valid_token(tokenValue)||(r!=binding&&!enableMirror))fail("identity binding mismatch");
-   auto pending=read_recovery_record(pendingRecord,true);
-   if(continuation&&pending.is_null())fail("no pending recovery publication");
-   if(!continuation&&!pending.is_null())fail("pending recovery publication requires explicit continuation");
-   if(recoveryOnly&&!continuation&&exists)fail("recovery inspection requires absent database");
-   if(!exists&&!recoveryOnly)fail("enrolled database missing; restore safely, never recreate the voter");
+   check_registry_start(exists);
    if(enableMirror){
     initialize_floor_mirror();
-    binding["token"]=tokenValue;
-    publish_record(directory.v,record,binding);
+   }
+   if(mirrorDirectory.v>=0&&!recoveryOnly){
+    // The full registry upgrade needs an intact binding and a healthy startup.
+    // An old interrupted publication can finish using the original format.
+    (void)validated_floors();
+    initialize_mirrored_registry(binding,read_recovery_record(recoveryRecord,true));
    }
 #else
    if(!valid_token(tokenValue)||r!=binding)fail("identity binding mismatch");
@@ -138,7 +140,11 @@ public:
    if(modeValue=="resume")fail("slot not enrolled; explicit new or adopt required");
    if(modeValue=="new"&&exists)fail("new enrollment requires an absent database");
    if(modeValue=="adopt"&&!exists)fail("adoption requires the original database");
-   tokenValue=random_token();binding["token"]=tokenValue;
+   tokenValue=random_token();
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+   if(mirrorDirectory.v>=0){initialize_mirrored_registry(binding,J());return;}
+#endif
+   binding["token"]=tokenValue;
    Fd out(openat(directory.v,record.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600));
    if(out.v<0)fail("identity enrollment failed");private_file(out.v);write_all(out.v,binding.dump()+"\n");
    if(fsync(directory.v)!=0)fail("registry directory fsync failed");
@@ -162,6 +168,11 @@ private:
   return j;
  }
  J read_recovery_record(const std::string& name,bool optional=false){
+  if(!mirroredRegistry.is_null()){
+   auto record=mirroredRegistry.at(recovery_field(name));
+   if(record.is_null()&&!optional)fail("recovery record unavailable");
+   return record;
+  }
   return read_record(directory.v,name,optional);
  }
  static void publish_record(int dir,const std::string& record,const J& j){
@@ -173,8 +184,89 @@ private:
    if(renameat(dir,temp.c_str(),dir,record.c_str())!=0||fsync(dir)!=0)fail("identity record publish failed");
   }catch(...){unlinkat(dir,temp.c_str(),0);throw;}
  }
+ const char* recovery_field(const std::string& name)const{
+  if(name==recoveryRecord)return "challenge";
+  if(name==pendingRecord)return "pending";
+  fail("unknown mirrored recovery record");
+  return nullptr;
+ }
+ void check_registry_start(bool exists){
+  const auto pending=read_recovery_record(pendingRecord,true);
+  if(continuation&&pending.is_null())fail("no pending recovery publication");
+  if(!continuation&&!pending.is_null())fail("pending recovery publication requires explicit continuation");
+  if(recoveryOnly&&!continuation&&exists)fail("recovery inspection requires absent database");
+  if(!exists&&!recoveryOnly)fail("enrolled database missing; restore safely, never recreate the voter");
+ }
+ static constexpr std::size_t registryLimit=32768;
+ J read_binding(int dir){
+  Fd fd(openat(dir,bindingRecord.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK));
+  if(fd.v<0){if(errno==ENOENT)return J();fail("cannot read identity record");}
+  private_file(fd.v);
+  auto record=J::parse(read_all(fd.v,registryLimit));
+  if(!record.is_object())fail("invalid identity record");
+  return record;
+ }
+ static bool is_mirrored_registry(const J& record){
+  return record.is_object()&&record.value("version",0)==2;
+ }
+ static std::string validate_registry(const J& record,J binding){
+  if(!is_mirrored_registry(record)||record.size()!=5||!record.at("generation").is_number_unsigned())
+   fail("invalid mirrored identity registry");
+  const auto& savedBinding=record.at("binding");
+  auto token=savedBinding.at("token").get<std::string>();
+  binding["token"]=token;
+  if(!valid_token(token)||savedBinding!=binding)fail("identity binding mismatch");
+  for(const char* key:{"pending","challenge"}){
+   const auto& value=record.at(key);
+   if(!value.is_null()&&(!value.is_object()||value.at("version")!=1||value.at("token")!=token))
+    fail("invalid mirrored recovery record");
+  }
+  return token;
+ }
+ bool open_mirrored_registry(const J& binding,bool exists){
+  auto primary=read_binding(directory.v),mirror=read_binding(mirrorDirectory.v);
+  if(!is_mirrored_registry(primary)&&mirror.is_null())return false;
+  if(modeValue!="resume")fail("slot already enrolled; use resume");
+  if(!primary.is_null())tokenValue=validate_registry(primary,binding);
+  if(!mirror.is_null()){
+   auto token=validate_registry(mirror,binding);
+   if(!primary.is_null()){
+    auto old=primary.at("generation").get<std::uint64_t>(),next=mirror.at("generation").get<std::uint64_t>();
+    if(token!=tokenValue||next<old||next-old>1||(next==old&&mirror!=primary))
+     fail("inconsistent mirrored identity registry");
+   }
+   tokenValue=std::move(token);
+  }
+  mirroredRegistry=mirror.is_null()?primary:mirror;
+  // Restore both binding copies under the same slot leases. If a pending
+  // publication survived, it continues to fence ordinary startup.
+  if(mirror!=mirroredRegistry)publish_record(mirrorDirectory.v,bindingRecord,mirroredRegistry);
+  else if(fsync(mirrorDirectory.v)!=0)fail("mirrored identity registry sync failed");
+  if(primary!=mirroredRegistry)publish_record(directory.v,bindingRecord,mirroredRegistry);
+  else if(fsync(directory.v)!=0)fail("primary identity registry sync failed");
+  check_registry_start(exists);
+  return true;
+ }
+ void initialize_mirrored_registry(J binding,const J& challenge){
+  binding["token"]=tokenValue;
+  mirroredRegistry={{"version",2},{"binding",std::move(binding)},{"generation",std::uint64_t{0}},
+                    {"pending",nullptr},{"challenge",challenge}};
+  // Write the primary v2 binding first to fence old binaries before the
+  // mirrored registry can govern any recovery actions.
+  publish_record(directory.v,bindingRecord,mirroredRegistry);
+  publish_record(mirrorDirectory.v,bindingRecord,mirroredRegistry);
+ }
  void publish_recovery_record(const J& j,const std::string& record){
-  publish_record(directory.v,record,j);
+  if(mirroredRegistry.is_null()){publish_record(directory.v,record,j);return;}
+  auto generation=mirroredRegistry.at("generation").get<std::uint64_t>();
+  if(generation==UINT64_MAX)fail("identity registry generation exhausted");
+  auto next=mirroredRegistry;
+  next["generation"]=generation+1;
+  next[recovery_field(record)]=j;
+  if(next.dump().size()>=registryLimit)fail("registry record limit");
+  publish_record(mirrorDirectory.v,bindingRecord,next);
+  publish_record(directory.v,bindingRecord,next);
+  mirroredRegistry=std::move(next);
  }
  struct HardFloor {int term,vote,commit;};
  struct SecurityFloor {
@@ -279,18 +371,21 @@ private:
   if(!recoveryOnly)fail("offline recovery inspection required");
   if(!continuation){struct stat st{};if(lstat(dbPath.c_str(),&st)==0||errno!=ENOENT)fail("recovery database must remain absent");}
  }
-public:
- // Offline only: hold the same exclusive slot lease as a normal host.
- // These methods do not recreate or enable a database. The importer must
- // independently verify the signed manifest BEFORE consuming the nonce.
- J recovery_floors(){
-  require_recovery_inspection();
+ J validated_floors(){
   auto security=read_floor_copies(securityRecord,parse_security_floor).latest();
   auto hard=read_floor_copies(hardStateRecord,parse_hard_floor).latest();
   if(security.is_null()||hard.is_null())fail("recovery record unavailable");
   if(parse_security_floor(security).config>parse_hard_floor(hard).commit)fail("invalid recovery floor configuration index");
   security.erase("token");hard.erase("token");
   return J{{"security",security},{"hardState",hard}};
+ }
+public:
+ // Offline only: hold the same exclusive slot lease as a normal host.
+ // These methods do not recreate or enable a database. The importer must
+ // independently verify the signed manifest BEFORE consuming the nonce.
+ J recovery_floors(){
+  require_recovery_inspection();
+  return validated_floors();
  }
  std::string issue_recovery_nonce(std::uint64_t now,unsigned ttl=120,const std::string& expiredPublicationNonce={}){
   require_recovery_inspection();
@@ -344,7 +439,8 @@ public:
   if(!recoveryOnly)fail("offline recovery publication required");
   struct stat st{};if(lstat(dbPath.c_str(),&st)||!S_ISREG(st.st_mode)||st.st_nlink!=1||st.st_size<=0)fail("recovery publication destination missing");
   if(read_recovery_record(pendingRecord,true).is_null())fail("no pending recovery publication");
-  if(unlinkat(directory.v,pendingRecord.c_str(),0)||fsync(directory.v))fail("recovery publication completion sync failed");
+  if(!mirroredRegistry.is_null())publish_recovery_record(J(),pendingRecord);
+  else if(unlinkat(directory.v,pendingRecord.c_str(),0)||fsync(directory.v))fail("recovery publication completion sync failed");
  }
  // Only after full bundle verification and durable preparation of the new
  // journal. On partial failure the nonce stays consumed; do not lower floors.
