@@ -10,6 +10,10 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+#include <array>
+#include <cstdint>
+#endif
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/file.h>
@@ -19,6 +23,9 @@ class NativeIdentityFence {
  struct Fd{int v=-1;explicit Fd(int n=-1):v(n){}~Fd(){if(v>=0)::close(v);}Fd(const Fd&)=delete;Fd& operator=(const Fd&)=delete;};
  Fd directory,lease;
  std::string dbPath,tokenValue,modeValue;
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+ std::string securityRecord;bool floorSeen=false;
+#endif
  static void fail(const char* msg){throw std::runtime_error(std::string("Identity fence: ")+msg);}
  static void private_file(int fd){
   struct stat st{};if(fstat(fd,&st)!=0||!S_ISREG(st.st_mode)||st.st_uid!=geteuid()||st.st_nlink!=1||(st.st_mode&0077))fail("registry file must be private, regular and owned by this user");
@@ -42,11 +49,17 @@ public:
   if(!root||!*root)fail("RAFTDB_IDENTITY_DIR is required for dynamic hosts");
   modeValue=mode?mode:"resume";
   if(modeValue!="new"&&modeValue!="adopt"&&modeValue!="resume")fail("invalid identity mode");
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+  if(modeValue=="adopt")fail("experimental security floor cannot be adopted");
+#endif
   fs::path p=fs::absolute(path);if(p.filename().empty())fail("invalid database path");
   dbPath=(fs::canonical(p.parent_path())/p.filename()).string();
   directory.v=open(root,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
   struct stat ds{};if(directory.v<0||fstat(directory.v,&ds)!=0||ds.st_uid!=geteuid()||(ds.st_mode&0077))fail("registry directory must exist and be private (0700)");
   std::string slot="node"+std::to_string(id),lock=slot+".lock",record=slot+".identity";
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+  securityRecord=slot+".security-floor";
+#endif
   lease.v=openat(directory.v,lock.c_str(),O_RDWR|O_CREAT|O_NOFOLLOW|O_CLOEXEC,0600);
   if(lease.v<0)fail("cannot open slot lease");private_file(lease.v);
   if(flock(lease.v,LOCK_EX|LOCK_NB)!=0)fail("slot already in use");
@@ -72,6 +85,40 @@ public:
    if(fsync(directory.v)!=0)fail("registry directory fsync failed");
   }
  }
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+ // Independent local high-water mark, not a distributed vote or term fence.
+ // Store only security transitions. A restored journal must not regress any
+ // observed epoch, membership revision or previously denied fixed pin.
+ void observe_security_floor(const std::array<std::uint64_t,7>& epochs,int configIndex,unsigned allowed){
+  if(configIndex<0||allowed>=128||securityRecord.empty())fail("invalid security floor");
+  J values=J::array();for(auto epoch:epochs)values.push_back(std::to_string(epoch));
+  J next={{"version",1},{"token",tokenValue},{"epochs",values},{"configIndex",configIndex},{"allowed",allowed}};
+  Fd existing(openat(directory.v,securityRecord.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC));
+  if(existing.v>=0){
+   private_file(existing.v);auto old=J::parse(read_all(existing.v));
+   if(!old.is_object()||old.size()!=5||old.at("version")!=1||old.at("token")!=tokenValue||!old.at("epochs").is_array()||old.at("epochs").size()!=7||
+      !old.at("configIndex").is_number_integer()||!old.at("allowed").is_number_integer())fail("invalid security floor record");
+   auto revision=old.at("configIndex").get<long long>(),mask=old.at("allowed").get<long long>();
+   if(revision<0||revision>configIndex||mask<0||mask>=128||(allowed&~static_cast<unsigned>(mask)))fail("security floor rollback or pin reactivation");
+   for(unsigned i=0;i<7;++i){
+    auto text=old.at("epochs")[i].get<std::string>();
+    if(text.empty()||text.size()>20||text.find_first_not_of("0123456789")!=std::string::npos)fail("invalid security floor epoch");
+    auto epoch=std::stoull(text);if(std::to_string(epoch)!=text||epoch>epochs[i])fail("security floor epoch rollback");
+   }
+   floorSeen=true;if(old==next)return;
+  }else{
+   if(errno!=ENOENT||floorSeen||modeValue!="new")fail("security floor missing; cannot resume");
+  }
+  std::string temp=securityRecord+"."+random_token()+".tmp";
+  Fd out(openat(directory.v,temp.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600));
+  if(out.v<0)fail("security floor creation failed");
+  try{
+   private_file(out.v);write_all(out.v,next.dump()+"\n");
+   if(renameat(directory.v,temp.c_str(),directory.v,securityRecord.c_str())!=0||fsync(directory.v)!=0)fail("security floor publish failed");
+   floorSeen=true;
+  }catch(...){unlinkat(directory.v,temp.c_str(),0);throw;}
+ }
+#endif
  const std::string& token()const{return tokenValue;}
  const std::string& mode()const{return modeValue;}
  const std::string& path()const{return dbPath;}
