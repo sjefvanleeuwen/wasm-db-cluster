@@ -192,6 +192,30 @@ with tempfile.TemporaryDirectory() as d:
         admin_command(94,'secIdentity',actor='root',subject='delegate',value=None)
         root_token=token('root');alice_token=token('alice');revoked_token=token('delegate')
         status_request={'op':'membershipStatus'}
+        def completion_request(index):
+            return {'op':'identityOperationStatus','proposalIndex':index}
+        def read_completion(index, expected=200):
+            def attempt():
+                current=leader()
+                if current is None:return None
+                code,body=api(current,completion_request(index),root_token)
+                if code==503:return None
+                assert code==expected,(code,body,index)
+                return body
+            return until(attempt)
+        def applied_completion(acceptance, operation):
+            receipt=read_completion(acceptance['proposalIndex'])
+            assert receipt['proposalIndex']==acceptance['proposalIndex']
+            assert receipt['authorizationRevision']==acceptance['authorizationRevision']
+            assert receipt['actor']=='root' and receipt['committed'] is True
+            assert receipt['resultingEpoch']==str(int(operation['expectedEpoch'])+1)
+            assert set(receipt).isdisjoint({'certificateDer','signature','nonce'})
+            assert all(receipt[k]==v for k,v in operation.items()
+                       if k not in ('certificateDer','signature','nonce'))
+            return receipt
+        def completion_on_disk(slot,index):
+            with sqlite3.connect(root/f'node{slot}.sqlite') as conn:
+                return conn.execute('SELECT 1 FROM native_raft_identity_completions WHERE proposal_index=?',(index,)).fetchone()==(1,)
         l=until(leader)
         denied_on_leader(status_request,alice_token,403)
         denied_on_leader(status_request,revoked_token,403)
@@ -229,6 +253,7 @@ with tempfile.TemporaryDirectory() as d:
         else:
             assert dashboard_get(l,'/identity')[0]==400
             assert dashboard_get(l,'/v1/membership',root_token)[0]==400
+            assert api(l,completion_request(2),root_token)[0]==400
         if enrollment:
             target=3
             slot=1<<target
@@ -278,6 +303,7 @@ with tempfile.TemporaryDirectory() as d:
             assert not accepted['committed'] and not accepted['admissionEnabled']
             until(lambda:all(call(i,'membership')['identityRegistry']['records'][target]['activeFingerprint']==fingerprint
                              for i in nodes))
+            enroll_receipt=applied_completion(accepted,enroll)
             if os.getenv('RAFTDB_IDENTITY_DASHBOARD_TEST'):
                 current=until(leader)
                 browser_input={'origin':f'https://127.0.0.1:{port+7+current}',
@@ -317,6 +343,7 @@ with tempfile.TemporaryDirectory() as d:
             exports=until(matching_checkpoints)
             checkpoint_paths=[]
             for e in exports:
+                assert enroll_receipt['proposalIndex'] in json.loads(e['snapshot'])['identityCompletions']
                 path=root/f"enrollment-checkpoint-{e['sourceSlot']}.json"
                 path.touch(mode=0o600)
                 path.write_text(json.dumps(e))
@@ -435,6 +462,7 @@ with tempfile.TemporaryDirectory() as d:
             start(target)
             state=call(target,'membership')
             assert not state['voting'] and state['identityRegistry']['catchupOnly'],state
+            assert completion_on_disk(target,enroll_receipt['proposalIndex'])
             assert api(target,status_request,root_token)[0]==503
             assert call(target,'receipt 95')['outcome']=='applied'
             assert call(target,'receipt 96')['outcome']=='applied'
@@ -536,6 +564,11 @@ with tempfile.TemporaryDirectory() as d:
             def all_staged():
                 return all(call(i,'membership')['identityRegistry']['records']==expected_records for i in nodes)
             until(all_staged)
+            stage_request_body=completion_request(staged['proposalIndex'])
+            denied_on_leader(stage_request_body,alice_token,403)
+            denied_on_leader(stage_request_body,revoked_token,403)
+            stage_receipt=applied_completion(staged,stage)
+            read_completion(staged['authorizationRevision'],404)
             denied_on_leader(stage,root_token,403)
             denied_on_leader(request,root_token,409)
             with sqlite3.connect(root/f'node{l}.sqlite') as conn:
@@ -580,7 +613,9 @@ with tempfile.TemporaryDirectory() as d:
             record=json.loads(raw);assert record['actor']=='root' and record['membershipIntent']==proposal
         print('PASS: authenticated admin membership status and CAS proposal, reader/revoked/expired rejection, stale request rejection, 202 acceptance and durable intent provenance')
         assert call(3,'membership')['voting'] and call(3,'status')['base']>0
-        if experimental:assert call(3,'membership')['identityRegistry']['records']==registry['records']
+        if experimental:
+            assert call(3,'membership')['identityRegistry']['records']==registry['records']
+            assert completion_on_disk(3,stage_receipt['proposalIndex'])
         assert call(3,f'get membershipFacts A {first} 50')[0]['value']=={'v':1}
         # In a four-member configuration, two remaining voters cannot commit.
         l=until(leader);stopped=[i for i in nodes if i!=l][:2]
@@ -633,6 +668,8 @@ with tempfile.TemporaryDirectory() as d:
             assert call(i,f'get membershipFacts A {first} 50')[0]['value']=={'v':1}
             assert call(i,'status')['transport']=='mtls13'
         if experimental:
+            assert read_completion(stage_receipt['proposalIndex'])==stage_receipt
+            print('PASS: authenticated identity completion survived follower snapshot installation and cluster restart')
             stale=root/'node0-before-cancel.sqlite'
             with sqlite3.connect(root/'node0.sqlite') as src, sqlite3.connect(stale) as dst:src.backup(dst)
             l=until(leader)
@@ -644,6 +681,7 @@ with tempfile.TemporaryDirectory() as d:
             assert code==202 and cancelled['accepted'] and not cancelled['committed'],(code,cancelled)
             expected_records[3].update(epoch='3',stagedFingerprint='0'*64,stagedPublicKeyFingerprint='0'*64)
             until(lambda:all(call(i,'membership')['identityRegistry']['records']==expected_records for i in nodes))
+            applied_completion(cancelled,cancel)
             denied_on_leader(cancel,root_token,409)
             denied_on_leader({**request,'expectedEpoch':'3'},root_token,409)
             assert all(call(i,'membership')['identityRegistry']['fixedPinPolicyEnforced']==(not rotation) for i in nodes)
@@ -724,6 +762,7 @@ with tempfile.TemporaryDirectory() as d:
                     if state['records']!=expected_records or state['fixedAllowedMask']!=allowed:return False
                 return True
             until(all_retired)
+            applied_completion(retirement,retire)
             l=until(leader)
             current=call(l,'membership')
             promote={'op':'membershipPropose','targetMask':31,'expectedMask':mask,'expectedConfigIndex':current['committedConfigIndex']}
@@ -788,6 +827,7 @@ with tempfile.TemporaryDirectory() as d:
                 until(lambda:all(call(i,'membership')['identityRegistry']['records']==expected_records for i in nodes))
                 assert call(l,'membership')['identityRegistry']['activeAllowedMask']==allowed
                 assert call(l,'membership')['identityRegistry']['fixedAllowedMask']==allowed&~(1<<rotating)
+                applied_completion(p,activate)
                 denied_on_leader(activate,root_token,409)
                 def matching_exports():
                     exports=[call(i,'recovery-checkpoint') for i in nodes]

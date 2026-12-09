@@ -154,6 +154,9 @@ static J security_body(const J& j){
    const auto& m=j.at("membershipIntent");require(m.is_object(),"Invalid membership intent");
    auto op=m.at("op").get<std::string>();
    if(op=="membershipStatus")require(m.size()==1,"Invalid membership status intent");
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+   else if(op=="identityOperationStatus"){require(m.size()==2,"Invalid identity status intent");count(m.at("proposalIndex"),2,2147483646);}
+#endif
    else {require(op=="membershipPropose"&&m.size()==4,"Invalid membership proposal intent");count(m.at("targetMask"),1,127);count(m.at("expectedMask"),1,127);count(m.at("expectedConfigIndex"),0,2147483646);}
    body["membershipIntent"]=m;
   }
