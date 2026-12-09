@@ -66,10 +66,19 @@ private:
   if(!cert||X509_digest(cert,EVP_sha256(),p.data(),&len)!=1||len!=p.size())throw std::runtime_error("Invalid TLS certificate digest");
   return p;
  }
- static Pin readPin(const std::string& path){
+ static Pin readPin(const std::string& path
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+ ,Pin& keyPin
+#endif
+ ){
+
   std::unique_ptr<FILE,decltype(&fclose)> f(fopen(path.c_str(),"rb"),&fclose);
   if(!f)throw std::runtime_error("Missing pinned peer certificate: "+path);
   std::unique_ptr<X509,decltype(&X509_free)> x(PEM_read_X509(f.get(),nullptr,nullptr,nullptr),&X509_free);
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+  unsigned int len=0;
+  if(!x||X509_pubkey_digest(x.get(),EVP_sha256(),keyPin.data(),&len)!=1||len!=keyPin.size())throw std::runtime_error("Invalid TLS public key digest");
+#endif
   return digest(x.get());
  }
  static sockaddr_in address(int p){sockaddr_in a{};a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);a.sin_port=htons(p);return a;}
@@ -190,7 +199,21 @@ private:
 public:
  NativeTlsTransport(int self,int count,int base,const std::string& ca,const std::string& cert,const std::string& key,const std::string& directory):id(self),n(count),port(base){
   try{
-   for(int i=0;i<n;++i){auto pin=readPin(directory+"/node"+std::to_string(i)+".pem");for(const auto& old:pins)if(old==pin)throw std::runtime_error("Duplicate peer certificate pin");pins.push_back(pin);}
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+   std::vector<Pin> keyPins;
+#endif
+   for(int i=0;i<n;++i){
+    const auto path=directory+"/node"+std::to_string(i)+".pem";
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+    Pin keyPin{};auto pin=readPin(path,keyPin);
+    for(const auto& old:keyPins)if(old==keyPin)throw std::runtime_error("Duplicate peer certificate public key");
+    keyPins.push_back(keyPin);
+#else
+    auto pin=readPin(path);
+#endif
+    for(const auto& old:pins)if(old==pin)throw std::runtime_error("Duplicate peer certificate pin");
+    pins.push_back(pin);
+   }
    ctx=SSL_CTX_new(TLS_method());
    if(!ctx||SSL_CTX_set_min_proto_version(ctx,TLS1_3_VERSION)!=1||SSL_CTX_set_max_proto_version(ctx,TLS1_3_VERSION)!=1||
       SSL_CTX_load_verify_locations(ctx,ca.c_str(),nullptr)!=1||
