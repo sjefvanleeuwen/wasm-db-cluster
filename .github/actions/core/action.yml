@@ -17,7 +17,7 @@ runs:
     - name: Compute core version
       id: key
       shell: bash
-      run: echo "value=raftdb-core-v1-ubuntu24-${{ runner.arch }}-${{ hashFiles('raft-node.cpp', 'runtime.js', 'database.js', 'temporal.js', 'temporal-tests.js', 'durability.js', 'file-storage.js', 'clock.js', 'recovery-tests.js', 'providers.js', 'native-provider.js', 'tests.js', 'db-tests.js', 'provider-tests.js', 'run-provider-tests.js', 'build-core.sh', 'package.json', 'package-lock.json', '.github/actions/core/action.yml') }}" >> "$GITHUB_OUTPUT"
+      run: echo "value=raftdb-core-v1-ubuntu24-${{ runner.arch }}-${{ hashFiles('raft-node.cpp', 'runtime.js', 'database.js', 'temporal.js', 'temporal-tests.js', 'durability.js', 'file-storage.js', 'clock.js', 'recovery-tests.js', 'temporal-sql.js', 'sql-tests.js', 'file-storage-tests.js', 'providers.js', 'native-provider.js', 'tests.js', 'db-tests.js', 'provider-tests.js', 'run-provider-tests.js', 'build-core.sh', 'package.json', 'package-lock.json', '.github/actions/core/action.yml') }}" >> "$GITHUB_OUTPUT"
     - name: Restore exact verified core assets
       id: restore
       uses: actions/cache/restore@v4
@@ -41,6 +41,10 @@ runs:
       if: steps.restore.outputs.cache-hit != 'true' || inputs.force-tests == 'true'
       shell: bash
       run: npm run test:native
+    - name: Verify native filesystem persistence across processes
+      if: steps.restore.outputs.cache-hit != 'true' || inputs.force-tests == 'true'
+      shell: bash
+      run: node file-storage-tests.js
     - name: Full SQL.js WASM suite
       if: steps.restore.outputs.cache-hit != 'true' || inputs.force-tests == 'true'
       shell: bash

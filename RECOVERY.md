@@ -2,7 +2,7 @@
 
 The C++ ABI now persists before votes, appended entries, commit advances and successful snapshot acknowledgments. The host storage contract is synchronous load/save/clear, with an atomic envelope containing the compacted application snapshot plus the current Raft state. Restart creates a new WASM instance, restores term/vote/absolute log indexes, loads the application snapshot and replays only the committed suffix. A persisted uncommitted suffix is not applied. The durable format is v2; v1 did not have persistent records.
 
-MemoryRaftStorage is for deterministic tests; BrowserRaftStorage uses localStorage and checksums, with browser quota and durability limits. FileRaftStorage uses same-directory atomic rename plus file/directory fsync on a local filesystem. Each node ID must have a single exclusive writer; process locking and deployment orchestration are not provided. The default browser dashboard is still ephemeral.
+MemoryRaftStorage is for deterministic tests; BrowserRaftStorage uses localStorage and checksums, with browser quota and durability limits. FileRaftStorage uses same-directory atomic rename plus file/directory fsync on a local filesystem. Each node ID must have a single exclusive writer; process locking and deployment orchestration are not provided. The dashboard defaults to ephemeral storage and provides an explicit named durable cluster open/resume control. Destructive reset and partition demo are disabled in durable mode.
 
 ```javascript
 const storage = new MemoryRaftStorage();
@@ -26,4 +26,4 @@ Each committed transaction has a physical UTC label and logical tie-breaker. Clo
 
 ## Verification scope
 
-Nine new recovery/clock cases run on both providers and in the browser. The Node filesystem adapter is provided separately. This remains a lab, not a formally verified production distributed database. Persistence/storage failures fail-stop the affected node; operator recovery is required. No online upgrade from old wire versions, dynamic membership or linearizable reads.
+Nine new recovery/clock cases run on both providers and in the browser. The Node filesystem adapter is tested in CI across separate child processes. Browser CI checks localStorage recovery after page reload. This remains a lab, not a formally verified production distributed database. Persistence/storage failures fail-stop the affected node; operator recovery is required. No online upgrade from old wire versions, dynamic membership or linearizable reads.

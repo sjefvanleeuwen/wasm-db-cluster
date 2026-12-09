@@ -10,12 +10,14 @@ for marker, file in [
     ('RAFT_RUNTIME', 'runtime.js'),
     ('DB_PROVIDERS', 'providers.js'),
     ('TEMPORAL_RUNTIME', 'temporal.js'),
+    ('SQL_RUNTIME', 'temporal-sql.js'),
     ('DB_RUNTIME', 'database.js'),
     ('PROVIDER_TESTS', 'provider-tests.js'),
     ('RAFT_TESTS', 'tests.js'),
     ('DB_TESTS', 'db-tests.js'),
     ('TEMPORAL_TESTS', 'temporal-tests.js'),
     ('RECOVERY_TESTS', 'recovery-tests.js'),
+    ('SQL_TESTS', 'sql-tests.js'),
 ]:
     key = '/* ' + marker + ' */'
     assert s.count(key) == 1, key

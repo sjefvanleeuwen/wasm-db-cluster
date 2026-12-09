@@ -95,7 +95,7 @@ static void receive(Msg m){
  }
  else if(m.kind==6&&m.term==s.term&&s.role==2&&m.a==s.base&&s.next[j]<=s.base){
   if(m.c){s.match[j]=max(s.match[j],s.base);s.next[j]=s.match[j]+1;s.offset[j]=0;advance(i);replicate(i,j);}
-  else if(m.b<host_snapshot_size()){s.offset[j]=max(s.offset[j],m.b);replicate(i,j);}
+  else if(m.b<host_snapshot_size()){s.offset[j]=m.b;replicate(i,j);}
  }
 }
 #define API extern "C" __attribute__((visibility("default")))

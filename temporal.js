@@ -25,7 +25,7 @@ function temporalChanges(changes){
  const seen=new Set();return changes.map(c=>{
   if(!c||!['set','delete'].includes(c.op))throw Error('Invalid temporal mutation');
   const table=temporalRelation(c.table),key=temporalKey(c.key);
-  if(table.toLowerCase()==='inventory')throw Error('Inventory is versioned by the inventory command API');
+  if(['inventory','sqlschema'].includes(table.toLowerCase()))throw Error('Reserved temporal relation');
   const id=JSON.stringify([table,key]);if(seen.has(id))throw Error('At most one change per entity per transaction');seen.add(id);
   const from=c.from===undefined?undefined:temporalInstant(c.from),to=c.to==null?null:temporalInstant(c.to);
   if(to!==null&&(from===undefined||to<=from))throw Error('Finite end requires an earlier explicit start');
@@ -49,10 +49,11 @@ class TemporalStore {
  }
  apply(tx,recordedAt,changes){for(const c of temporalChanges(changes))this.replace(tx,c.table,c.key,c.from??recordedAt,c.to??null,c.op==='set'?c.value:undefined);}
  resolve(o={}){
-  const latest=this.latest();if(o.asOf!==undefined&&o.knownAt!==undefined)throw Error('Choose asOf transaction or knownAt UTC, not both');
+  const latest=this.latest();if([o.asOf,o.knownAt,o.knownHlc].filter(v=>v!==undefined).length>1)throw Error('Choose one transaction-time selector');
   let tx=latest.tx;
   if(o.asOf!==undefined){tx=o.asOf;if(!Number.isSafeInteger(tx)||tx<0||tx>latest.tx)throw Error('Requested transaction unavailable on this replica');}
   if(o.knownAt!==undefined)tx=this.db.all('SELECT COALESCE(MAX(tx),0) AS tx FROM temporal_transactions WHERE recorded_at<=?',temporalInstant(o.knownAt))[0].tx;
+  if(o.knownHlc!==undefined){const t=HybridLogicalClock.validate(o.knownHlc);tx=this.db.all('SELECT COALESCE(MAX(tx),0) AS tx FROM temporal_transactions WHERE recorded_at<? OR (recorded_at=? AND logical<=?)',t.physical,t.physical,t.logical)[0].tx;}
   return tx;
  }
  decode(r,history=false){return {table:r.relation,key:r.entity_key,value:JSON.parse(r.value_json),validFrom:r.valid_from,validTo:r.valid_to,txFrom:r.tx_from,txTo:history?r.tx_to:null};}

@@ -88,7 +88,7 @@ class Cluster {
  isolate(i){for(let j=0;j<this.n;j++)if(i!==j)this.link(i,j,false);}
  heal(){for(let i=0;i<this.n;i++)for(let j=0;j<this.n;j++)this.transport.links[i][j]=true;this.event(15,0);}
  network(latency,loss){this.transport.latency=Math.max(1,Math.min(500,latency));this.transport.loss=Math.max(0,Math.min(100,loss));}
- submit(i,value,id){if(!this.nodes[i])return 0;if(id<=0)id=this.nextId++;else this.nextId=Math.max(this.nextId,id+1);return this.nodes[i].x.submit(value,id);}
+ submit(i,value,id=0){if(!this.nodes[i])return 0;if(id<=0)id=this.nextId++;else this.nextId=Math.max(this.nextId,id+1);return this.nodes[i].x.submit(value,id);}
  force_timeout(i){this.nodes[i].x.force_timeout();}
  get(i,f,j=0){if(i<0)return [this.n,this.now,this.ec,this.viol,this.transport.sent,this.transport.dropped,this.transport.queue.length][f]??0;if(!this.nodes[i])return 0;return f===10?+this.transport.links[i][j]:this.nodes[i].x.get(f,j);}
  logevent(k,f){return k>=Math.max(0,this.ec-256)&&k<this.ec?this.events[k%256][f]:-1;}
