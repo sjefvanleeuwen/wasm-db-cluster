@@ -60,7 +60,7 @@ class FileSecurityAudit{
  append(event){
   if(this.failed)throw Error('Audit sink unavailable');
   const clean={actor:event.actor??null,action:String(event.action),outcome:String(event.outcome),at:event.at};
-  if(!Number.isSafeInteger(clean.at)||!['allowed','denied'].includes(clean.outcome))throw Error('Invalid audit event');
+  if(!Number.isSafeInteger(clean.at)||!['attempted','allowed','denied'].includes(clean.outcome))throw Error('Invalid audit event');
   const body={seq:this.entries.length+1,previous:this.head,event:clean},mac=auditMac(this.key,body);
   let fd;
   try{
