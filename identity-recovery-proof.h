@@ -45,6 +45,16 @@ inline bool recovery_message(const RecoveryManifest& m,RecoveryMessage& out){
  if(p!=b.size())return false;
  out=b;return true;
 }
+inline bool decode_recovery_message(const RecoveryMessage& bytes,RecoveryManifest& out){
+ if(bytes[0]!='R'||bytes[1]!='I'||bytes[2]!='R'||bytes[3]!=1)return false;
+ RecoveryManifest m{};unsigned p=4;m.slot=bytes[p++];m.voters=bytes[p++];
+ for(auto* pin:{&m.cluster,&m.nonce,&m.snapshotDigest,&m.registryDigest,&m.certificate,&m.publicKey})for(auto& v:*pin)v=bytes[p++];
+ auto u64=[&](){std::uint64_t v=0;for(int k=0;k<8;++k)v=(v<<8)|bytes[p++];return v;};
+ auto u32=[&](){std::uint32_t v=0;for(int k=0;k<4;++k)v=(v<<8)|bytes[p++];return v;};
+ m.epoch=u64();m.issued=u64();m.expires=u64();m.configIndex=u32();m.checkpointIndex=u32();m.checkpointTerm=u32();m.currentTerm=u32();
+ RecoveryMessage canonical{};if(p!=bytes.size()||!recovery_message(m,canonical)||canonical!=bytes)return false;
+ out=m;return true;
+}
 inline bool recovery_digest(const void* bytes,std::size_t size,Pin& out){
  unsigned len=0;return bytes&&size&&EVP_Digest(bytes,size,out.data(),&len,EVP_sha256(),nullptr)==1&&len==out.size();
 }
