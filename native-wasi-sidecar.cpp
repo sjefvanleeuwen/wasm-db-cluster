@@ -160,7 +160,7 @@ int main(int argc,char** argv){
     if(s.rfind("@identity-policy ",0)==0){
      try{
       auto policy=J::parse(s.substr(17));
-      if(!policy.is_object()||policy.size()!=(rotation?6:3)||!policy.at("allowed").is_number_integer()||!policy.at("configIndex").is_number_integer()||
+      if(!policy.is_object()||policy.size()!=(rotation?8:3)||!policy.at("allowed").is_number_integer()||!policy.at("configIndex").is_number_integer()||
          !policy.at("epochs").is_array()||policy.at("epochs").size()!=7)throw std::runtime_error("Invalid guest security floor");
       auto mask=policy.at("allowed").get<long long>(),config=policy.at("configIndex").get<long long>();
       if(mask<0||mask>=128||config<0||config>2147483646)throw std::runtime_error("Invalid guest security floor range");
@@ -170,7 +170,16 @@ int main(int argc,char** argv){
        if(value.empty()||value.size()>20||value.find_first_not_of("0123456789")!=std::string::npos)throw std::runtime_error("Invalid guest security epoch");
        epochs[k]=std::stoull(value);if(std::to_string(epochs[k])!=value)throw std::runtime_error("Noncanonical guest security epoch");
       }
-      fence.observe_security_floor(epochs,static_cast<int>(config),static_cast<unsigned>(mask));
+      std::array<std::string,7> committedCertificates{},committedKeys{};
+      if(rotation){
+       if(!policy.at("committedCertificates").is_array()||!policy.at("committedKeys").is_array()||
+          policy.at("committedCertificates").size()!=7||policy.at("committedKeys").size()!=7)throw std::runtime_error("Invalid guest committed credential map");
+       for(unsigned k=0;k<7;++k){
+        committedCertificates[k]=policy.at("committedCertificates")[k].get<std::string>();
+        committedKeys[k]=policy.at("committedKeys")[k].get<std::string>();
+       }
+      }
+      fence.observe_security_floor(epochs,static_cast<int>(config),static_cast<unsigned>(mask),committedCertificates,committedKeys);
       if(rotation){
        if(!policy.at("localEnabled").is_boolean()||!policy.at("certificates").is_array()||!policy.at("keys").is_array()||
           policy.at("certificates").size()!=7||policy.at("keys").size()!=7)throw std::runtime_error("Invalid guest active credential map");
