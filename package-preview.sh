@@ -2,11 +2,11 @@
 set -euo pipefail
 
 if [ "$#" -ne 2 ]; then
-  echo "Usage: $0 native|wasmer OUTPUT_DIR" >&2
+  echo "Usage: $0 native|wasmer|identity OUTPUT_DIR" >&2
   exit 1
 fi
 target=$1
-if [ "$target" != native ] && [ "$target" != wasmer ]; then
+if [ "$target" != native ] && [ "$target" != wasmer ] && [ "$target" != identity ]; then
   echo "Unknown preview target: $target" >&2
   exit 1
 fi
@@ -41,6 +41,19 @@ case "$target" in
     install -m 644 "$root/wasi-dist/raftdb-local.wasm" "$root/wasi-dist/raftdb-raft-guest.wasm" \
       "$root/wasi-dist/raftdb-raft-dynamic.wasm" "$stage/wasi-dist/"
     ;;
+  identity)
+    mkdir -- "$stage/bin" "$stage/wasi-dist"
+    (
+      cd "$root"
+      "${CXX:-clang++}" -O2 -std=c++17 -DRAFTDB_LINKED_HOST -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT \
+        native-raft-runtime.cpp raft-node.cpp query-kernel.cpp -pthread -lsqlite3 -lssl -lcrypto -o "$stage/bin/raftdb-identity"
+      "${CXX:-clang++}" -O2 -std=c++17 -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT \
+        native-wasi-sidecar.cpp -pthread -lssl -lcrypto -o "$stage/bin/raftdb-wasi-identity-sidecar"
+      bash build-wasi.sh --identity
+    )
+    install -m 755 "$root/wasmer-dynamic-guest.sh" "$stage/"
+    install -m 644 "$root/wasi-dist/raftdb-raft-identity.wasm" "$stage/wasi-dist/"
+    ;;
 esac
 install -m 644 "$root/PREVIEW.md" "$root/RECOVERY.md" "$root/SECURITY.md" "$stage/"
 printf '%s\n' "$revision" > "$stage/BUILD-REVISION"
@@ -56,11 +69,19 @@ tar -xzf "$work/$archive" -C "$unpacked"
   if [ "$target" = native ]; then
     python3 "$root/native-runtime-tests.py" "$PWD/bin/raftdb-local"
     python3 "$root/native-raft-tests.py" "$PWD/bin/raftdb-raft-local" "$PWD/bin/raftdb-local" --tls
-  else
+  elif [ "$target" = wasmer ]; then
     unset RAFTDB_WASI_MODULE RAFTDB_WASI_RAFT_MODULE
     python3 "$root/native-runtime-tests.py" "$PWD/wasmer-local.sh"
     RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" \
       python3 "$root/native-raft-tests.py" "$PWD/bin/raftdb-wasi-sidecar" "$PWD/wasmer-local.sh" --tls
+  else
+    unset RAFTDB_IDENTITY_TRANSPORT_TEST RAFTDB_IDENTITY_DASHBOARD_TEST
+    args=(--identity-experiment --rotation-experiment --enrollment --preview-smoke)
+    export RAFTDB_RECOVERY_IMPORTER="$PWD/bin/raftdb-identity"
+    RAFTDB_RECOVERY_RUNTIME=native python3 "$root/native-membership-tests.py" "$RAFTDB_RECOVERY_IMPORTER" "${args[@]}"
+    RAFTDB_RECOVERY_RUNTIME=wasmer RAFTDB_WASI_GUEST="$PWD/wasmer-dynamic-guest.sh" \
+      RAFTDB_WASI_RAFT_MODULE="$PWD/wasi-dist/raftdb-raft-identity.wasm" \
+      python3 "$root/native-membership-tests.py" "$PWD/bin/raftdb-wasi-identity-sidecar" "${args[@]}"
   fi
 )
 

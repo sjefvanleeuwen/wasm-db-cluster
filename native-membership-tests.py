@@ -7,6 +7,8 @@ exe=str(Path(sys.argv[1]).resolve())
 experimental="--identity-experiment" in sys.argv[2:]
 rotation=experimental and "--rotation-experiment" in sys.argv[2:]
 enrollment=rotation and "--enrollment" in sys.argv[2:]
+preview_smoke="--preview-smoke" in sys.argv[2:]
+if preview_smoke and not enrollment:raise ValueError('Preview verification requires the enrollment scenario')
 cluster_id="1"*64
 def choose_port():
     slots=14
@@ -373,6 +375,41 @@ with tempfile.TemporaryDirectory() as d:
             wrong_key=[*extra[:2],certs/'node4.key',*extra[3:]]
             assert 'authorization rejected' in offline('--enrollment-import',*offline_args,*wrong_key,expected=1)
             assert not db.exists()
+            def verify_enrolled_node(published,checkpoint_index,recovered_requests):
+                assert published=={'published':True,'slot':target,'checkpointIndex':checkpoint_index,
+                                   'voting':False,'networkStarted':False},published
+                assert 'absent database' in offline('--enrollment-import',*offline_args,*extra,expected=1)
+                enrolled.add(target)
+                start(target)
+                state=call(target,'membership')
+                assert not state['voting'] and state['identityRegistry']['catchupOnly'],state
+                assert completion_on_disk(target,enroll_receipt['proposalIndex'])
+                assert api(target,status_request,root_token)[0]==503
+                for request in recovered_requests:
+                    assert call(target,f'receipt {request}')['outcome']=='applied'
+                commit(97,7)
+                current=until(leader)
+                assert 'authenticated membership promotion' in call(current,'membership-propose 15')['error']
+                identity_request(promotion,202)
+                until(lambda:stable(15))
+                assert call(target,'membership')['voting']
+                assert not call(target,'membership')['identityRegistry']['catchupOnly']
+                commit(98,8)
+                stop(target)
+                saved=root/'enrolled.backup'
+                db.rename(saved)
+                assert 'prior floors' in offline('--enrollment-challenge',*offline_args,expected=1)
+                reject(args(target),'enrolled database missing')
+                saved.rename(db)
+                start(target)
+                until(lambda:stable(15))
+                assert call(target,'receipt 98')['outcome']=='applied'
+            if preview_smoke:
+                # The packaged importer must ignore the fault-test environment.
+                published=offline('--enrollment-import',*offline_args,*extra,interrupt='after-marker',now=1)
+                verify_enrolled_node(published,generated['checkpointIndex'],[95])
+                print('PASS: packaged identity host enrolled, promoted and restarted a new node')
+                sys.exit(0)
             offline('--enrollment-import',*offline_args,*extra,expected=86,interrupt='after-marker')
             binding_name=f'node{target}.identity'
             before_floors=(identity/binding_name).read_bytes()
@@ -469,34 +506,7 @@ with tempfile.TemporaryDirectory() as d:
                 assert (identity/floor).read_bytes()==(floor_mirror/floor).read_bytes()
             bundle=old_bundle
             write_enrollment()
-            assert published=={'published':True,'slot':target,'checkpointIndex':replacement['checkpointIndex'],
-                               'voting':False,'networkStarted':False},published
-            assert 'absent database' in offline('--enrollment-import',*offline_args,*extra,expected=1)
-            enrolled.add(target)
-            start(target)
-            state=call(target,'membership')
-            assert not state['voting'] and state['identityRegistry']['catchupOnly'],state
-            assert completion_on_disk(target,enroll_receipt['proposalIndex'])
-            assert api(target,status_request,root_token)[0]==503
-            assert call(target,'receipt 95')['outcome']=='applied'
-            assert call(target,'receipt 96')['outcome']=='applied'
-            commit(97,7)
-            l=until(leader)
-            assert 'authenticated membership promotion' in call(l,'membership-propose 15')['error']
-            identity_request(promotion,202)
-            until(lambda:stable(15))
-            assert call(target,'membership')['voting']
-            assert not call(target,'membership')['identityRegistry']['catchupOnly']
-            commit(98,8)
-            stop(target)
-            saved=root/'enrolled.backup'
-            db.rename(saved)
-            assert 'prior floors' in offline('--enrollment-challenge',*offline_args,expected=1)
-            reject(args(target),'enrolled database missing')
-            saved.rename(db)
-            start(target)
-            until(lambda:stable(15))
-            assert call(target,'receipt 98')['outcome']=='applied'
+            verify_enrolled_node(published,replacement['checkpointIndex'],[95,96])
             print('PASS: preserved damaged scratch and rebuilt learner provisioning from a newer checkpoint')
             sys.exit(0)
         if experimental:

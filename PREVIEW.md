@@ -6,6 +6,7 @@ Choose a Linux x86-64 archive for Ubuntu 24.04 or a compatible environment. Each
 |---|---|---|
 | `raftdb-preview-native-linux-x86_64-*.tar.gz` | Standalone CLI, fixed-membership Raft host, pre-pinned dynamic Raft host | `libsqlite3-0`, `libssl3t64`, `libstdc++6` |
 | `raftdb-preview-wasmer-linux-x86_64-*.tar.gz` | Standalone WASI module, fixed and dynamic WASI Raft guests and Linux sidecars, launch scripts | Wasmer 7.5.0 with Cranelift, Bash, `libssl3t64`, `libstdc++6` |
+| `raftdb-preview-identity-linux-x86_64-*.tar.gz` | Experimental native identity host and offline importer, Wasmer sidecar and guest | `libsqlite3-0`, `libssl3t64`, `libstdc++6`. Wasmer 7.5.0 with Cranelift and Bash for the guest |
 
 In a directory containing one archive and its matching checksum, verify and extract it.
 
@@ -49,7 +50,30 @@ RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" \
 
 Use the command for your package. The pin directory contains `node0.pem`, `node1.pem`, and `node2.pem`. The native Raft host and Wasmer sidecar provide mutual TLS and can enable the loopback HTTPS API with `--api`. Keep stdin available for the trusted operator protocol. For the pre-pinned dynamic host, use `bin/raftdb-raft-dynamic` or pair `bin/raftdb-wasi-dynamic-sidecar` with `wasmer-dynamic-guest.sh`. Dynamic hosts require the independent identity directory and enrollment mode described in the [RaftDB README](https://github.com/sjefvanleeuwen/wasm-db-cluster/blob/main/README.md#required-local-identity-registry-for-dynamic-hosts-r4b1).
 
-The preview includes the fixed and pre-pinned dynamic modes. Enrollment of empty slots, credential rotation and the identity dashboard use the separately built experimental mode. Native SQLite data, journals, and snapshots need storage-level encryption for sensitive data.
+The native and Wasmer archives above include the fixed and pre-pinned dynamic modes. The separate identity archive enables enrollment of empty slots, credential rotation and the identity dashboard. Native SQLite data, journals, and snapshots need storage-level encryption for sensitive data.
+
+## Start the experimental identity preview
+
+Use the identity archive for a rotation-mode cluster. Set the same `RAFTDB_CLUSTER_ID`, initial voter count, and `RAFTDB_GENESIS_EMPTY_MASK` on all nodes. Generate the 64-character hexadecimal cluster ID once per new cluster. The example uses initial voters 0–2 and declares slots 3–4 empty. The genesis pin directory contains certificates for slots 0, 1, 2, 5 and 6. Use a private identity directory with mode `0700` on independent persistent storage. Set `RAFTDB_IDENTITY_MODE=new` for the first start of each genesis voter and use `resume` for subsequent starts.
+
+```sh
+export RAFTDB_ROTATION_EXPERIMENT=1 RAFTDB_GENESIS_EMPTY_MASK=24
+export RAFTDB_IDENTITY_DIR=/absolute/path/identity
+export RAFTDB_IDENTITY_MODE=new
+: "${RAFTDB_CLUSTER_ID:?Export the cluster ID before starting the node}"
+
+./bin/raftdb-identity /absolute/path/node0.sqlite 0 3 12000 \
+  --tls ca.pem node0.pem node0.key ./pins \
+  --api 12007 api.pem api.key jwt-public.pem issuer audience key-id
+
+RAFTDB_WASI_GUEST="$PWD/wasmer-dynamic-guest.sh" \
+RAFTDB_WASI_RAFT_MODULE="$PWD/wasi-dist/raftdb-raft-identity.wasm" \
+  ./bin/raftdb-wasi-identity-sidecar /absolute/path/node0.sqlite 0 3 12000 \
+  --tls ca.pem node0.pem node0.key ./pins \
+  --api 12007 api.pem api.key jwt-public.pem issuer audience key-id
+```
+
+Choose one runtime per node. The dashboard is at `/identity` on the node's loopback HTTPS API. Use `bin/raftdb-identity` for the offline `--enrollment-*` and `--recovery-*` commands with either runtime. Select `native` or `wasmer` in those commands to match the node being installed or recovered. Follow the [enrollment and recovery procedure](RECOVERY.md) for proof of possession, quorum endorsements, independent authority approval and explicit promotion.
 
 ## Back up and replace a package
 
@@ -69,6 +93,7 @@ Run on Linux x86-64 from a committed checkout. Build native binaries using `buil
 ```sh
 bash package-preview.sh native /path/to/preview-output
 bash package-preview.sh wasmer /path/to/preview-output
+bash package-preview.sh identity /path/to/preview-output
 ```
 
-Packaging runs the standalone persistence and three-process mTLS tests against the extracted archive before writing the archive and checksum to the output directory.
+The native and Wasmer package checks run standalone persistence and three-process mTLS tests from the extracted archive. The identity target builds the native host, sidecar and guest from the current checkout using `WASI_SDK_PATH` and `SQLITE_SOURCE`. It verifies signed first enrollment, catch-up, authenticated promotion and restart using both runtimes after extraction. Packaging writes the archive and checksum to the output directory only after its checks pass.
