@@ -109,11 +109,16 @@ with tempfile.TemporaryDirectory() as d:
             l=leader()
             if l is None:return None
             m=call(l,'membership')
-            if m['last']!=m['commit'] or m['jointVoters']:return None
+            if m['last']!=m['commit'] or m['jointVoters'] or m['committedJoint']:return None
+            if m['committedVoters']==mask:return stable(mask)
+            # A proposal may be overwritten before commitment on leader loss.
+            # Only re-propose from a stable one-slot predecessor, never
+            # while a transition is pending or after the target is committed.
+            assert (m['committedVoters']^mask).bit_count()==1,(mask,m)
             if learner is not None and m['match'][learner]<m['commit']:return None
-            result=call(l,'membership-propose '+str(mask))
-            return result if 'index' in result else None
-        until(try_change);until(lambda:stable(mask))
+            call(l,'membership-propose '+str(mask))
+            return None
+        until(try_change)
     def command(v,ts):
         return json.dumps({'op':'temporal','ts':ts,'changes':[{'op':'set','table':'membershipFacts','key':'A','from':0,'value':{'v':v}}]},separators=(',',':'))
     def receipt_all(r):
