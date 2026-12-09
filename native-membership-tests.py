@@ -627,12 +627,23 @@ with tempfile.TemporaryDirectory() as d:
                         wrong_key=extra.copy();wrong_key[2]=certs/(previous_name+'.key')
                         assert 'authorization rejected' in offline('--recovery-import',wrong_key,False)
                         assert not lost_db.exists()
-                        boundary='after-floors' if cycle==0 else 'after-rename'
+                        boundary='after-marker' if cycle==0 else 'after-rename'
                         interrupted_env=dict(env(),RAFTDB_TEST_RECOVERY_INTERRUPT=boundary)
                         interrupted=subprocess.run([importer,'--recovery-import',*recovery_args,*map(str,extra)],env=interrupted_env,capture_output=True,text=True,timeout=30)
                         assert interrupted.returncode==86,(boundary,interrupted.returncode,interrupted.stdout,interrupted.stderr)
                         assert lost_db.exists()==(cycle==1)
                         reject(args(lost),'pending recovery publication')
+                        if cycle==0:
+                            # The marker is durable but the authorization has
+                            # not yet been consumed. Resume until the next
+                            # interruption boundary, after floor fsync.
+                            challenge_record=identity/f'node{lost}.recovery-challenge'
+                            assert not json.loads(challenge_record.read_text())['consumed']
+                            interrupted=subprocess.run([importer,'--recovery-resume',*recovery_args],env=dict(env(),RAFTDB_TEST_RECOVERY_INTERRUPT='after-floors'),capture_output=True,text=True,timeout=30)
+                            assert interrupted.returncode==86,(interrupted.returncode,interrupted.stdout,interrupted.stderr)
+                            assert json.loads(challenge_record.read_text())['consumed']
+                            assert not lost_db.exists()
+                            reject(args(lost),'pending recovery publication')
                         pending_file=identity/f'node{lost}.recovery-pending'
                         pending=json.loads(pending_file.read_text())
                         prepared=lost_db if lost_db.exists() else Path(pending['scratch'])
