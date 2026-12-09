@@ -41,6 +41,9 @@ int main(){
  local.match[1]=2;advance(0);
  assert(committed==1&&local.commit==2&&local.state==0);
  assert(registry.records()[3].active==pin&&registry.public_key(pin)==key);
+ local.match[3]=2;local.next[3]=3;local.offset[3]=256;local.ballots|=1<<3;
+ identity_reset_peer(3);
+ assert(local.match[3]==0&&local.next[3]==local.len+1&&local.offset[3]==0&&!(local.ballots&(1<<3)));
  auto expected=registry.snapshot();auto saved=journal;
  registry=Registry{};committed=0;init(0,7,42);
  std::memcpy(reinterpret_cast<void*>(state_ptr()),saved.data(),saved.size());
