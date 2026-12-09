@@ -6,6 +6,7 @@ on:
       - 'native-membership-tests.py'
       - 'identity-*.h'
       - 'identity-*-test.cpp'
+      - 'identity-network-namespace-test.sh'
       - 'raft-node.cpp'
       - 'native-raft-runtime.cpp'
       - 'native-wasi-sidecar.cpp'
@@ -100,3 +101,14 @@ jobs:
             "$SQLITE_SOURCE/libsqlite3.a" -lunwind -Wl,-z,stack-size=4194304 -o "$RUNNER_TEMP/identity-experiment.wasm"
           c++ -O2 -std=c++17 -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT native-wasi-sidecar.cpp -pthread -lssl -lcrypto -o "$RUNNER_TEMP/identity-sidecar"
           RAFTDB_WASI_RAFT_MODULE="$RUNNER_TEMP/identity-experiment.wasm" RAFTDB_WASI_GUEST="$PWD/wasmer-dynamic-guest.sh" python3 native-membership-tests.py "$RUNNER_TEMP/identity-sidecar" --identity-experiment --rotation-experiment
+  identity-network:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install networking test tools
+        run: sudo apt-get update && sudo apt-get install -y clang libssl-dev openssl iproute2
+      - name: Verify real cross-namespace DNS and TLS communication
+        run: |
+          clang++ -O2 -std=c++17 identity-network-peer-test.cpp -pthread -lssl -lcrypto -o /tmp/identity-network-peer-test
+          sudo bash identity-network-namespace-test.sh /tmp/identity-network-peer-test
