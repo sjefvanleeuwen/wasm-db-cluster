@@ -323,6 +323,9 @@ with tempfile.TemporaryDirectory() as d:
             assert m['instances']==1 and m['completed']==0 and m['transitions']==1,m
             m=call(i,f'workflow-metrics parallel 1 {p2} 999')
             assert m['completed']==1 and m['transitions']==2,m
+            alternate=call(i,f'workflow-simulate parallel-a {p0} 100 b0_done b1_done')
+            assert alternate=={'baseRevision':1,'state':'p3','applied':2,'terminal':True},alternate
+            assert call(i,f'workflow-simulate parallel-a {p1} 110 b1_done')['applied']==0
         wf_submit(804,wf('auto-timer','',0,100,graph,timer={**timer,'due':2000}))
         current=until(leader)
         def tick_scheduler():
