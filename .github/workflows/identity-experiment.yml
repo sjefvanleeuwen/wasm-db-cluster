@@ -60,11 +60,16 @@ jobs:
         run: |
           clang++ -O1 -g -std=c++17 -fsanitize=address,undefined identity-transport-test.cpp -pthread -lssl -lcrypto -o /tmp/identity-transport-test
           RAFTDB_IDENTITY_TRANSPORT_TEST=/tmp/identity-transport-test python3 native-membership-tests.py /tmp/raftdb-identity-experiment --identity-experiment
-      - name: Verify controlled rotation in native processes
+      - name: Verify controlled rotation and lost-disk recovery in native processes
+        env:
+          RAFTDB_RECOVERY_IMPORTER: /tmp/raftdb-identity-experiment
+          RAFTDB_RECOVERY_RUNTIME: native
         run: python3 native-membership-tests.py /tmp/raftdb-identity-experiment --identity-experiment --rotation-experiment
       - name: Verify experimental sidecar and guest proof protocol over real TLS
         env:
           RAFTDB_WASI_GUEST: /tmp/raftdb-identity-pipe-experiment
+          RAFTDB_RECOVERY_IMPORTER: /tmp/raftdb-identity-experiment
+          RAFTDB_RECOVERY_RUNTIME: wasmer
         run: |
           python3 native-membership-tests.py /tmp/raftdb-identity-sidecar-experiment --identity-experiment
           python3 native-membership-tests.py /tmp/raftdb-identity-sidecar-experiment --identity-experiment --rotation-experiment
@@ -74,7 +79,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install build dependencies
-        run: sudo apt-get update && sudo apt-get install -y tcl-dev tcl unzip nlohmann-json3-dev libunwind8 libssl-dev openssl g++
+        run: sudo apt-get update && sudo apt-get install -y tcl-dev tcl unzip nlohmann-json3-dev libunwind8 libssl-dev libsqlite3-dev openssl g++
       - name: Fetch pinned WASI SDK and SQLite source
         run: |
           mkdir -p "$RUNNER_TEMP/raftdb-wasi"
@@ -104,7 +109,8 @@ jobs:
             -I"$SQLITE_SOURCE" -I"$PWD/wasi-dist/include" native-raft-runtime.cpp raft-node.cpp query-kernel.cpp \
             "$SQLITE_SOURCE/libsqlite3.a" -lunwind -Wl,-z,stack-size=4194304 -o "$RUNNER_TEMP/identity-experiment.wasm"
           c++ -O2 -std=c++17 -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT native-wasi-sidecar.cpp -pthread -lssl -lcrypto -o "$RUNNER_TEMP/identity-sidecar"
-          RAFTDB_WASI_RAFT_MODULE="$RUNNER_TEMP/identity-experiment.wasm" RAFTDB_WASI_GUEST="$PWD/wasmer-dynamic-guest.sh" python3 native-membership-tests.py "$RUNNER_TEMP/identity-sidecar" --identity-experiment --rotation-experiment
+          c++ -O1 -std=c++17 -DRAFTDB_LINKED_HOST -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT native-raft-runtime.cpp raft-node.cpp query-kernel.cpp -pthread -lsqlite3 -lssl -lcrypto -o "$RUNNER_TEMP/identity-importer"
+          RAFTDB_RECOVERY_IMPORTER="$RUNNER_TEMP/identity-importer" RAFTDB_RECOVERY_RUNTIME=wasmer RAFTDB_WASI_RAFT_MODULE="$RUNNER_TEMP/identity-experiment.wasm" RAFTDB_WASI_GUEST="$PWD/wasmer-dynamic-guest.sh" python3 native-membership-tests.py "$RUNNER_TEMP/identity-sidecar" --identity-experiment --rotation-experiment
   identity-network:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
