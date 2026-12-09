@@ -5,6 +5,8 @@ frontend = Path(__file__).resolve().parent
 root = frontend.parent
 s = (frontend / 'template.html').read_text()
 for marker, file in [
+    ('DURABILITY_RUNTIME', 'durability.js'),
+    ('CLOCK_RUNTIME', 'clock.js'),
     ('RAFT_RUNTIME', 'runtime.js'),
     ('DB_PROVIDERS', 'providers.js'),
     ('TEMPORAL_RUNTIME', 'temporal.js'),
@@ -13,6 +15,7 @@ for marker, file in [
     ('RAFT_TESTS', 'tests.js'),
     ('DB_TESTS', 'db-tests.js'),
     ('TEMPORAL_TESTS', 'temporal-tests.js'),
+    ('RECOVERY_TESTS', 'recovery-tests.js'),
 ]:
     key = '/* ' + marker + ' */'
     assert s.count(key) == 1, key

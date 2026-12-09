@@ -1,7 +1,7 @@
 /* Bitemporal relation store. Valid time: UTC ms. System time: Raft log index.
  * All changes are called inside the committed application SQL transaction. */
 const TEMPORAL_SCHEMA = `
-CREATE TABLE temporal_transactions(tx INTEGER PRIMARY KEY,request_id INTEGER UNIQUE NOT NULL,recorded_at INTEGER NOT NULL);
+CREATE TABLE temporal_transactions(tx INTEGER PRIMARY KEY,request_id INTEGER UNIQUE NOT NULL,recorded_at INTEGER NOT NULL,logical INTEGER NOT NULL CHECK(logical>=0));
 CREATE INDEX temporal_recorded ON temporal_transactions(recorded_at,tx);
 CREATE TABLE temporal_versions(version_id INTEGER PRIMARY KEY,relation TEXT NOT NULL,entity_key TEXT NOT NULL,valid_from INTEGER NOT NULL,valid_to INTEGER,tx_from INTEGER NOT NULL,tx_to INTEGER,value_json TEXT NOT NULL,CHECK(valid_to IS NULL OR valid_from<valid_to),CHECK(tx_to IS NULL OR tx_from<tx_to));
 CREATE INDEX temporal_lookup ON temporal_versions(relation,entity_key,tx_from,tx_to,valid_from,valid_to);
@@ -36,9 +36,9 @@ function temporalChanges(changes){
 }
 class TemporalStore {
  constructor(db,clock=()=>Date.now()){this.db=db;this.clock=clock;db.exec(TEMPORAL_SCHEMA);}
- latest(){return this.db.all('SELECT tx, recorded_at AS recordedAt FROM temporal_transactions ORDER BY tx DESC LIMIT 1')[0]||{tx:0,recordedAt:null};}
+ latest(){return this.db.all('SELECT tx, recorded_at AS recordedAt,logical FROM temporal_transactions ORDER BY tx DESC LIMIT 1')[0]||{tx:0,recordedAt:null,logical:0};}
  // Replicated proposed time is clamped monotonically; physical commit time is not claimed.
- record(tx,id,proposed){const last=this.latest();if(!Number.isSafeInteger(tx)||tx<=last.tx)throw Error('Non-monotonic transaction index');const at=temporalInstant(proposed),recordedAt=last.recordedAt===null?at:Math.max(at,last.recordedAt);this.db.run('INSERT INTO temporal_transactions VALUES(?,?,?)',tx,id,recordedAt);return recordedAt;}
+ record(tx,id,proposed,logical=0){const last=this.latest();if(!Number.isSafeInteger(tx)||tx<=last.tx)throw Error('Non-monotonic transaction index');const t=HybridLogicalClock.merge(last.recordedAt===null?null:{physical:last.recordedAt,logical:last.logical},{physical:temporalInstant(proposed),logical});this.db.run('INSERT INTO temporal_transactions VALUES(?,?,?,?)',tx,id,t.physical,t.logical);return t.physical;}
  insert(table,key,from,to,tx,json){this.db.run('INSERT INTO temporal_versions(relation,entity_key,valid_from,valid_to,tx_from,tx_to,value_json) VALUES(?,?,?,?,?,NULL,?)',table,key,from,to,tx,json);}
  replace(tx,table,key,from,to,value){
   table=temporalRelation(table);key=temporalKey(key);from=temporalInstant(from);to=to==null?null:temporalInstant(to);
@@ -65,7 +65,7 @@ class TemporalStore {
   return this.db.all('SELECT * FROM temporal_versions WHERE relation=? AND (? IS NULL OR entity_key=?) AND tx_from<=? AND (tx_to IS NULL OR tx_to>?) AND (valid_to IS NULL OR valid_to>?) AND (? IS NULL OR valid_from<?) ORDER BY entity_key,valid_from',table,key,key,tx,tx,from,to,to).map(r=>this.decode(r));
  }
  history(table,key){table=temporalRelation(table);key=key===undefined?null:temporalKey(key);return this.db.all('SELECT * FROM temporal_versions WHERE relation=? AND (? IS NULL OR entity_key=?) ORDER BY tx_from,entity_key,valid_from,version_id',table,key,key).map(r=>this.decode(r,true));}
- timeline(){return this.db.all('SELECT tx,request_id AS requestId,recorded_at AS recordedAt FROM temporal_transactions ORDER BY tx');}
+ timeline(){return this.db.all('SELECT tx,request_id AS requestId,recorded_at AS recordedAt,logical FROM temporal_transactions ORDER BY tx');}
  relations(){return this.db.all('SELECT DISTINCT relation AS name FROM temporal_versions ORDER BY relation').map(r=>r.name);}
  diff(before,after){if(before.table!==after.table)throw Error('Compare snapshots of the same relation');const a=new Map(this.query(before).map(r=>[r.key,r.value])),b=new Map(this.query(after).map(r=>[r.key,r.value]));return [...new Set([...a.keys(),...b.keys()])].sort().flatMap(key=>{const x=a.get(key),y=b.get(key);return JSON.stringify(x)===JSON.stringify(y)?[]:[{key,kind:!a.has(key)?'added':!b.has(key)?'removed':'changed',before:x??null,after:y??null}];});}
  canonical(){return [this.timeline(),this.db.all('SELECT relation,entity_key,valid_from,valid_to,tx_from,tx_to,value_json FROM temporal_versions ORDER BY relation,entity_key,tx_from,valid_from')];}

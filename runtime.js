@@ -18,15 +18,67 @@ class WebSocketProvider {
  endpoint(id,onFrame){const url=new URL(this.url);url.searchParams.set('node',id);const socket=new this.Socket(url.toString());socket.binaryType='arraybuffer';const ep={socket,send:bytes=>{if(socket.readyState===1)socket.send(bytes);},close:()=>socket.close()};socket.addEventListener('message',e=>{if(!(e.data instanceof ArrayBuffer))return;const bytes=new Uint8Array(e.data),f=frameFields(bytes);if(f&&f[2]===id)onFrame(bytes);});return ep;}
 }
 class RaftNode {
- constructor(module,id,n,seed,provider,clock,onEvent=()=>{}){this.id=id;this.clock=clock;this.endpoint=provider.endpoint(id,bytes=>this.receive(bytes));this.instance=new WebAssembly.Instance(module,{host:{send:(ptr,len)=>{const bytes=new Uint8Array(this.x.memory.buffer,ptr,len).slice();this.endpoint.send(bytes);},event:(...args)=>onEvent(...args)}});this.x=this.instance.exports;this.x.init(id,n,seed);}
- receive(bytes){const f=frameFields(bytes);if(!f||f[2]!==this.id||!this.x.get(0,0))return;new Uint8Array(this.x.memory.buffer,this.x.inbox_ptr(),FRAME_BYTES).set(bytes);this.x.deliver(this.clock(),bytes.length);}
- tick(){this.x.tick(this.clock());} close(){this.endpoint.close();}
+ constructor(module,id,n,seed,provider,clock,onEvent=()=>{},hooks={}){
+  this.id=id;this.clock=clock;this.hooks=hooks;this.seen=new Set();this.snapshot=new Uint8Array();this.stage=null;this.faulted=false;
+  const record=hooks.restore?hooks.storage?.load(id):null;if(hooks.restore&&!record)throw Error('Missing durable state for node '+id);
+  this.initializing=!!record;this.endpoint=provider.endpoint(id,bytes=>this.receive(bytes));
+  try{
+   this.instance=new WebAssembly.Instance(module,{host:{
+    send:(ptr,len)=>{if(this.faulted)throw Error('Faulted node');this.endpoint.send(this.bytes(ptr,len));},
+    event:(...args)=>onEvent(...args),
+    persist:(ptr,len)=>{if(this.initializing||!hooks.storage)return;try{hooks.storage.save(id,{raft:this.bytes(ptr,len),snapshot:this.snapshot})}catch(e){this.faulted=true;throw e}},
+    seen:id=>+this.seen.has(id),mark:id=>{this.seen.add(id)},
+    snapshot_create:(index,term,state)=>{const bytes=encodeNodeSnapshot(index,term,state,this.seen,hooks.capture?.(index)??null);this.snapshot=bytes;return 1},
+    snapshot_size:()=>this.snapshot.length,
+    snapshot_read:(offset,ptr,len)=>{if(offset<0||len<0||offset+len>this.snapshot.length)throw Error('Snapshot read out of bounds');new Uint8Array(this.x.memory.buffer,ptr,len).set(this.snapshot.subarray(offset,offset+len))},
+    snapshot_receive:(sender,leaderTerm,index,term,state,offset,total,ptr,len)=>this.receiveSnapshot(sender,leaderTerm,index,term,state,offset,total,this.bytes(ptr,len))
+   }});
+   this.x=this.instance.exports;this.x.init(id,n,seed);
+   if(record){
+    if(record.raft.length>this.x.state_capacity())throw Error('Raft record too large');
+    new Uint8Array(this.x.memory.buffer,this.x.state_ptr(),record.raft.length).set(record.raft);
+    if(!this.x.restore(this.clock(),record.raft.length))throw Error('Invalid Raft durable state');
+    const base=this.x.get(16,0);
+    if(base){const s=decodeNodeSnapshot(record.snapshot,base,this.x.get(11,base),this.x.get(7,0));this.install(s,record.snapshot)}
+    else if(record.snapshot.length)throw Error('Unexpected snapshot for uncompacted log');
+   }
+   this.initializing=false;
+  }catch(e){this.endpoint.close();throw e}
+ }
+ bytes(ptr,len){return new Uint8Array(this.x.memory.buffer,ptr,len).slice()}
+ install(s,bytes){this.hooks.install?.(s.app,s.index);this.seen=new Set(s.seen);this.snapshot=bytes.slice();this.stage=null;}
+ receiveSnapshot(sender,leaderTerm,index,term,state,offset,total,bytes){
+  const key=[sender,leaderTerm,index,term,state,total].join(':');
+  if(!this.stage||this.stage.key!==key){if(offset!==0)return 0;this.stage={key,bytes:new Uint8Array(total),next:0}}
+  const p=this.stage;if(offset!==p.next)return p.next;
+  p.bytes.set(bytes,offset);p.next+=bytes.length;
+  if(p.next===total){const s=decodeNodeSnapshot(p.bytes,index,term,state);this.install(s,p.bytes);return total}
+  return p.next;
+ }
+ replay(){this.x.replay()}
+ receive(bytes){if(this.faulted)return;const f=frameFields(bytes);if(!f||f[2]!==this.id||!this.x.get(0,0))return;new Uint8Array(this.x.memory.buffer,this.x.inbox_ptr(),FRAME_BYTES).set(bytes);this.x.deliver(this.clock(),bytes.length)}
+ tick(){if(!this.faulted)this.x.tick(this.clock())}
+ close(){this.endpoint.close()}
 }
 // Lab harness only: safety observer and controls are NOT accessible to the nodes.
 class Cluster {
- constructor(module){this.module=module;this.nodes=[];}
- reset(n,seed){for(const node of this.nodes)node.close();this.n=n;this.now=0;this.nextId=1;this.events=[];this.ec=0;this.viol=0;this.leaderTerms=new Map();this.committed=new Map();this.transport=new VirtualNetwork(n,seed);this.nodes=Array.from({length:n},(_,i)=>new RaftNode(this.module,i,n,(Math.imul(seed||1,0x9e3779b9)+Math.imul(i+1,0x85ebca6b))>>>0,this.transport,()=>this.now,(...args)=>this.event(...args)));this.event(17,n);}
- event(k,a,b=0,c=0,d=0){this.events[this.ec++%256]=[this.now,k,a,b,c,d];if(k===18){this.viol++;return;}const x=this.nodes[a]?.x;if(!x)return;if(k===5){const old=this.leaderTerms.get(b);if(old!==undefined&&old!==a)this.bad(a,2,b);this.leaderTerms.set(b,a);for(const [idx,entry] of this.committed){if(x.get(4,0)<idx||this.entry(x,idx)!==entry)this.bad(a,3,idx);}}if(k===10){const entry=this.entry(x,b),old=this.committed.get(b);if(old!==undefined&&old!==entry)this.bad(a,1,b);this.committed.set(b,entry);}}
+ constructor(module,storage=null){this.module=module;this.nodes=[];this.storage=storage;}
+ reset(n,seed,restore=false){
+  if(!Number.isInteger(n)||n<3||n>7)throw Error('Cluster size must be 3–7');
+  for(const node of this.nodes)node.close();this.nodes=[];this.n=n;this.seed=seed;this.now=0;this.nextId=1;this.events=[];this.ec=0;this.viol=0;this.leaderTerms=new Map();this.committed=new Map();this.transport=new VirtualNetwork(n,seed);
+  if(restore&&(!this.storage||Array.from({length:n},(_,i)=>this.storage.load(i)).some(r=>!r)))throw Error('Complete durable cluster state required for resume');
+  if(!restore&&this.storage)for(let i=0;i<n;i++)this.storage.clear(i);
+  this.nodes=Array.from({length:n},(_,i)=>this.makeNode(i,restore));
+  if(restore){for(const node of this.nodes)node.replay();this.refreshIds()}
+  this.event(17,n);
+ }
+ makeNode(i,restore){return new RaftNode(this.module,i,this.n,(Math.imul(this.seed||1,0x9e3779b9)+Math.imul(i+1,0x85ebca6b))>>>0,this.transport,()=>this.now,(...args)=>this.event(...args),{storage:this.storage,restore,...this.snapshotHooks(i)})}
+ snapshotHooks(i){return {}}
+ refreshIds(){for(const node of this.nodes){for(const id of node.seen)this.nextId=Math.max(this.nextId,id+1);for(let k=node.x.get(16,0)+1;k<=node.x.get(4,0);k++)this.nextId=Math.max(this.nextId,node.x.get(13,k)+1)}}
+ restart(i){if(!this.storage)throw Error('A durable storage provider is required');if(!this.nodes[i])throw Error('Unknown node');this.nodes[i].close();this.beforeRestart?.(i);this.nodes[i]=this.makeNode(i,true);this.nodes[i].replay();this.refreshIds();this.event(13,i,this.nodes[i].x.get(2,0));}
+ compact(i){return !!this.nodes[i]?.x.compact_log()}
+
+ event(k,a,b=0,c=0,d=0){this.events[this.ec++%256]=[this.now,k,a,b,c,d];if(k===18){this.viol++;return;}const x=this.nodes[a]?.x;if(!x)return;if(k===5){const old=this.leaderTerms.get(b);if(old!==undefined&&old!==a)this.bad(a,2,b);this.leaderTerms.set(b,a);for(const [idx,entry] of this.committed){if(idx>x.get(16,0)&&(x.get(4,0)<idx||this.entry(x,idx)!==entry))this.bad(a,3,idx);}}if(k===10){const entry=this.entry(x,b),old=this.committed.get(b);if(old!==undefined&&old!==entry)this.bad(a,1,b);this.committed.set(b,entry);}}
  entry(x,k){return [11,12,13].map(f=>x.get(f,k)).join(':')+':'+Array.from(new Uint8Array(x.memory.buffer,x.payload_ptr(k),512)).join(',');}
  bad(a,b,c){this.viol++;this.events[this.ec++%256]=[this.now,18,a,b,c,0];}
  step(ms){const end=this.now+ms;while(this.now<end){this.now=Math.min(end,this.now+10);this.transport.advance(this.now);for(const node of this.nodes)node.tick();}}
