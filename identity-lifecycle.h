@@ -45,18 +45,40 @@ inline bool decode(const Command& b,Change& out){
 }
 class Registry {
  std::array<Record,slots> records_{};
+ static constexpr unsigned historyCapacity=256;
+ std::array<Pin,historyCapacity> history_{};
+ unsigned historyCount_=0;
+ Pin cluster_{};
+ bool remember(const Pin& p){
+  if(empty(p)||used(p)||historyCount_==historyCapacity)return false;
+  history_[historyCount_++]=p;return true;
+ }
  static bool empty(const Pin& p){return p==Pin{};}
  bool used(const Pin& p) const {
-  for(const auto& r:records_)if(r.active==p||r.staged==p)return true;
+  for(unsigned i=0;i<historyCount_;++i)if(history_[i]==p)return true;
   return false;
  }
 public:
  const auto& records()const{return records_;}
+ const Pin& cluster()const{return cluster_;}
+ // Explicit genesis, only on an empty registry. Pins are not proof of possession.
+ bool bootstrap(const Pin& cluster,const std::array<Pin,slots>& pins,unsigned voters){
+  if(empty(cluster)||!empty(cluster_)||historyCount_||voters>=128)return false;
+  unsigned count=0;for(unsigned i=0;i<slots;++i)if(voters&(1u<<i))++count;
+  if(count<3)return false;
+  Registry next;next.cluster_=cluster;
+  for(unsigned i=0;i<slots;++i){
+   if(empty(pins[i])){if(voters&(1u<<i))return false;continue;}
+   if(!next.remember(pins[i]))return false;
+   next.records_[i].epoch=1;next.records_[i].active=pins[i];
+  }
+  *this=next;return true;
+ }
  // Canonical fixed-width snapshot, independent of host padding and endianness.
  // Authenticity and cluster binding are the caller's responsibility.
- using Snapshot=std::array<unsigned char,4+slots*73>;
+ using Snapshot=std::array<unsigned char,4+slots*73+32+2+historyCapacity*32>;
  Snapshot snapshot()const{
-  Snapshot out{};out[0]='I';out[1]='D';out[2]='R';out[3]=1;
+  Snapshot out{};out[0]='I';out[1]='D';out[2]='R';out[3]=2;
   unsigned p=4;
   for(const auto& r:records_){
    for(int k=7;k>=0;--k)out[p++]=static_cast<unsigned char>(r.epoch>>(8*k));
@@ -64,10 +86,14 @@ public:
    for(auto b:r.staged)out[p++]=b;
    out[p++]=r.revoked?1:0;
   }
+  for(auto b:cluster_)out[p++]=b;
+  out[p++]=static_cast<unsigned char>(historyCount_>>8);
+  out[p++]=static_cast<unsigned char>(historyCount_);
+  for(const auto& pin:history_)for(auto b:pin)out[p++]=b;
   return out;
  }
  bool restore(const Snapshot& in){
-  if(in[0]!='I'||in[1]!='D'||in[2]!='R'||in[3]!=1)return false;
+  if(in[0]!='I'||in[1]!='D'||in[2]!='R'||in[3]!=2)return false;
   Registry next;unsigned p=4;
   for(auto& r:next.records_){
    for(unsigned k=0;k<8;++k)r.epoch=(r.epoch<<8)|in[p++];
@@ -84,7 +110,21 @@ public:
    if((!empty(a.active)&&(a.active==b.active||a.active==b.staged))||
       (!empty(a.staged)&&(a.staged==b.active||a.staged==b.staged)))return false;
   }
-  records_=next.records_;return true;
+  for(auto& b:next.cluster_)b=in[p++];
+  next.historyCount_=unsigned(in[p])<<8;++p;next.historyCount_|=in[p++];
+  if(next.historyCount_>historyCapacity)return false;
+  for(unsigned i=0;i<historyCapacity;++i){
+   auto& pin=next.history_[i];for(auto& b:pin)b=in[p++];
+   if(i>=next.historyCount_){if(!empty(pin))return false;continue;}
+   if(empty(pin))return false;
+   for(unsigned j=0;j<i;++j)if(next.history_[j]==pin)return false;
+  }
+  for(const auto& r:next.records_){
+   if(!empty(r.active)&&!next.used(r.active))return false;
+   if(!empty(r.staged)&&!next.used(r.staged))return false;
+  }
+  if(!empty(cluster_)&&cluster_!=next.cluster_)return false;
+  *this=next;return true;
  }
  // Membership and proof of possession are external prerequisites.
  // Enrollment/revocation/activation are deliberately forbidden for a voter.
@@ -116,6 +156,7 @@ public:
     next.revoked=true;next.staged={};break;
    default:return false;
   }
+  if((c.action==Action::enroll||c.action==Action::stage)&&!remember(c.pin))return false;
   ++next.epoch;r=next;return true;
  }
 };
