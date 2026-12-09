@@ -29,6 +29,9 @@
 #error Identity log experiment requires a non-browser dynamic host
 #endif
 #include "identity-lifecycle.h"
+#if !defined(RAFTDB_WASI_PIPE)
+#include "identity-challenge.h"
+#endif
 static raft_identity::Pin identity_pin(const std::string& hex){
  raft_identity::Pin pin{};
  if(hex.size()!=64)throw std::runtime_error("Invalid identity hex length");
@@ -160,6 +163,10 @@ struct NodeHost {
  Snapshot snapshot;Stage stage;I nextClient=0;
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
  raft_identity::Registry identities;
+#if !defined(RAFTDB_WASI_PIPE)
+ std::unique_ptr<raft_identity::ChallengeStore> enrollmentChallenges;
+ std::unique_ptr<X509_STORE,decltype(&X509_STORE_free)> enrollmentTrust{nullptr,X509_STORE_free};
+#endif
 #endif
 #if defined(RAFTDB_WASI_PIPE)
  std::string pipeManifest;int logicalTime=0;
@@ -484,6 +491,69 @@ static ClientJson membership_intent(const ClientJson& b){
  return {{"op",op},{"targetMask",target},{"expectedMask",old},{"expectedConfigIndex",index}};
 }
 #endif
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT) && !defined(RAFTDB_WASI_PIPE)
+static bool identity_proof_request(const ClientJson& b){
+ auto op=b.at("op").get<std::string>();return op=="identityChallenge"||op=="identityVerify";
+}
+static std::vector<unsigned char> identity_bytes(const ClientJson& j,std::size_t limit){
+ auto text=j.get<std::string>();
+ if(text.empty()||text.size()%2||text.size()/2>limit)throw std::runtime_error("Invalid proof input length");
+ std::vector<unsigned char> result(text.size()/2);
+ for(std::size_t i=0;i<result.size();++i){
+  int a=raft_pipe::nibble(text[2*i]),b=raft_pipe::nibble(text[2*i+1]);
+  if(a<0||b<0)throw std::runtime_error("Invalid proof input hex");
+  result[i]=static_cast<unsigned char>(16*a+b);
+ }
+ return result;
+}
+static ClientJson identity_proof_intent(const ClientJson& b){
+ auto op=b.at("op").get<std::string>();
+ if(op=="identityChallenge"){
+  native_query::require(b.size()==5,"Invalid challenge fields");
+  return b; // shared security_body validates all fields before replication
+ }
+ native_query::require(op=="identityVerify"&&b.size()==4,"Invalid proof fields");
+ identity_bytes(b.at("certificateDer"),16384);identity_bytes(b.at("signature"),8192);
+ return {{"op",op},{"nonce",b.at("nonce")}};
+}
+static bool proof_candidate(const raft_identity::EnrollmentChallenge& c){
+ if(c.cluster!=expected_cluster||get(19,0)||get(21,0))return false;
+ auto copy=node->identities;
+ return copy.apply({c.slot,c.expected,c.action,c.certificate},static_cast<unsigned>(get(20,0)));
+}
+static ClientJson identity_proof_finish(const std::string& actor,const ClientJson& b,I rev){
+ using namespace raft_identity;using J=ClientJson;
+ if(!node->enrollmentChallenges||!node->enrollmentTrust)return client_error(503,"Proof service unavailable");
+ const auto wall=std::time(nullptr);if(wall<=0)return client_error(503,"Clock unavailable");
+ const auto now=static_cast<std::uint64_t>(wall);
+ if(b.at("op")=="identityChallenge"){
+  EnrollmentChallenge c{};c.cluster=expected_cluster;
+  c.slot=b.at("slot").get<unsigned>();c.expected=std::stoull(b.at("expectedEpoch").get<std::string>());
+  c.action=b.at("action")=="enroll"?Action::enroll:Action::stage;
+  c.certificate=identity_pin(b.at("certificateFingerprint").get<std::string>());
+  if(!proof_candidate(c))return client_error(409,"Credential transition not currently eligible");
+  EnrollmentChallenge issued{};
+  if(!node->enrollmentChallenges->issue(actor,c.slot,c.expected,c.action,c.certificate,now,issued))return client_error(503,"Challenge unavailable");
+  ProofMessage message{};if(!proof_message(issued,message))throw std::runtime_error("Invalid issued challenge");
+  return client_result(200,J{{"nonce",raft_pipe::hex(issued.nonce.data(),issued.nonce.size())},
+   {"message",raft_pipe::hex(message.data(),message.size())},{"expires",issued.expires},
+   {"authorizationRevision",rev},{"proofOnly",true},{"admissionEnabled",false}});
+ }
+ auto certBytes=identity_bytes(b.at("certificateDer"),16384),signature=identity_bytes(b.at("signature"),8192);
+ auto nonce=identity_pin(b.at("nonce").get<std::string>());
+ EnrollmentChallenge consumed{};
+ if(!node->enrollmentChallenges->consume(actor,nonce,now,consumed))return client_error(403,"Challenge unavailable");
+ const unsigned char* cursor=certBytes.data();
+ std::unique_ptr<X509,decltype(&X509_free)> cert(d2i_X509(nullptr,&cursor,static_cast<long>(certBytes.size())),X509_free);
+ VerifiedCredential verified{};
+ if(!cert||cursor!=certBytes.data()+certBytes.size()||!verify_enrollment(node->enrollmentTrust.get(),cert.get(),expected_cluster,consumed,signature,now,verified))return client_error(403,"Certificate proof rejected");
+ if(!proof_candidate(consumed))return client_error(409,"Credential transition no longer eligible");
+ return client_result(200,J{{"proofVerified",true},{"admissionEnabled",false},{"committed",false},
+  {"certificateFingerprint",raft_pipe::hex(verified.certificate.data(),verified.certificate.size())},
+  {"publicKeyFingerprint",raft_pipe::hex(verified.publicKey.data(),verified.publicKey.size())},
+  {"authorizationRevision",rev}});
+}
+#endif
 static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::vector<ClientOperation>& pending){
  using J=ClientJson;
  if(get(1,0)!=2||pending.size()>=8)return client_error(503,"Leader/quorum unavailable");
@@ -492,6 +562,11 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
   if(b.contains("actor")||b.contains("ts")||b.contains("lc"))throw std::runtime_error("Reserved field");
   J cmd={{"actor",actor},{"ts",ts}};
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT) && !defined(RAFTDB_WASI_PIPE)
+  if(identity_proof_request(b)){
+   reading=true;cmd["op"]="secFence";cmd["identityIntent"]=identity_proof_intent(b);
+  }else
+#endif
   if(membership_request(b)){
    b=membership_intent(b);reading=true;cmd["op"]="secFence";cmd["membershipIntent"]=b;
   }else
@@ -518,6 +593,18 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
  if(!s.row())return J{{"pending",id}};
  I rev=s.number(0),at=s.number(2);auto outcome=s.str(1);
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT) && !defined(RAFTDB_WASI_PIPE)
+ if(identity_proof_request(it->body)){
+  auto finish=[&](ClientJson result){pending.erase(it);return result;};
+  if(outcome!="applied")return finish(client_error(403,"Authorization denied"));
+  try{
+   native_domain::Policy policy(node->db,rev,at,it->actor);
+   if(!policy.admin())return finish(client_error(403,"Identity administration requires security-admin"));
+   if(get(4,0)!=rev||get(5,0)!=rev||get(6,0)!=rev)return finish(client_error(409,"Authorization fence superseded"));
+   return finish(identity_proof_finish(it->actor,it->body,rev));
+  }catch(...){if(node->fatal)throw;return finish(client_error(400,"Invalid identity proof operation"));}
+ }
+#endif
  if(membership_request(it->body)){
   auto finish=[&](ClientJson result){pending.erase(it);return result;};
   if(outcome!="applied")return finish(client_error(403,"Authorization denied"));
@@ -715,6 +802,11 @@ int main(int argc,char** argv){
   Db db(fence.path());db.init();db.exec("PRAGMA synchronous=FULL");NodeHost host(db,id,n,port);node=&host;host.tls=std::move(tls);
 #else
   Db db(argv[1]);db.init();db.exec("PRAGMA synchronous=FULL");NodeHost host(db,id,n,port);node=&host;if(argc>=10)host.tls=std::make_unique<NativeTlsTransport>(id,n,port,argv[6],argv[7],argv[8],argv[9]);else host.open();
+#endif
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+  host.enrollmentChallenges=std::make_unique<raft_identity::ChallengeStore>(expected_cluster);
+  host.enrollmentTrust.reset(X509_STORE_new());
+  if(!host.enrollmentTrust||X509_STORE_load_locations(host.enrollmentTrust.get(),argv[6],nullptr)!=1)throw std::runtime_error("Enrollment CA unavailable");
 #endif
   host.configure();host.recover();if(argc==18)host.api=std::make_unique<NativeClientGateway>(int(integer(argv[11],1024,65535)),argv[12],argv[13],argv[14],argv[15],argv[16],argv[17]);
   std::cout<<"{\"ready\":"<<id<<"}\n"<<std::flush;
