@@ -28,7 +28,7 @@ function runPlanningIncrementTests(module,provider){
   same(engine({mode:'interval',from:0,to:300}).execute(p).rows,[{values:{name:'Alpha','b.amount':7},validFrom:100,validTo:200}]);
  });
  test('Compiler rejects arbitrary SQL, unbound input and unsupported clauses',()=>{
-  for(const q of ['DELETE FROM a','SELECT * FROM a; DELETE FROM a','SELECT * FROM a WHERE x = 1','SELECT * FROM a UNION SELECT * FROM b','SELECT * FROM a --comment','SELECT * FROM a WHERE x = ?','SELECT * FROM a ORDER BY x'])throws(()=>compileTemporalSelect(q),'accepted '+q);
+  for(const q of ['DELETE FROM a','SELECT * FROM a; DELETE FROM a','SELECT * FROM a WHERE x = 1','SELECT * FROM a UNION SELECT * FROM b','SELECT * FROM a --comment','SELECT * FROM a WHERE x = ?','SELECT * FROM a HAVING x = ?'])throws(()=>compileTemporalSelect(q),'accepted '+q);
   throws(()=>compileTemporalSelect('SELECT * FROM a',[1]),'extra parameter');
  });
  test('Compiled query uses the same security boundary and historical permissions',({x,put})=>{

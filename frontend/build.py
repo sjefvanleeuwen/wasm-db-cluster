@@ -29,6 +29,7 @@ for marker, file in [
     ('QUERY_COMPILER', 'query-compiler.js'),
     ('GATEWAY_INCREMENT_TESTS', 'gateway-increment-tests.js'),
     ('PLANNING_INCREMENT_TESTS', 'planning-increment-tests.js'),
+    ('OPTIMIZER_TESTS', 'optimizer-tests.js'),
 ]:
     key = '/* ' + marker + ' */'
     assert s.count(key) == 1, key

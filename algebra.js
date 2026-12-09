@@ -69,6 +69,75 @@ function algJoin(a,b,on){
  const result=[];let work=0;
  for(const l of a){const k=key(l,'left');if(k===null)continue;for(const r of index.get(k)||[]){if(++work>1000000)throw Error('Join work limit exceeded');const span=algIntersect(l,r);if(!span)continue;if(Object.keys(l.values).some(k=>Object.hasOwn(r.values,k)))throw Error('Use distinct scan aliases for join columns');result.push({values:{...l.values,...r.values},...span});algCap(result)}}return result;
 }
+/* Adaptive connected join order. Estimates use only already-authorized rows.
+ * Pair estimate counts matching equality-key pairs before interval overlap.
+ * Re-estimate after each actual intermediate. No cross-policy statistics. */
+function algJoinEstimate(a,b,on,budget){
+ const freq=new Map(),key=(r,side)=>{
+  if(++budget.steps>1000000)throw Error('Join planning work limit exceeded');
+  const vals=on.map(k=>algGet(r,k[side]));
+  return vals.some(v=>v===null||typeof v==='object')?null:algKey(vals);
+ };
+ for(const r of b){const k=key(r,'right');if(k!==null)freq.set(k,(freq.get(k)||0)+1)}
+ let pairs=0;for(const r of a){const k=key(r,'left');if(k!==null)pairs+=freq.get(k)||0}
+ return {pairs,cost:a.length+b.length+pairs};
+}
+function algJoinGraph(inputs,edges,engine,depth){
+ if(!Array.isArray(inputs)||inputs.length<2||inputs.length>8||!Array.isArray(edges)||!edges.length||edges.length>32)throw Error('Invalid join graph');
+ const aliases=new Set(),parts=inputs.map(i=>{
+  if(!i||i.op!=='scan'||!i.alias)throw Error('Join graph requires explicitly aliased scans');
+  const alias=algName(i.alias);if(aliases.has(alias))throw Error('Duplicate join alias');aliases.add(alias);
+  return {alias,plan:i,rows:null};
+ });
+ const owner=f=>{algField(f);const [alias,col,...extra]=f.split('.');if(!col||extra.length||!aliases.has(alias))throw Error('Unknown join graph field');return alias};
+ const graph=edges.map(e=>{const left=owner(e.left),right=owner(e.right);if(left===right)throw Error('Join edge must connect two aliases');return {left:e.left,right:e.right,a:left,b:right}});
+ const reached=new Set([parts[0].alias]);let changed=true;
+ while(changed){changed=false;for(const e of graph){if(reached.has(e.a)&&!reached.has(e.b)){reached.add(e.b);changed=true}if(reached.has(e.b)&&!reached.has(e.a)){reached.add(e.a);changed=true}}}
+ if(reached.size!==parts.length)throw Error('Disconnected join graph');
+ for(const p of parts){
+  p.rows=engine.eval(p.plan,depth+1);
+  // Validate all join fields before considering reordering or empty joins.
+  const fields=new Set(graph.flatMap(e=>[...(e.a===p.alias?[e.left]:[]),...(e.b===p.alias?[e.right]:[])]));
+  for(const row of p.rows)for(const f of fields)algGet(row,f);
+ }
+ const connectors=(left,right)=>graph.flatMap(e=>left.has(e.a)&&right.has(e.b)?[{left:e.left,right:e.right}]:left.has(e.b)&&right.has(e.a)?[{left:e.right,right:e.left}]:[]);
+ const budget={steps:0},steps=[];let best=null;
+ const consider=(a,b,on,left,right)=>{
+  if(!on.length)return;
+  const est=algJoinEstimate(left,right,on,budget);
+  if(!best||est.cost<best.cost||(est.cost===best.cost&&est.pairs<best.pairs))best={a,b,on,...est};
+ };
+ for(let i=0;i<parts.length;i++)for(let j=i+1;j<parts.length;j++)consider(i,j,connectors(new Set([parts[i].alias]),new Set([parts[j].alias])),parts[i].rows,parts[j].rows);
+ if(!best)throw Error('No connected join');
+ const order=[parts[best.a].alias,parts[best.b].alias],used=new Set(order);
+ let current=algJoin(parts[best.a].rows,parts[best.b].rows,best.on);
+ steps.push({left:[order[0]],right:order[1],estimatedPairs:best.pairs,estimatedCost:best.cost,actualRows:current.length});
+ while(used.size<parts.length){
+  best=null;for(let i=0;i<parts.length;i++){const p=parts[i];if(!used.has(p.alias))consider(-1,i,connectors(used,new Set([p.alias])),current,p.rows)}
+  if(!best)throw Error('No connected join');
+  const p=parts[best.b],left=[...used];current=algJoin(current,p.rows,best.on);
+  steps.push({left,right:p.alias,estimatedPairs:best.pairs,estimatedCost:best.cost,actualRows:current.length});
+  used.add(p.alias);order.push(p.alias);
+ }
+ engine.joinPlans.push({order,steps,planningRows:budget.steps});
+ // Field order is canonical regardless of the physical join order.
+ return current.map(r=>({...r,values:Object.fromEntries(Object.keys(r.values).sort().map(k=>[k,r.values[k]]))}));
+}
+function algSort(rows,by){
+ if(!Array.isArray(by)||!by.length||by.length>16)throw Error('Invalid sort keys');
+ const fields=by.map(x=>{if(!x||!['asc','desc'].includes(x.direction??'asc')||!['first','last'].includes(x.nulls??'last'))throw Error('Invalid sort key');return {field:algField(x.field),direction:x.direction??'asc',nulls:x.nulls??'last'}});
+ // Decorate once and validate even if the relation contains just one row.
+ const decorated=rows.map((r,i)=>({r,i,keys:fields.map(f=>{const v=algGet(r,f.field);if(v!==null&&!['number','string','boolean'].includes(typeof v))throw Error('Sort keys must be scalar');return v})}));
+ const rank={boolean:0,number:1,string:2};
+ decorated.sort((a,b)=>{
+  for(let i=0;i<fields.length;i++){
+   const x=a.keys[i],y=b.keys[i],f=fields[i];if(x===y)continue;
+   if(x===null||y===null)return (x===null?-1:1)*(f.nulls==='first'?1:-1);
+   const cmp=typeof x!==typeof y?rank[typeof x]-rank[typeof y]:x<y?-1:1;
+   if(cmp)return f.direction==='desc'?-cmp:cmp;
+  }return a.i-b.i;
+ });return decorated.map(x=>x.r);
+}
 function algAggregate(rows,measures){
  return Object.fromEntries(measures.map(m=>{
   if(m.fn==='count'&&m.field===undefined)return [m.as,rows.length];
@@ -87,8 +156,19 @@ function algGroup(rows,by,measures,context){
  const out=[];let work=0;
  for(const g of groups.values()){
   if(context.mode==='snapshot'){out.push({values:{...g.values,...algAggregate(g.rows,measures)},from:context.from,to:context.to});continue}
-  const points=[...new Set(g.rows.flatMap(r=>[r.from,algEnd(r.to)]))].sort((a,b)=>a-b);
-  for(let i=0;i+1<points.length;i++){work+=g.rows.length;if(work>1000000)throw Error('Group work limit exceeded');const from=points[i],end=points[i+1],active=g.rows.filter(r=>r.from<=from&&algEnd(r.to)>from);if(active.length)out.push({values:{...g.values,...algAggregate(active,measures)},from,to:end===Infinity?null:end});algCap(out)}
+  const events=new Map(),event=t=>{if(!events.has(t))events.set(t,{start:[],end:[]});return events.get(t)};
+  for(let i=0;i<g.rows.length;i++){const r=g.rows[i];event(r.from).start.push(i);event(algEnd(r.to)).end.push(i)}
+  const points=[...events.keys()].sort((a,b)=>a-b),active=new Set();
+  for(let i=0;i+1<points.length;i++){
+   const from=points[i],end=points[i+1],e=events.get(from);
+   // Half-open intervals: remove endings before adding starts at the same instant.
+   for(const j of e.end)active.delete(j);for(const j of e.start)active.add(j);
+   work+=e.start.length+e.end.length+active.size*measures.length;if(work>1000000)throw Error('Group work limit exceeded');
+   if(active.size){
+    const rows=[...active].sort((a,b)=>a-b).map(j=>g.rows[j]);
+    out.push({values:{...g.values,...algAggregate(rows,measures)},from,to:end===Infinity?null:end});
+   }algCap(out);
+  }
  }
  return algCoalesce(out);
 }
@@ -104,8 +184,8 @@ function algGraph(edges,p,context){
 }
 class TemporalAlgebra {
  constructor(scan,context,scanIterator=null){if(typeof scan!=='function')throw Error('Scan provider required');this.scan=scan;this.context=context;this.scanIterator=scanIterator;}
- execute(plan){this.nodes=0;this.scanCache=new Map();this.metrics={scans:0,scanRows:0,cacheHits:0};const rows=this.eval(plan,0);return {mode:this.context.mode,revision:this.context.revision,rows:rows.map(r=>({values:r.values,validFrom:r.from,validTo:r.to}))}}
- explain(plan){const result=this.execute(optimizeTemporalPlan(plan));return {plan:optimizeTemporalPlan(plan),mode:result.mode,revision:result.revision,outputRows:result.rows.length,metrics:{...this.metrics}}}
+ execute(plan){this.nodes=0;this.scanCache=new Map();this.metrics={scans:0,scanRows:0,cacheHits:0};this.joinPlans=[];const rows=this.eval(plan,0);return {mode:this.context.mode,revision:this.context.revision,rows:rows.map(r=>({values:r.values,validFrom:r.from,validTo:r.to}))}}
+ explain(plan){const result=this.execute(optimizeTemporalPlan(plan));return {plan:optimizeTemporalPlan(plan),mode:result.mode,revision:result.revision,outputRows:result.rows.length,metrics:{...this.metrics},...(this.joinPlans.length?{joinPlans:this.joinPlans}:{})}}
  *stream(p,depth){
   if(!p||depth>ALG_DEPTH||++this.nodes>128)throw Error('Invalid or oversized query plan');
   if(p.op==='scan'){
@@ -146,6 +226,8 @@ class TemporalAlgebra {
    case'limit':{if(!Number.isInteger(p.count)||p.count<0||p.count>ALG_LIMIT)throw Error('Invalid limit');if(p.count===0)return [];if(this.scanIterator&&algStreamable(p.input)){const out=[];for(const row of this.stream(p.input,depth+1)){out.push(row);if(out.length>=p.count)break}return p.count?out:[]}return input().slice(0,p.count);}
    case'filter':return input().filter(r=>algPredicate(p.where,r));
    case'project':{if(!Array.isArray(p.fields)||!p.fields.length||p.fields.length>64)throw Error('Invalid projection');const fields=p.fields.map(v=>typeof v==='string'?{field:algField(v),as:algField(v)}:{field:algField(v.field),as:algField(v.as)});if(new Set(fields.map(f=>f.as)).size!==fields.length)throw Error('Duplicate projection alias');return input().map(r=>({...r,values:Object.fromEntries(fields.map(f=>[f.as,algGet(r,f.field)]))}))}
+   case'joinGraph':return algJoinGraph(p.inputs,p.edges,this,depth);
+   case'sort':return algSort(input(),p.by);
    case'join':return algJoin(left(),right(),p.on);
    case'leftJoin':case'antiJoin':{
     const a=left(),b=right(),on=p.on;if(!Array.isArray(on)||!on.length||on.length>16)throw Error('Join keys required');on.forEach(k=>{algField(k.left);algField(k.right)});
