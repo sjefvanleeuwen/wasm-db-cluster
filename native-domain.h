@@ -176,7 +176,7 @@ static J security_body(const J& j){
      require(action=="enroll"||action=="stage","Invalid challenge action");
     }else{hex64("nonce");hex64("publicKeyFingerprint");}
     hex64("certificateFingerprint");
-   }else if(op=="identityCancelStage"||op=="identityRetire"){
+   }else if(op=="identityCancelStage"||op=="identityRetire"||op=="identityActivate"){
     require(m.size()==4,"Invalid credential retirement or cancellation intent");count(m.at("slot"),0,6);
     auto epoch=m.at("expectedEpoch").get<std::string>();
     require(!epoch.empty()&&epoch.size()<=20&&epoch.find_first_not_of("0123456789")==std::string::npos&&(epoch.size()==1||epoch[0]!='0')&&(epoch.size()<20||epoch<="18446744073709551615"),"Invalid identity epoch");
