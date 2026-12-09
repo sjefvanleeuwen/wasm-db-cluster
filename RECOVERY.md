@@ -54,3 +54,11 @@ For clusters provisioned from the outset with `RAFTDB_ROTATION_EXPERIMENT=1`, th
 6. Confirm the new active fingerprint, non-voting status, catch-up completion and a current committed write. Use the authenticated membershipPropose API with fresh membership CAS; the legacy local promotion command is intentionally blocked for rotated learners. Verify final membership and a subsequent restart with the new key.
 
 If the journal did not persist the exclusion/stage, the new credential must not be used to bootstrap a voter. Use the separate spare-slot procedure instead. This mode is not interchangeable with earlier experimental database/identity bindings. The new path remains subject to dedicated native/WASI/Wasmer regression verification, independent review and the existing quorum assumptions. There is no live in-place key reload and no same-slot lost-disk recovery.
+
+## Planned same-slot recovery from a lost database volume
+
+Unlike controlled rotation, complete database loss removes the committed journal proving exclusion, staged identity and election state. Do not initialize the old slot from genesis or copy a surviving node's database unchanged.
+
+The experimental offline recovery proof verifier is the first component of a future import path. The design requires (1) a fresh challenge from the recovering host tied to intact independent floor records, (2) exclusion and activation of a fresh key under the current committed stable configuration, (3) an independently trusted recovery authority attesting the exact checkpoint and current voter set, (4) endorsements by a majority of that voter set using their active credentials, (5) exact snapshot and registry digest verification and monotonic floor checks, (6) an atomic import of a non-voting journal preserving term/vote constraints, and (7) subsequent authenticated catch-up and explicit promotion. The current component implements proof verification only. Issuance, durable challenge consumption, snapshot export/import, safe restart and end-to-end lost-disk tests are outstanding.
+
+Use the already verified spare-slot replacement procedure instead if a node has lost its database. There is no supported mechanism for automatic recovery when the independent records or current quorum are also lost.
