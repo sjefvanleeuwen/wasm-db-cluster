@@ -9,7 +9,7 @@ This module is independent of database migration track M. The portable execution
 | W3 | Durable timers, activities, retries, transactional outbox, fencing and recovery | W3a/W3b verified; W3c leader scheduler verified in native CI 48235042276; worker adapter verified by native CI 48235422978; generalized business outbox outstanding |
 | W4 | Parallel tokens, joins, compensation and subflows | Bounded product graph and explicit subflow/compensation paths implemented; native tests passed 48235042276; independent durable child/activity tokens and automatic saga orchestration outstanding |
 | W5 | BPMN/DMN import and validation, human tasks, authorization and AI activities | Strict XML subset, decision tables and task-policy/worker interfaces implemented; native tests passed 48235042276; authenticated task enforcement and broader standard support outstanding |
-| W6 | Browser WASM and WASI/Wasmer host integration | Portable kernel passed Wasmer CI 48235215911; browser and Wasmer verified together in CI 48235349737; latest native/Wasmer verified 48235422978, latest browser pending; full distributed DB adapters outstanding |
+| W6 | Browser WASM and WASI/Wasmer host integration | Portable kernel passed Wasmer CI 48235215911; native, browser and Wasmer all verified in CI 48235422978; full distributed DB adapters outstanding |
 | W7 | Temporal process mining, historical simulation, benchmarks | Native metrics and historical simulation verified 48235215911; benchmark passed native CI 48235422978 |
 
 ## Build
@@ -82,7 +82,7 @@ workflow_model BPMN_FILE VERSION imports a bounded BPMN 2.0 XML subset (one proc
 
 ## W6 — portable builds
 
-The portable C++ workflow regression program is built natively, with Emscripten for actual Chromium execution, and with WASI SDK 34 for Wasmer 7.4.2. WASI uses standard WASM exception handling. Initial native and Wasmer CI passed (48235215911); browser compilation passed but npm ci failed because frontend has no lockfile. The pipeline now uses the repository's pinned Playwright dependency via npm install. All three target jobs passed together in CI 48235349737. Latest native and Wasmer jobs passed in CI 48235422978; latest browser job was still running when this was recorded. These are portable kernel tests with an in-memory store, not proof of replicated SQLite persistence in WASM. Full browser DB adapter, WASI SQLite VFS/network/crypto and production distributed runtime remain outstanding. JS is only test/browser host glue.
+The portable C++ workflow regression program is built natively, with Emscripten for actual Chromium execution, and with WASI SDK 34 for Wasmer 7.4.2. WASI uses standard WASM exception handling. Initial native and Wasmer CI passed (48235215911); browser compilation passed but npm ci failed because frontend has no lockfile. The pipeline now uses the repository's pinned Playwright dependency via npm install. All three target jobs passed together in CI 48235349737. All three target jobs also passed in CI 48235422978, including the expanded portable Engine API checks and native benchmark. These are portable kernel tests with an in-memory store, not proof of replicated SQLite persistence in WASM. Full browser DB adapter, WASI SQLite VFS/network/crypto and production distributed runtime remain outstanding. JS is only test/browser host glue.
 
 ## W7 — temporal process intelligence
 
