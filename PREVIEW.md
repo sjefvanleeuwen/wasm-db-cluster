@@ -86,6 +86,16 @@ sqlite3 "$db" '.backup raftdb-backup.sqlite'
 
 Extract a newer build beside the old build and run the standalone workflow against a restored copy before changing the executable used with your data. For Raft membership, node disk loss, and identity records, use the separate [recovery procedures](RECOVERY.md). Keep the data, certificates and keys, and independent identity records outside the package directories.
 
+### Upgrade an experimental identity cluster
+
+Upgrade the voters and offline recovery tools during a coordinated maintenance window. Stop client writes and confirm stable membership and applied writes. Finish any pending offline publication with its original tools before the upgrade.
+
+1. Stop all nodes and retain a consistent offline backup of their journals and independent identity records.
+2. Update the executables and Wasmer modules together. Keep each slot's data path, identity directory and mirror, runtime, genesis pins, cluster ID, and peer endpoints. Start with `RAFTDB_IDENTITY_MODE=resume`.
+3. Wait for an elected leader and check authenticated `membershipStatus`. Verify the expected voter set, credential epochs, and a known historical read before reopening the cluster to clients.
+
+The newer host reads earlier compacted snapshots and can reconstruct completion receipts for retained committed identity entries. An operation compacted by the older host has no separate completion receipt. Preserve current independent floors during any subsequent recovery. See the [recovery guide](RECOVERY.md) for rollback boundaries.
+
 ## Build the archives locally
 
 Run on Linux x86-64 from a committed checkout. Build native binaries using `build-core.sh`. For the Wasmer package, build the WASI modules with `build-wasi.sh`, and compile the two sidecar binaries as in [the WASI workflow](https://github.com/sjefvanleeuwen/wasm-db-cluster/blob/main/.github/workflows/wasi.yml). Then package each built runtime.

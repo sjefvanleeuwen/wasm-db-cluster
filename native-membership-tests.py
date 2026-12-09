@@ -3,12 +3,18 @@
 # scenario provisions the remaining slots with an explicit sparse genesis.
 import hashlib, json, os, random, select, socket, subprocess, sys, tempfile, time, sqlite3, shutil, ssl as tls_ssl, http.client, base64
 from pathlib import Path
-exe=str(Path(sys.argv[1]).resolve())
+current_exe=str(Path(sys.argv[1]).resolve())
+previous_exe=os.getenv('RAFTDB_PREVIOUS_IDENTITY_HOST')
+if previous_exe:previous_exe=str(Path(previous_exe).resolve())
+previous_module=os.getenv('RAFTDB_PREVIOUS_WASI_RAFT_MODULE')
+exe=previous_exe or current_exe
 experimental="--identity-experiment" in sys.argv[2:]
 rotation=experimental and "--rotation-experiment" in sys.argv[2:]
 enrollment=rotation and "--enrollment" in sys.argv[2:]
 preview_smoke="--preview-smoke" in sys.argv[2:]
 if preview_smoke and not enrollment:raise ValueError('Preview verification requires the enrollment scenario')
+if previous_exe and (not rotation or enrollment or previous_exe==current_exe):
+    raise ValueError('Upgrade verification requires two hosts and the retained-journal rotation scenario')
 cluster_id="1"*64
 def choose_port():
     slots=14
@@ -39,12 +45,17 @@ with tempfile.TemporaryDirectory() as d:
     identity=root/'identities';identity.mkdir(mode=0o700)
     floor_mirror=root/'floor-mirror'
     enrolled=set();mirrored=set()
+    if previous_exe:
+        floor_mirror.mkdir(mode=0o700)
+        mirrored.add(0)
     def env(mode='resume',directory=identity,slot=None):
         result=dict(os.environ,RAFTDB_IDENTITY_DIR=str(directory),RAFTDB_IDENTITY_MODE=mode)
         if slot in mirrored:result['RAFTDB_IDENTITY_FLOOR_MIRROR_DIR']=str(floor_mirror)
         if experimental:result['RAFTDB_CLUSTER_ID']=cluster_id
         if rotation:result['RAFTDB_ROTATION_EXPERIMENT']='1'
         if enrollment:result['RAFTDB_GENESIS_EMPTY_MASK']='24'
+        if previous_module and previous_exe and exe==previous_exe:
+            result['RAFTDB_WASI_RAFT_MODULE']=str(Path(previous_module).resolve())
         return result
     def read_mirrored_registry(slot,directory=identity):
         return json.loads((directory/f'node{slot}.identity').read_text())
@@ -588,6 +599,54 @@ with tempfile.TemporaryDirectory() as d:
             def all_staged():
                 return all(call(i,'membership')['identityRegistry']['records']==expected_records for i in nodes)
             until(all_staged)
+            if previous_exe:
+                first=commit(101,1)['revision']
+                second=commit(102,2)['revision']
+                for i in nodes:
+                    call(i,'compact')
+                    assert call(i,'status')['base']>=staged['proposalIndex']
+                    with sqlite3.connect(root/f'node{i}.sqlite') as conn:
+                        snapshot=conn.execute('SELECT payload FROM native_raft_snapshot').fetchone()[0]
+                        assert 'identityCompletions' not in json.loads(snapshot)
+                cancel={'op':'identityCancelStage','slot':3,'expectedEpoch':'2','stagedFingerprint':fingerprint}
+                l=until(leader)
+                code,cancelled=api(l,cancel,root_token)
+                assert code==202,(code,cancelled)
+                expected_records[3].update(epoch='3',stagedFingerprint='0'*64,stagedPublicKeyFingerprint='0'*64)
+                until(all_staged)
+                for i in nodes:
+                    assert call(i,'status')['base']<cancelled['proposalIndex']
+
+                # Coordinated upgrade with the original journals, pins and independent records.
+                for i in list(nodes):stop(i)
+                hard_floors=[json.loads((identity/f'node{i}.hard-state').read_text()) for i in range(3)]
+                exe=current_exe
+                for i in range(3):start(i)
+                until(leader);until(lambda:stable(7));until(all_staged)
+                for i in nodes:
+                    assert call(i,f'get membershipFacts A {first} 50')[0]['value']=={'v':1}
+                    assert call(i,f'get membershipFacts A {second} 50')[0]['value']=={'v':2}
+                    floor=json.loads((identity/f'node{i}.hard-state').read_text())
+                    assert floor['token']==hard_floors[i]['token']
+                    assert floor['term']>=hard_floors[i]['term'] and floor['commit']>=hard_floors[i]['commit']
+                read_completion(staged['proposalIndex'],404)
+                upgraded_receipt=applied_completion(cancelled,cancel)
+                commit(103,3)
+                for i in nodes:
+                    call(i,'compact')
+                    with sqlite3.connect(root/f'node{i}.sqlite') as conn:
+                        snapshot=conn.execute('SELECT payload FROM native_raft_snapshot').fetchone()[0]
+                        assert cancelled['proposalIndex'] in json.loads(snapshot)['identityCompletions']
+                for i in list(nodes):stop(i)
+                for suffix in ('identity','hard-state','security-floor'):
+                    record=f'node0.{suffix}'
+                    assert (identity/record).read_bytes()==(floor_mirror/record).read_bytes()
+                for i in range(3):start(i)
+                until(leader);until(lambda:stable(7))
+                assert read_completion(cancelled['proposalIndex'])==upgraded_receipt
+                assert receipt_all(103)['outcome']=='applied'
+                print('PASS: coordinated identity upgrade preserves old snapshots, retained operations, history and new writes')
+                sys.exit(0)
             stage_request_body=completion_request(staged['proposalIndex'])
             denied_on_leader(stage_request_body,alice_token,403)
             denied_on_leader(stage_request_body,revoked_token,403)
