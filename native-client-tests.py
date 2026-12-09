@@ -89,6 +89,11 @@ with tempfile.TemporaryDirectory() as d:
         code,r=api(l,{**q,'plan':window},tok)
         assert code==200 and [x['values'] for x in r['rows']]==[{'tenant':'A','v':1,'n':1,'total':1}],(code,r)
         assert api(l,{**q,'plan':{**window,'orderBy':[{'field':'secret'}]}},tok)[0]==400
+        framed={**window,'frame':{'unit':'rows','start':1,'end':'unboundedFollowing'}}
+        code,r=api(l,{**q,'plan':framed},tok)
+        assert code==200 and len(r['rows'])==1 and r['rows'][0]['values']['total'] is None,(code,r)
+        hidden_frame={**framed,'measures':[{'fn':'sum','field':'secret','as':'hidden'}]}
+        assert api(l,{**q,'plan':hidden_frame},tok)[0]==400
         compiled={'op':'query','select':'SELECT v FROM records WHERE v >= ?','params':[1]}
         code,r=api(l,compiled,tok)
         assert code==200 and [x['values'] for x in r['rows']]==[{'v':1}],(code,r)

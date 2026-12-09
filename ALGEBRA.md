@@ -58,7 +58,15 @@ The shared C++ `window` operator appends fields to authorized snapshot rows. Giv
 }
 ```
 
-Ranking supports `row_number`, `rank` and `dense_rank`. Ties follow stable input order for `row_number`. `rank` and `dense_rank` give tied rows the same rank. Aggregate functions use the fixed frame from the first row in the partition through the current ordered row. Window ordering controls the calculation and the output retains input order. Use an outer `sort` to order the result. The operator accepts up to 10,000 input rows and 4 MiB of encoded distinct partition keys.
+Ranking supports `row_number`, `rank` and `dense_rank`. Ties follow stable input order for `row_number`. `rank` and `dense_rank` give tied rows the same rank. Aggregate frames leave ranking unchanged. Window ordering controls the calculation and the output retains input order. Use an outer `sort` to order the result.
+
+The default aggregate frame runs from the first row in the partition through the current row. An explicit `frame` has a `unit`, `start` and `end`. For example, `"frame": {"unit":"rows","start":-2,"end":1}` includes two preceding rows, the current row and one following row when those rows exist in the partition.
+
+- `rows` counts ordered rows. `groups` counts groups tied across the full `orderBy` list. Both use integer offsets from −10,000 to 10,000.
+- `range` uses numeric distance in the direction of the sort. A nonzero finite offset requires one numeric or nullable numeric order key. A zero offset includes the current peer group and supports multiple order keys. For a null current key, finite bounds use the null peer group.
+- All three units accept `"unboundedPreceding"` as the start and `"unboundedFollowing"` as the end. Both bounds are inclusive. Frames are clipped to the partition, and a frame can be empty. On an empty frame, `count` returns zero and other aggregates return null.
+
+The operator accepts up to 10,000 input rows and 4 MiB of encoded distinct partition keys. Framed aggregates combine bounded blocks of authorized input. The original running frame preserves left-to-right accumulation.
 
 ## Standalone analytical materialized views
 
