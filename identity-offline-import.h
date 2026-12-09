@@ -61,6 +61,16 @@ static std::string recovery_file_digest(const std::string& path){
 static bool recovery_exists(const std::string& path){
  struct stat st{};if(lstat(path.c_str(),&st)==0)return true;if(errno!=ENOENT)throw std::runtime_error("Recovery path stat failed");return false;
 }
+// CI-only interruption points. Ordinary experimental builds do not expose
+// a fault injection environment variable.
+static void recovery_test_interrupt(const char* boundary){
+#if defined(RAFTDB_RECOVERY_FAULT_TEST)
+ const char* configured=std::getenv("RAFTDB_TEST_RECOVERY_INTERRUPT");
+ if(configured&&std::string(configured)==boundary)_exit(86);
+#else
+ (void)boundary;
+#endif
+}
 static void recovery_complete_publication(NativeIdentityFence& fence,const nlohmann::json& pending,int slot,const raft_identity::Pin& cluster){
  using namespace raft_identity;using J=nlohmann::json;namespace fs=std::filesystem;
  if(!pending.is_object()||pending.size()!=8)throw std::runtime_error("Invalid pending recovery publication");
@@ -98,6 +108,7 @@ static void recovery_complete_publication(NativeIdentityFence& fence,const nlohm
   throw std::runtime_error("Pending credential binding mismatch");
  Pin manifestDigest{};if(!recovery_digest(wire.data(),wire.size(),manifestDigest))throw std::runtime_error("Recovery manifest digest failed");
  fence.authorize_recovery_publication(recovery_hex(m.nonce.data(),32),recovery_hex(manifestDigest.data(),32),now,epochs,m.configIndex,allowed,m.currentTerm,vote,m.checkpointIndex,certs,keys);
+ recovery_test_interrupt("after-floors");
  if(!published){
 #if defined(SYS_renameat2)
   if(syscall(SYS_renameat2,AT_FDCWD,scratch.c_str(),AT_FDCWD,destination.c_str(),1u)!=0)throw std::runtime_error("Atomic no-replace recovery publication failed");
@@ -105,6 +116,7 @@ static void recovery_complete_publication(NativeIdentityFence& fence,const nlohm
   throw std::runtime_error("Atomic no-replace recovery publication unsupported");
 #endif
  }
+ recovery_test_interrupt("after-rename");
  if(fsync(directory))throw std::runtime_error("Recovery destination sync failed");
  fence.finish_recovery_publication();
  std::cout<<J{{"published",true},{"slot",slot},{"checkpointIndex",m.checkpointIndex},{"voting",false},{"networkStarted",false}}.dump()<<"\n";
@@ -144,7 +156,7 @@ static int offline_recovery_main(int argc,char** argv){
   return 0;
  }
  bool challenge=op=="--recovery-challenge",resume=op=="--recovery-resume";
- if(argc!=((challenge||resume)?8:13))throw std::runtime_error("Usage: --recovery-challenge DB SLOT INITIAL PORT native|wasmer PIN_DIR; --recovery-import DB SLOT INITIAL PORT native|wasmer PIN_DIR CA REPLACEMENT_CERT REPLACEMENT_KEY AUTHORITY_PUBLIC_KEY BUNDLE");
+ if(argc!=((challenge||resume)?8:13))throw std::runtime_error("Usage: --recovery-challenge|--recovery-resume DB SLOT INITIAL PORT native|wasmer PIN_DIR; --recovery-import DB SLOT INITIAL PORT native|wasmer PIN_DIR CA REPLACEMENT_CERT REPLACEMENT_KEY AUTHORITY_PUBLIC_KEY BUNDLE");
  const char* rotation=std::getenv("RAFTDB_ROTATION_EXPERIMENT"),*cluster=std::getenv("RAFTDB_CLUSTER_ID");
  if(!rotation||std::string(rotation)!="1"||!cluster)throw std::runtime_error("Offline recovery requires explicit rotation experiment and cluster");
  expected_cluster=identity_pin(cluster);
@@ -240,6 +252,7 @@ static int offline_recovery_main(int argc,char** argv){
  // Keep scratch on any failure after attempting durable marker publication.
  cleanup.path.clear();
  fence.begin_recovery_publication(pending);
+ recovery_test_interrupt("after-marker");
  recovery_complete_publication(fence,pending,slot,expected_cluster);
  return 0;
 }
