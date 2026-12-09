@@ -296,12 +296,17 @@ with tempfile.TemporaryDirectory() as d:
             reject(args(target),'pending recovery publication')
             offline('--recovery-resume',*offline_args,expected=86,interrupt='after-floors')
             reject(args(target),'pending recovery publication')
-            assert 'Only expired' in offline('--recovery-renew-challenge',*offline_args,expected=1)
             expired=challenge['expires']
+            challenge_record=identity/f'node{target}.recovery-challenge'
+            challenge_record.unlink()
+            assert 'Only expired' in offline('--recovery-renew-challenge',*offline_args,expected=1,now=expired-1)
+            assert 'recovery record unavailable' in offline('--recovery-resume',*offline_args,expected=1,now=expired-1)
+            assert not challenge_record.exists() and not db.exists()
             assert 'authorization expired' in offline('--recovery-resume',*offline_args,expected=1,now=expired)
             renewal=offline('--recovery-renew-challenge',*offline_args,now=expired)
             assert renewal['firstEnrollment'] and renewal['nonce']!=challenge['nonce']
             assert 'outstanding' in offline('--recovery-renew-challenge',*offline_args,expected=1,now=expired)
+            assert 'outside local challenge' in offline('--recovery-renew',*offline_args,*extra,expected=1,now=expired)
             renewed=offline('--enrollment-manifest',checkpoint_paths[0],target,renewal['nonce'],
                             renewal['issued'],renewal['expires'],now=expired)['manifest']
             fresh_votes=[offline('--recovery-endorse',checkpoint_paths[i],renewed,certs/f'node{i}.pem',certs/f'node{i}.key',
@@ -348,7 +353,7 @@ with tempfile.TemporaryDirectory() as d:
             start(target)
             until(lambda:stable(15))
             assert call(target,'receipt 97')['outcome']=='applied'
-            print('PASS: unpinned slot proof, signed learner provisioning, interrupted publication, renewed attestation, promotion and restart')
+            print('PASS: signed learner provisioning, lost challenge record, renewed attestation, promotion and restart')
             sys.exit(0)
         if experimental:
             registry=config['identityRegistry']
@@ -590,7 +595,20 @@ with tempfile.TemporaryDirectory() as d:
                     'activeFingerprint':expected_records[retired]['activeFingerprint']}
             denied_on_leader(retire,alice_token,403)
             denied_on_leader(retire,root_token,409) # still a voter
-            stop(retired);change(mask) # remove an offline voter via the surviving quorum
+            stop(retired)
+            # Simulate the loss of the database and independent registry.
+            # Retain files only to exercise the stale-process case below.
+            lost_records=root/'lost-slot-records'
+            lost_records.mkdir(mode=0o700)
+            saved=[]
+            lost_paths=[*root.glob(f'node{retired}.sqlite*'),*identity.glob(f'node{retired}.*')]
+            for path in lost_paths:
+                if path.suffix=='.lock':continue
+                saved_path=lost_records/path.name
+                path.rename(saved_path)
+                saved.append((path,saved_path))
+            reject(args(retired),'slot not enrolled')
+            change(mask) # remove an offline voter via the surviving quorum
             l=until(leader)
             denied_on_leader({**retire,'expectedEpoch':'0'},root_token,409)
             code,retirement=api(l,retire,root_token)
@@ -610,6 +628,8 @@ with tempfile.TemporaryDirectory() as d:
             assert 'error' in call(l,'membership-propose 31')
             # Old process has not observed retirement. Up-to-date peers deny
             # its original pin; it must not receive fresh writes or rejoin.
+            for path,saved_path in saved:
+                saved_path.rename(path)
             start(retired)
             old_status=call(retired,'status')
             assert call(retired,'membership')['voting'] # stale old configuration, no current quorum
@@ -628,7 +648,7 @@ with tempfile.TemporaryDirectory() as d:
             start(5);change(mask|(1<<5),5)
             until(lambda:receipt_all(105))
             until(all_retired)
-            print('PASS: removed-slot retirement, stale process isolation, forbidden re-promotion and replacement through a distinct pre-pinned learner')
+            print('PASS: full local record loss, removed-slot retirement, stale process isolation and replacement through a distinct pre-pinned learner')
             if rotation:
                 l=until(leader)
                 rotating=next(i for i in (3,5,2,4,1,0) if i in nodes and i!=l)
