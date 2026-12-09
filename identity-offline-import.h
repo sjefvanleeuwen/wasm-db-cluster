@@ -41,6 +41,74 @@ static std::pair<std::string,std::string> recovery_genesis_manifests(const std::
 static void recovery_absent(const std::string& path){
  struct stat st{};if(lstat(path.c_str(),&st)==0||errno!=ENOENT)throw std::runtime_error("Recovery destination or sidecar exists");
 }
+// Hash the exact closed SQLite file, not just its application snapshot.
+static std::string recovery_file_digest(const std::string& path){
+ int fd=open(path.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+ if(fd<0)throw std::runtime_error("Recovery publication file unavailable");
+ struct Guard{int fd;~Guard(){close(fd);}} g{fd};
+ struct stat st{};if(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_uid!=geteuid()||st.st_nlink!=1||(st.st_mode&0077)||st.st_size<=0||st.st_size>64*1024*1024)
+  throw std::runtime_error("Invalid private recovery publication file");
+ std::unique_ptr<EVP_MD_CTX,decltype(&EVP_MD_CTX_free)> md(EVP_MD_CTX_new(),EVP_MD_CTX_free);
+ if(!md||EVP_DigestInit_ex(md.get(),EVP_sha256(),nullptr)!=1)throw std::runtime_error("Recovery file digest init failed");
+ unsigned char b[8192];std::size_t total=0;
+ for(;;){auto n=read(fd,b,sizeof b);if(n<0&&errno==EINTR)continue;if(n<0)throw std::runtime_error("Recovery file read failed");if(!n)break;
+  total+=static_cast<std::size_t>(n);if(total>64u*1024u*1024u||EVP_DigestUpdate(md.get(),b,n)!=1)throw std::runtime_error("Recovery file digest failed");}
+ raft_identity::Pin digest{};unsigned len=0;
+ if(total!=static_cast<std::size_t>(st.st_size)||EVP_DigestFinal_ex(md.get(),digest.data(),&len)!=1||len!=digest.size())throw std::runtime_error("Recovery file digest failed");
+ if(fsync(fd))throw std::runtime_error("Recovery file sync failed");
+ return recovery_hex(digest.data(),digest.size());
+}
+static bool recovery_exists(const std::string& path){
+ struct stat st{};if(lstat(path.c_str(),&st)==0)return true;if(errno!=ENOENT)throw std::runtime_error("Recovery path stat failed");return false;
+}
+static void recovery_complete_publication(NativeIdentityFence& fence,const nlohmann::json& pending,int slot,const raft_identity::Pin& cluster){
+ using namespace raft_identity;using J=nlohmann::json;namespace fs=std::filesystem;
+ if(!pending.is_object()||pending.size()!=8)throw std::runtime_error("Invalid pending recovery publication");
+ RecoveryMessage wire{};auto raw=recovery_unhex(pending.at("manifest"),wire.size());
+ if(raw.size()!=wire.size())throw std::runtime_error("Invalid pending manifest");
+ std::copy(raw.begin(),raw.end(),wire.begin());
+ RecoveryManifest m{};auto now=recovery_now();
+ if(!decode_recovery_message(wire,m)||m.slot!=static_cast<unsigned>(slot)||m.cluster!=cluster||now<m.issued||now>=m.expires)
+  throw std::runtime_error("Pending recovery authorization expired or invalid");
+ auto destination=fence.path(),scratch=pending.at("scratch").get<std::string>(),digest=pending.at("fileDigest").get<std::string>();
+ auto prefix=destination+".recover-";
+ if(scratch.rfind(prefix,0)!=0||scratch.size()!=prefix.size()+6||scratch.substr(prefix.size()).find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")!=std::string::npos)
+  throw std::runtime_error("Invalid pending scratch path");
+ if(digest.size()!=64||digest.find_first_not_of("0123456789abcdef")!=std::string::npos)throw std::runtime_error("Invalid pending file digest");
+ for(const char* suffix:{"-wal","-shm","-journal"}){recovery_absent(destination+suffix);recovery_absent(scratch+suffix);}
+ bool published=recovery_exists(destination),prepared=recovery_exists(scratch);
+ if(published==prepared||recovery_file_digest(published?destination:scratch)!=digest)throw std::runtime_error("Pending recovery file missing, ambiguous or changed");
+ auto parent=fs::path(destination).parent_path().string();
+ int directory=open(parent.c_str(),O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+ if(directory<0)throw std::runtime_error("Recovery destination directory unavailable");
+ struct Dir{int fd;~Dir(){close(fd);}} guard{directory};
+ struct stat ds{};if(fstat(directory,&ds)||ds.st_uid!=geteuid()||(ds.st_mode&0022))throw std::runtime_error("Recovery destination requires an owner-controlled directory");
+ std::array<std::uint64_t,slots> epochs{};std::array<std::string,slots> certs{},keys{};
+ for(const char* name:{"epochs","activeCertificates","activeKeys"})if(!pending.at(name).is_array()||pending.at(name).size()!=slots)throw std::runtime_error("Invalid pending credential floor");
+ for(unsigned i=0;i<slots;++i){
+  auto value=pending.at("epochs")[i].get<std::string>();epochs[i]=std::stoull(value);
+  if(std::to_string(epochs[i])!=value)throw std::runtime_error("Invalid pending epoch");
+  certs[i]=pending.at("activeCertificates")[i].get<std::string>();keys[i]=pending.at("activeKeys")[i].get<std::string>();
+ }
+ if(!pending.at("allowed").is_number_integer()||pending.at("allowed").get<double>()<0||pending.at("allowed").get<double>()>127||
+    !pending.at("vote").is_number_integer()||pending.at("vote").get<double>()< -1||pending.at("vote").get<double>()>=slots)
+  throw std::runtime_error("Invalid pending hard state");
+ unsigned allowed=pending.at("allowed").get<unsigned>();int vote=pending.at("vote").get<int>();
+ if(epochs[slot]!=m.epoch||certs[slot]!=recovery_hex(m.certificate.data(),32)||keys[slot]!=recovery_hex(m.publicKey.data(),32)||(m.voters&~allowed)||!(allowed&(1u<<slot)))
+  throw std::runtime_error("Pending credential binding mismatch");
+ Pin manifestDigest{};if(!recovery_digest(wire.data(),wire.size(),manifestDigest))throw std::runtime_error("Recovery manifest digest failed");
+ fence.authorize_recovery_publication(recovery_hex(m.nonce.data(),32),recovery_hex(manifestDigest.data(),32),now,epochs,m.configIndex,allowed,m.currentTerm,vote,m.checkpointIndex,certs,keys);
+ if(!published){
+#if defined(SYS_renameat2)
+  if(syscall(SYS_renameat2,AT_FDCWD,scratch.c_str(),AT_FDCWD,destination.c_str(),1u)!=0)throw std::runtime_error("Atomic no-replace recovery publication failed");
+#else
+  throw std::runtime_error("Atomic no-replace recovery publication unsupported");
+#endif
+ }
+ if(fsync(directory))throw std::runtime_error("Recovery destination sync failed");
+ fence.finish_recovery_publication();
+ std::cout<<J{{"published",true},{"slot",slot},{"checkpointIndex",m.checkpointIndex},{"voting",false},{"networkStarted",false}}.dump()<<"\n";
+}
 static std::uint64_t recovery_decimal(const std::string& value){
  if(value.empty()||value.size()>20||value.find_first_not_of("0123456789")!=std::string::npos)throw std::runtime_error("Invalid recovery timestamp");
  auto result=std::stoull(value);if(std::to_string(result)!=value)throw std::runtime_error("Noncanonical recovery timestamp");
@@ -75,15 +143,16 @@ static int offline_recovery_main(int argc,char** argv){
   }
   return 0;
  }
- bool challenge=std::string(argv[1])=="--recovery-challenge";
- if(argc!=(challenge?8:13))throw std::runtime_error("Usage: --recovery-challenge DB SLOT INITIAL PORT native|wasmer PIN_DIR; --recovery-import DB SLOT INITIAL PORT native|wasmer PIN_DIR CA REPLACEMENT_CERT REPLACEMENT_KEY AUTHORITY_PUBLIC_KEY BUNDLE");
+ bool challenge=op=="--recovery-challenge",resume=op=="--recovery-resume";
+ if(argc!=((challenge||resume)?8:13))throw std::runtime_error("Usage: --recovery-challenge DB SLOT INITIAL PORT native|wasmer PIN_DIR; --recovery-import DB SLOT INITIAL PORT native|wasmer PIN_DIR CA REPLACEMENT_CERT REPLACEMENT_KEY AUTHORITY_PUBLIC_KEY BUNDLE");
  const char* rotation=std::getenv("RAFTDB_ROTATION_EXPERIMENT"),*cluster=std::getenv("RAFTDB_CLUSTER_ID");
  if(!rotation||std::string(rotation)!="1"||!cluster)throw std::runtime_error("Offline recovery requires explicit rotation experiment and cluster");
  expected_cluster=identity_pin(cluster);
  int slot=static_cast<int>(integer(argv[3],0,6)),initial=static_cast<int>(integer(argv[4],3,7)),port=static_cast<int>(integer(argv[5],1024,65528));
  std::string runtime=argv[6];if(runtime!="native"&&runtime!="wasmer")throw std::runtime_error("Invalid recovery runtime");
  auto manifests=recovery_genesis_manifests(argv[7]);auto genesis=identity_genesis(manifests.first,manifests.second,initial);
- NativeIdentityFence fence(argv[2],slot,initial,port,manifests.first+":"+manifests.second+":"+cluster,runtime+"-rotation-experiment",true);
+ NativeIdentityFence fence(argv[2],slot,initial,port,manifests.first+":"+manifests.second+":"+cluster,runtime+"-rotation-experiment",true,resume);
+ if(resume){recovery_complete_publication(fence,fence.pending_recovery_publication(),slot,expected_cluster);return 0;}
  const auto floors=fence.recovery_floors();const auto& sec=floors.at("security");const auto& hard=floors.at("hardState");
  RecoveryFloor floor{};floor.cluster=expected_cluster;floor.slot=slot;floor.allowed=sec.at("allowed").get<unsigned>();
  for(unsigned i=0;i<slots;++i)floor.epochs[i]=std::stoull(sec.at("epochs")[i].get<std::string>());
@@ -163,14 +232,14 @@ static int offline_recovery_main(int argc,char** argv){
   committedCertificates[i]=recovery_hex(r.active.data(),32);
   committedKeys[i]=recovery_hex(checkpoint.registry.public_key(r.active).data(),32);
  }
- fence.authorize_recovery_publication(recovery_hex(m.nonce.data(),32),recovery_hex(digest.data(),32),now,epochs,m.configIndex,active_mask(checkpoint.registry),m.currentTerm,vote,m.checkpointIndex,committedCertificates,committedKeys);
- // Linux no-replace rename: no window with an overwritten live database or
- // duplicate hard link. If unavailable, fail closed; no unsafe fallback.
-#if defined(SYS_renameat2)
- if(syscall(SYS_renameat2,AT_FDCWD,scratch.c_str(),AT_FDCWD,destination.c_str(),1u)!=0)throw std::runtime_error("Atomic no-replace recovery publication failed");
-#else
- throw std::runtime_error("Atomic no-replace recovery publication unsupported");
-#endif
- cleanup.path.clear();if(fsync(directory))throw std::runtime_error("Recovery destination sync failed");
- std::cout<<J{{"published",true},{"slot",slot},{"checkpointIndex",m.checkpointIndex},{"voting",false},{"networkStarted",false}}.dump()<<"\n";return 0;
+ J pending={{"manifest",recovery_hex(wire.data(),wire.size())},{"scratch",scratch},{"fileDigest",recovery_file_digest(scratch)},
+  {"epochs",J::array()},{"activeCertificates",committedCertificates},{"activeKeys",committedKeys},{"allowed",active_mask(checkpoint.registry)},{"vote",vote}};
+ // Keep epoch values canonical decimal strings in the independent record.
+ for(auto epoch:epochs)pending["epochs"].push_back(std::to_string(epoch));
+ // The pending record is the authorization to resume this exact file only.
+ // Keep scratch on any failure after attempting durable marker publication.
+ cleanup.path.clear();
+ fence.begin_recovery_publication(pending);
+ recovery_complete_publication(fence,pending,slot,expected_cluster);
+ return 0;
 }
