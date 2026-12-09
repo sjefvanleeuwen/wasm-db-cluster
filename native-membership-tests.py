@@ -967,6 +967,14 @@ with tempfile.TemporaryDirectory() as d:
                         if cycle==1:
                             retained=Path(pending['scratch'])
                             assert replacement_challenge['retainedPath']==str(retained)
+                            retained.touch(mode=0o600)
+                            retained.write_bytes(saved_publication)
+                            # A new conflicting scratch path must stop even a
+                            # correctly signed rebuild without consuming it.
+                            assert 'cannot move an ambiguous or changed destination' in offline('--recovery-rebuild',extra,False,now=rebuild_time)
+                            assert retained.read_bytes()==lost_db.read_bytes()==saved_publication
+                            assert not read_mirrored_registry(lost)['challenge']['consumed']
+                            retained.unlink()
                             interrupted=subprocess.run([importer,'--recovery-rebuild',*recovery_args,*map(str,extra)],
                                                        env=dict(offline_env(rebuild_time),RAFTDB_TEST_RECOVERY_INTERRUPT='after-retain'),
                                                        capture_output=True,text=True,timeout=30)
