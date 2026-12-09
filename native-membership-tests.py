@@ -464,7 +464,13 @@ with tempfile.TemporaryDirectory() as d:
                 assert not call(rotating,'membership')['voting']
                 assert not call(rotating,'membership')['identityRegistry']['catchupOnly']
                 until(lambda:receipt_all(107))
-                change(full,rotating)
+                l=until(leader)
+                assert 'error' in call(l,'membership-propose '+str(full))
+                current=call(l,'membership')
+                promote_rotated={'op':'membershipPropose','targetMask':full,'expectedMask':without,'expectedConfigIndex':current['committedConfigIndex']}
+                code,p=api(l,promote_rotated,root_token)
+                assert code==202 and not p['committed'],(code,p)
+                until(lambda:stable(full))
                 commit(108,8)
                 stop(rotating);start(rotating)
                 until(lambda:receipt_all(108))
