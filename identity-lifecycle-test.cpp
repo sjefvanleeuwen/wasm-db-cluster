@@ -79,4 +79,13 @@ int main(){
  constexpr unsigned keysOffset=4+slots*73+32+2+256*32;
  for(unsigned i=0;i<32;++i)malformed[keysOffset+32+i]=malformed[keysOffset+i];
  assert(!history.restore(malformed));
+ assert(!foreign.extends(genesis));
+ assert(history.extends(staged));
+ assert(!staged.extends(history));
+ assert(r.extends(staged));
+ assert(!staged.extends(r));
+ Registry alternative;assert(alternative.apply({3,0,Action::enroll,a,key_for(a)},7));
+ assert(alternative.apply({3,1,Action::stage,d,key_for(d)},7));
+ assert(!alternative.extends(staged));
+ Registry same;assert(same.restore(r.snapshot())&&same.extends(r));
 }
