@@ -60,7 +60,9 @@ The proof and staging APIs remain experimental. Do not mix experimental and ordi
 
 ### Fixed-pin policy and local rollback guard (experimental)
 
-Experimental peer TLS requires a cluster-specific ALPN and exact active certificate/public-key authorization in addition to CA trust. Configured endpoint addresses are routing only. Policy changes invalidate local session generations and discard queued frames at delivery; an in-flight write may already have reached a peer that has not applied the policy. Idle worker sessions close on further activity or timeout, not by a global synchronous socket shutdown.
+Experimental peer TLS requires a cluster-specific ALPN and exact active certificate/public-key authorization in addition to CA trust. Configured endpoint addresses are routing only. Policy changes invalidate local session generations. Workers close invalidated sessions during the next I/O or idle poll, and the consensus queue rechecks authorization at delivery. An in-flight write may already have reached a peer that has yet to apply the policy.
+
+Established sessions recheck the validity window of the local leaf and the verified peer chain. The same window accompanies received frames so an expired credential cannot authorize a frame that was queued before expiry. This depends on a trustworthy host clock.
 
 `RAFTDB_PEER_ENDPOINTS` configures seven numeric IPv4 endpoints in immutable slot order. The rotation experiment also accepts DNS names; a DNS-named local endpoint requires numeric `RAFTDB_PEER_BIND`. Resolution is bounded and cached on outbound writer threads. DNS does not authorize identity, discover membership, support IPv6 or guarantee a multi-datacenter deployment.
 

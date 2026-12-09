@@ -61,7 +61,7 @@ with tempfile.TemporaryDirectory() as d:
             shutil.copyfile(certs/f'node{i}.pem',pins/f'node{i}.pem')
     if experimental and os.getenv('RAFTDB_IDENTITY_TRANSPORT_TEST'):
         ssl('req','-newkey','rsa:2048','-nodes','-subj','/CN=Transport replacement','-keyout',certs/'transport-candidate.key','-out',certs/'transport-candidate.csr')
-        ssl('x509','-req','-in',certs/'transport-candidate.csr','-CA',certs/'ca.pem','-CAkey',certs/'ca.key','-CAcreateserial','-days','2','-out',certs/'transport-candidate.pem')
+        ssl('x509','-req','-in',certs/'transport-candidate.csr','-CA',certs/'ca.pem','-CAkey',certs/'ca.key','-CAcreateserial','-days','1','-out',certs/'transport-candidate.pem')
         subprocess.run([os.environ['RAFTDB_IDENTITY_TRANSPORT_TEST'],str(certs),str(port)],check=True,timeout=45)
     ssl('genpkey','-algorithm','RSA','-pkeyopt','rsa_keygen_bits:2048','-out',certs/'jwt.key')
     ssl('pkey','-in',certs/'jwt.key','-pubout','-out',certs/'jwt.pem')
