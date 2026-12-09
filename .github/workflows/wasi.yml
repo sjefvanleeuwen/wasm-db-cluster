@@ -70,6 +70,15 @@ jobs:
           chmod +x wasmer-dynamic-guest.sh
           c++ -O2 -std=c++17 -DRAFTDB_DYNAMIC_MEMBERSHIP native-wasi-sidecar.cpp -pthread -lssl -lcrypto -o wasi-dist/raftdb-wasi-dynamic-sidecar
           RAFTDB_WASI_GUEST="$PWD/wasmer-dynamic-guest.sh" python3 native-membership-tests.py wasi-dist/raftdb-wasi-dynamic-sidecar
+      - name: Verify experimental identity proof and staging in actual Wasmer guests
+        run: |
+          "$WASI_SDK_PATH/bin/clang++" --target=wasm32-wasip1 -O2 -std=c++17 \
+            -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false -DRAFTDB_LINKED_HOST -DRAFTDB_WASI_PIPE \
+            -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT \
+            -I"$SQLITE_SOURCE" -I"$PWD/wasi-dist/include" native-raft-runtime.cpp raft-node.cpp query-kernel.cpp \
+            "$SQLITE_SOURCE/libsqlite3.a" -lunwind -Wl,-z,stack-size=4194304 -o "$RUNNER_TEMP/identity-experiment.wasm"
+          c++ -O2 -std=c++17 -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT native-wasi-sidecar.cpp -pthread -lssl -lcrypto -o "$RUNNER_TEMP/identity-sidecar"
+          RAFTDB_WASI_RAFT_MODULE="$RUNNER_TEMP/identity-experiment.wasm" RAFTDB_WASI_GUEST="$PWD/wasmer-dynamic-guest.sh" python3 native-membership-tests.py "$RUNNER_TEMP/identity-sidecar" --identity-experiment
       - uses: actions/upload-artifact@v4
         with:
           name: raftdb-wasi-${{ github.event.workflow_run.head_sha || github.sha }}
