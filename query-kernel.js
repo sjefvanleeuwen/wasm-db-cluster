@@ -2,7 +2,7 @@
  * One synchronous instance per host; no await/reentrancy within a call.
  * The reference engine remains available for differential testing. */
 class WasmQueryKernel{
- constructor(module){const x=new WebAssembly.Instance(module,{}).exports;if(x.qk_abi()!==2)throw Error('Unsupported query kernel ABI');this.x=x;this.capacity=x.qk_capacity();this.calls={filter:0,aggregate:0,sort:0,join:0,compound:0,coalesce:0,coverage:0,traverse:0};}
+ constructor(module){this.module=module;const x=new WebAssembly.Instance(module,{}).exports;if(x.qk_abi()!==3)throw Error('Unsupported query kernel ABI');this.x=x;this.capacity=x.qk_capacity();this.calls={filter:0,aggregate:0,sort:0,join:0,compound:0,coalesce:0,coverage:0,traverse:0,stream:0,estimate:0,plan:0};}
  view(name,Type,length=this.capacity){return new Type(this.x.memory.buffer,this.x[name](),length)}
  check(n){if(n<0||n>this.capacity)throw Error('Query kernel capacity exceeded')}
  encodeComparison(rows,p,get){
@@ -70,6 +70,38 @@ class WasmQueryKernel{
   const nodes=this.view('qk_path_nodes',Int32Array,n*9),lengths=this.view('qk_path_length',Int32Array,n),f=this.view('qk_out_from',Float64Array,n),t=this.view('qk_out_to',Float64Array,n);
   this.calls.traverse++;
   return Array.from({length:n},(_,i)=>{const path=Array.from(nodes.subarray(i*9,i*9+lengths[i]),v=>vertices[v]);return {values:{start:p.start,end:path[path.length-1],depth:path.length-1,path},from:f[i],to:t[i]===Infinity?null:t[i]}});
+ }
+ // A cursor owns separate linear memory because nested generators can
+ // suspend while another operator calls the default kernel.
+ buildProbe(right,key){
+  const child=new WasmQueryKernel(this.module),dict=new Map();
+  child.encodeIntervals(right,'right',r=>{const k=key(r);if(k===null)return 0;if(!dict.has(k))dict.set(k,dict.size+1);return dict.get(k)});
+  if(child.x.qk_build(right.length)!==0)throw Error('Query kernel build failed');this.calls.stream++;
+  return {
+   *matches(row,k,budget){
+    const x=child.x,id=k===null?0:dict.get(k)||0;
+    if(x.qk_probe_start(id,row.from,row.to===null?Infinity:row.to)!==0)throw Error('Query kernel probe failed');
+    while(true){
+     const n=x.qk_probe_next(budget.remaining());budget.spend(x.qk_probe_work());
+     if(n===-3)throw Error(budget.message);if(n<0)throw Error('Query kernel probe failed');if(!n)return;
+     const j=child.view('qk_out_right',Int32Array,1)[0],from=child.view('qk_out_from',Float64Array,1)[0],end=child.view('qk_out_to',Float64Array,1)[0];
+     yield {right:right[j],from,to:end===Infinity?null:end};
+    }
+   }
+  };
+ }
+ estimatePairs(a,b,on,get,keyOf){
+  this.check(a.length);this.check(b.length);const ids=new Map(),key=(r,side)=>{const v=on.map(p=>get(r,p[side]));if(v.some(x=>x===null||typeof x==='object'))return 0;const k=keyOf(v);if(!ids.has(k))ids.set(k,ids.size+1);return ids.get(k)};
+  const l=this.view('qk_left_keys',Int32Array),r=this.view('qk_right_keys',Int32Array);
+  for(let i=0;i<b.length;i++)r[i]=key(b[i],'right');for(let i=0;i<a.length;i++)l[i]=key(a[i],'left');
+  const pairs=this.x.qk_estimate_pairs(a.length,b.length);if(pairs<0)throw Error('Join estimate failed');this.calls.estimate++;return pairs;
+ }
+ plan(counts,edges,rates){
+  this.view('qk_plan_counts',Float64Array,8).set(counts);this.view('qk_plan_rates',Float64Array,32).set(rates);
+  this.view('qk_plan_x',Int32Array,32).set(edges.map(e=>e.x));this.view('qk_plan_y',Int32Array,32).set(edges.map(e=>e.y));
+  const n=this.x.qk_plan(counts.length,edges.length);if(n===-2)throw Error('Disconnected join graph');if(n<0)throw Error('Invalid join graph estimates');
+  this.calls.plan++;const [cost,rows,states]=this.view('qk_plan_result',Float64Array,3);
+  return {order:Array.from(this.view('qk_plan_order',Int32Array,n)),cost,rows,states};
  }
  aggregate(values,fn){
   this.check(values.length);this.view('qk_numbers',Float64Array,values.length).set(values);if(this.x.qk_aggregate(values.length)!==0)throw Error('Query kernel aggregate failed');this.calls.aggregate++;

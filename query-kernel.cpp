@@ -9,7 +9,11 @@ static double result[5];
 // The truth stack is bounded independently of row count and AST node count.
 static signed char truth[33][N];
 static i32 truthDepth=0,coverOrder[N],coverScratch[N],pathNodes[N*9],pathLength[N];
-static i32 sortedCount=0;
+static i32 sortedCount=0,sortWork=0,probeCursor=-1,probeWork=0;
+static double probeFrom=0,probeTo=0;
+static double planCounts[8],planRates[32],planCost[256],planRows[256];
+static i32 planX[32],planY[32],planPrev[256],planAdded[256],planOrder[8];
+static double planResult[3];
 template<class Less> static void order_indices(i32* order,i32* tmp,i32 n,Less less){
  for(i32 width=1;width<n;width*=2){
   for(i32 start=0;start<n;start+=2*width){
@@ -33,7 +37,7 @@ static bool size_ok(i32 n){return n>=0&&n<=N;}
 static u32 hash(i32 k){return (u32(k)*2654435761u)&(H-1);}
 static i32 find_slot(i32 k){u32 p=hash(k);while(slot[p]&&slot[p]!=k)p=(p+1)&(H-1);return i32(p);}
 extern "C" {
-i32 qk_abi(){return 2;} i32 qk_capacity(){return N;}
+i32 qk_abi(){return 3;} i32 qk_capacity(){return N;}
 double* qk_lhs(){return lhs;} double* qk_rhs(){return rhs;}
 i32* qk_kinds(){return kinds;} i32* qk_index(){return idx;}
 double* qk_numbers(){return nums;} double* qk_result(){return result;}
@@ -81,12 +85,12 @@ i32 qk_aggregate(i32 n){
 // Stable merge sort of dictionary ranks. NULL ordering is encoded in the ranks.
 i32 qk_sort(i32 n,i32 columns){
  if(!size_ok(n)||columns<1||columns>MAX_KEYS)return -1;
- for(i32 i=0;i<n;++i)idx[i]=i;
+ sortWork=0;for(i32 i=0;i<n;++i)idx[i]=i;
  for(i32 width=1;width<n;width*=2){
   for(i32 start=0;start<n;start+=2*width){
    i32 mid=start+width<n?start+width:n,end=start+2*width<n?start+2*width:n,i=start,j=mid,k=start;
    while(i<mid&&j<end){
-    i32 a=idx[i],b=idx[j],cmp=0;
+    ++sortWork;i32 a=idx[i],b=idx[j],cmp=0;
     for(i32 c=0;c<columns;++c){i32 x=sortRanks[c*N+a],y=sortRanks[c*N+b];if(x!=y){cmp=(x<y?-1:1)*directions[c];break;}}
     scratch[k++]=cmp<=0?idx[i++]:idx[j++];
    }
@@ -179,5 +183,64 @@ i32 qk_traverse(i32 n,i32 root,i32 depth,double from,double to){
   }
   begin=nextBegin;end=count;if(begin==end)break;
  }return count;
+}
+i32 qk_sort_work(){return sortWork;}
+// Persistent build index and resumable single-row probe. The host gives each
+// suspended cursor its own WASM instance; no global cursor state is shared.
+i32 qk_build(i32 b){
+ if(!size_ok(b))return -1;
+ for(i32 i=0;i<H;++i){slot[i]=0;head[i]=-1;tail[i]=-1;}
+ for(i32 j=0;j<b;++j){if(rk[j]<0||!(rf[j]<rt[j]))return -1;if(!rk[j])continue;i32 p=find_slot(rk[j]);slot[p]=rk[j];next[j]=-1;if(head[p]<0)head[p]=j;else next[tail[p]]=j;tail[p]=j;}
+ probeCursor=-1;return 0;
+}
+i32 qk_probe_start(i32 key,double from,double to){
+ if(key<0||!(from<to))return -1;probeFrom=from;probeTo=to;probeCursor=-1;
+ if(key){i32 p=find_slot(key);if(slot[p])probeCursor=head[p];}return 0;
+}
+i32 qk_probe_next(i32 budget){
+ if(budget<0)return -1;probeWork=0;
+ while(probeCursor>=0){
+  if(probeWork==budget)return -3;
+  ++probeWork;i32 j=probeCursor;probeCursor=next[j];double from=probeFrom>rf[j]?probeFrom:rf[j],to=probeTo<rt[j]?probeTo:rt[j];
+  if(from<to){outR[0]=j;outFrom[0]=from;outTo[0]=to;return 1;}
+ }return 0;
+}
+i32 qk_probe_work(){return probeWork;}
+// Equality frequency estimate. Dictionary 0 represents nonmatching NULL.
+double qk_estimate_pairs(i32 a,i32 b){
+ if(!size_ok(a)||!size_ok(b))return -1;
+ for(i32 i=0;i<H;++i){slot[i]=0;head[i]=0;}
+ for(i32 j=0;j<b;++j){if(rk[j]<0)return -1;if(!rk[j])continue;i32 p=find_slot(rk[j]);slot[p]=rk[j];++head[p];}
+ double pairs=0;for(i32 i=0;i<a;++i){if(lk[i]<0)return -1;if(lk[i]){i32 p=find_slot(lk[i]);if(slot[p])pairs+=head[p];}}
+ return pairs;
+}
+double* qk_plan_counts(){return planCounts;} double* qk_plan_rates(){return planRates;}
+i32* qk_plan_x(){return planX;} i32* qk_plan_y(){return planY;}
+i32* qk_plan_order(){return planOrder;} double* qk_plan_result(){return planResult;}
+// Left-deep connected subset dynamic program. Deterministic tie handling:
+// visit masks and candidate indices in ascending order, retain first minimum.
+i32 qk_plan(i32 n,i32 edges){
+ if(n<2||n>8||edges<1||edges>32)return -1;
+ for(i32 i=0;i<n;++i)if(!(planCounts[i]>=0&&planCounts[i]<=50000))return -1;
+ for(i32 j=0;j<edges;++j)if(planX[j]<0||planX[j]>=n||planY[j]<0||planY[j]>=n||planX[j]==planY[j]||!(planRates[j]>=0&&planRates[j]<=1))return -1;
+ const i32 all=(1<<n)-1;const double cap=9007199254740991.0; i32 states=0;
+ for(i32 mask=0;mask<=all;++mask){
+  planPrev[mask]=-1;planAdded[mask]=-1;planCost[mask]=0;double rows=1;
+  for(i32 i=0;i<n;++i)if(mask&(1<<i))rows*=planCounts[i];
+  for(i32 j=0;j<edges;++j)if((mask&(1<<planX[j]))&&(mask&(1<<planY[j])))rows*=planRates[j];
+  planRows[mask]=rows>cap?cap:rows;
+ }
+ for(i32 i=0;i<n;++i){i32 mask=1<<i;planPrev[mask]=0;planAdded[mask]=i;planCost[mask]=planCounts[i];++states;}
+ for(i32 mask=1;mask<=all;++mask){
+  if(planPrev[mask]<0)continue;
+  for(i32 i=0;i<n;++i)if(!(mask&(1<<i))){
+   bool connected=false;for(i32 j=0;j<edges;++j)if((planX[j]==i&&(mask&(1<<planY[j])))||(planY[j]==i&&(mask&(1<<planX[j])))){connected=true;break;}
+   if(!connected)continue;i32 next=mask|(1<<i);double cost=planCost[mask]+planRows[mask]+planCounts[i]+planRows[next];
+   if(planPrev[next]<0||cost<planCost[next]){if(planPrev[next]<0)++states;planPrev[next]=mask;planAdded[next]=i;planCost[next]=cost;}
+  }
+ }
+ if(planPrev[all]<0)return -2;
+ i32 mask=all;for(i32 i=n-1;i>=0;--i){planOrder[i]=planAdded[mask];mask=planPrev[mask];}
+ planResult[0]=planCost[all];planResult[1]=planRows[all];planResult[2]=states;return n;
 }
 }

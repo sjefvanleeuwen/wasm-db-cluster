@@ -7,7 +7,7 @@ function runQueryKernelTests(module,provider){
   const a=e().execute(plan),b=withReferenceQueryKernel(()=>e().execute(plan));same(a,b);
  };
  test('WASM ABI loaded and materialized scalar comparisons run in C++',()=>{
-  const k=currentQueryKernel();check(k?.x.qk_abi()===2,'WASM not active');const before=k.calls.filter;
+  const k=currentQueryKernel();check(k?.x.qk_abi()===3,'WASM not active');const before=k.calls.filter;
   const data={a:[row({v:1}),row({v:'1'}),row({v:null}),row({v:2}),row({v:true}),row({v:'β'}),row({v:'😀'})]};
   for(const op of ['eq','ne','lt','le','gt','ge','isNull'])for(const value of [1,'β',null,true])differential(data,{op:'filter',input:scan('a'),where:{op,field:'v',value}});
   check(k.calls.filter>before,'filter never called WASM');
@@ -77,6 +77,30 @@ function runQueryKernelTests(module,provider){
    const sets={a:data.a,b:data.b.map(r=>({...r,values:{a:r.values.b}}))};
    for(const op of ['intersect','difference'])differential(sets,{op,left:scan('a'),right:scan('b')},c);
   }
+ });
+ test('C++ streaming predicates preserve early LIMIT and do not prefetch',()=>{
+  const k=currentQueryKernel(),before=k.calls.compound;let reads=0,closed=false;
+  const e=new TemporalAlgebra(()=>[],context,function*(){try{for(let i=0;i<100;i++){reads++;yield row({v:i})}}finally{closed=true}});
+  const p={op:'limit',count:1,input:{op:'filter',input:scan('a'),where:{op:'and',args:[{op:'ge',field:'v',value:3},{op:'lt',field:'v',value:5}]}}};
+  same(e.execute(p).rows.map(r=>r.values),[{v:3}]);same(reads,4);check(closed&&k.calls.compound>before,'stream cursor did not terminate');
+ });
+ test('Resumable C++ streaming hash join preserves early termination and nested cursor isolation',()=>{
+  const data={a:[row({a:1}),row({a:2})],b:[row({b:1,c:1}),row({b:1,c:2}),row({b:2,c:3})],c:[row({d:1}),row({d:2}),row({d:3})]};
+  const join={op:'join',left:{op:'join',left:scan('a'),right:scan('b'),on:[{left:'a',right:'b'}]},right:scan('c'),on:[{left:'c',right:'d'}]},p={op:'limit',count:2,input:join},k=currentQueryKernel(),before=k.calls.stream;
+  const e=()=>new TemporalAlgebra(t=>data[t],context,t=>data[t].values());
+  same(e().execute(p),withReferenceQueryKernel(()=>e().execute(p)));check(k.calls.stream>=before+2,'nested cursor not migrated');
+ });
+ test('C++ adaptive pair estimates and connected DP match reference planning',()=>{
+  const data={a:[row({'a.id':1}),row({'a.id':1})],b:[row({'b.aid':1,'b.cid':2}),row({'b.aid':1,'b.cid':3})],c:[row({'c.id':2})]},p={op:'joinGraph',inputs:[{op:'scan',table:'a',alias:'a'},{op:'scan',table:'b',alias:'b'},{op:'scan',table:'c',alias:'c'}],edges:[{left:'a.id',right:'b.aid'},{left:'b.cid',right:'c.id'}]},k=currentQueryKernel(),before=k.calls.estimate;
+  const e=()=>new TemporalAlgebra(t=>data[t],context);same(e().explain(p),withReferenceQueryKernel(()=>e().explain(p)));check(k.calls.estimate>before,'estimate not migrated');
+  const best=k.plan([100,1000,1],[{x:0,y:1},{x:1,y:2}],[0.1,0.001]);same(best.order,[1,2,0]);throws(()=>k.plan([1,1,1],[{x:0,y:1}],[1]));
+ });
+ test('C++ spill runs and partition probes match reference results',()=>{
+  const data={a:[row({a:1}),row({a:2}),row({a:3})],b:[row({b:1,v:7}),row({b:1,v:8}),row({b:2,v:9})]};
+  const factory=()=>{const m=new Map();return {append(k,v){if(!m.has(k))m.set(k,[]);m.get(k).push(JSON.parse(JSON.stringify(v)))},*read(k){yield* m.get(k)||[]},close(){m.clear()}}};
+  const e=()=>new TemporalAlgebra(t=>data[t],context,t=>data[t].values(),{spillFactory:factory,spillOptions:{runRows:2,partitions:4}});
+  const p={op:'sort',input:{op:'join',left:scan('a'),right:scan('b'),on:[{left:'a',right:'b'}]},by:[{field:'v',direction:'desc'}]},k=currentQueryKernel(),before={...k.calls};
+  same(e().execute(p),withReferenceQueryKernel(()=>e().execute(p)));check(k.calls.sort>before.sort&&k.calls.stream>before.stream,'spill operators not migrated');
  });
  return results;
 }

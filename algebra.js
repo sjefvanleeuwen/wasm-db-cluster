@@ -75,6 +75,7 @@ function algJoin(a,b,on){
  * Pair estimate counts matching equality-key pairs before interval overlap.
  * Re-estimate after each actual intermediate. No cross-policy statistics. */
 function algJoinEstimate(a,b,on,budget){
+ const kernel=currentQueryKernel();if(kernel){budget.steps+=a.length+b.length;if(budget.steps>1000000)throw Error('Join planning work limit exceeded');const pairs=kernel.estimatePairs(a,b,on,algGet,algKey);return {pairs,cost:a.length+b.length+pairs}}
  const freq=new Map(),key=(r,side)=>{
   if(++budget.steps>1000000)throw Error('Join planning work limit exceeded');
   const vals=on.map(k=>algGet(r,k[side]));
@@ -104,6 +105,16 @@ function algSpillGraphPlan(inputs,edges,engine,depth){
   const pairs=samples[e.x].length*samples[e.y].length;
   return pairs?Math.max(matches/pairs,1/Math.max(1,counts[e.x]*counts[e.y])):0;
  });
+ const kernel=currentQueryKernel();
+ if(kernel){
+  const best=kernel.plan(counts,graph,rates),used=new Set([best.order[0]]);let plan=inputs[best.order[0]];
+  for(const i of best.order.slice(1)){
+   const on=graph.flatMap(e=>e.y===i&&used.has(e.x)?[{left:e.left,right:e.right}]:e.x===i&&used.has(e.y)?[{left:e.right,right:e.left}]:[]);
+   plan={op:'join',left:plan,right:inputs[i],on};used.add(i);
+  }
+  engine.joinPlans.push({strategy:'bounded-left-deep-dp',order:best.order.map(i=>inputs[i].alias),estimatedCost:best.cost,estimatedRows:best.rows,authorizedCardinalities:counts,states:best.states});
+  return plan;
+ }
  const estimate=mask=>{
   let rows=1;for(let i=0;i<n;i++)if(mask&(1<<i))rows*=counts[i];
   for(let j=0;j<graph.length;j++){const e=graph[j];if((mask&(1<<e.x))&&(mask&(1<<e.y)))rows*=rates[j]}
@@ -246,7 +257,7 @@ class TemporalAlgebra {
    for(const r of (this.scanIterator||this.scan)(table,alias,key,attribute)){if(++this.metrics.scanRows>50000)throw Error('Query scan budget exceeded');yield r}
    return;
   }
-  if(p.op==='filter'){for(const r of this.stream(p.input,depth+1))if(algPredicate(p.where,r)===true)yield r;return}
+  if(p.op==='filter'){const kernel=currentQueryKernel();for(const r of this.stream(p.input,depth+1)){if(kernel?(['and','or','not'].includes(p.where?.op)?kernel.compound([r],p.where,algGet):kernel.filter([r],p.where,algGet)).length:algPredicate(p.where,r)===true)yield r}return}
   if(p.op==='project'){const fields=algProjection(p.fields);for(const r of this.stream(p.input,depth+1))yield algProject(r,fields);return}
   if(p.op==='group'&&this.spillFactory){yield* this.spillGroup(p,depth);return}
   if(p.op==='joinGraph'&&this.spillFactory){yield* this.spillGraph(p,depth);return}
@@ -256,6 +267,15 @@ class TemporalAlgebra {
    if(!Array.isArray(p.on)||!p.on.length||p.on.length>16)throw Error('Join keys required');p.on.forEach(k=>{algField(k.left);algField(k.right)});
    const right=this.eval(p.right,depth+1),index=new Map();
    const key=(r,side)=>{const a=p.on.map(k=>algGet(r,k[side]));return a.some(v=>v===null||typeof v==='object')?null:algKey(a)};
+   const kernel=currentQueryKernel();
+   if(kernel){
+    const probe=kernel.buildProbe(right,r=>key(r,'right'));let work=0;
+    const budget={remaining:()=>1000000-work,spend:n=>{work+=n},message:'Join work limit exceeded'};
+    for(const l of this.stream(p.left,depth+1))for(const hit of probe.matches(l,key(l,'left'),budget)){
+     if(Object.keys(l.values).some(k=>Object.hasOwn(hit.right.values,k)))throw Error('Use distinct scan aliases for join columns');
+     yield {values:{...l.values,...hit.right.values},from:hit.from,to:hit.to};
+    }return;
+   }
    for(const r of right){const k=key(r,'right');if(k===null)continue;if(!index.has(k))index.set(k,[]);index.get(k).push(r)}
    let work=0;
    for(const l of this.stream(p.left,depth+1)){const k=key(l,'left');if(k===null)continue;for(const r of index.get(k)||[]){

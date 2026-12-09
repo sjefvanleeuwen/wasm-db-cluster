@@ -15,7 +15,12 @@ function* externalTemporalSort(input,by,factory,options,stats){
  const c=spillSettings(options),spec=algSortSpec(by),w=spillWorkspace(factory),readers=[];
  let buffer=[],runs=0,seen=0,work=0,heap=[];
  const cmp=(a,b)=>{if(++work>c.maxWork)throw Error('External sort work limit exceeded');return algCompareKeys(a.keys,b.keys,spec)||a.seq-b.seq};
- const flush=()=>{if(!buffer.length)return;if(runs>=c.maxRuns)throw Error('External sort run limit exceeded');buffer.sort(cmp);for(const r of buffer)w.append('s'+runs,r);runs++;buffer=[]};
+ const flush=()=>{if(!buffer.length)return;if(runs>=c.maxRuns)throw Error('External sort run limit exceeded');const kernel=currentQueryKernel();
+  if(kernel){
+   // Sort wrapper rows by their precomputed scalar keys; stable input order
+   // is the global sequence tie-breaker within each run.
+   buffer=kernel.sort(buffer,spec,r=>r.keys,algCompareKeys);work+=kernel.x.qk_sort_work();if(work>c.maxWork)throw Error('External sort work limit exceeded');
+  }else buffer.sort(cmp);for(const r of buffer)w.append('s'+runs,r);runs++;buffer=[]};
  const push=x=>{heap.push(x);let i=heap.length-1;while(i>0){const p=(i-1)>>1;if(cmp(heap[p].item,x.item)<=0)break;heap[i]=heap[p];i=p}heap[i]=x};
  const pop=()=>{const first=heap[0],last=heap.pop();if(heap.length){let i=0;while(i*2+1<heap.length){let j=i*2+1;if(j+1<heap.length&&cmp(heap[j+1].item,heap[j].item)<0)j++;if(cmp(last.item,heap[j].item)<=0)break;heap[i]=heap[j];i=j}heap[i]=last}return first};
  try{
@@ -38,6 +43,16 @@ function* externalTemporalJoin(left,right,on,factory,options,stats){
  // Build right partitions in bounded blocks. Re-read the left partition for
  // each block, so even a skewed key never creates an unbounded hash table.
  function* probe(partition,block){
+  const kernel=currentQueryKernel();
+  if(kernel){
+   const cursor=kernel.buildProbe(block.map(x=>x.r),r=>key(r,'right'));
+   stats.peakBuildRows=Math.max(stats.peakBuildRows,block.length);stats.probePasses++;
+   const budget={remaining:()=>c.maxWork-work,spend:n=>{work+=n},message:'External join work limit exceeded'};
+   for(const l of w.read('l'+partition)){spend();for(const hit of cursor.matches(l.r,l.k,budget)){
+    if(Object.keys(l.r.values).some(k=>Object.hasOwn(hit.right.values,k)))throw Error('Use distinct scan aliases for join columns');
+    stats.outputRows++;yield {values:{...l.r.values,...hit.right.values},from:hit.from,to:hit.to};
+   }}return;
+  }
   const index=new Map();for(const x of block){if(!index.has(x.k))index.set(x.k,[]);index.get(x.k).push(x.r)}
   stats.peakBuildRows=Math.max(stats.peakBuildRows,block.length);stats.probePasses++;
   for(const l of w.read('l'+partition)){spend();for(const r of index.get(l.k)||[]){spend();const span=algIntersect(l.r,r);if(!span)continue;
