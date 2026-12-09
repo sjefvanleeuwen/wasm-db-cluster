@@ -127,6 +127,19 @@ int main(int argc,char** argv){
    auto deadline=Clock::now()+std::chrono::seconds(first?20:5);if(!first)child.write_line(line,deadline);
    for(int i=0;i<1024;++i){auto s=child.read_line(deadline);
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+    if(s.rfind("@identity-hard-state ",0)==0){
+     try{
+      auto state=J::parse(s.substr(21));
+      if(!state.is_object()||state.size()!=3)throw std::runtime_error("Invalid guest hard-state floor");
+      auto bounded=[&](const char* name,int lo,int hi){
+       const auto& v=state.at(name);
+       if(!v.is_number_integer()||v.get<double>()<lo||v.get<double>()>hi)throw std::runtime_error("Invalid guest hard-state value");
+       return v.get<int>();
+      };
+      fence.observe_hard_state(bounded("term",0,2147483647),bounded("vote",-1,6),bounded("commit",0,2147483646));
+     }catch(...){transportFault=true;tls.publish_policy(0);throw;}
+     continue;
+    }
     if(s.rfind("@identity-policy ",0)==0){
      try{
       auto policy=J::parse(s.substr(17));
