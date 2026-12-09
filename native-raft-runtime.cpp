@@ -164,7 +164,9 @@ struct NodeHost {
  Snapshot snapshot;Stage stage;I nextClient=0;
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
  raft_identity::Registry identities;
+ bool identityRecovery=true;int publishedConfig=-1;
 #if !defined(RAFTDB_WASI_PIPE)
+ NativeIdentityFence* securityFence=nullptr;
  std::unique_ptr<raft_identity::ProofService> enrollmentProofs;
 #else
  int proofStageRevision=0,proofStageTerm=0;
@@ -321,23 +323,29 @@ static NodeHost* node=nullptr;
 // This gate can narrow the original TLS pin set, never expand it.
 // A staged or replacement certificate is not a transport credential.
 static void publish_identity_transport(){
- auto& c=*node;
+ auto& c=*node;if(c.identityRecovery)return;
 #if defined(RAFTDB_WASI_PIPE)
  const auto& pins=c.pipeManifest;const auto& keys=c.pipeKeyManifest;
 #else
  const auto pins=c.tls->manifest(),keys=c.tls->key_manifest();
 #endif
- unsigned allowed=0;
+ unsigned allowed=0;std::array<std::uint64_t,7> epochs{};
  for(unsigned i=0;i<raft_identity::slots;++i){
-  const auto& record=c.identities.records()[i];
+  const auto& record=c.identities.records()[i];epochs[i]=record.epoch;
   if(record.epoch&&!record.revoked&&record.active==identity_pin(pins.substr(6+65*i,64))&&
      c.identities.public_key(record.active)==identity_pin(keys.substr(6+65*i,64)))allowed|=1u<<i;
  }
 #if defined(RAFTDB_WASI_PIPE)
- std::cout<<"@identity-policy "<<allowed<<"\n"<<std::flush;
+ nlohmann::json values=nlohmann::json::array();for(auto epoch:epochs)values.push_back(std::to_string(epoch));
+ std::cout<<"@identity-policy "<<nlohmann::json{{"allowed",allowed},{"configIndex",get(23,0)},{"epochs",values}}.dump()<<"\n"<<std::flush;
 #else
- c.tls->publish_policy(allowed);
+ try{
+  if(!c.securityFence)throw std::runtime_error("Security floor unavailable");
+  c.securityFence->observe_security_floor(epochs,get(23,0),allowed);
+  c.tls->publish_policy(allowed);
+ }catch(...){c.tls->publish_policy(0);c.fatal=true;throw;}
 #endif
+ c.publishedConfig=get(23,0);
 }
 #endif
 static int field(const void* bytes,int i){int v;std::memcpy(&v,static_cast<const unsigned char*>(bytes)+i*4,4);return v;}
@@ -457,6 +465,7 @@ extern "C" void host_event(int kind,int who,int index,int value,int request){
   if(node->identities.apply(decoded,static_cast<unsigned>(value)))publish_identity_transport();
   return;
  }
+ if(kind==10&&node->publishedConfig!=get(23,0))publish_identity_transport();
 #endif
  if(kind!=10||request==0)return;
  const auto* p=reinterpret_cast<const char*>(payload_ptr(index));if(!p)throw std::runtime_error("Missing committed command");
@@ -508,7 +517,7 @@ static ClientJson membership_status(){
  const auto& cluster=node->identities.cluster();
  result["identityRegistry"]={{"clusterId",raft_pipe::hex(cluster.data(),cluster.size())},
   {"records",std::move(identities)},{"appliedIndex",get(6,0)},
-  {"transportEnforced",false},{"fixedPinPolicyEnforced",true},{"clusterTlsBinding",true},{"experimental",true}};
+  {"transportEnforced",false},{"fixedPinPolicyEnforced",true},{"clusterTlsBinding",true},{"localSecurityFloor",true},{"experimental",true}};
 #endif
  return result;
 }
@@ -835,7 +844,7 @@ int main(int argc,char** argv){
 #endif
   host.configure();host.recover();
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
-  publish_identity_transport();
+  host.identityRecovery=false;publish_identity_transport();
 #endif
   std::cout<<"{\"ready\":"<<id<<"}\n"<<std::flush;
   std::string line;
@@ -889,11 +898,12 @@ int main(int argc,char** argv){
   Db db(argv[1]);db.init();db.exec("PRAGMA synchronous=FULL");NodeHost host(db,id,n,port);node=&host;if(argc>=10)host.tls=std::make_unique<NativeTlsTransport>(id,n,port,argv[6],argv[7],argv[8],argv[9]);else host.open();
 #endif
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+  host.securityFence=&fence;
   host.enrollmentProofs=std::make_unique<raft_identity::ProofService>(expected_cluster,argv[6]);
 #endif
   host.configure();host.recover();
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
-  publish_identity_transport();
+  host.identityRecovery=false;publish_identity_transport();
 #endif
   if(argc==18)host.api=std::make_unique<NativeClientGateway>(int(integer(argv[11],1024,65535)),argv[12],argv[13],argv[14],argv[15],argv[16],argv[17]);
   std::cout<<"{\"ready\":"<<id<<"}\n"<<std::flush;
