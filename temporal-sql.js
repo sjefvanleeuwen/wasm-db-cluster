@@ -23,7 +23,7 @@ function sqlCreateName(ddl){
  const s=sqlStatement(ddl),m=/^CREATE\s+TABLE\s+([A-Za-z][A-Za-z0-9_]{0,47})\s*\(/i.exec(s.sql);
  if(!m)throw Error('Use CREATE TABLE name (...) with a primary key');
  const name=m[1].toLowerCase();sqlIdentifier(name);
- if(name==='inventory'||name==='sqlschema'||name.startsWith('sqlite_'))throw Error('Reserved table name');
+ if(['inventory','sqlschema','securityidentity','securitypolicy'].includes(name)||name.startsWith('sqlite_'))throw Error('Reserved table name');
  if(s.tokens.some(t=>['AUTOINCREMENT','REFERENCES','GENERATED','RANDOM','RANDOMBLOB','CURRENT_TIMESTAMP','CURRENT_DATE','CURRENT_TIME','DATETIME','DATE','TIME','JULIANDAY','STRFTIME','UNIXEPOCH'].includes(t)))throw Error('Unsupported DDL feature or nondeterministic constraint');
  return name;
 }

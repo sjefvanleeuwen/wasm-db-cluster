@@ -11,6 +11,8 @@ for marker, file in [
     ('DB_PROVIDERS', 'providers.js'),
     ('TEMPORAL_RUNTIME', 'temporal.js'),
     ('SQL_RUNTIME', 'temporal-sql.js'),
+    ('SECURITY_RUNTIME', 'security.js'),
+    ('ALGEBRA_RUNTIME', 'algebra.js'),
     ('DB_RUNTIME', 'database.js'),
     ('PROVIDER_TESTS', 'provider-tests.js'),
     ('RAFT_TESTS', 'tests.js'),
@@ -18,6 +20,8 @@ for marker, file in [
     ('TEMPORAL_TESTS', 'temporal-tests.js'),
     ('RECOVERY_TESTS', 'recovery-tests.js'),
     ('SQL_TESTS', 'sql-tests.js'),
+    ('SECURITY_TESTS', 'security-tests.js'),
+    ('ALGEBRA_TESTS', 'algebra-tests.js'),
 ]:
     key = '/* ' + marker + ' */'
     assert s.count(key) == 1, key

@@ -1,0 +1,111 @@
+/* Language-neutral temporal algebra. No direct SQL or provider dependency.
+ * Scans must be supplied by a trusted host; the secured gateway filters before
+ * any relational operator runs. Intervals are half-open, null = infinity. */
+const ALG_LIMIT=10000,ALG_DEPTH=32,ALG_MIN=-8640000000000000;
+function algName(v){if(typeof v!=='string'||!/^[A-Za-z][A-Za-z0-9_]{0,47}$/.test(v)||['constructor','prototype','__proto__'].includes(v))throw Error('Invalid relation/alias');return v}
+function algField(v){if(typeof v!=='string'||!v.split('.').every(p=>/^[A-Za-z][A-Za-z0-9_]{0,47}$/.test(p)&&!['constructor','prototype','__proto__'].includes(p)))throw Error('Invalid field');return v}
+function algEnd(v){return v===null?Infinity:v}
+function algIntersect(a,b){const from=Math.max(a.from,b.from),end=Math.min(algEnd(a.to),algEnd(b.to));return from<end?{from,to:end===Infinity?null:end}:null}
+function algKey(v){return JSON.stringify(temporalJSON(v))}
+function algGet(row,k){algField(k);if(!Object.hasOwn(row.values,k))throw Error('Unavailable query field');return row.values[k]}
+function algCap(rows){if(rows.length>ALG_LIMIT)throw Error('Temporal query row limit exceeded');return rows}
+function algCompare(a,b){if(a===null||b===null||typeof a!==typeof b||!['string','number','boolean'].includes(typeof a))return null;return a===b?0:a<b?-1:1}
+function algPredicate(p,r,depth=0){
+ if(!p||depth>ALG_DEPTH)throw Error('Invalid predicate');
+ if(['and','or'].includes(p.op)){if(!Array.isArray(p.args)||!p.args.length||p.args.length>32)throw Error('Invalid predicate operands');const args=p.args.map(q=>algPredicate(q,r,depth+1));return p.op==='and'?args.every(Boolean):args.some(Boolean)}
+ if(p.op==='not')return !algPredicate(p.arg,r,depth+1);
+ const a=algGet(r,p.field);if(p.op==='isNull')return a===null;
+ const b=Object.hasOwn(p,'other')?algGet(r,p.other):p.value;
+ const c=algCompare(a,b);if(c===null)return false;
+ switch(p.op){case'eq':return c===0;case'ne':return c!==0;case'lt':return c<0;case'le':return c<=0;case'gt':return c>0;case'ge':return c>=0;default:throw Error('Unknown predicate')}
+}
+function algebraContext(store,o={},maxRevision=store.latest().tx){
+ if(!o||typeof o!=='object'||Array.isArray(o))throw Error('Invalid temporal context');
+ if(o.mode!==undefined&&!['snapshot','interval'].includes(o.mode))throw Error('Invalid temporal query mode');
+ if(o.mode!=='interval'&&(o.from!==undefined||o.to!==undefined))throw Error('Interval bounds require interval mode');
+ if(o.mode==='interval'&&o.validAt!==undefined)throw Error('Choose validAt or interval');
+ const revision=store.resolve(o);if(revision>maxRevision)throw Error('Revision unavailable');
+ const explicitTime=['validAt','asOf','knownAt','knownHlc','from','to'].some(k=>o[k]!==undefined);
+ if(o.mode==='interval'){const from=temporalInstant(o.from??ALG_MIN),to=o.to==null?null:temporalInstant(o.to);if(to!==null&&to<=from)throw Error('Invalid interval');return {mode:'interval',from,to,revision,explicitTime:true}}
+ const validAt=temporalInstant(o.validAt??store.clock());return {mode:'snapshot',validAt,from:validAt,to:validAt+1,revision,explicitTime};
+}
+function algebraScan(store,c,table,alias,filter=x=>x){
+ algName(table);if(alias!==undefined)algName(alias);
+ const raw=c.mode==='interval'?store.during({table,from:c.from,to:c.to,asOf:c.revision}):store.query({table,validAt:c.validAt,asOf:c.revision});
+ const out=[];for(const fact of raw){
+  const values=filter(fact.value);if(!values)continue;
+  const span=c.mode==='snapshot'?{from:c.from,to:c.to}:algIntersect({from:fact.validFrom,to:fact.validTo},c);if(!span)continue;
+  out.push({values:alias?Object.fromEntries(Object.entries(values).map(([k,v])=>[alias+'.'+k,v])):values,...span});
+ }return algCap(out);
+}
+function algCoalesce(rows){
+ const groups=new Map();for(const r of rows){const k=algKey(r.values);if(!groups.has(k))groups.set(k,[]);groups.get(k).push(r)}
+ const result=[];for(const a of groups.values()){
+  a.sort((x,y)=>x.from-y.from||algEnd(x.to)-algEnd(y.to));let current;
+  for(const r of a){if(!current||r.from>algEnd(current.to)){current={values:r.values,from:r.from,to:r.to};result.push(current)}else{const end=Math.max(algEnd(current.to),algEnd(r.to));current.to=end===Infinity?null:end}}
+ }return algCap(result);
+}
+function algSubtract(a,b){
+ let spans=[{from:a.from,to:a.to}];for(const r of b){const next=[];for(const s of spans){const overlap=algIntersect(s,r);if(!overlap){next.push(s);continue}if(s.from<overlap.from)next.push({from:s.from,to:overlap.from});if(algEnd(overlap.to)<algEnd(s.to))next.push({from:overlap.to,to:s.to})}spans=next}return spans.map(s=>({values:a.values,...s}));
+}
+function algJoin(a,b,on){
+ if(!Array.isArray(on)||!on.length||on.length>16)throw Error('Join keys required');for(const p of on){algField(p.left);algField(p.right)}
+ const index=new Map(),key=(row,side)=>{const a=on.map(p=>algGet(row,p[side]));return a.some(v=>v===null||typeof v==='object')?null:algKey(a)};
+ for(const r of b){const k=key(r,'right');if(k===null)continue;if(!index.has(k))index.set(k,[]);index.get(k).push(r)}
+ const result=[];let work=0;
+ for(const l of a){const k=key(l,'left');if(k===null)continue;for(const r of index.get(k)||[]){if(++work>1000000)throw Error('Join work limit exceeded');const span=algIntersect(l,r);if(!span)continue;if(Object.keys(l.values).some(k=>Object.hasOwn(r.values,k)))throw Error('Use distinct scan aliases for join columns');result.push({values:{...l.values,...r.values},...span});algCap(result)}}return result;
+}
+function algAggregate(rows,measures){
+ return Object.fromEntries(measures.map(m=>{
+  if(m.fn==='count'&&m.field===undefined)return [m.as,rows.length];
+  const values=rows.map(r=>algGet(r,m.field)).filter(v=>v!==null);
+  if(m.fn==='count')return [m.as,values.length];if(!values.length)return [m.as,null];
+  if(values.some(v=>typeof v!=='number'||!Number.isFinite(v)))throw Error('Numeric aggregation requires numbers');
+  let value;if(m.fn==='sum'||m.fn==='avg'){value=values.reduce((a,b)=>a+b,0);if(m.fn==='avg')value/=values.length}else if(m.fn==='min')value=Math.min(...values);else if(m.fn==='max')value=Math.max(...values);else throw Error('Unknown aggregate');
+  if(!Number.isFinite(value))throw Error('Aggregate overflow');return [m.as,value];
+ }));
+}
+function algGroup(rows,by,measures,context){
+ if(!Array.isArray(by)||by.length>16||!Array.isArray(measures)||!measures.length||measures.length>16)throw Error('Invalid grouping');
+ by.forEach(algField);const names=new Set(by);for(const m of measures){algField(m.as);if(names.has(m.as)||!['count','sum','avg','min','max'].includes(m.fn))throw Error('Invalid aggregate');names.add(m.as);if(m.field!==undefined||m.fn!=='count')algField(m.field)}
+ const groups=new Map();for(const r of rows){const values=Object.fromEntries(by.map(k=>[k,algGet(r,k)])),key=algKey(values);if(!groups.has(key))groups.set(key,{values,rows:[]});groups.get(key).rows.push(r)}
+ if(!groups.size&&!by.length&&context.mode==='snapshot')groups.set('{}',{values:{},rows:[]});
+ const out=[];let work=0;
+ for(const g of groups.values()){
+  if(context.mode==='snapshot'){out.push({values:{...g.values,...algAggregate(g.rows,measures)},from:context.from,to:context.to});continue}
+  const points=[...new Set(g.rows.flatMap(r=>[r.from,algEnd(r.to)]))].sort((a,b)=>a-b);
+  for(let i=0;i+1<points.length;i++){work+=g.rows.length;if(work>1000000)throw Error('Group work limit exceeded');const from=points[i],end=points[i+1],active=g.rows.filter(r=>r.from<=from&&algEnd(r.to)>from);if(active.length)out.push({values:{...g.values,...algAggregate(active,measures)},from,to:end===Infinity?null:end});algCap(out)}
+ }
+ return algCoalesce(out);
+}
+function algGraph(edges,p,context){
+ const fromField=algField(p.fromField),toField=algField(p.toField),maxDepth=p.maxDepth??4;
+ if(!Number.isInteger(maxDepth)||maxDepth<1||maxDepth>8||!['string','number'].includes(typeof p.start))throw Error('Invalid graph traversal');
+ const index=new Map();for(const r of edges){const a=algGet(r,fromField),b=algGet(r,toField);if(!['string','number'].includes(typeof a)||!['string','number'].includes(typeof b))throw Error('Invalid graph endpoint');const k=algKey(a);if(!index.has(k))index.set(k,[]);index.get(k).push({r,b})}
+ let frontier=[{node:p.start,path:[p.start],from:context.from,to:context.to}],out=[],work=0;
+ for(let depth=1;depth<=maxDepth&&frontier.length;depth++){
+  const next=[];for(const f of frontier)for(const e of index.get(algKey(f.node))||[]){if(++work>1000000)throw Error('Graph work limit exceeded');if(f.path.includes(e.b))continue;const span=algIntersect(f,e.r);if(!span)continue;const path=[...f.path,e.b];out.push({values:{start:p.start,end:e.b,depth,path},...span});next.push({node:e.b,path,...span});algCap(out)}
+  frontier=next;
+ }return algCoalesce(out);
+}
+class TemporalAlgebra {
+ constructor(scan,context){if(typeof scan!=='function')throw Error('Scan provider required');this.scan=scan;this.context=context;}
+ execute(plan){this.nodes=0;const rows=this.eval(plan,0);return {mode:this.context.mode,revision:this.context.revision,rows:rows.map(r=>({values:r.values,validFrom:r.from,validTo:r.to}))}}
+ eval(p,depth){
+  if(!p||typeof p!=='object'||depth>ALG_DEPTH||++this.nodes>128)throw Error('Invalid or oversized query plan');
+  const input=()=>this.eval(p.input,depth+1),left=()=>this.eval(p.left,depth+1),right=()=>this.eval(p.right,depth+1);
+  switch(p.op){
+   case'scan':return algCap(this.scan(algName(p.table),p.alias));
+   case'filter':return input().filter(r=>algPredicate(p.where,r));
+   case'project':{if(!Array.isArray(p.fields)||!p.fields.length||p.fields.length>64)throw Error('Invalid projection');const fields=p.fields.map(v=>typeof v==='string'?{field:algField(v),as:algField(v)}:{field:algField(v.field),as:algField(v.as)});if(new Set(fields.map(f=>f.as)).size!==fields.length)throw Error('Duplicate projection alias');return input().map(r=>({...r,values:Object.fromEntries(fields.map(f=>[f.as,algGet(r,f.field)]))}))}
+   case'join':return algJoin(left(),right(),p.on);
+   case'union':return algCoalesce(algCap([...left(),...right()]));
+   case'difference':{const a=left(),b=right(),index=new Map();for(const r of b){const k=algKey(r.values);if(!index.has(k))index.set(k,[]);index.get(k).push(r)}let out=[],work=0;for(const r of a){const hits=index.get(algKey(r.values))||[];work+=hits.length;if(work>1000000)throw Error('Difference work limit exceeded');out.push(...algSubtract(r,hits));algCap(out)}return algCoalesce(out)}
+   case'group':return algGroup(input(),p.by,p.measures,this.context);
+   case'traverse':return algGraph(input(),p,this.context);
+   case'coalesce':return algCoalesce(input());
+   default:throw Error('Unsupported temporal algebra operator');
+  }
+ }
+}
+if(typeof module!=='undefined')module.exports={TemporalAlgebra,algebraContext,algebraScan,algIntersect};
