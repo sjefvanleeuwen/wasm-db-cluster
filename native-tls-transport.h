@@ -66,7 +66,9 @@ private:
  SSL_CTX* ctx=nullptr;Socket listener;
  std::vector<Pin> pins;
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
- std::vector<Pin> keyPins;
+ std::vector<Pin> keyPins,activePins,activeKeys;
+ Pin localPin{},localKey{};
+ std::mutex credentialMutex;
  raft_identity::TransportGate gate;
  std::string clusterProtocol;
  std::vector<unsigned char> alpnWire;
@@ -87,6 +89,13 @@ private:
   if(!cert||X509_digest(cert,EVP_sha256(),p.data(),&len)!=1||len!=p.size())throw std::runtime_error("Invalid TLS certificate digest");
   return p;
  }
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+ static Pin keyDigest(X509* cert){
+  Pin p{};unsigned len=0;
+  if(!cert||X509_pubkey_digest(cert,EVP_sha256(),p.data(),&len)!=1||len!=p.size())throw std::runtime_error("Invalid TLS public key digest");
+  return p;
+ }
+#endif
  static Pin readPin(const std::string& path
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
  ,Pin& keyPin
@@ -97,8 +106,7 @@ private:
   if(!f)throw std::runtime_error("Missing pinned peer certificate: "+path);
   std::unique_ptr<X509,decltype(&X509_free)> x(PEM_read_X509(f.get(),nullptr,nullptr,nullptr),&X509_free);
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
-  unsigned int len=0;
-  if(!x||X509_pubkey_digest(x.get(),EVP_sha256(),keyPin.data(),&len)!=1||len!=keyPin.size())throw std::runtime_error("Invalid TLS public key digest");
+  keyPin=keyDigest(x.get());
 #endif
   return digest(x.get());
  }
@@ -175,7 +183,12 @@ private:
   std::unique_ptr<X509,decltype(&X509_free)> cert(SSL_get1_peer_certificate(s.ssl),&X509_free);
   if(!cert)return -1;
   Pin p=digest(cert.get());
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+  Pin key=keyDigest(cert.get());std::lock_guard<std::mutex> lock(credentialMutex);
+  for(int i=0;i<n;++i)if(gate.valid(s.ticket,id,i)&&activePins[i]==p&&activeKeys[i]==key)return i;
+#else
   for(int i=0;i<n;++i)if(i!=id&&pins[i]==p)return i;
+#endif
   return -1;
  }
  bool transfer(Session& s,Frame& frame,bool write){
@@ -306,7 +319,11 @@ private:
   if(ctx){SSL_CTX_free(ctx);ctx=nullptr;}
  }
 public:
- NativeTlsTransport(int self,int count,int base,const std::string& ca,const std::string& cert,const std::string& key,const std::string& directory):id(self),n(count),port(base){
+ NativeTlsTransport(int self,int count,int base,const std::string& ca,const std::string& cert,const std::string& key,const std::string& directory
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+ ,bool allowReplacement=false
+#endif
+ ):id(self),n(count),port(base){
   try{
    for(int i=0;i<n;++i){
     const auto path=directory+"/node"+std::to_string(i)+".pem";
@@ -325,7 +342,14 @@ public:
       SSL_CTX_load_verify_locations(ctx,ca.c_str(),nullptr)!=1||
       SSL_CTX_use_certificate_chain_file(ctx,cert.c_str())!=1||
       SSL_CTX_use_PrivateKey_file(ctx,key.c_str(),SSL_FILETYPE_PEM)!=1||
-      SSL_CTX_check_private_key(ctx)!=1||digest(SSL_CTX_get0_certificate(ctx))!=pins[id])throw std::runtime_error("TLS configuration or local certificate pin mismatch");
+      SSL_CTX_check_private_key(ctx)!=1)throw std::runtime_error("TLS configuration or local certificate pin mismatch");
+#if !defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+   if(digest(SSL_CTX_get0_certificate(ctx))!=pins[id])throw std::runtime_error("TLS configuration or local certificate pin mismatch");
+#else
+   localPin=digest(SSL_CTX_get0_certificate(ctx));localKey=keyDigest(SSL_CTX_get0_certificate(ctx));
+   if(!allowReplacement&&(localPin!=pins[id]||localKey!=keyPins[id]))throw std::runtime_error("TLS configuration or local certificate pin mismatch");
+   activePins=pins;activeKeys=keyPins;
+#endif
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
    const char* configured=std::getenv("RAFTDB_CLUSTER_ID");std::string cluster=configured?configured:"";
    if(cluster.size()!=64||cluster.find_first_not_of("0123456789abcdef")!=std::string::npos||cluster.find_first_not_of('0')==std::string::npos)throw std::runtime_error("Invalid TLS cluster ID");
@@ -356,9 +380,27 @@ public:
   return value;
  }
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
- // Publish only the allowed subset of the original immutable pins.
- // Substitution is deliberately unsupported by this transport increment.
- void publish_policy(unsigned mask){gate.publish(mask);}
+ // Trusted publisher supplies exactly one active certificate/key pair per
+ // enabled slot. The original manifest remains immutable for genesis.
+ // A local certificate mismatch closes both directions of the local gate.
+ // The host currently uses only publish_policy; replacement publication
+ // must not be exposed until the replicated rotation protocol is ready.
+ void publish_credentials(unsigned mask,const std::vector<Pin>& certificates,const std::vector<Pin>& keys){
+  if(mask>=128||certificates.size()!=pins.size()||keys.size()!=pins.size()||(mask&~((1u<<n)-1)))throw std::runtime_error("Invalid TLS credential policy");
+  for(int i=0;i<n;++i)if(mask&(1u<<i)){
+   if(certificates[i]==Pin{}||keys[i]==Pin{})throw std::runtime_error("Missing active credential");
+   for(int j=0;j<i;++j)if((mask&(1u<<j))&&(certificates[i]==certificates[j]||keys[i]==keys[j]))throw std::runtime_error("Duplicate active credential");
+  }
+  std::lock_guard<std::mutex> lock(credentialMutex);
+  bool changed=activePins!=certificates||activeKeys!=keys;
+  if(localPin!=certificates[id]||localKey!=keys[id])mask=0;
+  // Copy into temporaries before publishing so allocation failures never
+  // leave a partially changed pin/key map visible to a reader.
+  auto nextPins=certificates,nextKeys=keys;
+  gate.publish(mask,changed);
+  activePins.swap(nextPins);activeKeys.swap(nextKeys);
+ }
+ void publish_policy(unsigned mask){publish_credentials(mask,pins,keyPins);}
  std::string key_manifest()const{
   static const char* hex="0123456789abcdef";std::string value="tls13:";
   for(const auto& pin:keyPins){for(auto b:pin){value+=hex[b>>4];value+=hex[b&15];}value+=':';}
