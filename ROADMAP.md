@@ -4,10 +4,10 @@ Security-first, provider-neutral, temporal-by-default architecture. Keep core an
 
 | Phase | Deliverable | Status |
 |---|---|---|
-| 1 | Stabilize Raft, SQLite, persistence, snapshots and temporal SQL; verify native, WASM and browser pipelines | Core, cross-process persistence and browser deployment passed (123 tests/provider) |
+| 1 | Stabilize Raft, SQLite, persistence, snapshots and temporal SQL; verify native, WASM and browser pipelines | Core, cross-process persistence and browser deployment passed (150 tests/provider) |
 | 2 | Identity provider, RBAC, ABAC, row/column and tenant policies, temporal grants, audit, secure execution boundary; authenticated transport and production host | PARKED — functional baseline accepted for continued development; 123 tests/provider and native security integration passed. Maintenance and regression fixes only; production hardening deferred |
-| 3 | Language-neutral temporal relational algebra: selection, projection, interval joins, union/difference, grouping, graph traversal, integrity, planner | ACTIVE — 134 tests/provider passed; adaptive join planning, interval aggregation and grouped/ordered SELECT verified. External sort LIMIT fix, indexed scalar attributes, bounded delete cascades, external grouping and multi-join DP planner, and synthetic benchmarks implemented; latest CI pending |
-| 4 | Analytical provider, temporal OLAP, window functions, cubes/materialized views, forecasting and scenario analysis | Planned |
+| 3 | Language-neutral temporal relational algebra: selection, projection, interval joins, union/difference, grouping, graph traversal, integrity, planner | PARKED — functional baseline accepted; 150 tests/provider and native external-memory tests passed; synthetic benchmarks recorded. Maintenance and regression fixes only |
+| 4 | Analytical provider, temporal OLAP, window functions, cubes/materialized views, forecasting and scenario analysis | Next — not started |
 | 5 | Temporal SPARQL and ontology engine, semantic relationships and inference | Planned |
 | 6 | Governed AI agents, tool access, decision provenance and temporal context | Planned |
 
@@ -25,4 +25,40 @@ Security-first, provider-neutral, temporal-by-default architecture. Keep core an
 
 ## Phase 2 feature freeze
 
-Phase 2 is parked as of 2026-12-09. Continue running all security tests and fix regressions or newly identified security defects; do not add discretionary security features during phase 3. Revisit before production exposure: independent security review, certificate lifecycle, direct KMS integration, distributed audit aggregation, cluster-wide tenant quotas, operational hardening and resource isolation for untrusted queries. The accepted development baseline is not a production security certification. Phase 3 is the active feature-development priority.
+Phase 2 is parked as of 2026-12-09. Continue running all security tests and fix regressions or newly identified security defects; do not add discretionary security features during phase 3. Revisit before production exposure: independent security review, certificate lifecycle, direct KMS integration, distributed audit aggregation, cluster-wide tenant quotas, operational hardening and resource isolation for untrusted queries. The accepted development baseline is not a production security certification. Phase 3 is also parked; phase 4 is the next major feature-development priority.
+
+
+## Phase 3 feature freeze
+
+Phase 3 is parked as of 2026-12-09. The verified development baseline includes bitemporal scans, indexed scalar attributes, temporal relational and graph operators, uniqueness and foreign-key coverage constraints, bounded authorized delete cascades, SQL-to-algebra compilation, adaptive and bounded DP join planning, and optional encrypted external-memory sorts, joins and grouping. Core CI passed 150/150 tests with native SQLite and 150/150 with SQL.js WASM, additional native integration checks, and Pages deployment.
+
+Continue regression testing and repair correctness/security defects. General range indexing, additional cascade actions, full SQL compatibility, unrestricted external-memory execution and production-scale validation remain deferred. Phase 3 is functionally accepted for further development, not certified production-ready.
+
+## Deferred performance optimization track (P)
+
+Separate cross-cutting workstream; do not start solely because phase 3 is parked. Coordinate with phase 4's analytical provider and begin with measured baselines. Preserve portable provider boundaries and correctness, authorization and durability.
+
+| Priority | Optimization | Acceptance evidence |
+|---|---|---|
+| P1 | Establish reproducible comparative benchmarks | Indexed current and historical reads, in-memory vs encrypted spill operators, native vs WASM, distributed write latency/throughput; report p50/p95/p99, CPU, peak RSS, dataset sizes and hardware |
+| P2 | Vectorized batch execution | Typed-array batches, selection vectors, batched policy-filtered scans, vectorized expressions and aggregates; measure throughput and memory against row engine |
+| P3 | Native C++ / WebAssembly computational kernels | Replaceable join, sorting and aggregation kernels with low-copy ABI; native and WASM differential tests and benchmark evidence before default adoption |
+| P4 | Columnar analytical storage and execution | Derived, revision-aware columnar projections with explicit freshness and rebuild semantics; retain SQLite/Raft as authoritative transactional store; preserve tenant and field authorization |
+| P5 | Parallel query execution | Bounded worker/thread execution for independent partitions, scheduling and merge, cancellation and memory quotas; verify deterministic temporal results and isolation |
+| P6 | Raft batching and group commit | Batch compatible commands and durable writes; preserve quorum-before-ack, log ordering, transaction atomicity, idempotency, and crash recovery; benchmark throughput/latency trade-offs |
+
+Other deferred optimizer work: cost-aware operator selection (in-memory vs spill), general range and composite indexes, richer statistics and correlation estimates, wider join search, reduced serialization/copying, buffered encrypted spill I/O and additional external-memory operators. Select changes by profiling rather than rewriting the engine wholesale.
+
+### Measured starting point
+
+CI run 48225089024, commit 0ae945a, Linux x64 / Node.js 22.23.5, synthetic iterator workloads, encrypted local filesystem, one execution per case:
+
+| Workload | Input | Elapsed | Output |
+|---|---:|---:|---:|
+| External sort, top 10 | 12,000 | 262.92 ms | 10 |
+| External group | 12,000 | 414.70 ms | 101 |
+| External join | 12,100 total | 358.11 ms | 100 |
+
+Sort run buffer peaked at 256 rows with 47 merge heads; join build block peaked at 5 rows for this particular distribution. These are isolated operator measurements, not end-to-end distributed query latency, production capacity, or comparative speedups. Future benchmarks must use multiple runs, controlled datasets, and explicit hardware/configuration. No performance target is assumed without user approval.
+
+Phase 2 and 3 remain frozen for feature expansion; performance work is planned, not started. Security regression checks remain mandatory.
