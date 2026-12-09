@@ -131,7 +131,7 @@ public:
    if(!v.is_number_integer()||v.get<double>()<lo||v.get<double>()>hi)fail("invalid recovery floor value");
    return v.get<int>();
   };
-  if(security.size()!=5||hard.size()!=5||!security.at("epochs").is_array()||security.at("epochs").size()!=7)
+  if((security.size()!=5&&security.size()!=7)||hard.size()!=5||!security.at("epochs").is_array()||security.at("epochs").size()!=7)
    fail("invalid recovery floor shape");
   int term=integer(hard,"term",0,2147483647),vote=integer(hard,"vote",-1,6),commit=integer(hard,"commit",0,2147483646);
   if(!term&&vote!=-1)fail("invalid recovery floor vote");
@@ -140,6 +140,15 @@ public:
    auto text=v.get<std::string>();
    if(text.empty()||text.size()>20||text.find_first_not_of("0123456789")!=std::string::npos||
       std::to_string(std::stoull(text))!=text)fail("invalid recovery floor epoch");
+  }
+  if(security.size()==7){
+   if(!security.at("activeCertificates").is_array()||!security.at("activeKeys").is_array()||
+      security.at("activeCertificates").size()!=7||security.at("activeKeys").size()!=7)fail("invalid recovery credential map");
+   for(unsigned i=0;i<7;++i){
+    auto cert=security.at("activeCertificates")[i].get<std::string>(),key=security.at("activeKeys")[i].get<std::string>();
+    if(!valid_token(cert)||!valid_token(key)||(cert==std::string(64,'0'))!=(key==std::string(64,'0'))||
+       ((security.at("epochs")[i]=="0")!=(cert==std::string(64,'0'))))fail("invalid recovery credential map");
+   }
   }
   security.erase("token");hard.erase("token");
   return J{{"security",security},{"hardState",hard}};
@@ -168,13 +177,14 @@ public:
  // Only after full bundle verification and durable preparation of the new
  // journal. On partial failure the nonce stays consumed; do not lower floors.
  void authorize_recovery_publication(const std::string& nonce,const std::string& digest,std::uint64_t now,
-  const std::array<std::uint64_t,7>& epochs,int config,unsigned allowed,int term,int vote,int commit){
+  const std::array<std::uint64_t,7>& epochs,int config,unsigned allowed,int term,int vote,int commit,
+  const std::array<std::string,7>& certificates={},const std::array<std::string,7>& keys={}){
   require_recovery_inspection();
   consume_recovery_nonce(nonce,digest,now);
   recoveryOnly=false;
   try{
    observe_hard_state(term,vote,commit);
-   observe_security_floor(epochs,config,allowed);
+   observe_security_floor(epochs,config,allowed,certificates,keys);
   }catch(...){recoveryOnly=true;throw;}
   recoveryOnly=true;
  }
@@ -227,22 +237,41 @@ public:
  // Independent local high-water mark, not a distributed vote or term fence.
  // Store only security transitions. A restored journal must not regress any
  // observed epoch, membership revision or previously denied fixed pin.
- void observe_security_floor(const std::array<std::uint64_t,7>& epochs,int configIndex,unsigned allowed){
+ void observe_security_floor(const std::array<std::uint64_t,7>& epochs,int configIndex,unsigned allowed,
+  const std::array<std::string,7>& certificates={},const std::array<std::string,7>& keys={}){
   if(recoveryOnly)fail("recovery inspection cannot publish security floor");
   if(configIndex<0||allowed>=128||securityRecord.empty())fail("invalid security floor");
   J values=J::array();for(auto epoch:epochs)values.push_back(std::to_string(epoch));
   J next={{"version",1},{"token",tokenValue},{"epochs",values},{"configIndex",configIndex},{"allowed",allowed}};
+  bool bound=!certificates[0].empty()||!keys[0].empty();
+  if(bound){
+   for(unsigned i=0;i<7;++i){
+    if(!valid_token(certificates[i])||!valid_token(keys[i])||
+       (certificates[i]==std::string(64,'0'))!=(keys[i]==std::string(64,'0'))||
+       ((!epochs[i])!=(certificates[i]==std::string(64,'0'))))fail("invalid active credential floor");
+   }
+   next["activeCertificates"]=certificates;next["activeKeys"]=keys;
+  }else for(unsigned i=0;i<7;++i)if(!certificates[i].empty()||!keys[i].empty())fail("partial active credential floor");
   Fd existing(openat(directory.v,securityRecord.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC));
   if(existing.v>=0){
    private_file(existing.v);auto old=J::parse(read_all(existing.v));
-   if(!old.is_object()||old.size()!=5||old.at("version")!=1||old.at("token")!=tokenValue||!old.at("epochs").is_array()||old.at("epochs").size()!=7||
+   if(!old.is_object()||(old.size()!=5&&old.size()!=7)||old.at("version")!=1||old.at("token")!=tokenValue||!old.at("epochs").is_array()||old.at("epochs").size()!=7||
       !old.at("configIndex").is_number_integer()||!old.at("allowed").is_number_integer())fail("invalid security floor record");
    auto revision=old.at("configIndex").get<long long>(),mask=old.at("allowed").get<long long>();
    if(revision<0||revision>configIndex||mask<0||mask>=128||(allowed&~static_cast<unsigned>(mask)))fail("security floor rollback or pin reactivation");
+   bool previousBound=old.size()==7;
+   if(previousBound&&(!bound||!old.at("activeCertificates").is_array()||!old.at("activeKeys").is_array()||
+     old.at("activeCertificates").size()!=7||old.at("activeKeys").size()!=7))fail("active credential floor missing or downgraded");
    for(unsigned i=0;i<7;++i){
     auto text=old.at("epochs")[i].get<std::string>();
     if(text.empty()||text.size()>20||text.find_first_not_of("0123456789")!=std::string::npos)fail("invalid security floor epoch");
     auto epoch=std::stoull(text);if(std::to_string(epoch)!=text||epoch>epochs[i])fail("security floor epoch rollback");
+    if(bound&&!previousBound&&epoch>1)fail("legacy rotated security floor requires explicit migration");
+    if(previousBound){
+     auto cert=old.at("activeCertificates")[i].get<std::string>(),key=old.at("activeKeys")[i].get<std::string>();
+     if(!valid_token(cert)||!valid_token(key))fail("invalid previous active credential floor");
+     if(epoch==epochs[i]&&(cert!=certificates[i]||key!=keys[i]))fail("active credential changed at same epoch");
+    }
    }
    floorSeen=true;if(old==next)return;
   }else{
