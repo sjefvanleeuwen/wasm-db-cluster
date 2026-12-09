@@ -1,21 +1,32 @@
 # Shared real-process test for the native dynamic host and Wasmer sidecar.
 # All seven TLS identities are pinned before bootstrap; only the initial
 # three voters are running. No JavaScript or simulated transport.
-import json, os, select, socket, subprocess, sys, tempfile, time, sqlite3, shutil, ssl as tls_ssl, http.client, base64
+import json, os, random, select, socket, subprocess, sys, tempfile, time, sqlite3, shutil, ssl as tls_ssl, http.client, base64
 from pathlib import Path
 exe=str(Path(sys.argv[1]).resolve())
 experimental="--identity-experiment" in sys.argv[2:]
 rotation=experimental and "--rotation-experiment" in sys.argv[2:]
 cluster_id="1"*64
 def choose_port():
-    for _ in range(100):
-        sockets=[socket.socket() for i in range(14)]
+    slots=14
+    try:
+        first_ephemeral,last_ephemeral=map(int,Path('/proc/sys/net/ipv4/ip_local_port_range').read_text().split())
+    except OSError:
+        first_ephemeral,last_ephemeral=49152,65535
+    candidates=[
+        base for base in range(10000,65536-slots+1)
+        if base+slots-1<first_ephemeral or base>last_ephemeral
+    ]
+    # Later learners start after peer connections are already open. Keep
+    # their listener ports out of the system's outgoing source-port pool.
+    if not candidates:
+        candidates=range(10000,65536-slots+1)
+    for base in random.sample(candidates,min(100,len(candidates))):
+        sockets=[socket.socket() for _ in range(slots)]
         try:
-            sockets[0].bind(('127.0.0.1',0))
-            p=sockets[0].getsockname()[1]
-            if p>65521: continue
-            for i in range(1,14): sockets[i].bind(('127.0.0.1',p+i))
-            return p
+            for offset,listener in enumerate(sockets):
+                listener.bind(('127.0.0.1',base+offset))
+            return base
         except OSError: pass
         finally:
             for s in sockets:s.close()
@@ -182,6 +193,17 @@ with tempfile.TemporaryDirectory() as d:
             der=subprocess.run(['openssl','x509','-in',str(certs/'candidate.pem'),'-outform','DER'],capture_output=True,check=True).stdout
             fingerprint=hashlib.sha256(der).hexdigest()
             request={'op':'identityChallenge','slot':3,'expectedEpoch':'1','action':'stage','certificateFingerprint':fingerprint}
+            for invalid in (
+                {'action':'unknown'},
+                {'slot':3.5},
+                {'slot':-1},
+                {'slot':7},
+                {'expectedEpoch':1},
+                {'expectedEpoch':'01'},
+                {'expectedEpoch':'1x'},
+                {'expectedEpoch':'18446744073709551616'},
+            ):
+                denied_on_leader({**request,**invalid},root_token,400)
             denied_on_leader(request,alice_token,403)
             denied_on_leader(request,revoked_token,403)
             assert api(l,request,token('root',exp=1))[0]==401
@@ -336,6 +358,7 @@ with tempfile.TemporaryDirectory() as d:
             with sqlite3.connect(root/'node0.sqlite') as src, sqlite3.connect(stale) as dst:src.backup(dst)
             l=until(leader)
             cancel={'op':'identityCancelStage','slot':3,'expectedEpoch':'2','stagedFingerprint':fingerprint}
+            denied_on_leader({**cancel,'expectedEpoch':'2x'},root_token,400)
             denied_on_leader(cancel,alice_token,403)
             denied_on_leader({**cancel,'expectedEpoch':'1'},root_token,409)
             code,cancelled=api(l,cancel,root_token)

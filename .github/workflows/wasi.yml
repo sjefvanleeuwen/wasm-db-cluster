@@ -1,6 +1,14 @@
 
 name: RaftDB WASI / Wasmer CI
 on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'native-query.h'
+      - 'native-materialized-view.h'
+      - 'native-query-tests.py'
+      - 'query-aggregate.h'
+      - '.github/workflows/wasi.yml'
   workflow_run:
     workflows: ["RaftDB Core CI"]
     types: [completed]
@@ -9,7 +17,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: raftdb-wasi-main
+  group: raftdb-wasi-${{ github.event.pull_request.number || 'main' }}
   cancel-in-progress: true
 jobs:
   wasi:

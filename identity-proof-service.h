@@ -2,6 +2,7 @@
 // Shared native/sidecar proof service. Never authorizes a request itself.
 // Caller must first obtain a fresh committed security-admin fence.
 #include "identity-challenge.h"
+#include "identity-admin-input.h"
 #include "raft-pipe-codec.h"
 #include <nlohmann/json.hpp>
 namespace raft_identity {
@@ -32,8 +33,8 @@ public:
   auto wall=std::time(nullptr);if(wall<=0)return error(503,"Clock unavailable");auto now=static_cast<std::uint64_t>(wall);
   auto op=b.at("op").get<std::string>();
   if(op=="identityChallenge"){
-   auto slot=b.at("slot").get<unsigned>();auto epoch=std::stoull(b.at("expectedEpoch").get<std::string>());
-   auto action=b.at("action")=="enroll"?Action::enroll:Action::stage;
+   auto slot=admin_slot(b.at("slot"));auto epoch=admin_epoch(b.at("expectedEpoch"));
+   auto action=admin_proof_action(b.at("action"));
    auto pin=proof_pin(b.at("certificateFingerprint").get<std::string>());
    if(!registry.eligible(slot,epoch,action,pin,voters))return error(409,"Credential transition not currently eligible");
    EnrollmentChallenge issued{};

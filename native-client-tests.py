@@ -78,6 +78,17 @@ with tempfile.TemporaryDirectory() as d:
         rev=submit('temporal',changes=[change('a','A',1),change('b','B',2)])
         tok=token();q={'op':'query','plan':{'op':'scan','table':'records'}}
         code,r=api(l,q,tok);assert code==200 and [x['values'] for x in r['rows']]==[{'tenant':'A','v':1}],(code,r)
+        analytics={'op':'columnarGroup','input':q['plan'],'by':[],
+                   'measures':[{'fn':'count','as':'n'},{'fn':'sum','field':'v','as':'total'}]}
+        code,r=api(l,{**q,'plan':analytics},tok)
+        assert code==200 and [x['values'] for x in r['rows']]==[{'n':1,'total':1}],(code,r)
+        hidden={**analytics,'measures':[{'fn':'count','field':'secret','as':'n'}]}
+        assert api(l,{**q,'plan':hidden},tok)[0]==400
+        window={'op':'window','input':q['plan'],'partitionBy':[],'orderBy':[{'field':'v'}],
+                'measures':[{'fn':'row_number','as':'n'},{'fn':'sum','field':'v','as':'total'}]}
+        code,r=api(l,{**q,'plan':window},tok)
+        assert code==200 and [x['values'] for x in r['rows']]==[{'tenant':'A','v':1,'n':1,'total':1}],(code,r)
+        assert api(l,{**q,'plan':{**window,'orderBy':[{'field':'secret'}]}},tok)[0]==400
         compiled={'op':'query','select':'SELECT v FROM records WHERE v >= ?','params':[1]}
         code,r=api(l,compiled,tok)
         assert code==200 and [x['values'] for x in r['rows']]==[{'v':1}],(code,r)
@@ -90,6 +101,9 @@ with tempfile.TemporaryDirectory() as d:
         assert api(l,{**q,'actor':'root'},tok)[0]==400
         assert api(l,{'op':'secBootstrap','subject':'evil','tenant':'B'},tok)[0]==400
         assert api(l,{**q,'revision':rev,'at':50},tok)[1]['rows']==[]
+        submit('secPolicy',actor='root',key='history',value={'effect':'allow','action':'history','role':'writer','table':'records','columns':'*'})
+        code,r=api(l,{**q,'plan':analytics,'revision':rev,'from':0,'to':100},tok)
+        assert code==200 and r['rows']==[{'values':{'n':1,'total':1},'validFrom':0,'validTo':100}],(code,r)
         w={'op':'secWrite','ik':'client-0001','changes':[change('a','A',3)]}
         assert api(l,w,tok)[0]==200
         assert api(l,w,tok)[0]==200

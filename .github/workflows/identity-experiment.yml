@@ -1,5 +1,24 @@
 name: Experimental identity verification
 on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'identity-*.h'
+      - 'identity-*-test.cpp'
+      - 'identity-network-namespace-test.sh'
+      - 'native-membership-tests.py'
+      - 'native-raft-runtime.cpp'
+      - 'native-wasi-sidecar.cpp'
+      - 'native-tls-transport.h'
+      - 'native-identity-fence.h'
+      - 'raft-node.cpp'
+      - 'native-runtime.cpp'
+      - 'native-*.h'
+      - 'query-kernel.cpp'
+      - 'query-aggregate.h'
+      - 'raft-pipe-codec.h'
+      - 'wasmer-dynamic-guest.sh'
+      - '.github/workflows/identity-experiment.yml'
   push:
     branches: [main]
     paths:
@@ -16,6 +35,7 @@ on:
       - 'native-runtime.cpp'
       - 'native-*.h'
       - 'query-kernel.cpp'
+      - 'query-aggregate.h'
       - 'raft-pipe-codec.h'
       - '.github/workflows/identity-experiment.yml'
   workflow_dispatch:

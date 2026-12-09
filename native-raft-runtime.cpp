@@ -29,6 +29,7 @@
 #error Identity log experiment requires a non-browser dynamic host
 #endif
 #include "identity-lifecycle.h"
+#include "identity-admin-input.h"
 #include "identity-rotation-policy.h"
 #if !defined(RAFTDB_WASI_PIPE)
 #include "identity-proof-service.h"
@@ -723,15 +724,30 @@ static std::vector<unsigned char> identity_bytes(const ClientJson& j,std::size_t
  return result;
 }
 static ClientJson identity_proof_intent(const ClientJson& b){
+ using namespace raft_identity;
  auto op=b.at("op").get<std::string>();
  if(op=="identityChallenge"||op=="identityCancelStage"||op=="identityRetire"||op=="identityActivate"){
   native_query::require(b.size()==(op=="identityChallenge"?5:4),"Invalid credential intent fields");
+  admin_slot(b.at("slot"));
+  admin_epoch(b.at("expectedEpoch"));
+  if(op=="identityChallenge"){
+   admin_proof_action(b.at("action"));
+   identity_pin(b.at("certificateFingerprint").get<std::string>());
+  }else{
+   identity_pin(b.at(op=="identityRetire"?"activeFingerprint":"stagedFingerprint").get<std::string>());
+  }
   return b;
  }
  native_query::require((op=="identityVerify"&&b.size()==4)||(op=="identityStage"&&b.size()==8),"Invalid proof fields");
  identity_bytes(b.at("certificateDer"),16384);identity_bytes(b.at("signature"),8192);
  ClientJson result={{"op",op},{"nonce",b.at("nonce")}};
- if(op=="identityStage")for(const char* field:{"slot","expectedEpoch","certificateFingerprint","publicKeyFingerprint"})result[field]=b.at(field);
+ if(op=="identityStage"){
+  admin_slot(b.at("slot"));
+  admin_epoch(b.at("expectedEpoch"));
+  identity_pin(b.at("certificateFingerprint").get<std::string>());
+  identity_pin(b.at("publicKeyFingerprint").get<std::string>());
+  for(const char* field:{"slot","expectedEpoch","certificateFingerprint","publicKeyFingerprint"})result[field]=b.at(field);
+ }
  return result;
 }
 // Only an inert staged credential can be committed through this API.
@@ -760,10 +776,9 @@ static ClientJson identity_stage_propose(const std::string& actor,const std::str
 static ClientJson identity_cancel_stage(const ClientJson& b,int rev){
  using namespace raft_identity;using J=ClientJson;
  if(get(19,0)||get(21,0))return client_error(409,"Membership transition in progress");
- auto slot=b.at("slot").get<unsigned>();
- if(slot>=slots)return client_error(400,"Invalid slot");
+ auto slot=admin_slot(b.at("slot"));
  const auto& record=node->identities.records()[slot];
- auto epoch=std::stoull(b.at("expectedEpoch").get<std::string>());
+ auto epoch=admin_epoch(b.at("expectedEpoch"));
  bool retire=b.at("op")=="identityRetire",activate=b.at("op")=="identityActivate";
  if(activate&&!node->rotationMode)return client_error(409,"Rotation experiment disabled");
  auto expected=identity_pin(b.at(retire?"activeFingerprint":"stagedFingerprint").get<std::string>());
