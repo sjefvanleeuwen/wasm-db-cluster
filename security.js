@@ -2,7 +2,7 @@
  * Identity mapping is replaceable; roles and policies are replicated temporal facts.
  * Read fences require a newly committed Raft entry; never authorize from a stale follower. */
 const SECURITY_IDENTITIES='SecurityIdentity',SECURITY_POLICIES='SecurityPolicy';
-function securityReserved(table){return [SECURITY_IDENTITIES.toLowerCase(),SECURITY_POLICIES.toLowerCase(),'sqlschema'].includes(String(table).toLowerCase())}
+function securityReserved(table){return [SECURITY_IDENTITIES.toLowerCase(),SECURITY_POLICIES.toLowerCase(),'sqlschema','temporalconstraint'].includes(String(table).toLowerCase())}
 function secName(s){if(typeof s!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(s))throw Error('Invalid security identifier');return s}
 function secField(s){if(typeof s!=='string'||!/^[A-Za-z][A-Za-z0-9_]{0,47}$/.test(s)||['constructor','prototype','__proto__'].includes(s))throw Error('Invalid policy field');return s}
 function secScalar(v){if(v===null||typeof v==='string'||typeof v==='boolean'||(typeof v==='number'&&Number.isFinite(v)))return v;throw Error('Expected scalar policy value')}
@@ -12,7 +12,7 @@ function secIdentity(v){
  return {tenant:secName(v.tenant),roles:[...new Set(v.roles.map(secName))].sort(),attrs:Object.fromEntries(Object.keys(attrs).sort().map(k=>[secField(k),secScalar(attrs[k])]))};
 }
 function secPolicy(p){
- if(!p||!['allow','deny'].includes(p.effect)||!['read','history','write'].includes(p.action))throw Error('Invalid policy');
+ if(!p||!['allow','deny'].includes(p.effect)||!['read','history','write','export'].includes(p.action))throw Error('Invalid policy');
  if((p.role===undefined)===(p.subject===undefined))throw Error('Choose a role or subject');
  const table=p.table==='*'?'*':secField(p.table);if(securityReserved(table))throw Error('Reserved security relation');
  let columns=p.columns??'*';if(columns!=='*'){if(!Array.isArray(columns)||!columns.length||columns.length>32)throw Error('Invalid columns');columns=[...new Set(columns.map(secField))].sort()}
@@ -26,6 +26,7 @@ function validateSecurityCommand(c){
  if(c.op==='secFence')return {op:c.op,actor};
  if(c.op==='secIdentity')return {op:c.op,actor,subject:secName(c.subject),...(c.value==null?{value:null}:{value:secIdentity(c.value)}),...secInterval(c)};
  if(c.op==='secPolicy')return {op:c.op,actor,key:secName(c.key),...(c.value==null?{value:null}:{value:secPolicy(c.value)}),...secInterval(c)};
+ if(c.op==='secConstraint')return {op:c.op,actor,key:secName(c.key),value:c.value==null?null:normalizeConstraint(c.value)};
  if(c.op==='secWrite')return {op:c.op,actor,changes:temporalChanges(c.changes)};
  throw Error('Invalid security command');
 }
@@ -62,6 +63,7 @@ function applySecurityCommand(state,index,at,previous,c){
  }
  const identity=policy.identity(cmd.actor);if(!identity)return 'rejected: authorization denied';
  if(op==='secFence')return 'applied';
+ if(op==='secConstraint'){if(!policy.admin(cmd.actor))return 'rejected: authorization denied';t.replace(index,INTEGRITY_RELATION,cmd.key,INTEGRITY_MIN,null,cmd.value??undefined);return 'applied';}
  if(op==='secIdentity'||op==='secPolicy'){
   if(!policy.admin(cmd.actor))return 'rejected: authorization denied';
   t.replace(index,op==='secIdentity'?SECURITY_IDENTITIES:SECURITY_POLICIES,op==='secIdentity'?cmd.subject:cmd.key,cmd.from??at,cmd.to??null,cmd.value??undefined);
@@ -69,14 +71,17 @@ function applySecurityCommand(state,index,at,previous,c){
  }
  if(op==='secWrite'){
   const managed=new Set(sqlSchemas(t,{validAt:at,asOf:previous}).map(s=>s.name));
+  const hasManaged=cmd.changes.some(ch=>managed.has(ch.table));
+  if(hasManaged&&cmd.changes.some(ch=>!managed.has(ch.table)))return 'rejected: mixed managed and generic writes';
   for(const ch of cmd.changes){
-   if(managed.has(ch.table.toLowerCase())||securityReserved(ch.table))return 'rejected: authorization denied';
+   if(securityReserved(ch.table))return 'rejected: authorization denied';
    const from=ch.from??at,to=ch.to??null;
    const before=t.during({table:ch.table,key:ch.key,from,to,asOf:previous});
    if(before.some(r=>!policy.canWrite(identity,ch.table,r.value)))return 'rejected: authorization denied';
    if(ch.op==='delete'&&!before.length)return 'rejected: authorization denied';
    if(ch.op==='set'&&!policy.canWrite(identity,ch.table,ch.value))return 'rejected: authorization denied';
   }
+  if(hasManaged)return applySqlCommand(state,index,at,previous,{op:'sqlPatch',base:previous,changes:cmd.changes});
   t.apply(index,at,cmd.changes);return 'applied';
  }
  throw Error('Unknown security command');
@@ -113,14 +118,15 @@ class SecurityGateway {
   catch(e){this.audit.append({actor,action,outcome:'denied',at:this.clock()});throw e}
  }
  bootstrap(subject,tenant){return this.commit({op:'secBootstrap',subject,tenant})}
- setIdentity(token,subject,value,interval={}){return this.authenticated(token,'manage-identity',actor=>this.commit({op:'secIdentity',actor,subject,value,...interval}))}
- setPolicy(token,key,value,interval={}){return this.authenticated(token,'manage-policy',actor=>this.commit({op:'secPolicy',actor,key,value,...interval}))}
+ setIdentity(token,subject,value,interval={}){return this.authenticated(token,'manage-identity',actor=>this.commit({op:'secIdentity',actor,subject,value,...secInterval(interval)}))}
+ setPolicy(token,key,value,interval={}){return this.authenticated(token,'manage-policy',actor=>this.commit({op:'secPolicy',actor,key,value,...secInterval(interval)}))}
+ setConstraint(token,key,value){return this.authenticated(token,'manage-constraint',actor=>this.commit({op:'secConstraint',actor,key,value}))}
  write(token,changes){return this.authenticated(token,'write',actor=>this.commit({op:'secWrite',actor,changes}))}
  fence(actor){
   const result=this.commit({op:'secFence',actor}),store=this.cluster.databases[result.node].temporal,latest=store.latest();
   const policy=new TemporalPolicyEngine(store,Math.max(temporalInstant(this.clock()),latest.recordedAt??0),latest.tx),identity=policy.identity(actor);
   if(!identity)throw Error('Authorization denied');
-  return {store,policy,identity,revision:latest.tx};
+  return {store,policy,identity,revision:latest.tx,node:result.node};
  }
  query(token,plan,options={}){return this.authenticated(token,'query',actor=>{
   const {store,policy,identity,revision}=this.fence(actor);
@@ -129,7 +135,20 @@ class SecurityGateway {
    if(securityReserved(table))throw Error('Authorization denied');
    return algebraScan(store,context,table,alias,row=>policy.read(identity,table,row,historical));
   },context);
-  return engine.execute(plan);
+  return engine.execute(optimizeTemporalPlan(plan));
+ })}
+ sql(token,request,options={}){return this.authenticated(token,'sql-read',actor=>{
+  const {store,policy,identity,revision,node}=this.fence(actor),context=algebraContext(store,options,revision);
+  if(context.mode!=='snapshot')throw Error('Use algebra for interval SQL');
+  return secureSqlRead(this.cluster.databases[node],store,policy,identity,context,request);
+ })}
+ export(token,plan,options={}){return this.authenticated(token,'export',actor=>{
+  const {store,policy,identity,revision}=this.fence(actor),context=algebraContext(store,options,revision),historical=context.explicitTime;
+  const engine=new TemporalAlgebra((table,alias)=>{if(securityReserved(table))throw Error('Authorization denied');return algebraScan(store,context,table,alias,row=>{
+   const read=policy.read(identity,table,row,historical);if(!read)return null;
+   const cols=new Set(policy.columns(identity,table,'export',row));const values=Object.fromEntries(Object.entries(read).filter(([k])=>cols.has(k)));return Object.keys(values).length?values:null;
+  })},context);
+  return JSON.stringify(engine.execute(optimizeTemporalPlan(plan)));
  })}
  policyHistory(token){return this.authenticated(token,'policy-history',actor=>{const {store,policy}=this.fence(actor);if(!policy.admin(actor))throw Error('Authorization denied');return {identities:store.history(SECURITY_IDENTITIES),policies:store.history(SECURITY_POLICIES)}})}
  auditTrail(token){return this.authenticated(token,'audit',actor=>{const {policy}=this.fence(actor);if(!policy.admin(actor))throw Error('Authorization denied');return this.audit.list()})}

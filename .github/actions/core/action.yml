@@ -17,7 +17,7 @@ runs:
     - name: Compute core version
       id: key
       shell: bash
-      run: echo "value=raftdb-core-v1-ubuntu24-${{ runner.arch }}-${{ hashFiles('raft-node.cpp', 'runtime.js', 'database.js', 'temporal.js', 'temporal-tests.js', 'durability.js', 'file-storage.js', 'clock.js', 'recovery-tests.js', 'temporal-sql.js', 'sql-tests.js', 'file-storage-tests.js', 'security.js', 'security-tests.js', 'algebra.js', 'algebra-tests.js', 'providers.js', 'native-provider.js', 'tests.js', 'db-tests.js', 'provider-tests.js', 'run-provider-tests.js', 'build-core.sh', 'package.json', 'package-lock.json', '.github/actions/core/action.yml') }}" >> "$GITHUB_OUTPUT"
+      run: echo "value=raftdb-core-v1-ubuntu24-${{ runner.arch }}-${{ hashFiles('raft-node.cpp', 'runtime.js', 'database.js', 'temporal.js', 'temporal-tests.js', 'durability.js', 'file-storage.js', 'clock.js', 'recovery-tests.js', 'temporal-sql.js', 'sql-tests.js', 'file-storage-tests.js', 'security.js', 'security-tests.js', 'algebra.js', 'algebra-tests.js', 'integrity.js', 'secure-sql.js', 'phase23-tests.js', 'providers.js', 'native-provider.js', 'tests.js', 'db-tests.js', 'provider-tests.js', 'run-provider-tests.js', 'build-core.sh', 'package.json', 'package-lock.json', '.github/actions/core/action.yml') }}" >> "$GITHUB_OUTPUT"
     - name: Restore exact verified core assets
       id: restore
       uses: actions/cache/restore@v4

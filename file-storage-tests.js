@@ -1,5 +1,5 @@
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),{spawnSync}=require('node:child_process'),assert=require('node:assert/strict');
-Object.assign(global,require('./runtime'),require('./durability'),require('./clock'),require('./providers'),require('./temporal'),require('./temporal-sql'),require('./security'),require('./algebra'));Object.assign(global,require('./database'));
+Object.assign(global,require('./runtime'),require('./durability'),require('./clock'),require('./providers'),require('./temporal'),require('./temporal-sql'),require('./security'),require('./algebra'),require('./integrity'),require('./secure-sql'));Object.assign(global,require('./database'));
 const {FileRaftStorage}=require('./file-storage'),{NativeSQLiteProvider}=require('./native-provider');
 const mod=new WebAssembly.Module(fs.readFileSync(__dirname+'/raft-node.wasm'));
 if(process.argv[2]==='write'||process.argv[2]==='read'){

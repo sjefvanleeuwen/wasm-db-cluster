@@ -25,7 +25,7 @@ function temporalChanges(changes){
  const seen=new Set();return changes.map(c=>{
   if(!c||!['set','delete'].includes(c.op))throw Error('Invalid temporal mutation');
   const table=temporalRelation(c.table),key=temporalKey(c.key);
-  if(['inventory','sqlschema','securityidentity','securitypolicy'].includes(table.toLowerCase()))throw Error('Reserved temporal relation');
+  if(['inventory','sqlschema','securityidentity','securitypolicy','temporalconstraint'].includes(table.toLowerCase()))throw Error('Reserved temporal relation');
   const id=JSON.stringify([table,key]);if(seen.has(id))throw Error('At most one change per entity per transaction');seen.add(id);
   const from=c.from===undefined?undefined:temporalInstant(c.from),to=c.to==null?null:temporalInstant(c.to);
   if(to!==null&&(from===undefined||to<=from))throw Error('Finite end requires an earlier explicit start');
