@@ -21,3 +21,7 @@ em++ -O2 -std=c++17 -fexceptions -DRAFTDB_LINKED_HOST \
  -sFORCE_FILESYSTEM=1 -sEXPORTED_FUNCTIONS='["_br_abi","_br_open","_br_call","_br_close"]' \
  -sEXPORTED_RUNTIME_METHODS='["ccall","FS"]' -o dist/raftdb-unified.js
 cp frontend/unified-host.js frontend/unified.html dist/
+
+# Promote the tested unified engine to the root dashboard. The legacy
+# browser-compatible modules remain on reference.html for regression tests.
+cp dist/unified.html dist/index.html

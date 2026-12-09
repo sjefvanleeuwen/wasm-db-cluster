@@ -48,4 +48,5 @@ s = s.replace('QUERY_KERNEL_BASE64', base64.b64encode((root / 'core-dist/query-k
 assert s.count('RAFT_BASE64') == 1
 s = s.replace('RAFT_BASE64', base64.b64encode((root / 'core-dist/raft-node.wasm').read_bytes()).decode())
 (root / 'dist').mkdir(exist_ok=True)
-(root / 'dist/index.html').write_text(s)
+(root / 'dist/reference.html').write_text(s)
+(root / 'dist/index.html').write_text(s) # fallback when Emscripten is not built

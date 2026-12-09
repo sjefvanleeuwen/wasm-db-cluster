@@ -166,3 +166,5 @@ Native parameterized SELECT: `raftdb-local DB compile-select SQL PARAMS_JSON`, `
 The distributed Wasmer sidecar now accepts the same optional `--api PORT CERT KEY JWT_PUBLIC_KEY ISSUER AUDIENCE KID` arguments as the native host. Authentication occurs in the C++ sidecar; authorization, fresh fences and queries execute in the WASM guest. Initial CI pending.
 
 Unified browser preview: `unified.html` (Emscripten, one C++/SQLite WASM module per replica), linked from the reference dashboard. The C++ engine includes Raft, algebra, SELECT compilation and policies; JS is the browser transport/clock/IndexedDB adapter. Explicit local checkpoints only. Initial browser CI pending; the reference dashboard remains the default until acceptance.
+
+The unified browser build promotes the C++ engine to `index.html`; `reference.html` retains the separate-module dashboard for comparison. Browser integration passed in run 48284679658. A shared 100-assertion browser differential gate is added; latest promotion CI pending.

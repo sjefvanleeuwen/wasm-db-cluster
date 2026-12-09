@@ -35,6 +35,9 @@ jobs:
       - name: Install frontend-only dependencies
         run: |
           if [ -f frontend/package-lock.json ]; then npm --prefix frontend ci --no-audit --no-fund; else npm --prefix frontend install --no-audit --no-fund; fi
+      - name: Install reference test driver dependencies
+        run: |
+          if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
       - name: Package dashboard with tested WASM assets
         run: npm run build:frontend
       - name: Install pinned Emscripten and SQLite source

@@ -4,7 +4,7 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
 (async()=>{const browser=await chromium.launch({headless:true});try{
  const page=await browser.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
  await page.route('**/*',route=>route.request().url().startsWith(base)?route.continue():route.abort());
- await page.goto(base+'unified.html');
+ await page.goto(base);
  await page.waitForFunction(()=>document.querySelector('#unified-status')?.textContent==='UNIFIED C++ WASM ONLINE',{},{timeout:60000});
  const result=await page.evaluate(async()=>{
   const c=globalThis.unifiedCluster;
@@ -59,4 +59,29 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
  });
  assert.deepEqual(result.runtime,['unified-cpp-wasm','unified-cpp-wasm','unified-cpp-wasm']);
  assert.deepEqual(errors,[]);console.log('PASS: unified C++ browser replicas, temporal SELECT, secured fences, managed SQL, compaction, snapshot catch-up, failover, minority rejection and IndexedDB checkpoint',result);
+ // Exercise the exact same fixture as the native and Wasmer parity gates,
+ // using committed Raft indexes rather than assuming contiguous revisions.
+ process.env.RAFTDB_REFERENCE_ONLY='1';
+ const {runFixture}=require('../cross-target-tests');
+ await page.evaluate(async()=>{globalThis.unifiedCluster.close();globalThis.parityCluster=await UnifiedCluster.open();});
+ const count=await runFixture(async(args,expected=0)=>{
+  const reply=await page.evaluate(({args,expected})=>{
+   const c=globalThis.parityCluster,op=args[0],leader=c.leader(),json=JSON.parse;
+   if(op==='init')return {status:'ready'};
+   if(op==='apply'){
+    const r=c.commit(json(args[2]),Number(args[1]));
+    if((r.outcome==='applied'?0:2)!==expected)throw Error('Unexpected outcome '+JSON.stringify(r));return r;
+   }
+   if(op==='compile-select')return c.call(leader,{op,sql:args[1],params:json(args[2])});
+   if(op==='select')return c.call(leader,{op,revision:Number(args[1]),from:Number(args[2]),to:args[3]==='null'?null:Number(args[3]),sql:args[4],params:json(args[5])});
+   if(op==='sql-query')return c.call(leader,{op,revision:Number(args[1]),at:Number(args[2]),sql:args[3],params:json(args[4])});
+   const secured=op.startsWith('secure-'),snap=op.endsWith('snapshot');let i=1;
+   const actor=secured?args[i++]:undefined,revision=Number(args[i++]),from=Number(args[i++]);
+   const to=snap?undefined:args[i]==='null'?(i++,null):Number(args[i++]);
+   return c.call(leader,{op,...(secured?{actor}:{}),revision,...(snap?{at:from}:{from,to}),plan:json(args[i])});
+  },{args,expected});
+  return reply;
+ },'JavaScript reference and unified browser C++/SQLite WASM',{sequential:false});
+ assert.equal(count,100);assert.deepEqual(errors,[]);
+ await page.evaluate(()=>globalThis.parityCluster.close());
 }finally{await browser.close()}})().catch(e=>{console.error(e);process.exitCode=1});
