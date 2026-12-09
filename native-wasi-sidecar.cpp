@@ -30,11 +30,11 @@ static std::string cluster_id(){
 static int integer(const char* s,int lo,int hi){int v=0;auto end=s+std::strlen(s);auto r=std::from_chars(s,end,v);if(r.ec!=std::errc()||r.ptr!=end||v<lo||v>hi)throw std::runtime_error("Invalid integer");return v;}
 static void nonblock(int fd){int flags=fcntl(fd,F_GETFL,0);if(flags<0||fcntl(fd,F_SETFL,flags|O_NONBLOCK)<0)throw std::runtime_error("Nonblocking pipe failed");}
 static void cloexec(int fd){if(fcntl(fd,F_SETFD,FD_CLOEXEC)<0)throw std::runtime_error("Pipe close-on-exec failed");}
-static std::string manifest(const std::string& dir,int n){
+static std::string manifest(const std::string& dir,int n,bool keys=false){
  std::string out="tls13:";for(int i=0;i<n;++i){
   auto path=dir+"/node"+std::to_string(i)+".pem";std::unique_ptr<FILE,decltype(&fclose)> f(fopen(path.c_str(),"rb"),&fclose);if(!f)throw std::runtime_error("Missing pin");
   std::unique_ptr<X509,decltype(&X509_free)> x(PEM_read_X509(f.get(),nullptr,nullptr,nullptr),&X509_free);unsigned char digest[32];unsigned len=0;
-  if(!x||X509_digest(x.get(),EVP_sha256(),digest,&len)!=1||len!=32)throw std::runtime_error("Invalid pin");out+=raft_pipe::hex(digest,32)+":";
+  if(!x||(keys?X509_pubkey_digest(x.get(),EVP_sha256(),digest,&len):X509_digest(x.get(),EVP_sha256(),digest,&len))!=1||len!=32)throw std::runtime_error("Invalid pin");out+=raft_pipe::hex(digest,32)+":";
  }return out;
 }
 struct Child {
@@ -43,6 +43,9 @@ struct Child {
  void spawn(const std::string& runner,char** argv,const std::string& pins
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
  ,const NativeIdentityFence& fence
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+ ,const std::string& keys
+#endif
 #endif
  ){
   int in[2],out[2];if(pipe(in)!=0)throw std::runtime_error("Pipe failed");if(pipe(out)!=0){::close(in[0]);::close(in[1]);throw std::runtime_error("Pipe failed");}
@@ -52,7 +55,7 @@ struct Child {
    for(int f:in)::close(f);for(int f:out)::close(f);
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
-   execlp(runner.c_str(),runner.c_str(),fence.path().c_str(),argv[2],argv[3],argv[4],pins.c_str(),fence.mode().c_str(),fence.token().c_str(),std::getenv("RAFTDB_CLUSTER_ID"),static_cast<char*>(nullptr));
+   execlp(runner.c_str(),runner.c_str(),fence.path().c_str(),argv[2],argv[3],argv[4],pins.c_str(),fence.mode().c_str(),fence.token().c_str(),std::getenv("RAFTDB_CLUSTER_ID"),keys.c_str(),static_cast<char*>(nullptr));
 #else
    execlp(runner.c_str(),runner.c_str(),fence.path().c_str(),argv[2],argv[3],argv[4],pins.c_str(),fence.mode().c_str(),fence.token().c_str(),static_cast<char*>(nullptr));
 #endif
@@ -97,15 +100,23 @@ int main(int argc,char** argv){
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
   const auto cluster=cluster_id();
-  NativeIdentityFence fence(argv[1],id,integer(argv[3],3,7),port,pins+":"+cluster,"wasmer-identity-experiment");
+  const auto keys=manifest(argv[9],n,true);
+  NativeIdentityFence fence(argv[1],id,integer(argv[3],3,7),port,pins+":"+keys+":"+cluster,"wasmer-identity-experiment");
 #else
   NativeIdentityFence fence(argv[1],id,integer(argv[3],3,7),port,pins,"wasmer");
 #endif
-  Child child;child.spawn(runner,argv,pins,fence);
+  Child child;child.spawn(runner,argv,pins,fence
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+  ,keys
+#endif
+  );
 #else
   Child child;child.spawn(runner,argv,pins);
 #endif
   NativeTlsTransport tls(id,n,port,argv[6],argv[7],argv[8],argv[9]);if(tls.manifest()!=pins)throw std::runtime_error("Pin manifest changed");
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+  if(tls.key_manifest()!=keys)throw std::runtime_error("Public-key manifest changed");
+#endif
   auto exchange=[&](const std::string& line,bool bridge,bool first=false){
    auto deadline=Clock::now()+std::chrono::seconds(first?20:5);if(!first)child.write_line(line,deadline);
    for(int i=0;i<1024;++i){auto s=child.read_line(deadline);
