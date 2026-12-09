@@ -45,6 +45,7 @@ static raft_identity::Pin identity_pin(const std::string& hex){
  return pin;
 }
 extern "C" int identity_propose(int);
+extern "C" void identity_reset_peer(int);
 static raft_identity::Pin expected_cluster{};
 static raft_identity::Registry identity_genesis(const std::string& pins,const std::string& keys,int initial){
  if(initial<3||initial>7||!raft_pipe::valid_manifest(pins,7)||!raft_pipe::valid_manifest(keys,7))throw std::runtime_error("Invalid identity genesis manifest");
@@ -530,7 +531,10 @@ extern "C" void host_event(int kind,int who,int index,int value,int request){
   std::memcpy(bytes.data(),reinterpret_cast<const void*>(p),bytes.size());
   raft_identity::Change decoded{};
   if(!raft_identity::decode(bytes,decoded)){node->fatal=true;throw std::runtime_error("Malformed committed identity operation");}
-  if(node->identities.apply(decoded,static_cast<unsigned>(value)))publish_identity_transport();
+  if(node->identities.apply(decoded,static_cast<unsigned>(value))){
+   if(decoded.action==raft_identity::Action::activate||decoded.action==raft_identity::Action::revoke)identity_reset_peer(static_cast<int>(decoded.slot));
+   publish_identity_transport();
+  }
   return;
  }
  if(kind==10&&node->publishedConfig!=get(23,0))publish_identity_transport();
@@ -847,6 +851,8 @@ static void command_line(const std::string& line){
    int target=int(integer(raw,1,127));
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
    if(static_cast<unsigned>(target)&~node->activeAllowed)throw std::runtime_error("Membership contains a retired or unauthorized credential");
+   if(node->rotationMode&&(static_cast<unsigned>(target)&~static_cast<unsigned>(get(20,0))&~node->fixedAllowed))
+    throw std::runtime_error("Rotated learners require authenticated membership promotion");
 #endif
    int index=membership_propose(target);
    if(!index)throw std::runtime_error("Membership change not ready: stable leader, committed log and caught-up learner required");
