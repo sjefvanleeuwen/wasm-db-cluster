@@ -50,7 +50,7 @@ jobs:
           /tmp/identity-recovery-staging-test
       - name: Compile experimental native host and sidecar
         run: |
-          clang++ -O1 -std=c++17 -DRAFTDB_LINKED_HOST -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT native-raft-runtime.cpp raft-node.cpp query-kernel.cpp -pthread -lsqlite3 -lssl -lcrypto -o /tmp/raftdb-identity-experiment
+          clang++ -O1 -std=c++17 -DRAFTDB_LINKED_HOST -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT -DRAFTDB_RECOVERY_FAULT_TEST native-raft-runtime.cpp raft-node.cpp query-kernel.cpp -pthread -lsqlite3 -lssl -lcrypto -o /tmp/raftdb-identity-experiment
           clang++ -O1 -std=c++17 -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT native-wasi-sidecar.cpp -pthread -lssl -lcrypto -o /tmp/raftdb-identity-sidecar-experiment
       - name: Compile shared WASI pipe host on native toolchain
         run: |
@@ -109,7 +109,7 @@ jobs:
             -I"$SQLITE_SOURCE" -I"$PWD/wasi-dist/include" native-raft-runtime.cpp raft-node.cpp query-kernel.cpp \
             "$SQLITE_SOURCE/libsqlite3.a" -lunwind -Wl,-z,stack-size=4194304 -o "$RUNNER_TEMP/identity-experiment.wasm"
           c++ -O2 -std=c++17 -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT native-wasi-sidecar.cpp -pthread -lssl -lcrypto -o "$RUNNER_TEMP/identity-sidecar"
-          c++ -O1 -std=c++17 -DRAFTDB_LINKED_HOST -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT native-raft-runtime.cpp raft-node.cpp query-kernel.cpp -pthread -lsqlite3 -lssl -lcrypto -o "$RUNNER_TEMP/identity-importer"
+          c++ -O1 -std=c++17 -DRAFTDB_LINKED_HOST -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT -DRAFTDB_RECOVERY_FAULT_TEST native-raft-runtime.cpp raft-node.cpp query-kernel.cpp -pthread -lsqlite3 -lssl -lcrypto -o "$RUNNER_TEMP/identity-importer"
           RAFTDB_RECOVERY_IMPORTER="$RUNNER_TEMP/identity-importer" RAFTDB_RECOVERY_RUNTIME=wasmer RAFTDB_WASI_RAFT_MODULE="$RUNNER_TEMP/identity-experiment.wasm" RAFTDB_WASI_GUEST="$PWD/wasmer-dynamic-guest.sh" python3 native-membership-tests.py "$RUNNER_TEMP/identity-sidecar" --identity-experiment --rotation-experiment
   identity-network:
     runs-on: ubuntu-24.04
