@@ -65,10 +65,16 @@ jobs:
           c++ -O2 -std=c++17 native-wasi-sidecar.cpp -pthread -lssl -lcrypto -o wasi-dist/raftdb-wasi-sidecar
           RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-raft-tests.py wasi-dist/raftdb-wasi-sidecar ./wasmer-local.sh --tls
           RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar
+      - name: Verify dynamic authenticated Wasmer membership
+        run: |
+          chmod +x wasmer-dynamic-guest.sh
+          c++ -O2 -std=c++17 -DRAFTDB_DYNAMIC_MEMBERSHIP native-wasi-sidecar.cpp -pthread -lssl -lcrypto -o wasi-dist/raftdb-wasi-dynamic-sidecar
+          RAFTDB_WASI_GUEST="$PWD/wasmer-dynamic-guest.sh" python3 native-membership-tests.py wasi-dist/raftdb-wasi-dynamic-sidecar
       - uses: actions/upload-artifact@v4
         with:
           name: raftdb-wasi-${{ github.event.workflow_run.head_sha || github.sha }}
           path: |
             wasi-dist/*.wasm
             wasi-dist/raftdb-wasi-sidecar
+            wasi-dist/raftdb-wasi-dynamic-sidecar
           if-no-files-found: error

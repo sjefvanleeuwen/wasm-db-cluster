@@ -161,3 +161,7 @@ The restored original dashboard passed Pages 48288556328 and Wasmer 48288556253.
 ### R3 — Interrupted membership recovery
 
 R1/R2 verified: core 48289964794, browser 48290306405, Wasmer 48290306720. Added durable host intent, Resume membership change UI, v3 IndexedDB checkpoints with v1/v2 compatibility, learner and retired-node guards, outgoing-leader final commit before stepdown, native C++ membership kernel checks and browser interrupted joint/final failover and restart tests. Native/Wasmer deployed configurations remain fixed; expanded CI pending.
+
+### R4a — Shared dynamic C++ host on pinned mTLS
+
+R3 verified in core 48296056682, Pages 48296378444, WASI 48296378562. New `raftdb-raft-dynamic`, `raftdb-raft-dynamic.wasm` and `raftdb-wasi-dynamic-sidecar` targets support dynamic voting among seven pre-authorized TLS slots. Bootstrap count is immutable in the persisted transport manifest. Separate binaries prevent silent fixed/dynamic journal conversion, except the already-supported browser upgrade. Native and WASI reuse the browser's C++ membership snapshot validation and joint-consensus implementation. Trusted operator commands only; no public membership API. Real-process integration tests are shared by native and Wasmer. CI pending. Operators must retain each identity's journal and use unique pinned certificates per cluster; runtime pin mutation, remote discovery, lost-disk fencing and offline removal remain deferred. No production parity or benchmark claim.

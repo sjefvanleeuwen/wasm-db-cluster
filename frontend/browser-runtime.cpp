@@ -7,12 +7,6 @@
 #include <cstdint>
 #include <nlohmann/json.hpp>
 static int browser_initial_peers=3;
-static std::array<int,3> browser_snapshot_config(const std::string& raw,int index){
- auto j=nlohmann::json::parse(raw);if(!j.contains("membership"))return {(1<<browser_initial_peers)-1,0,0};
- auto m=j.at("membership");if(!m.is_array()||m.size()!=3)throw std::runtime_error("Invalid snapshot membership");for(auto& x:m)if(!x.is_number_integer())throw std::runtime_error("Invalid snapshot membership");
- auto a=m[0].get<int>(),b=m[1].get<int>(),i=m[2].get<int>();auto count=[](int v){int n=0;while(v>0){n+=v&1;v>>=1;}return n;};
- if(a<1||a>127||count(a)<3||b<0||b>127||(b&&(count(b)<3||count(a^b)!=1))||i<0||i>index)throw std::runtime_error("Invalid snapshot membership");return {a,b,i};
-}
 extern "C" int membership_bootstrap(int);extern "C" int membership_propose(int);extern "C" void force_timeout();
 static std::deque<std::array<int,5>> browserEvents;
 static void browser_event(int kind,int who,int a,int b,int d){if(browserEvents.size()>=256)browserEvents.pop_front();browserEvents.push_back({kind,who,a,b,d});}
@@ -141,7 +135,7 @@ extern "C" const char* br_open(int id,int peers){
  try{
   if(browserNode)throw std::runtime_error("Replica already open");
   if(peers<3||peers>7||id<0||id>=7)throw std::runtime_error("Invalid browser replica");
-  browser_initial_peers=peers;if(!membership_bootstrap((1<<peers)-1))throw std::runtime_error("Invalid initial voters");
+  browser_initial_peers=peers;dynamic_initial_peers=peers;if(!membership_bootstrap((1<<peers)-1))throw std::runtime_error("Invalid initial voters");
   faulted=false;browserOut.clear();browserEvents.clear();clientOperations.clear();
   browserDb=std::make_unique<Db>("/raft.db");browserDb->init();browserDb->exec("PRAGMA journal_mode=DELETE;PRAGMA synchronous=FULL");
   browserNode=std::make_unique<NodeHost>(*browserDb,id,7,12000);node=browserNode.get();node->configure();node->recover();return reply(status());

@@ -54,9 +54,20 @@ struct Child {
 int main(int argc,char** argv){
  try{
   if((argc!=10&&argc!=18)||std::string(argv[5])!="--tls"||(argc==18&&std::string(argv[10])!="--api"))throw std::runtime_error("WASI sidecar transport mode requires --tls CA CERT KEY PIN_DIRECTORY");
-  std::signal(SIGPIPE,SIG_IGN);int n=integer(argv[3],3,7);if(n!=3&&n!=5&&n!=7)throw std::runtime_error("Invalid peers");int id=integer(argv[2],0,n-1),port=integer(argv[4],1024,65535-n);
+  std::signal(SIGPIPE,SIG_IGN);int n=integer(argv[3],3,7);
+#if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
+  n=7; // all slots have pinned certs, only the guest decides voting membership
+#else
+  if(n!=3&&n!=5&&n!=7)throw std::runtime_error("Invalid peers");
+#endif
+  int id=integer(argv[2],0,n-1),port=integer(argv[4],1024,65535-n);
   std::string pins=manifest(argv[9],n);
-  const char* env=std::getenv("RAFTDB_WASI_GUEST");std::string runner=env?env:"./wasmer-raft-guest.sh";
+  const char* env=std::getenv("RAFTDB_WASI_GUEST");std::string runner=env?env:
+#if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
+   "./wasmer-dynamic-guest.sh";
+#else
+   "./wasmer-raft-guest.sh";
+#endif
   Child child;child.spawn(runner,argv,pins);
   NativeTlsTransport tls(id,n,port,argv[6],argv[7],argv[8],argv[9]);if(tls.manifest()!=pins)throw std::runtime_error("Pin manifest changed");
   auto exchange=[&](const std::string& line,bool bridge,bool first=false){
@@ -68,6 +79,9 @@ int main(int argc,char** argv){
    }throw std::runtime_error("Guest frame budget");
   };
   auto ready=exchange("",false,true);if(ready!=J{{"ready",id}})throw std::runtime_error("Guest not ready");
+#if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
+  auto membership=exchange("membership",false);if(!membership.is_object()||membership.value("slots",0)!=7||membership.value("bootstrap",0)!=integer(argv[3],3,7))throw std::runtime_error("Dynamic guest mismatch");
+#endif
   std::unique_ptr<NativeClientGateway> api;
   if(argc==18)api=std::make_unique<NativeClientGateway>(integer(argv[11],1024,65535),argv[12],argv[13],argv[14],argv[15],argv[16],argv[17]);
   struct Pending {std::shared_ptr<NativeClientGateway::Request> request;int id;};std::vector<Pending> clients;

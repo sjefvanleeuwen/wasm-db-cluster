@@ -26,6 +26,22 @@ extern "C" {
  std::uintptr_t inbox_ptr();void deliver(int,int);void tick(int);std::uintptr_t command_ptr();
  std::uintptr_t payload_ptr(int);int submit_command(int,int);int get(int,int);int compact_log();
 }
+#if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
+extern "C" int membership_bootstrap(int);extern "C" int membership_propose(int);
+static int dynamic_initial_peers=3;
+static std::array<int,3> membership_snapshot(const std::string& raw,int index){
+ auto j=nlohmann::json::parse(raw);
+#if defined(RAFTDB_BROWSER)
+ // Only the browser supports the legacy fixed-journal upgrade.
+ if(!j.contains("membership"))return {(1<<browser_initial_peers)-1,0,0};
+#endif
+ auto m=j.at("membership");if(!m.is_array()||m.size()!=3)throw std::runtime_error("Invalid snapshot membership");
+ auto small=[](const nlohmann::json& v,int max){if(!v.is_number_integer()||v.get<double>()<0||v.get<double>()>max)throw std::runtime_error("Invalid snapshot membership");return v.get<int>();};
+ int a=small(m[0],127),b=small(m[1],127),i=small(m[2],index);auto count=[](int v){int n=0;while(v>0){n+=v&1;v>>=1;}return n;};
+ if(count(a)<3||(b&&(count(b)<3||count(a^b)!=1))||(!i&&(a!=((1<<dynamic_initial_peers)-1)||b)))throw std::runtime_error("Invalid snapshot membership");
+ return {a,b,i};
+}
+#endif
 static constexpr int FRAME=552, PAYLOAD_BYTES=512, SNAPSHOT_LIMIT=16*1024*1024;
 struct Snapshot {
  int index=0,term=0,state=0;
@@ -145,11 +161,21 @@ struct NodeHost {
 #if defined(RAFTDB_BROWSER)
    const std::string manifest="browser-local-v1";
 #else
-   const std::string manifest="wasi-pipe:"+pipeManifest;
+   const std::string manifest=
+#if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
+    "wasi-dynamic-v1:"+std::to_string(dynamic_initial_peers)+":"+pipeManifest;
+#else
+    "wasi-pipe:"+pipeManifest;
+#endif
 #endif
    bool secure=true;
 #else
-   const std::string manifest=tls?tls->manifest():"udp-lab";
+   const std::string manifest=
+#if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
+    "native-dynamic-v1:"+std::to_string(dynamic_initial_peers)+":"+tls->manifest();
+#else
+    tls?tls->manifest():"udp-lab";
+#endif
    bool secure=bool(tls);
 #endif
    Statement mode(db.db,"SELECT manifest FROM native_raft_transport WHERE singleton=1");
@@ -174,8 +200,8 @@ struct NodeHost {
     if(s.row()){snapshot={static_cast<int>(s.number(0)),static_cast<int>(s.number(1)),static_cast<int>(s.number(2)),s.str(3)};
      if(!base||snapshot.index!=base||snapshot.term!=get(11,base)||snapshot.state!=get(7,0))throw std::runtime_error("Durable snapshot boundary mismatch");
      snapshot_header(db,snapshot);
-#if defined(RAFTDB_BROWSER)
-    auto cfg=browser_snapshot_config(snapshot.bytes,snapshot.index);if(cfg[0]!=get(26,0)||cfg[1]!=get(27,0)||cfg[2]!=get(28,0))throw std::runtime_error("Snapshot membership mismatch");
+#if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
+    auto cfg=membership_snapshot(snapshot.bytes,snapshot.index);if(cfg[0]!=get(26,0)||cfg[1]!=get(27,0)||cfg[2]!=get(28,0))throw std::runtime_error("Snapshot membership mismatch");
 #endif
     }else if(base)throw std::runtime_error("Missing compacted snapshot");
    }
@@ -231,7 +257,7 @@ extern "C" int host_snapshot_create(int index,int term,int state){
  auto& c=*node;
  try{
   Snapshot next=capture(c.db,index,term,state);
-#if defined(RAFTDB_BROWSER)
+#if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
   auto payload=nlohmann::json::parse(next.bytes);payload["membership"]={get(20,0),get(21,0),get(23,0)};next.bytes=payload.dump();
 #endif
   if(next.bytes.size()>SNAPSHOT_LIMIT)return 0;
@@ -257,8 +283,8 @@ extern "C" int host_snapshot_receive(int sender,int leaderTerm,int index,int ter
  if(static_cast<int>(p.bytes.size())!=total)return static_cast<int>(p.bytes.size());
  Snapshot next{index,term,state,std::move(p.bytes)};p=Stage{};
  try{snapshot_header(c.db,next);
-#if defined(RAFTDB_BROWSER)
- browser_snapshot_config(next.bytes,next.index);
+#if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
+ membership_snapshot(next.bytes,next.index);
 #endif
  }catch(...){return -1;}
  // Do not install here: Raft updates base/commit next, then invokes persist.
@@ -266,8 +292,8 @@ extern "C" int host_snapshot_receive(int sender,int leaderTerm,int index,int ter
  c.snapshot=std::move(next);c.snapshotDirty=true;c.installPending=true;
  return total;
 }
-#if defined(RAFTDB_BROWSER)
-extern "C" int host_snapshot_membership(int field){return browser_snapshot_config(node->snapshot.bytes,node->snapshot.index).at(field);}
+#if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
+extern "C" int host_snapshot_membership(int field){return membership_snapshot(node->snapshot.bytes,node->snapshot.index).at(field);}
 #endif
 // Only a single validated temporal set/delete per Raft entry is enabled.
 static Host parse(Db& db,int request,const std::string& raw){return parse_command(db,request,raw,true);}
@@ -383,7 +409,19 @@ static void command_line(const std::string& line){
   std::istringstream input(line);std::string op;input>>op;
   if(op=="status"){
    std::cout<<"{\"id\":"<<node->id<<",\"role\":"<<get(1,0)<<",\"term\":"<<get(2,0)<<",\"last\":"<<get(4,0)<<",\"commit\":"<<get(5,0)<<",\"applied\":"<<get(6,0)<<",\"base\":"<<get(16,0)<<",\"snapshotBytes\":"<<host_snapshot_size()<<",\"transport\":"<<quote(node->transport_name())<<",\"tlsReceived\":"<<node->tls_received()<<",\"tlsRejected\":"<<node->tls_rejected()<<",\"tlsDropped\":"<<node->tls_dropped()<<",\"revision\":"<<node->db.scalar("SELECT COALESCE(MAX(tx),0) FROM temporal_transactions")<<"}\n";
-  }else if(op=="compact"){
+  }
+#if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
+  else if(op=="membership"){
+   using J=native_query::J;J match=J::array();for(int i=0;i<node->n;++i)match.push_back(get(14,i));
+   std::cout<<J{{"id",node->id},{"voting",get(29,0)!=0},{"voters",get(18,0)},{"jointVoters",get(19,0)},{"committedVoters",get(20,0)},{"committedJoint",get(21,0)},{"configIndex",get(22,0)},{"committedConfigIndex",get(23,0)},{"match",match},{"last",get(4,0)},{"commit",get(5,0)},{"bootstrap",dynamic_initial_peers},{"slots",node->n}}.dump()<<"\n";
+  }else if(op=="membership-propose"){
+   std::string raw,extra;input>>raw;if(input>>extra)throw std::runtime_error("Expected one target voter mask");
+   int target=int(integer(raw,1,127)),index=membership_propose(target);
+   if(!index)throw std::runtime_error("Membership change not ready: stable leader, committed log and caught-up learner required");
+   std::cout<<native_query::J{{"index",index}}.dump()<<"\n";
+  }
+#endif
+  else if(op=="compact"){
    const int ok=compact_log();std::cout<<"{\"compacted\":"<<(ok?"true":"false")<<",\"base\":"<<get(16,0)<<"}\n";
   }else if(op=="submit"){
    std::string id,raw;input>>id;std::getline(input,raw);auto first=raw.find_first_not_of(" \t");if(first==std::string::npos)throw std::runtime_error("Missing command");raw.erase(0,first);
@@ -435,7 +473,12 @@ static void command_line(const std::string& line){
 int main(int argc,char** argv){
  try{
   if(argc!=6)throw std::runtime_error("Usage: raftdb-wasi-guest DB NODE_ID PEERS BASE_PORT TRANSPORT_MANIFEST");
-  int n=int(integer(argv[3],3,7));if(n!=3&&n!=5&&n!=7)throw std::runtime_error("Expected 3, 5 or 7 nodes");
+  int n=int(integer(argv[3],3,7));
+#if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
+  dynamic_initial_peers=n;if(!membership_bootstrap((1<<n)-1))throw std::runtime_error("Invalid initial voters");n=7;
+#else
+  if(n!=3&&n!=5&&n!=7)throw std::runtime_error("Expected 3, 5 or 7 nodes");
+#endif
   int id=int(integer(argv[2],0,n-1)),port=int(integer(argv[4],1024,65535-n));
   Db db(argv[1]);db.init();db.exec("PRAGMA synchronous=FULL");NodeHost host(db,id,n,port);node=&host;
   host.pipeManifest=argv[5];if(!raft_pipe::valid_manifest(host.pipeManifest,n))throw std::runtime_error("Invalid TLS pin manifest");
@@ -462,7 +505,13 @@ int main(int argc,char** argv){
  try{
   if(argc!=5&&((argc!=10&&argc!=18)||std::string(argv[5])!="--tls"||(argc==18&&std::string(argv[10])!="--api")))throw std::runtime_error("Usage: raftdb-raft-local DB NODE_ID PEERS BASE_PORT [--tls CA CERT KEY PIN_DIRECTORY [--api PORT CERT KEY JWT_PUBLIC_KEY ISSUER AUDIENCE KID]]");
   std::signal(SIGPIPE,SIG_IGN);
-  int n=static_cast<int>(integer(argv[3],3,7));if(n!=3&&n!=5&&n!=7)throw std::runtime_error("Expected 3, 5 or 7 nodes");
+  int n=static_cast<int>(integer(argv[3],3,7));
+#if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
+  if(argc<10)throw std::runtime_error("Dynamic membership requires pinned mutual TLS");
+  dynamic_initial_peers=n;if(!membership_bootstrap((1<<n)-1))throw std::runtime_error("Invalid initial voters");n=7;
+#else
+  if(n!=3&&n!=5&&n!=7)throw std::runtime_error("Expected 3, 5 or 7 nodes");
+#endif
   int id=static_cast<int>(integer(argv[2],0,n-1)),port=static_cast<int>(integer(argv[4],1024,65535-n));
   Db db(argv[1]);db.init();db.exec("PRAGMA synchronous=FULL");NodeHost host(db,id,n,port);node=&host;if(argc>=10)host.tls=std::make_unique<NativeTlsTransport>(id,n,port,argv[6],argv[7],argv[8],argv[9]);else host.open();host.configure();host.recover();if(argc==18)host.api=std::make_unique<NativeClientGateway>(int(integer(argv[11],1024,65535)),argv[12],argv[13],argv[14],argv[15],argv[16],argv[17]);
   std::cout<<"{\"ready\":"<<id<<"}\n"<<std::flush;
