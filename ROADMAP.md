@@ -295,7 +295,7 @@ Remaining Batch B work includes physical multi-host and power-loss validation, i
 
 The explicit `columnarGroup` plan operator runs snapshot groups in fixed-size typed batches and interval groups using typed columns and the existing interval sweep. It reads the requested data revision and valid time through the existing scan path, after current authorization for authenticated queries. The operator streams eligible inputs and bounds the input rows, group count and group-key memory. Native tests compare aggregate values with the row engine and run a 12,000-row scan. HTTPS tests check tenant and field authorization. Browser and Wasmer tests exercise the shared C++ plan entry points.
 
-The `window` operator adds partitioned ranking and running aggregates over authorized snapshot rows. Ordering is stable and explicit. Tests cover tied ranks, null ordering, historical snapshots and tenant/column enforcement.
+The `window` operator supports partitioned ranking and aggregate frames over authorized snapshot rows. It supports explicit ROWS, GROUPS and RANGE bounds with the original running frame as the default. Tests compare frames with SQLite and cover tied ranks, null ordering, empty frames, historical snapshots and tenant/column enforcement.
 
 Reproduce the native aggregation comparison with `python3 analytics-benchmark.py core-dist/raftdb-local`. Each timed query runs in a separate process, and the benchmark checks result parity before reporting latency percentiles, CPU time and peak RSS. The first 30-round comparison used an AMD EPYC 9V74 Linux x86-64 host and a GCC 14.2 `-O1` build.
 
@@ -310,4 +310,4 @@ The standalone trusted operator supports persistent snapshot and interval materi
 
 Authenticated materialized snapshot and interval queries use replicated view definitions and a bounded leader-local cache. Each read obtains a fresh quorum fence and scopes reuse to the explicit data revision, valid-time coordinates and the caller's current identity and rules. Interval queries require one definition covering the requested interval. Tests cover tenant isolation, permission revocation, scheduled policy changes and recomputation after leader failover.
 
-Remaining Phase 4 gates include additional window frames, and comparative profiling on browser, Wasmer and distributed hosts. Finish the engine acceptance gates before promoting ontology and higher-level bindings. Sentrilis owns the ontology model lifecycle.
+Comparative profiling on browser, Wasmer and distributed hosts remains a Phase 4 gate. Finish the engine acceptance gates before promoting ontology and higher-level bindings. Sentrilis owns the ontology model lifecycle.

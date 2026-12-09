@@ -351,12 +351,125 @@ class Engine {
   for(auto index:sort_order(rows,by))result.push_back(rows[index]);
   return result;
  }
+ struct WindowFrame {
+  enum class Unit {rows,groups,range};
+  Unit unit=Unit::rows;
+  double start=-INF,end=0;
+
+  bool running()const{return unit==Unit::rows&&start==-INF&&end==0;}
+  bool numeric_range()const{
+   return unit==Unit::range&&((std::isfinite(start)&&start!=0)||(std::isfinite(end)&&end!=0));
+  }
+  static WindowFrame parse(const J& plan){
+   WindowFrame frame;
+   if(!plan.contains("frame"))return frame;
+   const auto& spec=plan.at("frame");
+   require(spec.is_object()&&spec.size()==3,"Invalid window frame");
+   const auto unit=spec.at("unit").get<std::string>();
+   require(unit=="rows"||unit=="groups"||unit=="range","Invalid window frame unit");
+   frame.unit=unit=="rows"?Unit::rows:unit=="groups"?Unit::groups:Unit::range;
+   auto bound=[&](const J& value,bool start)->double{
+    if(value=="unboundedPreceding"&&start)return -INF;
+    if(value=="unboundedFollowing"&&!start)return INF;
+    return frame.unit==Unit::range?num(value):count(value,-CAP,CAP);
+   };
+   frame.start=bound(spec.at("start"),true);
+   frame.end=bound(spec.at("end"),false);
+   require(frame.start<=frame.end,"Reversed window frame");
+   return frame;
+  }
+ };
+ static std::vector<std::pair<int,int>> window_bounds(
+  const WindowFrame& frame,const Rows& rows,const std::vector<int>& partition,
+  const std::vector<int>& peers,const J& orderBy){
+  const int size=static_cast<int>(partition.size()),groups=static_cast<int>(peers.size())-1;
+  std::vector<double> numbers;
+  int numericStart=0,numericEnd=0;
+  if(frame.numeric_range()){
+   const auto field=name(orderBy[0].at("field"),true);
+   const bool descending=orderBy[0].value("direction","asc")=="desc";
+   numbers.reserve(size);
+   for(int i=0;i<size;++i){
+    const auto& value=get(rows[partition[i]],field);
+    if(value.is_null())continue;
+    if(numbers.empty())numericStart=i;
+    const auto number=num(value);
+    numbers.push_back(descending?-number:number);
+   }
+   numericEnd=numericStart+static_cast<int>(numbers.size());
+  }
+  std::vector<std::pair<int,int>> bounds;
+  bounds.reserve(size);
+  for(int group=0;group<groups;++group)for(int row=peers[group];row<peers[group+1];++row){
+   auto index=[&](double offset,bool end){
+    if(offset==-INF)return 0;
+    if(offset==INF)return size;
+    if(frame.unit==WindowFrame::Unit::rows)return std::clamp(row+static_cast<int>(offset)+end,0,size);
+    if(frame.unit==WindowFrame::Unit::groups){
+     const auto peer=group+static_cast<int>(offset);
+     if(peer<0)return 0;
+     if(peer>=groups)return size;
+     return peers[peer+end];
+    }
+    if(offset==0||row<numericStart||row>=numericEnd)return peers[group+end];
+    const auto threshold=numbers[row-numericStart]+offset;
+    const auto match=end?std::upper_bound(numbers.begin(),numbers.end(),threshold):
+                         std::lower_bound(numbers.begin(),numbers.end(),threshold);
+    return numericStart+static_cast<int>(match-numbers.begin());
+   };
+   bounds.emplace_back(index(frame.start,false),index(frame.end,true));
+  }
+  return bounds;
+ }
+ static raftdb_aggregate::Acc merge_window(raftdb_aggregate::Acc left,const raftdb_aggregate::Acc& right){
+  if(!right.count)return left;
+  if(!left.count)return right;
+  return {left.sum+right.sum,std::min(left.min,right.min),std::max(left.max,right.max),left.count+right.count};
+ }
+ static void window_aggregate(Rows& rows,const std::vector<int>& partition,const Measure& measure,
+                             const std::vector<std::pair<int,int>>& bounds){
+  using raftdb_aggregate::Acc;
+  auto add=[&](Acc& accumulator,const Row& row){
+   if(measure.field.empty())raftdb_aggregate::acc_add(accumulator,1,measure.fn);
+   else{
+    const auto& value=get(row,measure.field);
+    if(!value.is_null())raftdb_aggregate::acc_add(accumulator,measure.fn==0?1:num(value),measure.fn);
+   }
+  };
+  if(bounds.empty()){
+   // Preserve the original left-to-right arithmetic for running aggregates.
+   Acc accumulator;
+   for(int index:partition){
+    add(accumulator,rows[index]);
+    rows[index].values[measure.as]=aggregate_output(accumulator,measure.fn);
+   }
+   return;
+  }
+  // Aggregate disjoint ordered blocks so wide or overlapping frames don't
+  // rescan inputs or subtract large prefixes from small frame totals.
+  int base=1;
+  while(base<static_cast<int>(partition.size()))base*=2;
+  std::vector<Acc> tree(2*base);
+  for(int i=0;i<static_cast<int>(partition.size());++i)add(tree[base+i],rows[partition[i]]);
+  for(int i=base-1;i>0;--i)tree[i]=merge_window(tree[2*i],tree[2*i+1]);
+  for(int i=0;i<static_cast<int>(partition.size());++i){
+   auto [first,last]=bounds[i];
+   Acc left,right;
+   for(first+=base,last+=base;first<last;first/=2,last/=2){
+    if(first%2)left=merge_window(left,tree[first++]);
+    if(last%2)right=merge_window(tree[--last],right);
+   }
+   rows[partition[i]].values[measure.as]=aggregate_output(merge_window(left,right),measure.fn);
+  }
+ }
  static Rows window(Rows rows,const J& plan){
   const auto& partitionBy=plan.at("partitionBy");
   const auto& orderBy=plan.at("orderBy");
   const auto& measures=plan.at("measures");
   require(partitionBy.is_array()&&partitionBy.size()<=16&&measures.is_array()&&
           !measures.empty()&&measures.size()<=16,"Invalid window specification");
+  const auto frame=WindowFrame::parse(plan);
+  require(!frame.numeric_range()||orderBy.size()==1,"Range offsets require one numeric order key");
 
   std::set<std::string> partitionNames,outputNames;
   std::vector<std::string> partitionFields,orderFields;
@@ -365,7 +478,7 @@ class Engine {
    require(partitionNames.insert(fieldName).second,"Duplicate window partition field");
    partitionFields.push_back(std::move(fieldName));
   }
-  auto order=sort_order(rows,orderBy);
+  const auto order=sort_order(rows,orderBy);
   for(const auto& rule:orderBy)orderFields.push_back(name(rule.at("field"),true));
 
   enum class Kind {rowNumber,rank,denseRank,aggregate};
@@ -383,14 +496,14 @@ class Engine {
     operations.push_back({Kind::aggregate,aggregate_measure(measure,std::move(alias))});
    }
   }
-  struct Partition {
-   int previous=-1,position=0,rank=0,denseRank=0;
-   std::array<raftdb_aggregate::Acc,16> aggregates{};
-  };
-  std::map<std::string,Partition> partitions;
+  for(const auto& operation:operations)
+   require(!outputNames.count(operation.measure.field),"Window measures require input fields");
+  std::map<std::string,std::vector<int>> partitions;
   std::size_t partitionBytes=0;
-  for(auto index:order){
-   auto& row=rows[index];
+  for(int index:order){
+   const auto& row=rows[index];
+   for(const auto& alias:outputNames)
+    require(!row.values.contains(alias),"Window output overlaps an input field");
    J partitionTuple=J::array();
    for(const auto& field:partitionFields){
     const auto& value=get(row,field);
@@ -402,33 +515,28 @@ class Engine {
     partitionBytes+=it->first.size();
     require(partitionBytes<=4*1024*1024,"Window partition key budget exceeded");
    }
-   auto& partition=it->second;
-   ++partition.position;
-   if(partition.previous<0||std::any_of(orderFields.begin(),orderFields.end(),[&](const auto& field){
-    return cmp(get(row,field),get(rows[partition.previous],field))!=0;
-   })){
-    partition.rank=partition.position;
-    ++partition.denseRank;
+   it->second.push_back(index);
+  }
+  for(const auto& entry:partitions){
+   const auto& partition=entry.second;
+   const int size=static_cast<int>(partition.size());
+   std::vector<int> peers{0};
+   for(int i=1;i<size;++i){
+    if(std::any_of(orderFields.begin(),orderFields.end(),[&](const auto& field){
+     return cmp(get(rows[partition[i]],field),get(rows[partition[i-1]],field))!=0;
+    }))peers.push_back(i);
    }
-   partition.previous=index;
-   J result=row.values;
-   for(std::size_t i=0;i<operations.size();++i){
-    const auto& [kind,measure]=operations[i];
-    require(!row.values.contains(measure.as),"Window output overlaps an input field");
-    if(kind==Kind::rowNumber)result[measure.as]=partition.position;
-    else if(kind==Kind::rank)result[measure.as]=partition.rank;
-    else if(kind==Kind::denseRank)result[measure.as]=partition.denseRank;
-    else{
-     auto& accumulator=partition.aggregates[i];
-     if(measure.field.empty())raftdb_aggregate::acc_add(accumulator,1,measure.fn);
-     else{
-      const auto& value=get(row,measure.field);
-      if(!value.is_null())raftdb_aggregate::acc_add(accumulator,measure.fn==0?1:num(value),measure.fn);
-     }
-     result[measure.as]=aggregate_output(accumulator,measure.fn);
+   peers.push_back(size);
+   const auto bounds=frame.running()?std::vector<std::pair<int,int>>{}:window_bounds(frame,rows,partition,peers,orderBy);
+   for(const auto& [kind,measure]:operations){
+    if(kind==Kind::aggregate){
+     window_aggregate(rows,partition,measure,bounds);
+     continue;
     }
+    for(int group=0;group+1<static_cast<int>(peers.size());++group)
+     for(int row=peers[group];row<peers[group+1];++row)
+      rows[partition[row]].values[measure.as]=kind==Kind::rowNumber?row+1:kind==Kind::rank?peers[group]+1:group+1;
    }
-   row.values=std::move(result);
   }
   return rows;
  }

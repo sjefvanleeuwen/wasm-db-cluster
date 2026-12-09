@@ -9,7 +9,10 @@
 static std::vector<unsigned char> journal;
 static std::array<int,3> snapshotConfig{};
 static int snapshots=0;
-extern "C" void host_send(const void*,int){}
+static Msg lastSent{};
+extern "C" void host_send(const void* bytes,int size){
+ assert(size==sizeof lastSent);std::memcpy(&lastSent,bytes,sizeof lastSent);
+}
 extern "C" void host_event(int kind,int,int,int,int){assert(kind!=18);}
 extern "C" void host_persist(const void* p,int n){auto b=static_cast<const unsigned char*>(p);journal.assign(b,b+n);}
 extern "C" int host_seen(int){return 0;}
@@ -49,6 +52,21 @@ int main(){
  advance(0);assert(local.role==2&&local.len==3&&local.commit==2);
  assert(!canSubmit(123));local.match[1]=local.match[2]=3;advance(0);assert(local.role==2&&local.commit==2);
  local.match[3]=3;advance(0);assert(local.commit==3&&local.role==0&&!get(29,0));
+ // A new leader initially probes its own log tail. A returning replica
+ // that missed compaction lets the leader skip the absent suffix in one reply.
+ start(1,7);local.role=0;
+ receive(Msg{3,0,1,2,130,2,130});
+ const auto missingSuffix=lastSent;
+ assert(missingSuffix.kind==4&&missingSuffix.a==0&&missingSuffix.b==130&&missingSuffix.c==2);
+ start(0,7);local.base=129;local.len=local.applied=local.commit=130;
+ local.next[1]=131;
+ receive(missingSuffix);
+ assert(local.next[1]==2&&local.match[1]==0);
+ receive(missingSuffix);assert(local.next[1]==2); // Ignore stale probes.
+ // Preserve a previously confirmed match even if an old or invalid hint
+ // claims the follower has lost more entries.
+ local.next[1]=131;local.match[1]=120;
+ receive(missingSuffix);assert(local.next[1]==121&&local.match[1]==120);
  // Build a real v2 journal byte layout (old header without three membership
  // fields). Restore it without rewriting its term, vote, base or suffix.
  start(0,7);local.magic=MAGIC;local.peers=3;local.vote=2;local.len=local.commit=local.applied=2;local.log[2]={2,17,5};
