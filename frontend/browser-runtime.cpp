@@ -130,15 +130,15 @@ static J dispatch(const J& j){
  }
  throw std::runtime_error("Unknown browser engine operation");
 }
-extern "C" int br_abi(){return 1;}
-extern "C" const char* br_open(int id,int peers){
+extern "C" int br_abi(){return 2;}
+extern "C" const char* br_open(int id,int peers,int clock){
  try{
   if(browserNode)throw std::runtime_error("Replica already open");
-  if(peers<3||peers>7||id<0||id>=7)throw std::runtime_error("Invalid browser replica");
+  if(peers<3||peers>7||id<0||id>=7||clock<0||clock>2000000000)throw std::runtime_error("Invalid browser replica");
   browser_initial_peers=peers;dynamic_initial_peers=peers;if(!membership_bootstrap((1<<peers)-1))throw std::runtime_error("Invalid initial voters");
   faulted=false;browserOut.clear();browserEvents.clear();clientOperations.clear();
   browserDb=std::make_unique<Db>("/raft.db");browserDb->init();browserDb->exec("PRAGMA journal_mode=DELETE;PRAGMA synchronous=FULL");
-  browserNode=std::make_unique<NodeHost>(*browserDb,id,7,12000);node=browserNode.get();node->configure();node->recover();return reply(status());
+  browserNode=std::make_unique<NodeHost>(*browserDb,id,7,12000);node=browserNode.get();node->logicalTime=clock;node->configure();node->recover();return reply(status());
  }catch(const std::exception& e){faulted=true;node=nullptr;browserNode.reset();browserDb.reset();return failure(e.what());}
 }
 extern "C" const char* br_call(const char* raw){

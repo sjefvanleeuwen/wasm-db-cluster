@@ -3,11 +3,11 @@
 (function(global){
  'use strict';
  class Replica{
-  static async open(id,count,image){
+  static async open(id,count,image,clock=0){
    const module=await global.createRaftDb({locateFile:name=>new URL(name,document.baseURI).href});
-   if(module.ccall('br_abi','number',[],[])!==1)throw Error('Unexpected unified engine ABI');
+   if(module.ccall('br_abi','number',[],[])!==2)throw Error('Unexpected unified engine ABI');
    if(image)module.FS.writeFile('/raft.db',new Uint8Array(image));
-   const r=new Replica(id,count,module);const reply=JSON.parse(module.ccall('br_open','string',['number','number'],[id,count]));
+   const r=new Replica(id,count,module);const reply=JSON.parse(module.ccall('br_open','string',['number','number','number'],[id,count,clock]));
    r.read(reply);return r;
   }
   constructor(id,count,module){this.id=id;this.count=count;this.module=module;this.frames=[];this.events=[];this.up=true;}
@@ -81,7 +81,7 @@
   isolate(id){this.blocked.add(id);this.event([14,id,0,0,0]);}
   heal(id){if(id===undefined)this.blocked.clear();else this.blocked.delete(id);this.event([15,id??0,0,0,0]);}
   crash(id){const n=this.nodes[id];if(!n?.up)return;this.images.set(id,n.image());n.close();this.nodes[id]=null;this.queue=this.queue.filter(f=>f.from!==id&&f.to!==id);this.event([12,id,0,0,0]);}
-  async restart(id){if(this.retired.has(id))throw Error('Removed voter; use Add node to rejoin as learner');if(this.nodes[id]?.up)throw Error('Replica is already online');const image=this.images.get(id);if(!image)throw Error('No checkpoint');this.nodes[id]=await Replica.open(id,this.initialCount,image);this.nodes[id].call({op:'tick',ms:this.ms});this.pump();this.event([13,id,0,0,0]);}
+  async restart(id){if(this.retired.has(id))throw Error('Removed voter; use Add node to rejoin as learner');if(this.nodes[id]?.up)throw Error('Replica is already online');const image=this.images.get(id);if(!image)throw Error('No checkpoint');this.nodes[id]=await Replica.open(id,this.initialCount,image,this.ms);this.nodes[id].call({op:'tick',ms:this.ms});this.pump();this.event([13,id,0,0,0]);}
   // JS provisions transport endpoints and waits for C++ membership receipts.
   // It never changes a voter mask itself or counts votes for consensus.
   membership(){return this.statuses().filter(n=>n.up).sort((a,b)=>b.committedConfigIndex-a.committedConfigIndex||b.term-a.term||Number(b.role===2)-Number(a.role===2)||b.configIndex-a.configIndex)[0]||null;}
@@ -103,7 +103,7 @@
    const image=this.images.get(id);
    if(id<this.initialCount&&!image)throw Error('Missing retired node journal');
    while(this.nodes.length<=id)this.nodes.push(null);
-   const fresh=await Replica.open(id,this.initialCount,image);
+   const fresh=await Replica.open(id,this.initialCount,image,this.ms);
    this.nodes[id]=fresh;this.retired.delete(id);fresh.call({op:'tick',ms:this.ms});this.pump();
    this.event([23,id,0,0,0]);
   }

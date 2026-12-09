@@ -83,9 +83,15 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
   const leader=c.leader(),lag=(leader+1)%3;c.crash(lag);
   for(let i=0;i<132;i++)apply('temporal',1500+i,{changes:[set('bulk',String(i),{v:i})]});
   const latest=c.statuses()[leader].revision;
-  c.call(leader,{op:'compact'});check(c.statuses()[leader].base>0,'compaction');
-  await c.restart(lag);c.step(2400);
-  check(c.statuses()[lag].revision===latest,'snapshot catchup');
+  const compacted=c.call(leader,{op:'compact'}),termBeforeRestart=c.statuses()[leader].term;
+  check(compacted.compacted&&compacted.base>0,'compaction');
+  await c.restart(lag);
+  const reopened=c.statuses()[lag];
+  check(reopened.term<=termBeforeRestart,'restarting an older replica advanced the term before its election deadline');
+  c.step(2400);
+  const caughtUp=c.statuses()[lag];
+  check(caughtUp.revision===latest&&caughtUp.base>=compacted.base,
+    'snapshot catch-up '+JSON.stringify({latest,compacted,caughtUp,leader:c.statuses()[leader]}));
   check(query(a,150,scan('products'),lag)[0].price===100,'snapshot historical equality');
   const old=c.leader();c.crash(old);c.step(1800);check(c.leader()!==old,'leader failover');
   const recoveredView=c.client('alice',namedView,2000);
