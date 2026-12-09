@@ -52,7 +52,7 @@ int main(int argc,char** argv){
  using Pin=NativeTlsTransport::Pin;
  auto fingerprint=[&](const std::string& path,bool key){
   std::unique_ptr<FILE,decltype(&fclose)> f(fopen(path.c_str(),"rb"),&fclose);assert(f);
-  std::unique_ptr<X509,decltype(&X509_free)> x(PEM_read_X509(f.get(),nullptr,nullptr),&X509_free);assert(x);
+  std::unique_ptr<X509,decltype(&X509_free)> x(PEM_read_X509(f.get(),nullptr,nullptr,nullptr),&X509_free);assert(x);
   Pin p{};unsigned len=0;
   assert((key?X509_pubkey_digest(x.get(),EVP_sha256(),p.data(),&len):X509_digest(x.get(),EVP_sha256(),p.data(),&len))==1&&len==32);
   return p;
