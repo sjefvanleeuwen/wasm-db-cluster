@@ -67,7 +67,9 @@ class TemporalPolicyEngine {
  admin(subject){return !!this.identity(subject)?.roles.includes('security-admin')}
  rules(identity,table,action,row){
   if(!identity||!row||row.tenant!==identity.tenant||securityReserved(table))return [];
-  return this.store.query({table:SECURITY_POLICIES,...this.context}).map(r=>r.value).filter(p=>
+  const rules=this.store.query({table:SECURITY_POLICIES,...this.context}).map(r=>r.value),kernel=typeof currentQueryKernel==='function'?currentQueryKernel():null;
+  if(kernel)return kernel.policyMatch(rules,identity,table,action,row);
+  return rules.filter(p=>
    p.action===action&&(p.table==='*'||p.table===table)&&
    (p.subject===identity.subject||identity.roles.includes(p.role))&&
    (!p.where||(Object.hasOwn(row,p.where.field)&&
@@ -75,6 +77,7 @@ class TemporalPolicyEngine {
  }
  columns(identity,table,action,row){
   const rules=this.rules(identity,table,action,row);
+  const kernel=typeof currentQueryKernel==='function'?currentQueryKernel():null;if(kernel)return kernel.policyColumns(rules,Object.keys(row));
   const allow=rules.filter(r=>r.effect==='allow'),deny=rules.filter(r=>r.effect==='deny');
   if(!allow.length||deny.some(r=>r.columns==='*'))return [];
   return Object.keys(row).filter(k=>allow.some(r=>r.columns==='*'||r.columns.includes(k))&&!deny.some(r=>r.columns!=='*'&&r.columns.includes(k))).sort();

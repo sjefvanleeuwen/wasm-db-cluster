@@ -1,6 +1,11 @@
 // Portable freestanding C++17 execution kernels. Same source for native and WASM.
 // Host supplies bounded typed arrays, never raw pointers into the database.
 using u32=unsigned int;using i32=int;using u64=unsigned long long;
+#if defined(__wasm__)
+extern "C" void* memset(void* ptr,int value,__SIZE_TYPE__ n){
+ auto* p=static_cast<volatile unsigned char*>(ptr);for(__SIZE_TYPE__ i=0;i<n;++i)p[i]=static_cast<unsigned char>(value);return ptr;
+}
+#endif
 static_assert(sizeof(u32)==4&&sizeof(double)==8,"ABI");
 constexpr i32 N=10000,H=32768,MAX_KEYS=16;
 static double lhs[N],rhs[N],lf[N],lt[N],rf[N],rt[N],outFrom[N],outTo[N],nums[N];
@@ -20,6 +25,8 @@ static u32 activeBits[(N+31)/32];
 struct Acc { double sum,min,max; i32 count; };
 static Acc accum[MAX_KEYS];
 static i32 accMeasures=0,groupWork=0;
+static i32 polAction[N],polTable[N],polSubject[N],polRole[N],polActual[N],polExpected[N],polCondition[N],polRoles[16];
+static i32 polEffect[N],polColCount[N],polCols[N*32],polFields[N],polDecision[N];
 static bool finite(double x){return x==x&&x<=1.7976931348623157e308&&x>=-1.7976931348623157e308;}
 static void acc_add(Acc& a,double x,i32 fn){
  if(!a.count){a.min=x;a.max=x;}else{if(x<a.min)a.min=x;if(x>a.max)a.max=x;}
@@ -49,7 +56,7 @@ static bool size_ok(i32 n){return n>=0&&n<=N;}
 static u32 hash(i32 k){return (u32(k)*2654435761u)&(H-1);}
 static i32 find_slot(i32 k){u32 p=hash(k);while(slot[p]&&slot[p]!=k)p=(p+1)&(H-1);return i32(p);}
 extern "C" {
-i32 qk_abi(){return 4;} i32 qk_capacity(){return N;}
+i32 qk_abi(){return 5;} i32 qk_capacity(){return N;}
 double* qk_lhs(){return lhs;} double* qk_rhs(){return rhs;}
 i32* qk_kinds(){return kinds;} i32* qk_index(){return idx;}
 double* qk_numbers(){return nums;} double* qk_result(){return result;}
@@ -308,5 +315,49 @@ i32 qk_acc_finish(){
  if(!accMeasures)return -1;
  for(i32 m=0;m<accMeasures;++m){bool valid=groupFns[m]==0||accum[m].count>0;double v=acc_value(accum[m],groupFns[m]);if(valid&&!finite(v))return -4;accOutputPresent[m]=valid;accOutput[m]=valid?v:0;}
  return 0;
+}
+// Security rule evaluation: IDs are strict-equality dictionary codes.
+// Missing values use 0; a wildcard table uses 0; identity roles are explicit.
+i32* qk_policy_action(){return polAction;} i32* qk_policy_table(){return polTable;}
+i32* qk_policy_subject(){return polSubject;} i32* qk_policy_role(){return polRole;}
+i32* qk_policy_actual(){return polActual;} i32* qk_policy_expected(){return polExpected;}
+i32* qk_policy_condition(){return polCondition;} i32* qk_policy_roles(){return polRoles;}
+i32* qk_policy_effect(){return polEffect;} i32* qk_policy_col_count(){return polColCount;}
+i32* qk_policy_cols(){return polCols;} i32* qk_policy_fields(){return polFields;}
+i32* qk_policy_decisions(){return polDecision;}
+i32 qk_policy_match(i32 n,i32 action,i32 table,i32 subject,i32 tenant,i32 rowTenant,i32 roles){
+ if(!size_ok(n)||roles<0||roles>16||action<=0||table<=0||subject<=0||tenant<=0)return -1;
+ if(tenant!=rowTenant)return 0;i32 count=0;
+ for(i32 i=0;i<n;++i){
+  if(polAction[i]!=action||(polTable[i]&&polTable[i]!=table))continue;
+  bool match=polSubject[i]>0&&polSubject[i]==subject;
+  if(polRole[i]>0)for(i32 j=0;j<roles;++j)if(polRole[i]==polRoles[j]){match=true;break;}
+  if(!match)continue;
+  if(polCondition[i]&&(!polActual[i]||!polExpected[i]||polActual[i]!=polExpected[i]))continue;
+  idx[count++]=i;
+ }return count;
+}
+// Bit 1 allow, bit 2 deny. Host may OR bits across bounded rule batches.
+// No allow -> denied; explicit deny overrides every allow including wildcards.
+i32 qk_policy_columns(i32 n,i32 fields){
+ if(!size_ok(n)||!size_ok(fields))return -1;
+ for(i32 j=0;j<fields;++j)polDecision[j]=0;
+ for(i32 i=0;i<n;++i){
+  if(polColCount[i]<-1||polColCount[i]>32||(polEffect[i]!=1&&polEffect[i]!=2))return -1;
+  for(i32 j=0;j<fields;++j){
+   bool match=polColCount[i]==-1;
+   if(!match)for(i32 k=0;k<polColCount[i];++k)if(polCols[i*32+k]==polFields[j]){match=true;break;}
+   if(match)polDecision[j]|=polEffect[i];
+  }
+ }return fields;
+}
+// Temporal surgery flags for already selected overlapping facts.
+// SQL writes and transaction boundaries remain in the host until M3 storage port.
+i32 qk_surgery(i32 n,double from,double to){
+ if(!size_ok(n)||!(from<to))return -1;
+ for(i32 i=0;i<n;++i){
+  if(!(lf[i]<lt[i])||!(lf[i]<to&&from<lt[i]))return -1;
+  idx[i]=(lf[i]<from?1:0)|(to<lt[i]?2:0);
+ }return n;
 }
 }

@@ -3,7 +3,7 @@
 #include <limits>
 #include "query-kernel.cpp"
 int main(){
- assert(qk_abi()==4&&qk_capacity()==10000);
+ assert(qk_abi()==5&&qk_capacity()==10000);
  qk_lhs()[0]=1;qk_rhs()[0]=2;qk_kinds()[0]=1;
  qk_lhs()[1]=2;qk_rhs()[1]=2;qk_kinds()[1]=1;qk_kinds()[2]=0;
  assert(qk_filter(3,2)==1&&qk_index()[0]==0);assert(qk_filter(-1,0)==-1);
@@ -36,5 +36,10 @@ int main(){
  assert(qk_group(2,1,100)==3&&qk_group_results()[0]==2&&qk_group_results()[1]==6&&qk_group_results()[2]==4);
  assert(qk_group(2,1,1)==-3);
  qk_group_fns()[0]=2;assert(qk_acc_reset(1)==0);qk_acc_present()[0]=1;qk_acc_input()[0]=2;assert(qk_acc_add()==0);qk_acc_input()[0]=4;assert(qk_acc_add()==0);assert(qk_acc_finish()==0&&qk_acc_output()[0]==3);
+ qk_policy_action()[0]=1;qk_policy_table()[0]=2;qk_policy_subject()[0]=0;qk_policy_role()[0]=4;qk_policy_condition()[0]=1;qk_policy_actual()[0]=5;qk_policy_expected()[0]=5;qk_policy_roles()[0]=4;
+ assert(qk_policy_match(1,1,2,3,7,7,1)==1&&qk_index()[0]==0);assert(qk_policy_match(1,1,2,3,7,8,1)==0);
+ qk_policy_effect()[0]=1;qk_policy_col_count()[0]=-1;qk_policy_effect()[1]=2;qk_policy_col_count()[1]=1;qk_policy_cols()[32]=8;
+ qk_policy_fields()[0]=8;qk_policy_fields()[1]=9;assert(qk_policy_columns(2,2)==2&&qk_policy_decisions()[0]==3&&qk_policy_decisions()[1]==1);
+ qk_left_from()[0]=0;qk_left_to()[0]=100;assert(qk_surgery(1,25,75)==1&&qk_index()[0]==3);
  puts("PASS: native C++ query kernel ABI, filter, aggregates, stable sort and temporal hash join");
 }

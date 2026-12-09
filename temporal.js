@@ -57,7 +57,8 @@ class TemporalStore {
   table=temporalRelation(table);key=temporalKey(key);from=temporalInstant(from);to=to==null?null:temporalInstant(to);
   if(to!==null&&to<=from)throw Error('Invalid valid-time interval');
   const d=this.db,old=d.all('SELECT version_id,valid_from,valid_to,value_json,tx_from FROM temporal_versions WHERE relation=? AND entity_key=? AND tx_to IS NULL AND (valid_to IS NULL OR valid_to>?) AND (? IS NULL OR valid_from<?) ORDER BY valid_from',table,key,from,to,to);
-  for(const r of old){if(r.tx_from===tx)d.run('DELETE FROM temporal_versions WHERE version_id=?',r.version_id);else d.run('UPDATE temporal_versions SET tx_to=? WHERE version_id=?',tx,r.version_id);if(r.valid_from<from)this.insert(table,key,r.valid_from,from,tx,r.value_json);if(to!==null&&(r.valid_to===null||r.valid_to>to))this.insert(table,key,to,r.valid_to,tx,r.value_json);}
+  const kernel=typeof currentQueryKernel==='function'?currentQueryKernel():null,flags=kernel?kernel.surgery(old,from,to):old.map(r=>(r.valid_from<from?1:0)|(to!==null&&(r.valid_to===null||r.valid_to>to)?2:0));
+  for(let i=0;i<old.length;i++){const r=old[i];if(r.tx_from===tx)d.run('DELETE FROM temporal_versions WHERE version_id=?',r.version_id);else d.run('UPDATE temporal_versions SET tx_to=? WHERE version_id=?',tx,r.version_id);if(flags[i]&1)this.insert(table,key,r.valid_from,from,tx,r.value_json);if(flags[i]&2)this.insert(table,key,to,r.valid_to,tx,r.value_json);}
   if(value!==undefined)this.insert(table,key,from,to,tx,JSON.stringify(temporalJSON(value)));
  }
  apply(tx,recordedAt,changes){for(const c of temporalChanges(changes))this.replace(tx,c.table,c.key,c.from??recordedAt,c.to??null,c.op==='set'?c.value:undefined);}

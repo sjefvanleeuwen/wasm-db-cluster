@@ -7,7 +7,7 @@ function runQueryKernelTests(module,provider){
   const a=e().execute(plan),b=withReferenceQueryKernel(()=>e().execute(plan));same(a,b);
  };
  test('WASM ABI loaded and materialized scalar comparisons run in C++',()=>{
-  const k=currentQueryKernel();check(k?.x.qk_abi()===4,'WASM not active');const before=k.calls.filter;
+  const k=currentQueryKernel();check(k?.x.qk_abi()===5,'WASM not active');const before=k.calls.filter;
   const data={a:[row({v:1}),row({v:'1'}),row({v:null}),row({v:2}),row({v:true}),row({v:'β'}),row({v:'😀'})]};
   for(const op of ['eq','ne','lt','le','gt','ge','isNull'])for(const value of [1,'β',null,true])differential(data,{op:'filter',input:scan('a'),where:{op,field:'v',value}});
   check(k.calls.filter>before,'filter never called WASM');
@@ -21,9 +21,9 @@ function runQueryKernelTests(module,provider){
   differential(data,{op:'sort',input:scan('a'),by:[{field:'v',direction:'desc',nulls:'first'},{field:'id',direction:'asc'}]});check(k.calls.sort>before,'sort not called');
  });
  test('C++ aggregate matches reference numeric order and temporal groups',()=>{
-  const k=currentQueryKernel(),before=k.calls.aggregate,data={a:[row({v:10},0,50),row({v:-3},20,100),row({v:null},30,null),row({v:5},50,null)]};
+  const k=currentQueryKernel(),before=k.calls.group,data={a:[row({v:10},0,50),row({v:-3},20,100),row({v:null},30,null),row({v:5},50,null)]};
   const p={op:'group',input:scan('a'),by:[],measures:['sum','avg','min','max'].map(fn=>({fn,field:'v',as:fn}))};
-  differential(data,p,{mode:'interval',from:0,to:null,revision:1});check(k.calls.aggregate>before||k.calls.group>0,'aggregate not called');
+  differential(data,p,{mode:'interval',from:0,to:null,revision:1});check(k.calls.group>before,'interval aggregate kernel not called');
  });
  test('C++ hash join differential across randomized intervals and duplicate keys',()=>{
   let seed=42;const rand=n=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed%n},k=currentQueryKernel(),before=k.calls.join;
@@ -123,6 +123,30 @@ function runQueryKernelTests(module,provider){
   const e=()=>new TemporalAlgebra(t=>data[t],context,t=>data[t].values(),{spillFactory:factory,spillOptions:{runRows:2}});
   const p={op:'group',input:scan('a'),by:['g'],measures:[{fn:'count',as:'n'},...['sum','avg','min','max'].map(fn=>({fn,field:'v',as:fn}))]};
   same(e().execute(p),withReferenceQueryKernel(()=>e().execute(p)));
+ });
+ test('C++ rule matching and column decisions preserve RBAC/ABAC and deny precedence',()=>{
+  const rules=[{effect:'allow',action:'read',role:'reader',table:'*',columns:'*'},{effect:'deny',action:'read',subject:'alice',table:'records',columns:['secret']},{effect:'allow',action:'history',role:'reader',table:'records',columns:['v'],where:{field:'department',attr:'dept'}},{effect:'deny',action:'read',role:'reader',table:'records',columns:'*',where:{field:'blocked',equals:true}}];
+  const store={query:()=>rules.map(value=>({value}))},policy=new TemporalPolicyEngine(store,100,1),identity={subject:'alice',tenant:'A',roles:['reader'],attrs:{dept:'sales'}},k=currentQueryKernel(),before={...k.calls};
+  for(const r of [{tenant:'A',v:3,secret:4,department:'sales'},{tenant:'B',v:3,secret:4},{tenant:'A',v:3,blocked:true},{tenant:'A',v:3,department:null},{tenant:'A',v:3}]){
+   for(const historical of [false,true])same(policy.read(identity,'records',r,historical),withReferenceQueryKernel(()=>policy.read(identity,'records',r,historical)));
+   same(policy.columns(identity,'records','read',r),withReferenceQueryKernel(()=>policy.columns(identity,'records','read',r)));
+  }
+  check(k.calls.policyMatch>before.policyMatch&&k.calls.policyColumns>before.policyColumns,'policy kernels not called');
+ });
+ test('C++ policy decisions combine deny bits across bounded rule batches',()=>{
+  const k=currentQueryKernel(),allow={effect:'allow',columns:'*'},deny={effect:'deny',columns:['secret']},rules=Array.from({length:10001},()=>allow);rules.push(deny);
+  same(k.policyColumns(rules,['name','secret']),['name']);
+ });
+ test('C++ temporal surgery preserves both fragments, open ends and exact boundaries',()=>{
+  const k=currentQueryKernel(),before=k.calls.surgery;
+  same(k.surgery([{valid_from:0,valid_to:100},{valid_from:25,valid_to:75},{valid_from:0,valid_to:null}],25,75),[3,0,3]);
+  same(k.surgery([{valid_from:0,valid_to:null}],25,null),[1]);check(k.calls.surgery>before,'surgery not called');
+ });
+ test('Replicated C++ temporal surgery preserves history and reference parity',()=>{
+  const build=()=>new DatabaseCluster(module,provider,42,()=>1000);
+  const x=build(),y=build(),k=currentQueryKernel(),before=k.calls.surgery;
+  const run=c=>{c.step(3500);for(const ch of [{op:'set',table:'records',key:'A',from:0,value:{v:1}},{op:'set',table:'records',key:'A',from:100,to:200,value:{v:2}},{op:'delete',table:'records',key:'A',from:150,to:250}]){const id=c.submitTemporal(c.leaders()[0],[ch]);c.step(3500);same(c.status(id).outcome,'applied')}return c.databases[0].temporal.canonical()};
+  try{same(run(x),withReferenceQueryKernel(()=>run(y)));check(x.equal()&&y.equal()&&k.calls.surgery>before,'replication or surgery parity failed')}finally{x.close();y.close()}
  });
  return results;
 }

@@ -2,7 +2,7 @@
  * One synchronous instance per host; no await/reentrancy within a call.
  * The reference engine remains available for differential testing. */
 class WasmQueryKernel{
- constructor(module){this.module=module;const x=new WebAssembly.Instance(module,{}).exports;if(x.qk_abi()!==4)throw Error('Unsupported query kernel ABI');this.x=x;this.capacity=x.qk_capacity();this.calls={filter:0,aggregate:0,sort:0,join:0,compound:0,coalesce:0,coverage:0,traverse:0,stream:0,estimate:0,plan:0,group:0,accumulator:0};}
+ constructor(module){this.module=module;const x=new WebAssembly.Instance(module,{}).exports;if(x.qk_abi()!==5)throw Error('Unsupported query kernel ABI');this.x=x;this.capacity=x.qk_capacity();this.calls={filter:0,aggregate:0,sort:0,join:0,compound:0,coalesce:0,coverage:0,traverse:0,stream:0,estimate:0,plan:0,group:0,accumulator:0,policyMatch:0,policyColumns:0,surgery:0};}
  view(name,Type,length=this.capacity){return new Type(this.x.memory.buffer,this.x[name](),length)}
  check(n){if(n<0||n>this.capacity)throw Error('Query kernel capacity exceeded')}
  encodeComparison(rows,p,get){
@@ -134,6 +134,45 @@ class WasmQueryKernel{
    const values=child.view('qk_acc_output',Float64Array,16),present=child.view('qk_acc_output_present',Int32Array,16);
    return Object.fromEntries(measures.map((m,i)=>[m.as,present[i]?values[i]:null]));
   }};
+ }
+ policyMatch(rules,identity,table,action,row){
+  const ids=new Map(),id=v=>{if(v===undefined)return 0;if(!ids.has(v))ids.set(v,ids.size+1);return ids.get(v)};
+  const actionId=id(action),tableId=id(table),subject=id(identity.subject),tenant=id(identity.tenant),rowTenant=id(row.tenant),roles=identity.roles.map(id),out=[];
+  for(let start=0;start<rules.length;start+=this.capacity){
+   const batch=rules.slice(start,start+this.capacity),views=Object.fromEntries(['action','table','subject','role','actual','expected','condition'].map(k=>[k,this.view('qk_policy_'+k,Int32Array)]));
+   this.view('qk_policy_roles',Int32Array,16).set(roles);
+   for(let i=0;i<batch.length;i++){
+    const p=batch[i];views.action[i]=id(p.action);views.table[i]=p.table==='*'?0:id(p.table);views.subject[i]=id(p.subject);views.role[i]=id(p.role);
+    views.condition[i]=p.where?1:0;views.actual[i]=p.where&&Object.hasOwn(row,p.where.field)?id(row[p.where.field]):0;
+    views.expected[i]=!p.where?0:Object.hasOwn(p.where,'equals')?id(p.where.equals):Object.hasOwn(identity.attrs,p.where.attr)?id(identity.attrs[p.where.attr]):0;
+   }
+   const n=this.x.qk_policy_match(batch.length,actionId,tableId,subject,tenant,rowTenant,roles.length);if(n<0)throw Error('Policy kernel rejected input');this.calls.policyMatch++;
+   for(const i of this.view('qk_index',Int32Array,n))out.push(batch[i]);
+  }return out;
+ }
+ policyColumns(rules,fields){
+  // Chunk both axes; combine allow/deny bits across rule batches.
+  const ids=new Map(),id=v=>{if(!ids.has(v))ids.set(v,ids.size+1);return ids.get(v)},out=[];
+  for(let f=0;f<fields.length;f+=this.capacity){
+   const names=fields.slice(f,f+this.capacity),mask=new Int32Array(names.length);
+   for(let r=0;r<rules.length;r+=this.capacity){
+    const batch=rules.slice(r,r+this.capacity),effect=this.view('qk_policy_effect',Int32Array),count=this.view('qk_policy_col_count',Int32Array),columns=this.view('qk_policy_cols',Int32Array,this.capacity*32);
+    this.view('qk_policy_fields',Int32Array).set(names.map(id));
+    for(let i=0;i<batch.length;i++){const p=batch[i];effect[i]=p.effect==='allow'?1:2;count[i]=p.columns==='*'?-1:p.columns.length;if(count[i]>=0)for(let j=0;j<count[i];j++)columns[i*32+j]=id(p.columns[j])}
+    const n=this.x.qk_policy_columns(batch.length,names.length);if(n!==names.length)throw Error('Policy column kernel rejected input');this.calls.policyColumns++;
+    const bits=this.view('qk_policy_decisions',Int32Array,n);for(let i=0;i<n;i++)mask[i]|=bits[i];
+   }
+   for(let i=0;i<names.length;i++)if(mask[i]===1)out.push(names[i]);
+  }return out.sort();
+ }
+ surgery(rows,from,to){
+  const result=[];
+  for(let offset=0;offset<rows.length;offset+=this.capacity){
+   const part=rows.slice(offset,offset+this.capacity),f=this.view('qk_left_from',Float64Array),t=this.view('qk_left_to',Float64Array);
+   for(let i=0;i<part.length;i++){f[i]=part[i].valid_from;t[i]=part[i].valid_to===null?Infinity:part[i].valid_to}
+   const n=this.x.qk_surgery(part.length,from,to===null?Infinity:to);if(n!==part.length)throw Error('Temporal surgery kernel rejected input');this.calls.surgery++;
+   result.push(...this.view('qk_index',Int32Array,n));
+  }return result;
  }
  aggregate(values,fn){
   this.check(values.length);this.view('qk_numbers',Float64Array,values.length).set(values);if(this.x.qk_aggregate(values.length)!==0)throw Error('Query kernel aggregate failed');this.calls.aggregate++;
