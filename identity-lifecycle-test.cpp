@@ -33,4 +33,24 @@ int main(){
  assert(restored.snapshot()==staged.snapshot());
  bad=stagedBytes;bad[4+4*73+7]=1;bad[4+4*73+8]=1;
  assert(!restored.restore(bad)&&restored.snapshot()==staged.snapshot());
+ Registry replayed;Command command{};
+ assert(encode({3,0,Action::enroll,a},command));
+ assert(replayed.apply_committed(command,7));
+ auto original=replayed.snapshot();
+ assert(!replayed.apply_committed(command,7));
+ for(unsigned pos: {0u,3u,4u,5u}){
+  auto invalid=command;invalid[pos]=255;
+  assert(!replayed.apply_committed(invalid,7));
+  assert(replayed.snapshot()==original);
+ }
+ assert(!encode({3,1,Action::revoke,b},command));
+ assert(encode({3,1,Action::stage,b},command));
+ assert(replayed.apply_committed(command,7));
+ assert(encode({3,2,Action::activate,b},command));
+ assert(!replayed.apply_committed(command,15));
+ assert(replayed.apply_committed(command,7));
+ assert(replayed.snapshot()==staged.snapshot());
+ Change wide{6,0xfedcba9876543210ULL,Action::stage,b},decoded{};
+ assert(encode(wide,command)&&decode(command,decoded));
+ assert(decoded.expected==wide.expected&&decoded.slot==6&&decoded.pin==b);
 }
