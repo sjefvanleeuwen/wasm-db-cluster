@@ -7,7 +7,8 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
  await page.goto(base);await page.waitForFunction(()=>document.querySelector('#engine')?.textContent==='WASM ONLINE',{},{timeout:30000});
  await page.locator('#seed').click();await page.waitForFunction(()=>[...document.querySelectorAll('#nodes article')].length===3&&[...document.querySelectorAll('#nodes article')].every(x=>x.textContent.includes('SSD-01'))&&document.querySelector('#sync').textContent==='Equal',{},{timeout:15000});
  await page.locator('#demo').click();await page.waitForFunction(()=>document.querySelector('#status').textContent.startsWith('PASS:'),{},{timeout:30000});
+ await page.locator('#temporal-demo').click();await page.waitForFunction(()=>document.querySelector('#tt-output').textContent.includes('PASS: historical knowledge preserved'),{},{timeout:30000});
  assert.equal(await page.locator('#tests').isEnabled(),true);
- if(process.env.RAFTDB_FULL_BROWSER_TESTS==='1'){await page.locator('#tests').click();await page.waitForFunction(()=>document.querySelector('#results').textContent.includes('37/37 passed'),{},{timeout:30000});console.log('PASS: 37 in-browser core tests');}
- assert.deepEqual(errors,[]);console.log('PASS: dashboard startup, three replica views, SQL.js local assets, replication and partition recovery');
+ if(process.env.RAFTDB_FULL_BROWSER_TESTS==='1'){await page.locator('#tests').click();await page.waitForFunction(()=>document.querySelector('#results').textContent.includes('51/51 passed'),{},{timeout:30000});console.log('PASS: 51 in-browser core tests');}
+ assert.deepEqual(errors,[]);console.log('PASS: dashboard startup, three replica views, SQL.js local assets, replication, partition recovery and bitemporal time travel');
 }finally{await browser.close()}})().catch(e=>{console.error(e);process.exitCode=1});

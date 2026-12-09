@@ -1,0 +1,73 @@
+/* Bitemporal relation store. Valid time: UTC ms. System time: Raft log index.
+ * All changes are called inside the committed application SQL transaction. */
+const TEMPORAL_SCHEMA = `
+CREATE TABLE temporal_transactions(tx INTEGER PRIMARY KEY,request_id INTEGER UNIQUE NOT NULL,recorded_at INTEGER NOT NULL);
+CREATE INDEX temporal_recorded ON temporal_transactions(recorded_at,tx);
+CREATE TABLE temporal_versions(version_id INTEGER PRIMARY KEY,relation TEXT NOT NULL,entity_key TEXT NOT NULL,valid_from INTEGER NOT NULL,valid_to INTEGER,tx_from INTEGER NOT NULL,tx_to INTEGER,value_json TEXT NOT NULL,CHECK(valid_to IS NULL OR valid_from<valid_to),CHECK(tx_to IS NULL OR tx_from<tx_to));
+CREATE INDEX temporal_lookup ON temporal_versions(relation,entity_key,tx_from,tx_to,valid_from,valid_to);
+CREATE INDEX temporal_current ON temporal_versions(relation,entity_key,valid_from) WHERE tx_to IS NULL;
+`;
+function temporalInstant(value){
+ const n=typeof value==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?(?:Z|[+-]\d\d:\d\d)$/.test(value)?Date.parse(value):value;
+ if(!Number.isSafeInteger(n)||Math.abs(n)>8640000000000000)throw Error('Expected UTC milliseconds or ISO 8601 timestamp with timezone');return n;
+}
+function temporalRelation(name){if(typeof name!=='string'||!/^[A-Za-z][A-Za-z0-9_]{0,47}$/.test(name))throw Error('Invalid relation name');return name;}
+function temporalKey(key){if(typeof key!=='string'||!key.length||key.length>100)throw Error('Invalid entity key');return key;}
+function temporalJSON(v,depth=0){
+ if(depth>16)throw Error('JSON nesting too deep');
+ if(v===null||typeof v==='string'||typeof v==='boolean'||(typeof v==='number'&&Number.isFinite(v)))return v;
+ if(Array.isArray(v))return v.map(x=>temporalJSON(x,depth+1));
+ if(v&&typeof v==='object'&&(Object.getPrototypeOf(v)===Object.prototype||Object.getPrototypeOf(v)===null))return Object.fromEntries(Object.keys(v).sort().map(k=>[k,temporalJSON(v[k],depth+1)]));
+ throw Error('Expected JSON-compatible value');
+}
+function temporalChanges(changes){
+ if(!Array.isArray(changes)||changes.length<1||changes.length>8)throw Error('Expected 1–8 temporal changes');
+ const seen=new Set();return changes.map(c=>{
+  if(!c||!['set','delete'].includes(c.op))throw Error('Invalid temporal mutation');
+  const table=temporalRelation(c.table),key=temporalKey(c.key);
+  if(table.toLowerCase()==='inventory')throw Error('Inventory is versioned by the inventory command API');
+  const id=JSON.stringify([table,key]);if(seen.has(id))throw Error('At most one change per entity per transaction');seen.add(id);
+  const from=c.from===undefined?undefined:temporalInstant(c.from),to=c.to==null?null:temporalInstant(c.to);
+  if(to!==null&&(from===undefined||to<=from))throw Error('Finite end requires an earlier explicit start');
+  const result={op:c.op,table,key};if(from!==undefined)result.from=from;if(to!==null)result.to=to;
+  if(c.op==='set'){if(!c.value||typeof c.value!=='object'||Array.isArray(c.value))throw Error('Expected JSON object record');result.value=temporalJSON(c.value);}
+  return result;
+ });
+}
+class TemporalStore {
+ constructor(db,clock=()=>Date.now()){this.db=db;this.clock=clock;db.exec(TEMPORAL_SCHEMA);}
+ latest(){return this.db.all('SELECT tx, recorded_at AS recordedAt FROM temporal_transactions ORDER BY tx DESC LIMIT 1')[0]||{tx:0,recordedAt:null};}
+ // Replicated proposed time is clamped monotonically; physical commit time is not claimed.
+ record(tx,id,proposed){const last=this.latest();if(!Number.isSafeInteger(tx)||tx<=last.tx)throw Error('Non-monotonic transaction index');const at=temporalInstant(proposed),recordedAt=last.recordedAt===null?at:Math.max(at,last.recordedAt);this.db.run('INSERT INTO temporal_transactions VALUES(?,?,?)',tx,id,recordedAt);return recordedAt;}
+ insert(table,key,from,to,tx,json){this.db.run('INSERT INTO temporal_versions(relation,entity_key,valid_from,valid_to,tx_from,tx_to,value_json) VALUES(?,?,?,?,?,NULL,?)',table,key,from,to,tx,json);}
+ replace(tx,table,key,from,to,value){
+  table=temporalRelation(table);key=temporalKey(key);from=temporalInstant(from);to=to==null?null:temporalInstant(to);
+  if(to!==null&&to<=from)throw Error('Invalid valid-time interval');
+  const d=this.db,old=d.all('SELECT version_id,valid_from,valid_to,value_json FROM temporal_versions WHERE relation=? AND entity_key=? AND tx_to IS NULL AND (valid_to IS NULL OR valid_to>?) AND (? IS NULL OR valid_from<?) ORDER BY valid_from',table,key,from,to,to);
+  for(const r of old){d.run('UPDATE temporal_versions SET tx_to=? WHERE version_id=?',tx,r.version_id);if(r.valid_from<from)this.insert(table,key,r.valid_from,from,tx,r.value_json);if(to!==null&&(r.valid_to===null||r.valid_to>to))this.insert(table,key,to,r.valid_to,tx,r.value_json);}
+  if(value!==undefined)this.insert(table,key,from,to,tx,JSON.stringify(temporalJSON(value)));
+ }
+ apply(tx,recordedAt,changes){for(const c of temporalChanges(changes))this.replace(tx,c.table,c.key,c.from??recordedAt,c.to??null,c.op==='set'?c.value:undefined);}
+ resolve(o={}){
+  const latest=this.latest();if(o.asOf!==undefined&&o.knownAt!==undefined)throw Error('Choose asOf transaction or knownAt UTC, not both');
+  let tx=latest.tx;
+  if(o.asOf!==undefined){tx=o.asOf;if(!Number.isSafeInteger(tx)||tx<0||tx>latest.tx)throw Error('Requested transaction unavailable on this replica');}
+  if(o.knownAt!==undefined)tx=this.db.all('SELECT COALESCE(MAX(tx),0) AS tx FROM temporal_transactions WHERE recorded_at<=?',temporalInstant(o.knownAt))[0].tx;
+  return tx;
+ }
+ decode(r,history=false){return {table:r.relation,key:r.entity_key,value:JSON.parse(r.value_json),validFrom:r.valid_from,validTo:r.valid_to,txFrom:r.tx_from,txTo:history?r.tx_to:null};}
+ query(o){
+  const table=temporalRelation(o.table),key=o.key===undefined?null:temporalKey(o.key),tx=this.resolve(o),at=temporalInstant(o.validAt??this.clock());
+  return this.db.all('SELECT * FROM temporal_versions WHERE relation=? AND (? IS NULL OR entity_key=?) AND tx_from<=? AND (tx_to IS NULL OR tx_to>?) AND valid_from<=? AND (valid_to IS NULL OR valid_to>?) ORDER BY entity_key,valid_from',table,key,key,tx,tx,at,at).map(r=>this.decode(r));
+ }
+ during(o){
+  const table=temporalRelation(o.table),key=o.key===undefined?null:temporalKey(o.key),tx=this.resolve(o),from=temporalInstant(o.from),to=o.to==null?null:temporalInstant(o.to);if(to!==null&&to<=from)throw Error('Invalid query interval');
+  return this.db.all('SELECT * FROM temporal_versions WHERE relation=? AND (? IS NULL OR entity_key=?) AND tx_from<=? AND (tx_to IS NULL OR tx_to>?) AND (valid_to IS NULL OR valid_to>?) AND (? IS NULL OR valid_from<?) ORDER BY entity_key,valid_from',table,key,key,tx,tx,from,to,to).map(r=>this.decode(r));
+ }
+ history(table,key){table=temporalRelation(table);key=key===undefined?null:temporalKey(key);return this.db.all('SELECT * FROM temporal_versions WHERE relation=? AND (? IS NULL OR entity_key=?) ORDER BY tx_from,entity_key,valid_from,version_id',table,key,key).map(r=>this.decode(r,true));}
+ timeline(){return this.db.all('SELECT tx,request_id AS requestId,recorded_at AS recordedAt FROM temporal_transactions ORDER BY tx');}
+ relations(){return this.db.all('SELECT DISTINCT relation AS name FROM temporal_versions ORDER BY relation').map(r=>r.name);}
+ diff(before,after){if(before.table!==after.table)throw Error('Compare snapshots of the same relation');const a=new Map(this.query(before).map(r=>[r.key,r.value])),b=new Map(this.query(after).map(r=>[r.key,r.value]));return [...new Set([...a.keys(),...b.keys()])].sort().flatMap(key=>{const x=a.get(key),y=b.get(key);return JSON.stringify(x)===JSON.stringify(y)?[]:[{key,kind:!a.has(key)?'added':!b.has(key)?'removed':'changed',before:x??null,after:y??null}];});}
+ canonical(){return [this.timeline(),this.db.all('SELECT relation,entity_key,valid_from,valid_to,tx_from,tx_to,value_json FROM temporal_versions ORDER BY relation,entity_key,tx_from,valid_from')];}
+}
+if(typeof module!=='undefined')module.exports={TemporalStore,temporalChanges,temporalInstant};
