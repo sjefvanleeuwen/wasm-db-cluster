@@ -29,6 +29,26 @@
 #error Identity log experiment requires a non-browser dynamic host
 #endif
 #include "identity-lifecycle.h"
+static raft_identity::Pin identity_pin(const std::string& hex){
+ raft_identity::Pin pin{};
+ if(hex.size()!=64)throw std::runtime_error("Invalid identity hex length");
+ for(unsigned i=0;i<pin.size();++i){
+  int a=raft_pipe::nibble(hex[2*i]),b=raft_pipe::nibble(hex[2*i+1]);
+  if(a<0||b<0)throw std::runtime_error("Invalid identity hex");
+  pin[i]=static_cast<unsigned char>(16*a+b);
+ }
+ if(pin==raft_identity::Pin{})throw std::runtime_error("Zero identity fingerprint");
+ return pin;
+}
+static raft_identity::Pin expected_cluster{};
+static raft_identity::Registry identity_genesis(const std::string& pins,int initial){
+ if(initial<3||initial>7||!raft_pipe::valid_manifest(pins,7))throw std::runtime_error("Invalid identity genesis manifest");
+ std::array<raft_identity::Pin,7> credentials{};
+ for(unsigned i=0;i<credentials.size();++i)credentials[i]=identity_pin(pins.substr(6+65*i,64));
+ raft_identity::Registry result;
+ if(!result.bootstrap(expected_cluster,credentials,(1u<<initial)-1))throw std::runtime_error("Invalid identity genesis");
+ return result;
+}
 static raft_identity::Registry identity_from_snapshot(const std::string& raw){
  auto j=nlohmann::json::parse(raw);
  const auto& data=j.at("identityRegistry");
@@ -40,7 +60,7 @@ static raft_identity::Registry identity_from_snapshot(const std::string& raw){
   bytes[i]=v.get<unsigned char>();
  }
  raft_identity::Registry result;
- if(!result.restore(bytes))throw std::runtime_error("Invalid identity snapshot registry");
+ if(!result.restore(bytes)||result.cluster()!=expected_cluster||expected_cluster==raft_identity::Pin{})throw std::runtime_error("Invalid identity snapshot registry or foreign cluster");
  return result;
 }
 #endif
@@ -213,7 +233,12 @@ struct NodeHost {
 #endif
    Statement mode(db.db,"SELECT manifest FROM native_raft_transport WHERE singleton=1");
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
-   const auto boundManifest="identity-experiment-v1:"+manifest;
+   const auto boundManifest="identity-experiment-v2:"+raft_pipe::hex(expected_cluster.data(),expected_cluster.size())+":"+manifest;
+#if defined(RAFTDB_WASI_PIPE)
+   identities=identity_genesis(pipeManifest,dynamic_initial_peers);
+#else
+   identities=identity_genesis(tls->manifest(),dynamic_initial_peers);
+#endif
 #else
    const auto& boundManifest=manifest;
 #endif
@@ -240,7 +265,11 @@ struct NodeHost {
  }
  void recover(){
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
-  identities=raft_identity::Registry{};
+#if defined(RAFTDB_WASI_PIPE)
+  identities=identity_genesis(pipeManifest,dynamic_initial_peers);
+#else
+  identities=identity_genesis(tls->manifest(),dynamic_initial_peers);
+#endif
 #endif
   std::vector<unsigned char> data;
   {Statement s(db.db,"SELECT data FROM native_raft_state WHERE singleton=1");if(s.row()){const auto* p=static_cast<const unsigned char*>(sqlite3_column_blob(s.s,0));int n=sqlite3_column_bytes(s.s,0);if(n<=0||n>state_capacity())throw std::runtime_error("Invalid Raft state size");data.assign(p,p+n);}}
@@ -607,7 +636,12 @@ static void command_line(const std::string& line){
 int main(int argc,char** argv){
  try{
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+  if(argc!=9)throw std::runtime_error("Experimental guest requires explicit cluster ID");
+  expected_cluster=identity_pin(argv[8]);
+#else
   if(argc!=8)throw std::runtime_error("Dynamic guest requires identity mode and token from its sidecar");
+#endif
   identity_parameters(argv[6],argv[7]);
 #else
   if(argc!=6)throw std::runtime_error("Usage: raftdb-wasi-guest DB NODE_ID PEERS BASE_PORT TRANSPORT_MANIFEST");
@@ -654,7 +688,15 @@ int main(int argc,char** argv){
   int id=static_cast<int>(integer(argv[2],0,n-1)),port=static_cast<int>(integer(argv[4],1024,65535-n));
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
   auto tls=std::make_unique<NativeTlsTransport>(id,n,port,argv[6],argv[7],argv[8],argv[9]);
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+  const char* cluster=std::getenv("RAFTDB_CLUSTER_ID");
+  if(!cluster)throw std::runtime_error("RAFTDB_CLUSTER_ID required");
+  expected_cluster=identity_pin(cluster);
+  identity_genesis(tls->manifest(),dynamic_initial_peers);
+  NativeIdentityFence fence(argv[1],id,dynamic_initial_peers,port,tls->manifest()+":"+cluster,"native-identity-experiment");
+#else
   NativeIdentityFence fence(argv[1],id,dynamic_initial_peers,port,tls->manifest(),"native");
+#endif
   identity_parameters(fence.mode(),fence.token());
   Db db(fence.path());db.init();db.exec("PRAGMA synchronous=FULL");NodeHost host(db,id,n,port);node=&host;host.tls=std::move(tls);
 #else
