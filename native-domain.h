@@ -157,6 +157,29 @@ static J security_body(const J& j){
    body["membershipIntent"]=m;
   }
 #endif
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+  if(j.contains("identityIntent")){
+   require(!j.contains("membershipIntent"),"Conflicting administrative intents");
+   const auto& m=j.at("identityIntent");
+   require(m.is_object(),"Invalid identity intent");
+   const auto op=m.at("op").get<std::string>();
+   auto hex64=[&](const char* field){
+    const auto v=m.at(field).get<std::string>();
+    require(v.size()==64&&v.find_first_not_of("0123456789abcdef")==std::string::npos&&v.find_first_not_of('0')!=std::string::npos,"Invalid identity fingerprint");
+   };
+   if(op=="identityChallenge"){
+    require(m.size()==5,"Invalid challenge intent");count(m.at("slot"),0,6);
+    auto epoch=m.at("expectedEpoch").get<std::string>();
+    require(!epoch.empty()&&epoch.size()<=20&&epoch.find_first_not_of("0123456789")==std::string::npos&&(epoch.size()==1||epoch[0]!='0')&&(epoch.size()<20||epoch<="18446744073709551615"),"Invalid identity epoch");
+    auto action=m.at("action").get<std::string>();
+    require(action=="enroll"||action=="stage","Invalid challenge action");
+    hex64("certificateFingerprint");
+   }else{
+    require(op=="identityVerify"&&m.size()==2,"Invalid proof intent");hex64("nonce");
+   }
+   body["identityIntent"]=m;
+  }
+#endif
   return body;}
  if(op=="secWrite"){body["changes"]=j.at("changes");}
  else {
