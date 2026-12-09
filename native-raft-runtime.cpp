@@ -1085,7 +1085,7 @@ int main(int argc,char** argv){
 int main(int argc,char** argv){
  try{
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
-  if(argc>1&&(std::string(argv[1])=="--recovery-challenge"||std::string(argv[1])=="--recovery-import"))
+  if(argc>1&&(std::string(argv[1])=="--recovery-challenge"||std::string(argv[1])=="--recovery-import"||std::string(argv[1])=="--recovery-manifest"||std::string(argv[1])=="--recovery-endorse"))
    return offline_recovery_main(argc,argv);
 #endif
   if(argc!=5&&((argc!=10&&argc!=18)||std::string(argv[5])!="--tls"||(argc==18&&std::string(argv[10])!="--api")))throw std::runtime_error("Usage: raftdb-raft-local DB NODE_ID PEERS BASE_PORT [--tls CA CERT KEY PIN_DIRECTORY [--api PORT CERT KEY JWT_PUBLIC_KEY ISSUER AUDIENCE KID]]");
