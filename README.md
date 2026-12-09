@@ -27,3 +27,6 @@ Three logical databases share the loaded SQLite WASM engine instance in the brow
 
 ## GitHub Pages
 The Actions workflow builds and tests the project and publishes the dashboard. In Settings → Pages select GitHub Actions as the source.
+
+### CI and deployment
+Run `npm install`, `npm run build`, `npm test` and `npm run test:native`. The generated `dist/` contains the dashboard and locally hosted SQL.js WASM artifacts. The CI browser test blocks all external requests, tests sample data, partition recovery, and the 37 in-browser tests. The official SQLite provider remains available; to test it locally install a compatible `@sqlite.org/sqlite-wasm` version separately. The Pages site is a public in-browser demo, not a hosted persistent database service.

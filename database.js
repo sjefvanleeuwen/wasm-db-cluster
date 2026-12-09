@@ -1,0 +1,22 @@
+/* Deterministic SQLite state machine. Only committed Raft entries invoke apply. */
+const SCHEMA=`CREATE TABLE inventory(sku TEXT PRIMARY KEY, label TEXT NOT NULL, quantity INTEGER NOT NULL CHECK(quantity BETWEEN 0 AND 1000000000)); CREATE TABLE applied(request_id INTEGER PRIMARY KEY, log_index INTEGER NOT NULL, command TEXT NOT NULL, outcome TEXT NOT NULL);`;
+function validate(c){if(!c||!['put','adjust','delete','transfer'].includes(c.op)||typeof c.sku!=='string'||!/^[-A-Za-z0-9_]{1,24}$/.test(c.sku))throw Error('Invalid operation or SKU');if(c.op==='put'&&(typeof c.label!=='string'||!c.label.trim()||c.label.length>60||!Number.isInteger(c.qty)||c.qty<0||c.qty>1000000))throw Error('Invalid label or quantity');if(c.op==='adjust'&&(!Number.isInteger(c.qty)||Math.abs(c.qty)>1000000))throw Error('Invalid adjustment');if(c.op==='transfer'&&(typeof c.to!=='string'||!/^[-A-Za-z0-9_]{1,24}$/.test(c.to)||c.to===c.sku||!Number.isInteger(c.qty)||c.qty<=0||c.qty>1000000))throw Error('Invalid transfer');return c;}
+
+
+class SQLiteState {
+ constructor(db){this.db=db;db.exec(SCHEMA);this.version=db.all('SELECT sqlite_version() AS version')[0].version;}
+ rows(){return this.db.all('SELECT sku,label,quantity FROM inventory ORDER BY sku');}
+ audit(){return this.db.all('SELECT request_id,log_index,command,outcome FROM applied ORDER BY log_index');}
+ apply(index,id,text){const d=this.db,c=validate(JSON.parse(text));d.exec('BEGIN');try{const prior=d.all('SELECT outcome FROM applied WHERE request_id=?',id)[0];if(prior){d.exec('COMMIT');return prior.outcome;}let outcome='applied';const row=sku=>d.all('SELECT quantity FROM inventory WHERE sku=?',sku)[0];if(c.op==='put')d.run('INSERT INTO inventory(sku,label,quantity) VALUES(?,?,?) ON CONFLICT(sku) DO UPDATE SET label=excluded.label, quantity=excluded.quantity',c.sku,c.label,c.qty);else if(c.op==='delete')d.run('DELETE FROM inventory WHERE sku=?',c.sku);else if(c.op==='adjust'){const a=row(c.sku);if(!a||a.quantity+c.qty<0||a.quantity+c.qty>1000000000)outcome='rejected: missing item or quantity out of range';else d.run('UPDATE inventory SET quantity=quantity+? WHERE sku=?',c.qty,c.sku);}else{const a=row(c.sku),b=row(c.to);if(!a||!b||a.quantity<c.qty||b.quantity+c.qty>1000000000)outcome='rejected: invalid transfer';else{d.run('UPDATE inventory SET quantity=quantity-? WHERE sku=?',c.qty,c.sku);d.run('UPDATE inventory SET quantity=quantity+? WHERE sku=?',c.qty,c.to);}}d.run('INSERT INTO applied VALUES(?,?,?,?)',id,index,text,outcome);d.exec('COMMIT');return outcome;}catch(e){d.exec('ROLLBACK');throw e;}}
+}
+class DatabaseCluster extends Cluster {
+ constructor(module,provider,seed=42){super(module);this.provider=provider;this.reset(3,seed);}
+ reset(n,seed){if(this.databases)this.databases.forEach(s=>s.db.close());this.databases=Array.from({length:n},(_,i)=>new SQLiteState(openDatabase(this.provider,i)));this.dbEvents=[];this.pending=new Map();this.fatal=null;super.reset(n,seed);}
+ event(k,a,b=0,c=0,d=0){super.event(k,a,b,c,d);if(k!==10||!d)return;const x=this.nodes[a].x,buf=new Uint8Array(x.memory.buffer,x.payload_ptr(b),512);let end=buf.indexOf(0);if(end<0)end=buf.length;const text=new TextDecoder().decode(buf.subarray(0,end));if(!text)return;try{const outcome=this.databases[a].apply(b,d,text);this.dbEvents.push({time:this.now,node:a,index:b,id:d,text,outcome});}catch(e){this.fatal=`Node ${a+1}: ${e.message}`;throw e;}}
+ leaders(){return this.nodes.filter(n=>n.x.get(0,0)&&n.x.get(1,0)===2).map(n=>n.id);}
+ submitCommand(i,c,id=0){validate(c);const text=JSON.stringify(c),bytes=new TextEncoder().encode(text);if(bytes.length>=512)throw Error('Command exceeds 511 bytes');if(!this.nodes[i])return 0;if(id<=0)id=this.nextId++;else this.nextId=Math.max(this.nextId,id+1);const x=this.nodes[i].x;new Uint8Array(x.memory.buffer,x.command_ptr(),bytes.length).set(bytes);const result=x.submit_command(id,bytes.length);if(result)this.pending.set(id,{node:i,text});return result;}
+ status(id){const receipts=this.databases.map((s,i)=>({i,record:s.db.all('SELECT outcome FROM applied WHERE request_id=?',id)[0]})).filter(x=>x.record);return {applied:receipts.length,outcome:receipts[0]?.record.outcome};}
+ equal(){const state=this.databases.map(s=>JSON.stringify([s.rows(),s.audit()]));return state.every(x=>x===state[0]);}
+ close(){this.nodes.forEach(n=>n.close());this.databases.forEach(s=>s.db.close());}
+}
+if(typeof module!=='undefined')module.exports={DatabaseCluster,SQLiteState,validate};
