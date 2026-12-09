@@ -49,6 +49,19 @@ async function main(){
   const g={op:'group',input:scan('p'),by:[],measures:[{fn:'count',as:'n'},{fn:'sum',field:'v',as:'sum'},{fn:'avg',field:'v',as:'avg'},{fn:'min',field:'n',as:'min'}]};
   query(g);query(g,{at:50});query({op:'traverse',input:scan('edge'),fromField:'a',toField:'b',start:1});
   query({op:'joinGraph',inputs:[scan('p','p'),scan('q','q')],edges:j.on});
+  for(const [sql,params] of [
+   ['SELECT id, v AS amount FROM p WHERE v >= ? AND n IS NOT NULL ORDER BY amount DESC NULLS LAST LIMIT 2',[10]],
+   ['SELECT p.id AS id, SUM(q.x) AS total FROM p AS p INNER JOIN q AS q ON p.id=q.pid GROUP BY p.id ORDER BY id',[]],
+   ['SELECT DISTINCT id FROM p;',[]],
+   ['SELECT COUNT(*) AS n FROM p',[]],
+   ['SELECT p.id FROM p AS p JOIN q AS q ON p.id=q.pid JOIN edge AS e ON q.pid=e.a WHERE p.id = ?',[1]]
+  ]){
+   const expected=compileTemporalSelect(sql,params),actual=cli(['compile-select',sql,JSON.stringify(params)]);compare(actual,expected,'SELECT compiler AST');
+   const context=algebraContext(state.temporal,{mode:'interval',from:0,to:100,asOf:rev});
+   const engine=new TemporalAlgebra((t,a,k,attr)=>algebraScan(state.temporal,context,t,a,undefined,k,attr),context);
+   const result=engine.execute(expected),native=cli(['select',rev,0,100,sql,JSON.stringify(params)]);
+   compare(bag(native.rows),bag(result.rows),'compiled SELECT result');
+  }
   apply({op:'secBootstrap',subject:'root',tenant:'A'});
   apply({op:'secIdentity',actor:'root',subject:'alice',value:{tenant:'A',roles:['reader'],attrs:{team:'x'}}});
   for(const action of ['read','history','write'])apply({op:'secPolicy',actor:'root',key:action,value:{effect:'allow',action,role:'reader',table:'records',columns:'*'}});
@@ -79,7 +92,7 @@ async function main(){
   let base=rev;apply({op:'sqlSchema',base,schema:{name:'items',ddl:'CREATE TABLE items(id INTEGER PRIMARY KEY, qty INTEGER CHECK(qty>=0))'}});
   base=rev;apply({op:'sqlPatch',base,changes:[set('items','[1]',{id:1,qty:4})]});
   base=rev;apply({op:'sqlPatch',base,changes:[set('items','[1]',{id:1,qty:-1})]},'rejected: temporal SQL schema or constraint violation');
-  const scratch=sqlMaterialize(state,{validAt:50,asOf:rev});try{compare(cli(['sql-query',rev,50,'SELECT id,qty FROM items','[]']),scratch.db.all('SELECT id,qty FROM items'),'managed SQL');}finally{scratch.db.close()}
+  const sql=new TemporalSQL({databases:[state]},0);compare(cli(['sql-query',rev,50,'SELECT id,qty FROM items','[]']),sql.query('SELECT id,qty FROM items',[],{validAt:50,asOf:rev}),'managed SQL');
   console.log('PASS: '+checks+' cross-target command/query assertions against '+(process.env.RAFTDB_REFERENCE_ONLY==='1'?'JavaScript reference':'browser-compatible WASM core')+' and '+exe);
  }finally{db.close();fs.rmSync(dir,{recursive:true,force:true});}
 }

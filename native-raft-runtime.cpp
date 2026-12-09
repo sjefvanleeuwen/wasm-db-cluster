@@ -280,7 +280,10 @@ static void service_api(){
    if(b.contains("actor")||b.contains("ts")||b.contains("lc"))throw std::runtime_error("Reserved field");
    auto ts=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
    J cmd={{"actor",q->actor},{"ts",ts}};
-   if(reading){cmd["op"]="secFence";if(!b.contains("plan"))throw std::runtime_error("Plan required");}
+   if(reading){
+    cmd["op"]="secFence";if(b.contains("plan")==b.contains("select"))throw std::runtime_error("Choose plan or SELECT");
+    if(b.contains("select")){q->body["plan"]=native_select::compile(b.at("select").get<std::string>(),b.value("params",J::array()));}
+   }
    else {
     if(op!="secWrite"&&op!="secIdentity"&&op!="secPolicy"&&op!="secConstraint")throw std::runtime_error("Unsupported operation");
     cmd=b;cmd["actor"]=q->actor;cmd["ts"]=ts;if(!cmd.contains("ik"))throw std::runtime_error("Idempotency key required");
@@ -349,6 +352,14 @@ static void command_line(const std::string& line){
   }else if(op=="receipt"){
    std::string id;input>>id;Statement s(node->db.db,"SELECT log_index,outcome FROM local_receipts WHERE request_id=?");s.integer(1,integer(id,1,2147483646));
    if(s.row())std::cout<<"{\"revision\":"<<s.number(0)<<",\"outcome\":"<<quote(s.str(1))<<"}\n";else std::cout<<"null\n";
+  }else if(op=="compile-select"||op=="select"||op=="select-snapshot"||op=="secure-select"){
+   std::string raw;std::getline(input,raw);auto j=native_query::parse(raw);
+   auto plan=native_select::compile(j.at("sql").get<std::string>(),j.value("params",native_query::J::array()));
+   if(op=="compile-select")std::cout<<plan.dump()<<"\n";
+   else{auto rev=j.at("revision").get<I>(),at=native_query::instant(j.at("at"));bool snap=op=="select-snapshot";
+    double to=snap?double(at)+1:j.contains("to")&&!j["to"].is_null()?double(native_query::instant(j["to"])):INF;
+    if(op=="secure-select")std::cout<<native_domain::secured_query(node->db,native_domain::sec_name(j.at("actor")),rev,at,to,false,true,plan.dump()).dump()<<"\n";
+    else std::cout<<native_query::query(node->db,rev,at,to,snap,plan.dump()).dump()<<"\n";}
   }else if(op=="sql-query"||op=="sql-plan"){
    std::string raw;std::getline(input,raw);auto j=native_query::parse(raw);
    auto rev=j.at("revision").get<I>(),at=native_query::instant(j.at("at"));

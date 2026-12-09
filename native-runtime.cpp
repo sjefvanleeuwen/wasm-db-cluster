@@ -173,6 +173,7 @@ static std::string canonical_json(Db& db,const std::string& raw){
  Statement s(db.db,"SELECT json_type(?),json(?)");s.text(1,raw);s.text(2,raw);if(!s.row()||s.str(0)!="object")throw std::runtime_error("Expected JSON object");return s.str(1);
 }
 #include "native-query.h"
+#include "native-select.h"
 static Host parse_temporal(Db& db,I request,const std::string& raw,bool replicated){
  using namespace native_query;
  require(raw.size()<(replicated?512u:65537u),"Command size invalid");auto j=parse(raw);
@@ -227,6 +228,10 @@ int main(int argc,char** argv){
   if(op=="secure-query"&&argc==8){auto subject=native_domain::sec_name(native_query::J(argv[3]));auto revision=integer(argv[4],0,SAFE),from=integer(argv[5],-TIME,TIME);double to=std::string(argv[6])=="null"?INF:double(integer(argv[6],-TIME,TIME));std::cout<<native_domain::secured_query(db,subject,revision,from,to,false,true,argv[7]).dump()<<"\n";return 0;}
   if(op=="secure-snapshot"&&argc==7){auto subject=native_domain::sec_name(native_query::J(argv[3]));auto revision=integer(argv[4],0,SAFE),at=integer(argv[5],-TIME,TIME);std::cout<<native_domain::secured_query(db,subject,revision,at,double(at)+1,true,true,argv[6]).dump()<<"\n";return 0;}
   if((op=="snapshot"||op=="spill-snapshot")&&argc==6){auto revision=integer(argv[3],0,SAFE),at=integer(argv[4],-TIME,TIME);std::cout<<native_query::query(db,revision,at,double(at)+1,true,argv[5],{},op=="spill-snapshot").dump()<<"\n";return 0;}
+  if(op=="compile-select"&&argc==5){std::cout<<native_select::compile(argv[3],native_query::parse(argv[4])).dump()<<"\n";return 0;}
+  if(op=="select"&&argc==8){auto revision=integer(argv[3],0,SAFE),from=integer(argv[4],-TIME,TIME);double to=std::string(argv[5])=="null"?INF:double(integer(argv[5],-TIME,TIME));auto plan=native_select::compile(argv[6],native_query::parse(argv[7]));std::cout<<native_query::query(db,revision,from,to,false,plan.dump()).dump()<<"\n";return 0;}
+  if(op=="select-snapshot"&&argc==7){auto revision=integer(argv[3],0,SAFE),at=integer(argv[4],-TIME,TIME);auto plan=native_select::compile(argv[5],native_query::parse(argv[6]));std::cout<<native_query::query(db,revision,at,double(at)+1,true,plan.dump()).dump()<<"\n";return 0;}
+  if(op=="secure-select"&&argc==9){auto subject=native_domain::sec_name(native_query::J(argv[3]));auto revision=integer(argv[4],0,SAFE),from=integer(argv[5],-TIME,TIME);double to=std::string(argv[6])=="null"?INF:double(integer(argv[6],-TIME,TIME));auto plan=native_select::compile(argv[7],native_query::parse(argv[8]));std::cout<<native_domain::secured_query(db,subject,revision,from,to,false,true,plan.dump()).dump()<<"\n";return 0;}
   if(op=="sql-query"&&argc==7){
    auto revision=integer(argv[3],0,SAFE),at=integer(argv[4],-TIME,TIME);
    std::cout<<native_sql::query(db,revision,at,argv[5],native_query::parse(argv[6])).dump()<<"\n";return 0;

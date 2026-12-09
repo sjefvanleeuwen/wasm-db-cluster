@@ -45,6 +45,13 @@ with tempfile.TemporaryDirectory() as d:
     assert run('latest')==2
     print('PASS: native C++ temporal algebra materialized scan/filter/project/sort/join/coverage/set/group/traverse/joinGraph, history, atomic batch validation')
 
+    select=run('select',2,0,100,'SELECT id, SUM(price) AS total FROM products GROUP BY id ORDER BY id','[]')
+    assert len(select['rows'])==4 and {r['values']['id'] for r in select['rows']}=={1,2}
+    assert run('select-snapshot',2,50,'SELECT name FROM products WHERE price >= ? ORDER BY name LIMIT 1','[20]')['rows'][0]['values']=={'name':'B'}
+    for sql,params in [('SELECT * FROM products; DELETE FROM products','[]'),('SELECT * FROM products WHERE price=1','[]'),('SELECT * FROM products WHERE price=?','[]'),('SELECT * FROM products','[1]'),('SELECT * FROM products LIMIT 10001','[]')]:
+        run('compile-select',sql,params,expected=1)
+    print('PASS: native parameterized SELECT compiler, temporal execution and unsupported syntax rejection')
+
     # Construct an isolated trusted test fixture using SQLite directly. No
     # per-row process overhead; all rows share the known committed revision.
     # This is deliberately not a public mutation path.
