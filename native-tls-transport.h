@@ -24,6 +24,10 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+#include "identity-transport-policy.h"
+#include <cstdlib>
+#endif
 class NativeTlsTransport {
 public:
  using Frame=std::array<unsigned char,552>;
@@ -40,11 +44,19 @@ private:
  };
  struct Session {
   Socket socket; SSL* ssl=nullptr;
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+  raft_identity::TransportGate::Ticket ticket=0;
+#endif
   explicit Session(int fd):socket(fd){}
   ~Session(){if(ssl)SSL_free(ssl);}
  };
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+ struct Queued {Frame frame;raft_identity::TransportGate::Ticket ticket;};
+#else
+ using Queued=Frame;
+#endif
  struct Peer {
-  std::mutex mutex;std::condition_variable cv;std::deque<Frame> queue;std::thread thread;
+  std::mutex mutex;std::condition_variable cv;std::deque<Queued> queue;std::thread thread;
  };
  struct Reader {
   std::thread thread;std::shared_ptr<std::atomic<bool>> done;
@@ -54,12 +66,15 @@ private:
  std::vector<Pin> pins;
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
  std::vector<Pin> keyPins;
+ raft_identity::TransportGate gate;
+ std::string clusterProtocol;
+ std::vector<unsigned char> alpnWire;
 #endif
  std::vector<std::unique_ptr<Peer>> peers;
  std::vector<Reader> readers;
  std::thread acceptor;
  std::atomic<bool> stopping{false};
- std::mutex incomingMutex;std::deque<Frame> incoming;
+ std::mutex incomingMutex;std::deque<Queued> incoming;
  std::atomic<unsigned long long> accepted{0},rejected{0},dropped{0};
  static int field(const Frame& f,int i){int v;std::memcpy(&v,f.data()+4*i,4);return v;}
  static bool nonblocking(int fd){int flags=fcntl(fd,F_GETFL,0);return flags>=0&&fcntl(fd,F_SETFL,flags|O_NONBLOCK)==0;}
@@ -96,11 +111,28 @@ private:
   int e=SSL_get_error(s.ssl,rc);
   return e==SSL_ERROR_WANT_READ?wait(s.socket.fd,POLLIN,deadline):e==SSL_ERROR_WANT_WRITE?wait(s.socket.fd,POLLOUT,deadline):false;
  }
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+ static int select_cluster(SSL*,const unsigned char** out,unsigned char* outlen,const unsigned char* in,unsigned int inlen,void* arg){
+  auto& t=*static_cast<NativeTlsTransport*>(arg);
+  unsigned char* selected=nullptr;
+  if(SSL_select_next_proto(&selected,outlen,t.alpnWire.data(),static_cast<unsigned>(t.alpnWire.size()),in,inlen)!=OPENSSL_NPN_NEGOTIATED)return SSL_TLSEXT_ERR_ALERT_FATAL;
+  *out=selected;return SSL_TLSEXT_ERR_OK;
+ }
+ bool cluster_ok(SSL* ssl)const{
+  const unsigned char* p=nullptr;unsigned len=0;SSL_get0_alpn_selected(ssl,&p,&len);
+  return p&&len==clusterProtocol.size()&&std::memcmp(p,clusterProtocol.data(),len)==0;
+ }
+ bool valid(const Session& s,int peer)const{return gate.valid(s.ticket,id,peer);}
+#endif
  bool handshake(Session& s,bool server){
   auto deadline=Clock::now()+std::chrono::seconds(2);
   while(!stopping&&Clock::now()<deadline){
    int rc=server?SSL_accept(s.ssl):SSL_connect(s.ssl);
-   if(rc==1)return SSL_get_verify_result(s.ssl)==X509_V_OK&&SSL_version(s.ssl)==TLS1_3_VERSION;
+   if(rc==1)return SSL_get_verify_result(s.ssl)==X509_V_OK&&SSL_version(s.ssl)==TLS1_3_VERSION
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+    &&cluster_ok(s.ssl)
+#endif
+    ;
    if(!want(s,rc,deadline))return false;
   }return false;
  }
@@ -123,6 +155,9 @@ private:
  std::unique_ptr<Session> connectPeer(int peer){
   auto s=std::make_unique<Session>(socket(AF_INET,SOCK_STREAM,0));
   if(s->socket.fd<0||!nonblocking(s->socket.fd))return {};
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+  s->ticket=gate.ticket();if(!valid(*s,peer))return {};
+#endif
   tune(s->socket.fd);auto a=address(port+peer);
   if(connect(s->socket.fd,reinterpret_cast<sockaddr*>(&a),sizeof a)!=0){
    if(errno!=EINPROGRESS||!wait(s->socket.fd,POLLOUT,Clock::now()+std::chrono::milliseconds(500)))return {};
@@ -130,39 +165,69 @@ private:
   }
   s->ssl=SSL_new(ctx);
   if(!s->ssl||SSL_set_fd(s->ssl,s->socket.fd)!=1)return {};
-  if(!handshake(*s,false)||identify(*s)!=peer){++rejected;return {};}
+  if(!handshake(*s,false)||identify(*s)!=peer
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+     ||!valid(*s,peer)
+#endif
+     ){++rejected;return {};}
   return s;
  }
  void writer(int peer){
   auto& p=*peers[peer];std::unique_ptr<Session> s;
   while(!stopping){
-   Frame frame{};
+   Queued queued{};
    {
     std::unique_lock<std::mutex> lock(p.mutex);
     p.cv.wait_for(lock,std::chrono::milliseconds(100),[&]{return stopping||!p.queue.empty();});
     if(stopping)break;if(p.queue.empty())continue;
-    frame=p.queue.front();p.queue.pop_front();
+    queued=p.queue.front();p.queue.pop_front();
    }
    try{
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+    if(s&&!valid(*s,peer))s.reset();
+    if(!gate.valid(queued.ticket,id,peer)){++dropped;continue;}
     if(!s)s=connectPeer(peer);
-    if(!s||!transfer(*s,frame,true)){s.reset();++dropped;}
+    if(!s||s->ticket!=queued.ticket||!valid(*s,peer)||!transfer(*s,queued.frame,true)||!valid(*s,peer)){s.reset();++dropped;}
+#else
+    if(!s)s=connectPeer(peer);
+    if(!s||!transfer(*s,queued,true)){s.reset();++dropped;}
+#endif
    }catch(...){s.reset();++dropped;}
   }
  }
  void reader(int fd,std::shared_ptr<std::atomic<bool>> done){
   Session s(fd);s.ssl=SSL_new(ctx);
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+  s.ticket=gate.ticket();
+#endif
   try{
    if(!s.ssl||SSL_set_fd(s.ssl,fd)!=1||!handshake(s,true)){++rejected;}
    else {
     int peer=identify(s);
-    if(peer<0)++rejected;
+    if(peer<0
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+       ||!valid(s,peer)
+#endif
+       )++rejected;
     else {
      Frame frame{};
-     while(!stopping&&transfer(s,frame,false)){
+     while(!stopping
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+           &&valid(s,peer)
+#endif
+           &&transfer(s,frame,false)){
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+      if(!valid(s,peer)){++rejected;break;}
+#endif
       if(field(frame,1)!=peer||field(frame,2)!=id||field(frame,0)<1||field(frame,0)>6){++rejected;break;}
       std::lock_guard<std::mutex> lock(incomingMutex);
       if(incoming.size()>=QUEUE){++dropped;continue;}
-      incoming.push_back(frame);++accepted;
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+      incoming.push_back({frame,s.ticket});
+#else
+      incoming.push_back(frame);
+#endif
+      ++accepted;
      }
     }
    }
@@ -220,6 +285,15 @@ public:
       SSL_CTX_use_certificate_chain_file(ctx,cert.c_str())!=1||
       SSL_CTX_use_PrivateKey_file(ctx,key.c_str(),SSL_FILETYPE_PEM)!=1||
       SSL_CTX_check_private_key(ctx)!=1||digest(SSL_CTX_get0_certificate(ctx))!=pins[id])throw std::runtime_error("TLS configuration or local certificate pin mismatch");
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+   const char* configured=std::getenv("RAFTDB_CLUSTER_ID");std::string cluster=configured?configured:"";
+   if(cluster.size()!=64||cluster.find_first_not_of("0123456789abcdef")!=std::string::npos||cluster.find_first_not_of('0')==std::string::npos)throw std::runtime_error("Invalid TLS cluster ID");
+   clusterProtocol="raftdb/1/"+cluster;
+   alpnWire.push_back(static_cast<unsigned char>(clusterProtocol.size()));
+   alpnWire.insert(alpnWire.end(),clusterProtocol.begin(),clusterProtocol.end());
+   if(SSL_CTX_set_alpn_protos(ctx,alpnWire.data(),static_cast<unsigned>(alpnWire.size()))!=0)throw std::runtime_error("TLS cluster ALPN setup failed");
+   SSL_CTX_set_alpn_select_cb(ctx,select_cluster,this);
+#endif
    SSL_CTX_set_verify(ctx,SSL_VERIFY_PEER|SSL_VERIFY_FAIL_IF_NO_PEER_CERT,nullptr);
    SSL_CTX_set_session_cache_mode(ctx,SSL_SESS_CACHE_OFF);SSL_CTX_set_num_tickets(ctx,0);
    SSL_CTX_set_options(ctx,SSL_OP_NO_RENEGOTIATION);
@@ -240,6 +314,9 @@ public:
   return value;
  }
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+ // Publish only the allowed subset of the original immutable pins.
+ // Substitution is deliberately unsupported by this transport increment.
+ void publish_policy(unsigned mask){gate.publish(mask);}
  std::string key_manifest()const{
   static const char* hex="0123456789abcdef";std::string value="tls13:";
   for(const auto& pin:keyPins){for(auto b:pin){value+=hex[b>>4];value+=hex[b&15];}value+=':';}
@@ -249,9 +326,29 @@ public:
  void send(const void* bytes,int len,int peer){
   if(len!=552||peer<0||peer>=n||peer==id)throw std::runtime_error("Invalid TLS frame");
   Frame f{};std::memcpy(f.data(),bytes,f.size());auto& p=*peers[peer];
-  {std::lock_guard<std::mutex> lock(p.mutex);if(p.queue.size()>=OUT_QUEUE){++dropped;return;}p.queue.push_back(f);}p.cv.notify_one();
+  {std::lock_guard<std::mutex> lock(p.mutex);if(p.queue.size()>=OUT_QUEUE){++dropped;return;}
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+   auto ticket=gate.ticket();if(!gate.valid(ticket,id,peer)){++dropped;return;}
+   p.queue.push_back({f,ticket});
+#else
+   p.queue.push_back(f);
+#endif
+  }p.cv.notify_one();
  }
- bool receive(Frame& frame){std::lock_guard<std::mutex> lock(incomingMutex);if(incoming.empty())return false;frame=incoming.front();incoming.pop_front();return true;}
+ bool receive(Frame& frame){
+  std::lock_guard<std::mutex> lock(incomingMutex);
+  while(!incoming.empty()){
+   auto queued=incoming.front();incoming.pop_front();
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+   if(!gate.valid(queued.ticket,id,field(queued.frame,1))){++dropped;continue;}
+   frame=queued.frame;
+#else
+   frame=queued;
+#endif
+   return true;
+  }
+  return false;
+ }
  unsigned long long received()const{return accepted.load();}
  unsigned long long denied()const{return rejected.load();}
  unsigned long long lost()const{return dropped.load();}
