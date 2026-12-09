@@ -4,8 +4,8 @@ This module is independent of database migration track M. It uses portable C++17
 
 | Milestone | Scope | Status |
 |---|---|---|
-| W1 | Deterministic version-pinned state machine, start/signal, optimistic revision, command deduplication, independent tests | Implemented; verification pending |
-| W2 | Native temporal store adapter, replicated atomic transitions, historical valid/transaction-time queries | Planned |
+| W1 | Deterministic version-pinned state machine, start/signal, optimistic revision, command deduplication, independent tests | Verified: native CI run 48232327193 |
+| W2 | Native temporal store adapter, replicated atomic transitions, historical valid/transaction-time queries | Local adapter implemented; integration CI pending; replicated adapter outstanding |
 | W3 | Durable timers, activities, retries, transactional outbox, fencing and recovery | Planned |
 | W4 | Parallel tokens, joins, compensation and subflows | Planned |
 | W5 | BPMN/DMN import and validation, human tasks, authorization and AI activities | Planned |
@@ -26,3 +26,13 @@ Use the authoritative replicated state machine, not direct writes to a follower'
 Store::load is a consistent instance history snapshot; Store::commit must enforce the optimistic revision and deduplication in its transaction. The first implementation reads full history for clarity; indexed projection and command lookup are future optimizations. Production persistence, distributed execution, version catalog, actor authorization, activity side effects, and temporal timestamps are not implemented yet.
 
 Preserve the existing database CI and browser regression pipeline. Native, browser WASM and WASI builds should share source; target-specific adapters belong outside this kernel. W1 does not claim WASM or Wasmer verification.
+
+## W2a — standalone temporal database integration
+
+LocalTemporalStore opens only an already initialized standalone native RaftDB format (application_id 1380205108, version 1). It rejects the clustered format and uses the existing temporal_transactions, temporal_versions and local_receipts tables. Each successful transition writes an append-only event in relation workflow_events, entity key instance:revision, valid interval [effective_at,infinity), and transaction interval [local_db_revision,infinity). The state at a historical point is the last event visible in both time dimensions. Equal effective times are ordered by workflow revision. Retroactive workflow transitions are rejected; historical simulation and correction semantics remain future work.
+
+BEGIN IMMEDIATE serializes local writers; optimistic revision and command uniqueness are checked again before insertion. The receipt, transaction metadata and event commit together. Negative local request IDs are reserved by this adapter (the existing operator CLI accepts positive request IDs). Explicit proposed recorded time is clamped with the database's HLC convention. No operating-system clock is consulted. Existing native CLI queries can read individual workflow facts and ordinary native mutations share the same transaction sequence.
+
+This is a trusted local integration, not the replicated state machine. Direct SQL is used only for append-only local events and is not authorized by the secured gateway. Do not write to workflow_events through the generic operator interface; the namespace is a convention, not a security boundary. The event journal is the source of the current projection, with full-history reads (no separate indexed projection yet). The adapter assumes exclusive use of its connection by one caller; separate connections are serialized by SQLite. There is no outbox, distributed locking, arbitrary business mutation atomicity, actor authorization, encrypted storage or Wasmer/browser runtime integration. Do not run this adapter on a replica. W2b must introduce an authoritative Raft command and preserve events and receipts across snapshots; no follower-side SQL writes.
+
+The CTest integration initializes the database using the actual native RaftDB CLI, tests both time dimensions, duplicate and stale revisions, reopen, effective-time regression rejection, rollback on injected SQL failure and native CLI interoperability. Native integration is enabled by default; use -DWORKFLOW_LOCAL_SQLITE=OFF for a dependency-free kernel-only build. Latest CI pending.
