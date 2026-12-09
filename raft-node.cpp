@@ -265,6 +265,23 @@ API int membership_propose(int target){
 // Experimental trusted-host entry point; no production caller is enabled.
 // A newly activated certificate is not entitled to replication progress
 // acknowledged by the previous certificate in the same slot.
+// Offline serialization only. The caller must independently verify a
+// recovery bundle and atomically install its snapshot and journal. This
+// function neither changes the current Raft node nor persists or sends.
+API int identity_recovery_journal(void* out,int capacity,int slot,int checkpoint,int checkpointTerm,int state,
+ int voters,int configIndex,int term,int floorTerm,int floorVote,int floorCommit){
+ if(!out||capacity<sizeFor(0)||slot<0||slot>=N||!validMask(voters)||(voters&(1<<slot))||
+    checkpoint<=0||checkpoint>=2147483647||checkpointTerm<=0||term<checkpointTerm||term<floorTerm||
+    floorTerm<0||floorVote< -1||floorVote>=N||(!floorTerm&&floorVote!=-1)||floorCommit<0||checkpoint<floorCommit||
+    configIndex<=0||configIndex>checkpoint)return 0;
+ Node recovered{};recovered.magic=DYNAMIC_MAGIC;recovered.nodeId=slot;recovered.peers=N;recovered.up=1;
+ recovered.role=0;recovered.term=term;recovered.vote=term==floorTerm?floorVote:-1;
+ recovered.base=recovered.len=recovered.commit=recovered.applied=checkpoint;
+ recovered.baseTerm=checkpointTerm;recovered.baseState=recovered.state=state;
+ recovered.baseOld=voters;recovered.baseNew=0;recovered.baseConfigIndex=configIndex;
+ recovered.log[0]={checkpointTerm,0,0};
+ memcpy(out,&recovered,sizeFor(0));return sizeFor(0);
+}
 API void identity_reset_peer(int peer){
  if(peer<0||peer>=n||peer==self)return;
  auto& s=local;s.match[peer]=0;s.next[peer]=s.len+1;s.offset[peer]=0;
