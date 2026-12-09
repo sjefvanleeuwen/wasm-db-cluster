@@ -26,3 +26,9 @@ test -s "$SQLITE/libsqlite3.a"
 "$SDK/bin/clang++" --target=wasm32-wasip1 -O2 -std=c++17 \
  -DRAFTDB_LINKED_HOST query-kernel-native-test.cpp \
  -Wl,-z,stack-size=1048576 -o wasi-dist/query-kernel-test.wasm
+
+"$SDK/bin/clang++" --target=wasm32-wasip1 -O2 -std=c++17 \
+ -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false -DRAFTDB_LINKED_HOST -DRAFTDB_WASI_PIPE \
+ -I"$SQLITE" -I"$ROOT/wasi-dist/include" \
+ native-raft-runtime.cpp raft-node.cpp query-kernel.cpp "$SQLITE/libsqlite3.a" \
+ -lunwind -Wl,-z,stack-size=4194304 -o wasi-dist/raftdb-raft-guest.wasm

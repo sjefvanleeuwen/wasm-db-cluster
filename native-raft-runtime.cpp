@@ -4,6 +4,9 @@
 #define main unused_local_main
 #include "native-runtime.cpp"
 #undef main
+#include <sstream>
+#include <array>
+#if !defined(RAFTDB_WASI_PIPE)
 #include <chrono>
 #include <poll.h>
 #include <sys/socket.h>
@@ -16,6 +19,8 @@
 #include <csignal>
 #include "native-tls-transport.h"
 #include "native-client-gateway.h"
+#endif
+#include "raft-pipe-codec.h"
 extern "C" {
  void init(int,int,int); std::uintptr_t state_ptr();int state_capacity();int restore(int,int);void replay();
  std::uintptr_t inbox_ptr();void deliver(int,int);void tick(int);std::uintptr_t command_ptr();
@@ -87,8 +92,23 @@ static void install_application(Db& db,const Snapshot& snap){
 struct NodeHost {
  Db& db;int id,n,port,fd=-1;bool initializing=false,fatal=false,installPending=false,snapshotDirty=false;
  Snapshot snapshot;Stage stage;
+#if defined(RAFTDB_WASI_PIPE)
+ std::string pipeManifest;int logicalTime=0;
+ int now(){return logicalTime;}
+ const char* transport_name()const{return "wasi-pipe";}
+ unsigned long long tls_received()const{return 0;}
+ unsigned long long tls_rejected()const{return 0;}
+ unsigned long long tls_dropped()const{return 0;}
+ int operator_max()const{return 2147483646;}
+ NodeHost(Db& d,int i,int count,int p):db(d),id(i),n(count),port(p){}
+#else
  std::unique_ptr<NativeTlsTransport> tls;
  std::unique_ptr<NativeClientGateway> api;I nextClient=0;
+ const char* transport_name()const{return tls?"mtls13":"udp-lab";}
+ unsigned long long tls_received()const{return tls?tls->received():0;}
+ unsigned long long tls_rejected()const{return tls?tls->denied():0;}
+ unsigned long long tls_dropped()const{return tls?tls->lost():0;}
+ int operator_max()const{return api?999999999:2147483646;}
  std::chrono::steady_clock::time_point start=std::chrono::steady_clock::now();
  NodeHost(Db& d,int i,int count,int p):db(d),id(i),n(count),port(p){}
  ~NodeHost(){if(fd>=0)::close(fd);}
@@ -99,6 +119,7 @@ struct NodeHost {
   if(bind(fd,reinterpret_cast<sockaddr*>(&a),sizeof a)!=0)throw std::runtime_error("Loopback bind failed");
   int flags=fcntl(fd,F_GETFL,0);if(flags<0||fcntl(fd,F_SETFL,flags|O_NONBLOCK)<0)throw std::runtime_error("Nonblocking socket failed");
  }
+ #endif
  void configure(){
   db.exec("BEGIN IMMEDIATE");
   try{
@@ -107,12 +128,18 @@ struct NodeHost {
    if(q.row()){if(q.number(0)!=id||q.number(1)!=n||q.number(2)!=port)throw std::runtime_error("Native Raft identity mismatch");}
    else{if(db.scalar("SELECT COUNT(*) FROM temporal_transactions")!=0)throw std::runtime_error("Refusing nonempty application without Raft configuration");Statement s(db.db,"INSERT INTO native_raft_config VALUES(1,?,?,?)");s.integer(1,id);s.integer(2,n);s.integer(3,port);s.done();}
    db.exec("CREATE TABLE IF NOT EXISTS native_raft_transport(singleton INTEGER PRIMARY KEY CHECK(singleton=1),manifest TEXT NOT NULL)");
+#if defined(RAFTDB_WASI_PIPE)
+   const std::string manifest="wasi-pipe:"+pipeManifest;
+   bool secure=true;
+#else
    const std::string manifest=tls?tls->manifest():"udp-lab";
+   bool secure=bool(tls);
+#endif
    Statement mode(db.db,"SELECT manifest FROM native_raft_transport WHERE singleton=1");
    if(mode.row()){if(mode.str(0)!=manifest)throw std::runtime_error("Native transport mode or peer pin mismatch");}
    else {
     // Pre-transport-manifest journals originated in the UDP-only lab.
-    if(tls&&db.scalar("SELECT COUNT(*) FROM native_raft_state")!=0)throw std::runtime_error("Explicit migration required for existing UDP database");
+    if(secure&&db.scalar("SELECT COUNT(*) FROM native_raft_state")!=0)throw std::runtime_error("Explicit migration required for existing UDP database");
     Statement w(db.db,"INSERT INTO native_raft_transport VALUES(1,?)");w.text(1,manifest);w.done();
    }
    db.exec("COMMIT");
@@ -144,10 +171,14 @@ static int field(const void* bytes,int i){int v;std::memcpy(&v,static_cast<const
 extern "C" void host_send(const void* bytes,int len){
  if(!node||len!=FRAME||field(bytes,1)!=node->id)throw std::runtime_error("Invalid outgoing Raft frame");
  int to=field(bytes,2);if(to<0||to>=node->n||to==node->id)throw std::runtime_error("Invalid outgoing peer");
+ #if defined(RAFTDB_WASI_PIPE)
+ std::cout<<"@send "<<raft_pipe::hex(static_cast<const unsigned char*>(bytes),len)<<"\n"<<std::flush;
+ #else
  if(node->tls){node->tls->send(bytes,len,to);return;}
  sockaddr_in a{};a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);a.sin_port=htons(node->port+to);
  auto rc=sendto(node->fd,bytes,len,0,reinterpret_cast<sockaddr*>(&a),sizeof a);
  if(rc<0&&errno!=EAGAIN&&errno!=EWOULDBLOCK&&errno!=ENOBUFS&&errno!=EINTR)throw std::runtime_error("Loopback send failed");
+ #endif
 }
 extern "C" void host_persist(const void* bytes,int len){
  if(node->initializing)return;
@@ -216,6 +247,7 @@ extern "C" void host_event(int kind,int,int index,int,int request){
  auto c=parse(node->db,request,std::string(p,len));c.forcedRevision=index;mutate(node->db,c,false);
  if(c.revision!=index) {if(c.outcome=="rejected: idempotency key conflict")throw std::runtime_error("Replicated request conflict");}
 }
+#if !defined(RAFTDB_WASI_PIPE)
 static void receive_frames(){
  if(node->tls){NativeTlsTransport::Frame frame{};for(int i=0;i<256&&node->tls->receive(frame);++i){std::memcpy(reinterpret_cast<void*>(inbox_ptr()),frame.data(),FRAME);deliver(node->now(),FRAME);}return;}
  for(int i=0;i<256;++i){
@@ -293,16 +325,17 @@ static void service_api(){
  }
 }
 
+#endif
 static void command_line(const std::string& line){
  try{
   std::istringstream input(line);std::string op;input>>op;
   if(op=="status"){
-   std::cout<<"{\"id\":"<<node->id<<",\"role\":"<<get(1,0)<<",\"term\":"<<get(2,0)<<",\"last\":"<<get(4,0)<<",\"commit\":"<<get(5,0)<<",\"applied\":"<<get(6,0)<<",\"base\":"<<get(16,0)<<",\"snapshotBytes\":"<<host_snapshot_size()<<",\"transport\":"<<quote(node->tls?"mtls13":"udp-lab")<<",\"tlsReceived\":"<<(node->tls?node->tls->received():0)<<",\"tlsRejected\":"<<(node->tls?node->tls->denied():0)<<",\"tlsDropped\":"<<(node->tls?node->tls->lost():0)<<",\"revision\":"<<node->db.scalar("SELECT COALESCE(MAX(tx),0) FROM temporal_transactions")<<"}\n";
+   std::cout<<"{\"id\":"<<node->id<<",\"role\":"<<get(1,0)<<",\"term\":"<<get(2,0)<<",\"last\":"<<get(4,0)<<",\"commit\":"<<get(5,0)<<",\"applied\":"<<get(6,0)<<",\"base\":"<<get(16,0)<<",\"snapshotBytes\":"<<host_snapshot_size()<<",\"transport\":"<<quote(node->transport_name())<<",\"tlsReceived\":"<<node->tls_received()<<",\"tlsRejected\":"<<node->tls_rejected()<<",\"tlsDropped\":"<<node->tls_dropped()<<",\"revision\":"<<node->db.scalar("SELECT COALESCE(MAX(tx),0) FROM temporal_transactions")<<"}\n";
   }else if(op=="compact"){
    const int ok=compact_log();std::cout<<"{\"compacted\":"<<(ok?"true":"false")<<",\"base\":"<<get(16,0)<<"}\n";
   }else if(op=="submit"){
    std::string id,raw;input>>id;std::getline(input,raw);auto first=raw.find_first_not_of(" \t");if(first==std::string::npos)throw std::runtime_error("Missing command");raw.erase(0,first);
-   int request=static_cast<int>(integer(id,1,node->api?999999999:2147483646));if(get(1,0)!=2)throw std::runtime_error("Not leader");
+   int request=static_cast<int>(integer(id,1,node->operator_max()));if(get(1,0)!=2)throw std::runtime_error("Not leader");
    auto validated=parse(node->db,request,raw);
    std::string existing=receipt(request);
    if(!existing.empty()&&existing!=raw)throw std::runtime_error("Idempotency key conflict");
@@ -336,6 +369,29 @@ static void command_line(const std::string& line){
  }catch(const std::exception& e){std::cout<<"{\"error\":"<<quote(e.what())<<"}\n";}
  std::cout.flush();
 }
+#if defined(RAFTDB_WASI_PIPE)
+int main(int argc,char** argv){
+ try{
+  if(argc!=6)throw std::runtime_error("Usage: raftdb-wasi-guest DB NODE_ID PEERS BASE_PORT TRANSPORT_MANIFEST");
+  int n=int(integer(argv[3],3,7));if(n!=3&&n!=5&&n!=7)throw std::runtime_error("Expected 3, 5 or 7 nodes");
+  int id=int(integer(argv[2],0,n-1)),port=int(integer(argv[4],1024,65535-n));
+  Db db(argv[1]);db.init();db.exec("PRAGMA synchronous=FULL");NodeHost host(db,id,n,port);node=&host;
+  host.pipeManifest=argv[5];if(!raft_pipe::valid_manifest(host.pipeManifest,n))throw std::runtime_error("Invalid TLS pin manifest");
+  host.configure();host.recover();std::cout<<"{\"ready\":"<<id<<"}\n"<<std::flush;
+  std::string line;
+  while(std::getline(std::cin,line)){
+   if(line.size()>2048)throw std::runtime_error("Bridge line limit");
+   if(line.rfind("@tick ",0)==0){host.logicalTime=int(integer(line.substr(6),host.logicalTime,2000000000));tick(host.logicalTime);std::cout<<"{\"bridgeAck\":true}\n"<<std::flush;}
+   else if(line.rfind("@frame ",0)==0){auto frame=raft_pipe::unhex(line.substr(7));int from=raft_pipe::field(frame,1),to=raft_pipe::field(frame,2),kind=raft_pipe::field(frame,0);
+    if(from<0||from>=n||from==id||to!=id||kind<1||kind>6)throw std::runtime_error("Invalid inbound bridge frame");
+    std::memcpy(reinterpret_cast<void*>(inbox_ptr()),frame.data(),FRAME);deliver(host.logicalTime,FRAME);std::cout<<"{\"bridgeAck\":true}\n"<<std::flush;
+   }else if(!line.empty()&&line[0]=='@')throw std::runtime_error("Unsupported bridge control");
+   else command_line(line);
+   if(host.fatal)throw std::runtime_error("Faulted WASI Raft host");
+  }node=nullptr;return 0;
+ }catch(const std::exception& e){std::cerr<<"raftdb-wasi-guest: "<<e.what()<<"\n";return 1;}
+}
+#else
 int main(int argc,char** argv){
  try{
   if(argc!=5&&((argc!=10&&argc!=18)||std::string(argv[5])!="--tls"||(argc==18&&std::string(argv[10])!="--api")))throw std::runtime_error("Usage: raftdb-raft-local DB NODE_ID PEERS BASE_PORT [--tls CA CERT KEY PIN_DIRECTORY [--api PORT CERT KEY JWT_PUBLIC_KEY ISSUER AUDIENCE KID]]");
@@ -360,3 +416,5 @@ int main(int argc,char** argv){
   }node=nullptr;return 0;
  }catch(const std::exception& e){std::cerr<<"raftdb-raft-local: "<<e.what()<<"\n";return 1;}
 }
+
+#endif

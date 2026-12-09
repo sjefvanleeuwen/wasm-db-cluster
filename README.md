@@ -158,3 +158,5 @@ Native HTTPS candidate (loopback only): append `--api PORT CERT KEY JWT_PUBLIC_K
 Trusted native local operators can opt into bounded temporary SQLite external execution with `spill-snapshot REV AT PLAN` or `spill-query REV FROM TO PLAN`. The scratch store is plaintext and not exposed through secured APIs. Single interval groups remain bounded. Use only in a controlled environment.
 
 Native external grouping supports disk-backed interval events with bounded active overlap, and external join graphs use the C++ bounded DP optimizer. Trusted operator-only scratch execution; no at-rest encryption. CI pending.
+
+Distributed Wasmer target: build with `build-wasi.sh`, compile `native-wasi-sidecar.cpp` with `-std=c++17 -pthread -lssl -lcrypto`, set `RAFTDB_WASI_GUEST` to the absolute `wasmer-raft-guest.sh` path, then run `raftdb-wasi-sidecar DB ID PEERS BASE_PORT --tls CA CERT KEY PIN_DIRECTORY`. C++ guest executes Raft/SQLite; native sidecar owns mTLS. Trusted operator-only, loopback peers; no guest HTTPS endpoint. Verification pending.

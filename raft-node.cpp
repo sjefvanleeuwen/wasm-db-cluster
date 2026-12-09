@@ -7,7 +7,7 @@ struct Node{int magic,nodeId,peers,up,role,term,vote,base,baseTerm,baseState,len
 struct Msg{int kind,from,to,term,a,b,c,d,e,f;char payload[PAYLOAD];};
 static_assert(sizeof(Msg)==552,"wire layout");
 static Node local;static Msg inbox;static char command[PAYLOAD];static int n,self,now;static U rng;
-#if defined(__wasm__)
+#if defined(__wasm__) && !defined(RAFTDB_LINKED_HOST)
 #define HOST(x) extern "C" __attribute__((import_module("host"),import_name(#x)))
 #else
 #include <cstring>
@@ -23,7 +23,7 @@ HOST(snapshot_create) int host_snapshot_create(int,int,int);
 HOST(snapshot_size) int host_snapshot_size();
 HOST(snapshot_read) void host_snapshot_read(int,void*,int);
 HOST(snapshot_receive) int host_snapshot_receive(int,int,int,int,int,int,int,const void*,int);
- #if defined(__wasm__)
+ #if defined(__wasm__) && !defined(RAFTDB_LINKED_HOST)
 extern "C" void *memset(void*p,int v,unsigned long z){auto*q=(unsigned char*)p;while(z--)*q++=(unsigned char)v;return p;}
 extern "C" void *memcpy(void*p,const void*s,unsigned long z){auto*q=(unsigned char*)p;auto*r=(const unsigned char*)s;while(z--)*q++=*r++;return p;}
 #endif

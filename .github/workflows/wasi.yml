@@ -21,7 +21,7 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       - name: Install build dependencies
-        run: sudo apt-get update && sudo apt-get install -y tcl-dev tcl unzip nlohmann-json3-dev libunwind8
+        run: sudo apt-get update && sudo apt-get install -y tcl-dev tcl unzip nlohmann-json3-dev libunwind8 libssl-dev openssl g++
       - name: Fetch pinned WASI SDK and SQLite source
         run: |
           mkdir -p "$RUNNER_TEMP/raftdb-wasi"
@@ -52,8 +52,15 @@ jobs:
           RAFTDB_SKIP_NATIVE_SPILL_TEST=1 python3 native-query-tests.py ./wasmer-local.sh
           python3 native-domain-tests.py ./wasmer-local.sh
           python3 native-sql-tests.py ./wasmer-local.sh
+      - name: Verify three independent Wasmer Raft guests over native mTLS
+        run: |
+          chmod +x wasmer-raft-guest.sh
+          c++ -O2 -std=c++17 native-wasi-sidecar.cpp -pthread -lssl -lcrypto -o wasi-dist/raftdb-wasi-sidecar
+          RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-raft-tests.py wasi-dist/raftdb-wasi-sidecar ./wasmer-local.sh --tls
       - uses: actions/upload-artifact@v4
         with:
           name: raftdb-wasi-${{ github.event.workflow_run.head_sha || github.sha }}
-          path: wasi-dist/*.wasm
+          path: |
+            wasi-dist/*.wasm
+            wasi-dist/raftdb-wasi-sidecar
           if-no-files-found: error

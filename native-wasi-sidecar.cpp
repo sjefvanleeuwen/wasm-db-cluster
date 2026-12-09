@@ -1,0 +1,91 @@
+// Trusted C++ adapter for a WASI preview 1 Raft guest. Network sockets and
+// certificate keys remain outside the guest; no SQL or consensus here.
+#include "native-tls-transport.h"
+#include "raft-pipe-codec.h"
+#include <nlohmann/json.hpp>
+#include <iostream>
+#include <charconv>
+#include <csignal>
+#include <cstdlib>
+#include <sys/wait.h>
+#include <sys/types.h>
+#include <unistd.h>
+#include <fcntl.h>
+using J=nlohmann::json;
+using Clock=std::chrono::steady_clock;
+static int integer(const char* s,int lo,int hi){int v=0;auto end=s+std::strlen(s);auto r=std::from_chars(s,end,v);if(r.ec!=std::errc()||r.ptr!=end||v<lo||v>hi)throw std::runtime_error("Invalid integer");return v;}
+static void nonblock(int fd){int flags=fcntl(fd,F_GETFL,0);if(flags<0||fcntl(fd,F_SETFL,flags|O_NONBLOCK)<0)throw std::runtime_error("Nonblocking pipe failed");}
+static void cloexec(int fd){if(fcntl(fd,F_SETFD,FD_CLOEXEC)<0)throw std::runtime_error("Pipe close-on-exec failed");}
+static std::string manifest(const std::string& dir,int n){
+ std::string out="tls13:";for(int i=0;i<n;++i){
+  auto path=dir+"/node"+std::to_string(i)+".pem";std::unique_ptr<FILE,decltype(&fclose)> f(fopen(path.c_str(),"rb"),&fclose);if(!f)throw std::runtime_error("Missing pin");
+  std::unique_ptr<X509,decltype(&X509_free)> x(PEM_read_X509(f.get(),nullptr,nullptr,nullptr),&X509_free);unsigned char digest[32];unsigned len=0;
+  if(!x||X509_digest(x.get(),EVP_sha256(),digest,&len)!=1||len!=32)throw std::runtime_error("Invalid pin");out+=raft_pipe::hex(digest,32)+":";
+ }return out;
+}
+struct Child {
+ int input=-1,output=-1;pid_t pid=-1;std::string buffered;
+ ~Child(){if(input>=0)::close(input);if(output>=0)::close(output);if(pid>0){kill(pid,SIGTERM);int status;while(waitpid(pid,&status,0)<0&&errno==EINTR){}}}
+ void spawn(const std::string& runner,char** argv,const std::string& pins){
+  int in[2],out[2];if(pipe(in)!=0)throw std::runtime_error("Pipe failed");if(pipe(out)!=0){::close(in[0]);::close(in[1]);throw std::runtime_error("Pipe failed");}
+  pid=fork();if(pid<0){for(int f:in)::close(f);for(int f:out)::close(f);throw std::runtime_error("fork failed");}
+  if(pid==0){
+   if(dup2(in[0],STDIN_FILENO)<0||dup2(out[1],STDOUT_FILENO)<0)_exit(126);
+   for(int f:in)::close(f);for(int f:out)::close(f);
+   execlp(runner.c_str(),runner.c_str(),argv[1],argv[2],argv[3],argv[4],pins.c_str(),static_cast<char*>(nullptr));_exit(127);
+  }
+  ::close(in[0]);::close(out[1]);input=in[1];output=out[0];cloexec(input);cloexec(output);nonblock(input);nonblock(output);
+ }
+ static void waitfd(int fd,short events,Clock::time_point deadline){
+  while(Clock::now()<deadline){pollfd p{fd,events,0};int n=poll(&p,1,50);if(n>0){if(p.revents&events)return;if(p.revents&(POLLERR|POLLHUP|POLLNVAL))throw std::runtime_error("Guest pipe closed");}if(n<0&&errno!=EINTR)throw std::runtime_error("Guest poll failed");}throw std::runtime_error("Guest response deadline");
+ }
+ void write_line(const std::string& s,Clock::time_point deadline){
+  if(s.size()>2048)throw std::runtime_error("Bridge command limit");auto line=s+"\n";size_t off=0;
+  while(off<line.size()){auto n=::write(input,line.data()+off,line.size()-off);if(n>0){off+=n;continue;}if(n<0&&(errno==EAGAIN||errno==EWOULDBLOCK||errno==EINTR)){waitfd(input,POLLOUT,deadline);continue;}throw std::runtime_error("Guest write failed");}
+ }
+ std::string read_line(Clock::time_point deadline){
+  for(;;){auto pos=buffered.find('\n');if(pos!=std::string::npos){auto line=buffered.substr(0,pos);buffered.erase(0,pos+1);return line;}
+   if(buffered.size()>4*1024*1024)throw std::runtime_error("Guest response limit");
+   char b[8192];auto n=::read(output,b,sizeof b);if(n>0){buffered.append(b,n);continue;}if(n==0)throw std::runtime_error("Guest exited");if(errno==EAGAIN||errno==EWOULDBLOCK||errno==EINTR){waitfd(output,POLLIN,deadline);continue;}throw std::runtime_error("Guest read failed");
+  }
+ }
+};
+int main(int argc,char** argv){
+ try{
+  if(argc!=10||std::string(argv[5])!="--tls")throw std::runtime_error("WASI sidecar transport mode requires --tls CA CERT KEY PIN_DIRECTORY");
+  std::signal(SIGPIPE,SIG_IGN);int n=integer(argv[3],3,7);if(n!=3&&n!=5&&n!=7)throw std::runtime_error("Invalid peers");int id=integer(argv[2],0,n-1),port=integer(argv[4],1024,65535-n);
+  std::string pins=manifest(argv[9],n);
+  const char* env=std::getenv("RAFTDB_WASI_GUEST");std::string runner=env?env:"./wasmer-raft-guest.sh";
+  Child child;child.spawn(runner,argv,pins);
+  NativeTlsTransport tls(id,n,port,argv[6],argv[7],argv[8],argv[9]);if(tls.manifest()!=pins)throw std::runtime_error("Pin manifest changed");
+  auto exchange=[&](const std::string& line,bool bridge,bool first=false){
+   auto deadline=Clock::now()+std::chrono::seconds(first?20:5);if(!first)child.write_line(line,deadline);
+   for(int i=0;i<1024;++i){auto s=child.read_line(deadline);
+    if(s.rfind("@send ",0)==0){auto f=raft_pipe::unhex(s.substr(6));int from=raft_pipe::field(f,1),to=raft_pipe::field(f,2);if(from!=id||to<0||to>=n||to==id)throw std::runtime_error("Guest sender mismatch");tls.send(f.data(),f.size(),to);continue;}
+    auto j=J::parse(s);if(bridge&&(!j.is_object()||j.value("bridgeAck",false)!=true))throw std::runtime_error("Guest bridge protocol failure");
+    return j;
+   }throw std::runtime_error("Guest frame budget");
+  };
+  auto ready=exchange("",false,true);if(ready!=J{{"ready",id}})throw std::runtime_error("Guest not ready");std::cout<<ready.dump()<<"\n"<<std::flush;
+  auto started=Clock::now(),last=started;std::string pending;
+  for(;;){
+   auto now=Clock::now();if(now-last>=std::chrono::milliseconds(15)){
+    auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(now-started).count();if(ms>2000000000)throw std::runtime_error("Restart required before clock overflow");
+    exchange("@tick "+std::to_string(ms),true);last=now;
+   }
+   NativeTlsTransport::Frame frame{};for(int i=0;i<16&&tls.receive(frame);++i)exchange("@frame "+raft_pipe::hex(frame.data(),frame.size()),true);
+   pollfd p{STDIN_FILENO,POLLIN,0};int rc=poll(&p,1,5);
+   if(rc<0&&errno!=EINTR)throw std::runtime_error("Operator poll failed");
+   if(rc>0&&(p.revents&(POLLIN|POLLHUP))){
+    char b[2048];auto count=::read(STDIN_FILENO,b,sizeof b);if(count==0)return 0;if(count<0){if(errno==EINTR)continue;throw std::runtime_error("Operator read failed");}
+    pending.append(b,count);size_t pos;
+    while((pos=pending.find('\n'))!=std::string::npos){
+     auto line=pending.substr(0,pos);pending.erase(0,pos+1);
+     if(line.empty()||line[0]=='@'){std::cout<<"{\"error\":\"Reserved bridge command\"}\n"<<std::flush;continue;}
+     auto j=exchange(line,false);if(line=="status"&&j.is_object()){j["transport"]="mtls13";j["runtime"]="wasi";j["tlsReceived"]=tls.received();j["tlsRejected"]=tls.denied();j["tlsDropped"]=tls.lost();}
+     std::cout<<j.dump()<<"\n"<<std::flush;
+    }if(pending.size()>2048)throw std::runtime_error("Operator line limit");
+   }
+  }
+ }catch(const std::exception& e){std::cerr<<"raftdb-wasi-sidecar: "<<e.what()<<"\n";return 1;}
+}
