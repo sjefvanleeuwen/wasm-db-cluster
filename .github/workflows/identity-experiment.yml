@@ -44,7 +44,9 @@ jobs:
           clang++ -O1 -std=c++17 -DRAFTDB_LINKED_HOST -DRAFTDB_WASI_PIPE -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT native-raft-runtime.cpp raft-node.cpp query-kernel.cpp -lsqlite3 -o /tmp/raftdb-identity-pipe-experiment
           bash -n wasmer-dynamic-guest.sh
       - name: Verify experimental identity status and recovery over real TLS
-        run: python3 native-membership-tests.py /tmp/raftdb-identity-experiment --identity-experiment
+        run: |
+          clang++ -O1 -g -std=c++17 -fsanitize=address,undefined identity-transport-test.cpp -pthread -lssl -lcrypto -o /tmp/identity-transport-test
+          RAFTDB_IDENTITY_TRANSPORT_TEST=/tmp/identity-transport-test python3 native-membership-tests.py /tmp/raftdb-identity-experiment --identity-experiment
       - name: Verify experimental sidecar and guest proof protocol over real TLS
         env:
           RAFTDB_WASI_GUEST: /tmp/raftdb-identity-pipe-experiment
