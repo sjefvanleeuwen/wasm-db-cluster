@@ -588,12 +588,24 @@ with tempfile.TemporaryDirectory() as d:
                               hashlib.sha256(checkpoint['snapshot'].encode()).digest()+hashlib.sha256(bytes(snap['identityRegistry'])).digest()+
                               bytes.fromhex(recover_fp)+bytes.fromhex(recover_key)+struct.pack('>QQQIIII',3,challenge['issued'],challenge['expires'],snap['membership'][2],snap['index'],snap['term'],checkpoint['currentTerm']))
                     assert len(manifest)==238
+                    def offline_tool(*args):
+                        p=subprocess.run([importer,*map(str,args)],env=env(),capture_output=True,text=True,timeout=30)
+                        assert p.returncode==0,(p.returncode,p.stdout,p.stderr)
+                        return json.loads(p.stdout)
+                    def private_checkpoint(e):
+                        path=root/f"recovery-checkpoint-{e['sourceSlot']}.json"
+                        path.write_text(json.dumps(e));path.chmod(0o600)
+                        return path
+                    generated=offline_tool('--recovery-manifest',private_checkpoint(checkpoint),lost,challenge['nonce'],challenge['issued'],challenge['expires'])
+                    assert generated['manifest']==manifest.hex()
                     ssl('genpkey','-algorithm','RSA','-pkeyopt','rsa_keygen_bits:2048','-out',certs/'recovery-authority.key')
                     ssl('pkey','-in',certs/'recovery-authority.key','-pubout','-out',certs/'recovery-authority.pem')
                     votes=[]
                     for e in exports:
                         signer=e['sourceSlot'];name=peer_certificates.get(signer,f'node{signer}')
-                        votes.append({'slot':signer,'certificateDer':der_file(name).hex(),'signature':sign_bytes(name,manifest)})
+                        endorsement=offline_tool('--recovery-endorse',private_checkpoint(e),manifest.hex(),certs/(name+'.pem'),certs/(name+'.key'))
+                        assert endorsement['slot']==signer and endorsement['certificateDer']==der_file(name).hex()
+                        votes.append(endorsement)
                     bundle={'checkpoint':checkpoint,'manifest':manifest.hex(),'authoritySignature':sign_bytes('recovery-authority',manifest),'endorsements':votes}
                     bundle_path=root/'recovery-bundle.json'
                     def write_bundle(value):
