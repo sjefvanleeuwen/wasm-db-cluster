@@ -597,7 +597,7 @@ static ClientJson identity_cancel_stage(const ClientJson& b,int rev){
  auto epoch=std::stoull(b.at("expectedEpoch").get<std::string>());
  auto expected=identity_pin(b.at("stagedFingerprint").get<std::string>());
  if(record.epoch!=epoch||record.staged!=expected)return client_error(409,"Staged credential changed");
- Change change{slot,epoch,Action::cancel,{},{}};auto copy=node->identities;Command bytes{};
+ raft_identity::Change change{slot,epoch,Action::cancel,{},{}};auto copy=node->identities;Command bytes{};
  if(!copy.apply(change,static_cast<unsigned>(get(20,0)))||!encode(change,bytes))return client_error(409,"Stage cancellation rejected");
  std::memcpy(reinterpret_cast<void*>(command_ptr()),bytes.data(),bytes.size());
  int index=identity_propose(int(bytes.size()));
