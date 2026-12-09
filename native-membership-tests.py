@@ -193,6 +193,35 @@ with tempfile.TemporaryDirectory() as d:
                 assert record['actor']=='root' and record['identityIntent']=={'op':'identityVerify','nonce':challenge['nonce']}
                 assert 'signature' not in record and 'certificateDer' not in record
             print('PASS: authenticated proof-only enrollment API, RSA-PSS signature, stale epoch, replay and durable authorization intent')
+            def stage_request():
+                code,ticket=api(l,request,root_token)
+                assert code==200,(code,ticket)
+                sig=subprocess.run(['openssl','dgst','-sha256','-sign',str(certs/'candidate.key'),'-sigopt','rsa_padding_mode:pss','-sigopt','rsa_pss_saltlen:digest'],input=bytes.fromhex(ticket['message']),capture_output=True,check=True).stdout
+                return {'op':'identityStage','nonce':ticket['nonce'],'certificateDer':der.hex(),'signature':sig.hex(),'slot':3,'expectedEpoch':'1','certificateFingerprint':fingerprint,'publicKeyFingerprint':verified['publicKeyFingerprint']}
+            # The signed challenge, the committed audit intent and the proposal
+            # must agree. A mismatched intent consumes proof but changes nothing.
+            mismatched=stage_request();mismatched['slot']=4
+            assert api(l,mismatched,root_token)[0]==403
+            assert call(l,'membership')['identityRegistry']['records']==registry['records']
+            stage=stage_request()
+            assert api(l,stage,alice_token)[0]==403
+            assert api(l,stage,revoked_token)[0]==403
+            code,staged=api(l,stage,root_token)
+            assert code==202 and staged['accepted'] and not staged['committed'] and not staged['admissionEnabled'],(code,staged)
+            assert staged['proposalIndex']==staged['authorizationRevision']+1
+            expected_records=json.loads(json.dumps(registry['records']))
+            expected_records[3].update(epoch='2',stagedFingerprint=fingerprint,stagedPublicKeyFingerprint=verified['publicKeyFingerprint'])
+            def all_staged():
+                return all(call(i,'membership')['identityRegistry']['records']==expected_records for i in nodes)
+            until(all_staged)
+            assert api(l,stage,root_token)[0]==403
+            assert api(l,request,root_token)[0]==409
+            with sqlite3.connect(root/f'node{l}.sqlite') as conn:
+                raw=conn.execute('SELECT command FROM local_receipts WHERE log_index=?',(staged['authorizationRevision'],)).fetchone()[0]
+                audited=json.loads(raw)
+                assert audited['actor']=='root' and audited['identityIntent']=={k:v for k,v in stage.items() if k not in ('certificateDer','signature')}
+            registry['records']=expected_records
+            print('PASS: staged credential committed through Raft, exact audit intent, no active pin change, replay rejected')
         first=commit(101,1)['revision']
         for i in nodes:call(i,'compact')
         start(3)
