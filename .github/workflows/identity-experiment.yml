@@ -6,6 +6,7 @@ on:
       - 'identity-*.h'
       - 'identity-*-test.cpp'
       - 'identity-network-namespace-test.sh'
+      - 'native-raft-tests.py'
       - 'native-membership-tests.py'
       - 'native-raft-runtime.cpp'
       - 'native-wasi-sidecar.cpp'
@@ -26,6 +27,7 @@ on:
       - 'identity-*.h'
       - 'identity-*-test.cpp'
       - 'identity-network-namespace-test.sh'
+      - 'native-raft-tests.py'
       - 'raft-node.cpp'
       - 'native-raft-runtime.cpp'
       - 'native-wasi-sidecar.cpp'
@@ -143,8 +145,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install networking test tools
-        run: sudo apt-get update && sudo apt-get install -y clang libssl-dev openssl iproute2
-      - name: Verify real cross-namespace DNS and TLS communication
+        run: sudo apt-get update && sudo apt-get install -y clang libsqlite3-dev libssl-dev nlohmann-json3-dev openssl iproute2
+      - name: Verify cross-namespace DNS, TLS and Raft fault recovery
         run: |
           clang++ -O2 -std=c++17 identity-network-peer-test.cpp -pthread -lssl -lcrypto -o /tmp/identity-network-peer-test
-          sudo bash identity-network-namespace-test.sh /tmp/identity-network-peer-test
+          clang++ -O1 -std=c++17 native-runtime.cpp query-kernel.cpp -lsqlite3 -o /tmp/identity-network-local
+          clang++ -O1 -std=c++17 -DRAFTDB_LINKED_HOST -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT native-raft-runtime.cpp raft-node.cpp query-kernel.cpp -pthread -lsqlite3 -lssl -lcrypto -o /tmp/identity-network-host
+          sudo bash identity-network-namespace-test.sh /tmp/identity-network-peer-test /tmp/identity-network-host /tmp/identity-network-local

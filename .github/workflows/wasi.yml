@@ -10,6 +10,7 @@ on:
       - 'native-client-tests.py'
       - 'native-materialized-view.h'
       - 'native-query-tests.py'
+      - 'analytics_profile.py'
       - 'query-aggregate.h'
       - '.github/workflows/wasi.yml'
   workflow_run:
@@ -63,6 +64,8 @@ jobs:
           RAFTDB_SKIP_NATIVE_SPILL_TEST=1 python3 native-query-tests.py ./wasmer-local.sh
           python3 native-domain-tests.py ./wasmer-local.sh
           python3 native-sql-tests.py ./wasmer-local.sh
+      - name: Profile standalone Wasmer analytical queries
+        run: python3 analytics_profile.py --runtime wasmer ./wasmer-local.sh
       - uses: actions/setup-node@v4
         with:
           node-version: '22'

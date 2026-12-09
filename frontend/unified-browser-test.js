@@ -108,6 +108,50 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
  });
  assert.deepEqual(result.runtime,['unified-cpp-wasm','unified-cpp-wasm','unified-cpp-wasm']);
  assert.deepEqual(errors,[]);console.log('PASS: unified C++ browser replicas, temporal SELECT, secured fences, managed SQL, compaction, snapshot catch-up, failover, minority rejection and IndexedDB checkpoint',result);
+ if(process.env.RAFTDB_PROFILE_ANALYTICS==='1'){
+  const {execFileSync}=require('node:child_process');
+  const workload=JSON.parse(execFileSync('python3',[require.resolve('../analytics_profile.py'),'--fixture'],{encoding:'utf8'}));
+  const measured=await page.evaluate(workload=>{
+   const c=globalThis.unifiedCluster,results=[];
+   let ts=3000,revision;
+   const commit=(op,fields)=>{
+    const receipt=c.commit({op,ts:++ts,...fields});
+    if(receipt.outcome!=='applied')throw Error('Profiling fixture write failed '+JSON.stringify(receipt));
+    return receipt.revision;
+   };
+   for(const action of ['read','history'])commit('secPolicy',{actor:'root',key:'analytics-'+action,
+     value:{effect:'allow',action,role:'reader',table:'analyticsSamples',columns:'*'}});
+   for(let start=0;start<workload.changes.length;start+=workload.batchSize)
+    revision=commit('temporal',{changes:workload.changes.slice(start,start+workload.batchSize)});
+   const query=(coordinates,plan)=>{
+    const reply=c.client('alice',{op:'query',revision,...coordinates,plan},ts);
+    if(reply.status!==200)throw Error('Profiling query failed '+JSON.stringify(reply));
+    return reply.body.rows;
+   };
+   const normalized=rows=>JSON.stringify(rows.sort((a,b)=>a.validFrom-b.validFrom||a.validTo-b.validTo||a.values.bucket-b.values.bucket));
+   for(const [mode,coordinates] of Object.entries(workload.coordinates)){
+    const rowResult=query(coordinates,workload.plans.row),expected=normalized(rowResult);
+    if(!rowResult.length||(mode==='snapshot'&&rowResult.reduce((n,row)=>n+row.values.n,0)!==workload.changes.length))
+     throw Error('Invalid '+mode+' profiling result');
+    const timings={row:[],columnar:[]};
+    for(let i=0;i<workload.warmups+workload.rounds;i++){
+     const variants=i%2?['columnar','row']:['row','columnar'];
+     for(const variant of variants){
+      const start=performance.now(),rows=query(coordinates,workload.plans[variant]),elapsed=performance.now()-start;
+      if(normalized(rows)!==expected)throw Error(mode+' '+variant+' disagrees with the row engine');
+      if(i>=workload.warmups)timings[variant].push(elapsed);
+     }
+    }
+    for(const [variant,values] of Object.entries(timings)){
+     values.sort((a,b)=>a-b);
+     const percentile=p=>Number(values[Math.ceil(p*values.length/100)-1].toFixed(3));
+     results.push({mode,execution:variant,outputRows:rowResult.length,p50Ms:percentile(50),p95Ms:percentile(95),p99Ms:percentile(99)});
+    }
+   }
+   return {runtime:'chromium-unified-wasm',inputRows:workload.changes.length,rounds:workload.rounds,warmups:workload.warmups,results};
+  },workload);
+  console.log('Analytics profile',JSON.stringify({browser:browser.version(),...measured},null,2));
+ }
  // Exercise the exact same fixture as the native and Wasmer parity gates,
  // using committed Raft indexes rather than assuming contiguous revisions.
  process.env.RAFTDB_REFERENCE_ONLY='1';
