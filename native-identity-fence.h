@@ -24,7 +24,7 @@ class NativeIdentityFence {
  Fd directory,lease;
  std::string dbPath,tokenValue,modeValue;
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
- std::string securityRecord,hardStateRecord;bool floorSeen=false,hardStateSeen=false;
+ std::string securityRecord,hardStateRecord,recoveryRecord;bool floorSeen=false,hardStateSeen=false,recoveryOnly=false;
  int hardTerm=-1,hardVote=-1,hardCommit=-1;
 #endif
  static void fail(const char* msg){throw std::runtime_error(std::string("Identity fence: ")+msg);}
@@ -44,7 +44,11 @@ class NativeIdentityFence {
  }
  static bool valid_token(const std::string& t){return t.size()==64&&t.find_first_not_of("0123456789abcdef")==std::string::npos;}
 public:
- NativeIdentityFence(const std::string& path,int id,int initial,int port,const std::string& pins,const std::string& runtime){
+ NativeIdentityFence(const std::string& path,int id,int initial,int port,const std::string& pins,const std::string& runtime
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+ ,bool recoveryInspection=false
+#endif
+ ){
   namespace fs=std::filesystem;
   const char* root=std::getenv("RAFTDB_IDENTITY_DIR"),*mode=std::getenv("RAFTDB_IDENTITY_MODE");
   if(!root||!*root)fail("RAFTDB_IDENTITY_DIR is required for dynamic hosts");
@@ -52,6 +56,8 @@ public:
   if(modeValue!="new"&&modeValue!="adopt"&&modeValue!="resume")fail("invalid identity mode");
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
   if(modeValue=="adopt")fail("experimental security floor cannot be adopted");
+  recoveryOnly=recoveryInspection;
+  if(recoveryOnly&&modeValue!="resume")fail("recovery inspection requires existing enrollment");
 #endif
   fs::path p=fs::absolute(path);if(p.filename().empty())fail("invalid database path");
   dbPath=(fs::canonical(p.parent_path())/p.filename()).string();
@@ -59,7 +65,7 @@ public:
   struct stat ds{};if(directory.v<0||fstat(directory.v,&ds)!=0||ds.st_uid!=geteuid()||(ds.st_mode&0077))fail("registry directory must exist and be private (0700)");
   std::string slot="node"+std::to_string(id),lock=slot+".lock",record=slot+".identity";
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
-  securityRecord=slot+".security-floor";hardStateRecord=slot+".hard-state";
+  securityRecord=slot+".security-floor";hardStateRecord=slot+".hard-state";recoveryRecord=slot+".recovery-challenge";
 #endif
   lease.v=openat(directory.v,lock.c_str(),O_RDWR|O_CREAT|O_NOFOLLOW|O_CLOEXEC,0600);
   if(lease.v<0)fail("cannot open slot lease");private_file(lease.v);
@@ -74,7 +80,12 @@ public:
    auto r=J::parse(read_all(existing.v));if(!r.is_object()||!r.contains("token")||!r["token"].is_string())fail("invalid identity record");
    tokenValue=r["token"].get<std::string>();r.erase("token");
    if(!valid_token(tokenValue)||r!=binding)fail("identity binding mismatch");
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+   if(recoveryOnly&&exists)fail("recovery inspection requires absent database");
+   if(!exists&&!recoveryOnly)fail("enrolled database missing; restore safely, never recreate the voter");
+#else
    if(!exists)fail("enrolled database missing; restore safely, never recreate the voter");
+#endif
   }else{
    if(errno!=ENOENT)fail("cannot read identity record");
    if(modeValue=="resume")fail("slot not enrolled; explicit new or adopt required");
@@ -87,10 +98,64 @@ public:
   }
  }
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+private:
+ J read_recovery_record(const std::string& name,bool optional=false){
+  Fd fd(openat(directory.v,name.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC));
+  if(fd.v<0){if(optional&&errno==ENOENT)return J();fail("recovery record unavailable");}
+  private_file(fd.v);auto j=J::parse(read_all(fd.v));
+  if(!j.is_object()||j.at("version")!=1||j.at("token")!=tokenValue)fail("invalid token-bound recovery record");
+  return j;
+ }
+ void publish_recovery_record(const J& j){
+  std::string temp=recoveryRecord+"."+random_token()+".tmp";
+  Fd out(openat(directory.v,temp.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600));
+  if(out.v<0)fail("recovery challenge creation failed");
+  try{
+   private_file(out.v);write_all(out.v,j.dump()+"\n");
+   if(renameat(directory.v,temp.c_str(),directory.v,recoveryRecord.c_str())!=0||fsync(directory.v)!=0)fail("recovery challenge publish failed");
+  }catch(...){unlinkat(directory.v,temp.c_str(),0);throw;}
+ }
+ void require_recovery_inspection(){
+  if(!recoveryOnly)fail("offline recovery inspection required");
+  struct stat st{};if(lstat(dbPath.c_str(),&st)==0||errno!=ENOENT)fail("recovery database must remain absent");
+ }
+public:
+ // Offline only: hold the same exclusive slot lease as a normal host.
+ // These methods do not recreate or enable a database. The importer must
+ // independently verify the signed manifest BEFORE consuming the nonce.
+ J recovery_floors(){
+  require_recovery_inspection();
+  auto security=read_recovery_record(securityRecord),hard=read_recovery_record(hardStateRecord);
+  security.erase("token");hard.erase("token");
+  return J{{"security",security},{"hardState",hard}};
+ }
+ std::string issue_recovery_nonce(std::uint64_t now,unsigned ttl=120){
+  require_recovery_inspection();(void)recovery_floors();
+  if(!now||!ttl||ttl>300||now>UINT64_MAX-ttl)fail("invalid recovery challenge time");
+  auto previous=read_recovery_record(recoveryRecord,true);
+  if(!previous.is_null()){
+   if(previous.size()!=6||!previous.at("consumed").is_boolean()||!previous.at("expires").is_number_unsigned()||
+      !valid_token(previous.at("nonce").get<std::string>()))fail("invalid recovery challenge");
+   if(!previous.at("consumed").get<bool>()&&previous.at("expires").get<std::uint64_t>()>now)fail("recovery challenge already outstanding");
+  }
+  auto nonce=random_token();
+  publish_recovery_record(J{{"version",1},{"token",tokenValue},{"nonce",nonce},{"expires",now+ttl},{"consumed",false},{"manifestDigest",""}});
+  return nonce;
+ }
+ void consume_recovery_nonce(const std::string& nonce,const std::string& manifestDigest,std::uint64_t now){
+  require_recovery_inspection();
+  if(!valid_token(nonce)||!valid_token(manifestDigest)||nonce==std::string(64,'0')||manifestDigest==std::string(64,'0'))fail("invalid recovery challenge proof binding");
+  auto j=read_recovery_record(recoveryRecord);
+  if(j.size()!=6||!j.at("consumed").is_boolean()||j.at("consumed").get<bool>()||
+     j.at("nonce")!=nonce||!j.at("expires").is_number_unsigned()||j.at("expires").get<std::uint64_t>()<=now)
+   fail("recovery challenge expired or consumed");
+  j["consumed"]=true;j["manifestDigest"]=manifestDigest;publish_recovery_record(j);
+ }
  // A second independent record protects the local Raft term, vote and commit
  // boundary against database-only rollback. The SQLite journal is persisted
  // first; this record must be fsynced before any dependent network message.
  void observe_hard_state(int term,int vote,int commit){
+  if(recoveryOnly)fail("recovery inspection cannot publish hard state");
   if(term<0||vote< -1||vote>=7||commit<0||commit>=2147483647||(!term&&vote!=-1)||hardStateRecord.empty())fail("invalid hard-state floor");
   auto compare=[&](int previousTerm,int previousVote,int previousCommit){
    if(term<previousTerm||commit<previousCommit||(term==previousTerm&&previousVote!=-1&&vote!=previousVote))
@@ -127,6 +192,7 @@ public:
  // Store only security transitions. A restored journal must not regress any
  // observed epoch, membership revision or previously denied fixed pin.
  void observe_security_floor(const std::array<std::uint64_t,7>& epochs,int configIndex,unsigned allowed){
+  if(recoveryOnly)fail("recovery inspection cannot publish security floor");
   if(configIndex<0||allowed>=128||securityRecord.empty())fail("invalid security floor");
   J values=J::array();for(auto epoch:epochs)values.push_back(std::to_string(epoch));
   J next={{"version",1},{"token",tokenValue},{"epochs",values},{"configIndex",configIndex},{"allowed",allowed}};
