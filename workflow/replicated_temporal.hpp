@@ -1,0 +1,148 @@
+// Included by native-raft-runtime.cpp after its local SQLite bindings.
+// Only invoked while applying an authoritative committed Raft entry.
+#pragma once
+#include "engine.hpp"
+namespace workflow_replication {
+using namespace raftdb::workflow;
+static bool is_command(Db& db,const std::string& raw){
+ Statement q(db.db,"SELECT CASE WHEN json_valid(?) THEN json_extract(?,'$.op') ELSE '' END");
+ q.text(1,raw);q.text(2,raw);return q.row()&&q.str(0)=="workflow";
+}
+static void name(const std::string& value){
+ if(value.empty()||value.size()>48)throw std::runtime_error("Invalid workflow identifier");
+ for(unsigned char c:value)if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='_'||c=='-'))
+   throw std::runtime_error("Invalid workflow identifier");
+}
+static Definition definition(Db& db,const std::string& raw){
+ Statement q(db.db,"SELECT json_type(?,'$.id'),json_extract(?,'$.id'),json_type(?,'$.version'),json_extract(?,'$.version'),json_type(?,'$.initial'),json_extract(?,'$.initial'),json_type(?,'$.steps')");
+ for(int i=1;i<=7;++i)q.text(i,raw);
+ if(!q.row()||q.str(0)!="text"||q.str(2)!="text"||q.str(4)!="text"||q.str(6)!="object")throw std::runtime_error("Invalid workflow definition");
+ Definition d{q.str(1),q.str(3),q.str(5),{}};name(d.id);name(d.version);name(d.initial);
+ Statement nodes(db.db,"SELECT key,value,type FROM json_each(?,'$.steps') ORDER BY key");nodes.text(1,raw);
+ while(nodes.row()){
+   const auto id=nodes.str(0);name(id);
+   if(nodes.str(2)!="object"||d.steps.size()>=24)throw std::runtime_error("Invalid workflow step");
+   Step s;Statement edges(db.db,"SELECT key,value,type FROM json_each(?) ORDER BY key");edges.text(1,nodes.str(1));
+   while(edges.row()){
+     auto e=edges.str(0),to=edges.str(1);name(e);name(to);
+     if(edges.str(2)!="text"||s.transitions.size()>=24||!s.transitions.emplace(e,to).second)throw std::runtime_error("Invalid workflow edge");
+   }
+   s.terminal=s.transitions.empty();if(!d.steps.emplace(id,std::move(s)).second)throw std::runtime_error("Duplicate workflow step");
+ }
+ d.validate();return d;
+}
+struct Command { I recorded, effective, expected;std::string instance,event,graph; };
+static Command parse(Db& db,const std::string& raw){
+ if(raw.empty()||raw.size()>=512||raw.find('\0')!=std::string::npos)throw std::runtime_error("Invalid workflow payload");
+ Statement valid(db.db,"SELECT json_valid(?)");valid.text(1,raw);if(!valid.row()||valid.number(0)!=1)throw std::runtime_error("Invalid workflow JSON");
+ Statement unique(db.db,"SELECT 1 FROM json_tree(?) WHERE key IS NOT NULL GROUP BY parent,key HAVING COUNT(*)>1 LIMIT 1");unique.text(1,raw);if(unique.row())throw std::runtime_error("Duplicate JSON key");
+ Statement q(db.db,R"SQL(WITH c(j) AS (VALUES(?)) SELECT json_type(j),json_extract(j,'$.op'),
+ json_type(j,'$.ts'),json_extract(j,'$.ts'),json_type(j,'$.at'),json_extract(j,'$.at'),
+ json_type(j,'$.expected'),json_extract(j,'$.expected'),json_type(j,'$.instance'),json_extract(j,'$.instance'),
+ json_type(j,'$.event'),json_extract(j,'$.event'),json_type(j,'$.definition'),json_extract(j,'$.definition') FROM c)SQL");
+ q.text(1,raw);if(!q.row()||q.str(0)!="object"||q.str(1)!="workflow"||q.str(2)!="integer"||q.str(4)!="integer"||q.str(6)!="integer"||q.str(8)!="text"||q.str(10)!="text")throw std::runtime_error("Invalid workflow envelope");
+ Command c{q.number(3),q.number(5),q.number(7),q.str(9),q.str(11),{}};
+ if(c.recorded<-TIME||c.recorded>TIME||c.effective<-TIME||c.effective>TIME||c.expected<0||c.expected>=SAFE)throw std::runtime_error("Invalid workflow time or revision");
+ name(c.instance);
+ if(c.event.empty()){
+   if(c.expected!=0||q.str(12)!="object")throw std::runtime_error("Start requires definition and revision zero");
+   c.graph=q.str(13);definition(db,c.graph);
+ }else{
+   name(c.event);
+   if(c.expected==0||!q.null(12))throw std::runtime_error("Signal requires positive revision and no definition");
+ }
+ return c;
+}
+struct Journal : Store {
+ Db& db;const Command& cmd;I index;std::string graph;
+ Journal(Db& d,const Command& c,I rev):db(d),cmd(c),index(rev){}
+ std::vector<Record> load(const std::string& id) override {
+   Statement s(db.db,R"SQL(SELECT json_extract(value_json,'$.instance'),json_extract(value_json,'$.definition'),
+ json_extract(value_json,'$.version'),json_extract(value_json,'$.command'),json_extract(value_json,'$.event'),
+ json_extract(value_json,'$.from'),json_extract(value_json,'$.to'),json_extract(value_json,'$.revision'),
+ json_extract(value_json,'$.terminal') FROM temporal_versions
+ WHERE relation='workflow_events' AND tx_to IS NULL AND json_extract(value_json,'$.instance')=?
+ ORDER BY CAST(json_extract(value_json,'$.revision') AS INTEGER))SQL");
+   s.text(1,id);std::vector<Record> out;
+   while(s.row()){
+     if(s.number(7)!=static_cast<I>(out.size()+1))throw std::runtime_error("Corrupt workflow history");
+     out.push_back({s.str(0),s.str(1),s.str(2),s.str(3),s.str(4),s.str(5),s.str(6),
+       static_cast<std::uint64_t>(s.number(7)),s.number(8)!=0});
+   }return out;
+ }
+ std::string pinned(){
+   Statement s(db.db,"SELECT json_extract(value_json,'$.graph') FROM temporal_versions WHERE relation='workflow_events' AND entity_key=? AND tx_to IS NULL");
+   s.text(1,cmd.instance+":1");return s.row()?s.str(0):"";
+ }
+ Status commit(const Record& r,std::uint64_t expected) override {
+   // Outer BEGIN IMMEDIATE and Raft serialization protect this check.
+   auto old=load(r.instance);
+   for(const auto& row:old)if(row.command==r.command)return Status::duplicate;
+   if(old.size()!=expected)return Status::conflict;
+   if(!old.empty()){
+     Statement s(db.db,"SELECT valid_from FROM temporal_versions WHERE relation='workflow_events' AND entity_key=? AND tx_to IS NULL");
+     s.text(1,r.instance+":"+std::to_string(expected));
+     if(!s.row())throw std::runtime_error("Missing workflow revision");
+     if(cmd.effective<s.number(0))return Status::conflict;
+   }
+   Statement s(db.db,R"SQL(INSERT INTO temporal_versions(relation,entity_key,valid_from,valid_to,tx_from,tx_to,value_json)
+ VALUES('workflow_events',?,?,NULL,?,NULL,json_object('instance',?,'definition',?,'version',?,'command',?,'event',?,'from',?,'to',?,'revision',?,'terminal',?,'graph',json(?))))SQL");
+   s.text(1,r.instance+":"+std::to_string(r.revision));s.integer(2,cmd.effective);s.integer(3,index);
+   s.text(4,r.instance);s.text(5,r.definition);s.text(6,r.version);s.text(7,r.command);s.text(8,r.event);s.text(9,r.from);s.text(10,r.to);
+   s.integer(11,static_cast<I>(r.revision));s.integer(12,r.terminal?1:0);s.text(13,r.revision==1?graph:"null");s.done();
+   return Status::applied;
+ }
+};
+static std::string outcome(Status s){
+ switch(s){
+  case Status::applied:return "applied";
+  case Status::duplicate:return "workflow-duplicate";
+  case Status::conflict:return "workflow-conflict";
+  case Status::invalid:return "workflow-invalid";
+  case Status::missing:return "workflow-missing";
+  case Status::finished:return "workflow-finished";
+ }
+ throw std::runtime_error("Unknown workflow outcome");
+}
+static void apply(Db& db,int request,int index,const std::string& raw){
+ auto c=parse(db,raw);
+ db.exec("BEGIN IMMEDIATE");
+ try{
+   {Statement p(db.db,"SELECT command FROM local_receipts WHERE request_id=?");p.integer(1,request);
+    if(p.row()){if(p.str(0)!=raw)throw std::runtime_error("Replicated request conflict");db.exec("ROLLBACK");return;}}
+   I last=0,physical=c.recorded,logical=0;
+   {Statement t(db.db,"SELECT tx,recorded_at,logical FROM temporal_transactions ORDER BY tx DESC LIMIT 1");
+    if(t.row()){last=t.number(0);if(t.number(1)>=physical){physical=t.number(1);if(t.number(2)>=SAFE)throw std::runtime_error("Clock overflow");logical=t.number(2)+1;}}}
+   if(index<=last)throw std::runtime_error("Non-monotonic replicated workflow revision");
+   {Statement t(db.db,"INSERT INTO temporal_transactions VALUES(?,?,?,?)");t.integer(1,index);t.integer(2,request);t.integer(3,physical);t.integer(4,logical);t.done();}
+   Journal journal(db,c,index);
+   auto pinned=journal.pinned();Status status;
+   if(c.event.empty()){
+     if(!pinned.empty())status=Status::conflict;
+     else{
+       journal.graph=c.graph;
+       // Global immutable definition versions: identical normalized structure is required.
+       auto d=definition(db,c.graph);bool conflict=false;
+       Statement versions(db.db,"SELECT json_extract(value_json,'$.graph') FROM temporal_versions WHERE relation='workflow_events' AND tx_to IS NULL AND json_extract(value_json,'$.revision')=1 AND json_extract(value_json,'$.definition')=? AND json_extract(value_json,'$.version')=?");
+       versions.text(1,d.id);versions.text(2,d.version);
+       while(versions.row()){
+         auto prior=definition(db,versions.str(0));
+         if(prior.initial!=d.initial||prior.steps.size()!=d.steps.size()){conflict=true;break;}
+         for(const auto& [id,step]:d.steps){
+           auto i=prior.steps.find(id);if(i==prior.steps.end()||i->second.terminal!=step.terminal||i->second.transitions!=step.transitions){conflict=true;break;}
+         }
+         if(conflict)break;
+       }
+       if(conflict)status=Status::conflict;
+       else {Engine engine(std::move(d),journal);status=engine.start(c.instance,std::to_string(request)).status;}
+     }
+   }else if(pinned.empty())status=Status::missing;
+   else{
+     Engine engine(definition(db,pinned),journal);
+     status=engine.signal({c.instance,std::to_string(request),c.event,static_cast<std::uint64_t>(c.expected)}).status;
+   }
+   {Statement r(db.db,"INSERT INTO local_receipts VALUES(?,?,?,?)");r.integer(1,request);r.integer(2,index);r.text(3,raw);r.text(4,outcome(status));r.done();}
+   db.exec("COMMIT");
+ }catch(...){try{db.exec("ROLLBACK");}catch(...){}throw;}
+}
+} // namespace workflow_replication
