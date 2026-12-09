@@ -211,6 +211,28 @@ struct NodeHost {
   int flags=fcntl(fd,F_GETFL,0);if(flags<0||fcntl(fd,F_SETFL,flags|O_NONBLOCK)<0)throw std::runtime_error("Nonblocking socket failed");
  }
  #endif
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+ unsigned fixed_mask(const raft_identity::Registry& registry)const{
+#if defined(RAFTDB_WASI_PIPE)
+  const auto& pins=pipeManifest;const auto& keys=pipeKeyManifest;
+#else
+  const auto pins=tls->manifest(),keys=tls->key_manifest();
+#endif
+  unsigned mask=0;
+  for(unsigned i=0;i<raft_identity::slots;++i){
+   const auto& r=registry.records()[i];
+   if(r.epoch&&!r.revoked&&r.active==identity_pin(pins.substr(6+65*i,64))&&
+      registry.public_key(r.active)==identity_pin(keys.substr(6+65*i,64)))mask|=1u<<i;
+  }
+  return mask;
+ }
+ raft_identity::Registry validated_identity_snapshot(const std::string& raw,int index)const{
+  auto candidate=identity_from_snapshot(raw);auto cfg=membership_snapshot(raw,index);
+  if(!candidate.extends(identities))throw std::runtime_error("Identity snapshot history rollback");
+  if(static_cast<unsigned>(cfg[0]|cfg[1])&~fixed_mask(candidate))throw std::runtime_error("Identity snapshot contains unauthorized voter");
+  return candidate;
+ }
+#endif
  void configure(){
   db.exec("BEGIN IMMEDIATE");
   try{
@@ -304,7 +326,7 @@ struct NodeHost {
      if(!base||snapshot.index!=base||snapshot.term!=get(11,base)||snapshot.state!=get(7,0))throw std::runtime_error("Durable snapshot boundary mismatch");
      snapshot_header(db,snapshot);
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
-     identities=identity_from_snapshot(snapshot.bytes);
+     identities=validated_identity_snapshot(snapshot.bytes,snapshot.index);
 #endif
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
     auto cfg=membership_snapshot(snapshot.bytes,snapshot.index);if(cfg[0]!=get(26,0)||cfg[1]!=get(27,0)||cfg[2]!=get(28,0))throw std::runtime_error("Snapshot membership mismatch");
@@ -324,16 +346,13 @@ static NodeHost* node=nullptr;
 // A staged or replacement certificate is not a transport credential.
 static void publish_identity_transport(){
  auto& c=*node;if(c.identityRecovery)return;
-#if defined(RAFTDB_WASI_PIPE)
- const auto& pins=c.pipeManifest;const auto& keys=c.pipeKeyManifest;
-#else
- const auto pins=c.tls->manifest(),keys=c.tls->key_manifest();
+ unsigned allowed=c.fixed_mask(c.identities);std::array<std::uint64_t,7> epochs{};
+ for(unsigned i=0;i<raft_identity::slots;++i)epochs[i]=c.identities.records()[i].epoch;
+ if(static_cast<unsigned>(get(20,0)|get(21,0))&~allowed){
+#if !defined(RAFTDB_WASI_PIPE)
+  c.tls->publish_policy(0);
 #endif
- unsigned allowed=0;std::array<std::uint64_t,7> epochs{};
- for(unsigned i=0;i<raft_identity::slots;++i){
-  const auto& record=c.identities.records()[i];epochs[i]=record.epoch;
-  if(record.epoch&&!record.revoked&&record.active==identity_pin(pins.substr(6+65*i,64))&&
-     c.identities.public_key(record.active)==identity_pin(keys.substr(6+65*i,64)))allowed|=1u<<i;
+  c.fatal=true;throw std::runtime_error("Committed membership contains unauthorized identity");
  }
 #if defined(RAFTDB_WASI_PIPE)
  nlohmann::json values=nlohmann::json::array();for(auto epoch:epochs)values.push_back(std::to_string(epoch));
@@ -370,7 +389,7 @@ extern "C" void host_persist(const void* bytes,int len){
   if(len<=0||len>state_capacity())throw std::runtime_error("Invalid journal size");
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
   auto installedIdentities=c.identities;
-  if(c.snapshotDirty&&c.installPending)installedIdentities=identity_from_snapshot(c.snapshot.bytes);
+  if(c.snapshotDirty&&c.installPending)installedIdentities=c.validated_identity_snapshot(c.snapshot.bytes,c.snapshot.index);
 #endif
   c.db.exec("BEGIN IMMEDIATE");
   try{
@@ -431,7 +450,7 @@ extern "C" int host_snapshot_receive(int sender,int leaderTerm,int index,int ter
  Snapshot next{index,term,state,std::move(p.bytes)};p=Stage{};
  try{snapshot_header(c.db,next);
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
- identity_from_snapshot(next.bytes);
+ c.validated_identity_snapshot(next.bytes,next.index);
 #endif
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
  membership_snapshot(next.bytes,next.index);
