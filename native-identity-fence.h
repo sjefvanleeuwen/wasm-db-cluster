@@ -24,6 +24,7 @@ class NativeIdentityFence {
  Fd directory,lease;
  std::string dbPath,tokenValue,modeValue;
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+ Fd mirrorDirectory, mirrorLease;
  std::string securityRecord,hardStateRecord,recoveryRecord,pendingRecord;bool floorSeen=false,hardStateSeen=false,recoveryOnly=false,continuation=false,enrollmentOnly=false,creatingFloors=false;
  int hardTerm=-1,hardVote=-1,hardCommit=-1;
 #endif
@@ -77,28 +78,49 @@ public:
   if(exists&&(!S_ISREG(st.st_mode)||st.st_nlink!=1||st.st_size<=0))fail("database must be a nonempty regular file");
   J binding={{"version",1},{"slot",id},{"initialVoters",initial},{"port",port},{"pins",pins},{"runtime",runtime},{"database",dbPath}};
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+  if(const char* mirror=std::getenv("RAFTDB_IDENTITY_FLOOR_MIRROR_DIR")){
+   mirrorDirectory.v=open(mirror,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+   struct stat ms{};
+   if(mirrorDirectory.v<0||fstat(mirrorDirectory.v,&ms)!=0||ms.st_uid!=geteuid()||(ms.st_mode&0077))
+    fail("floor mirror directory must exist and be private (0700)");
+   if(ms.st_dev==ds.st_dev&&ms.st_ino==ds.st_ino)fail("floor mirror must use a different directory");
+   mirrorLease.v=openat(mirrorDirectory.v,lock.c_str(),O_RDWR|O_CREAT|O_NOFOLLOW|O_CLOEXEC,0600);
+   if(mirrorLease.v<0)fail("cannot open floor mirror lease");
+   private_file(mirrorLease.v);
+   if(flock(mirrorLease.v,LOCK_EX|LOCK_NB)!=0)fail("floor mirror slot already in use");
+   binding["floorMirror"]=fs::canonical(mirror).string();
+  }
   if(enrollmentOnly){
    if(exists)fail("offline enrollment requires absent database");
    for(const auto& floor:{securityRecord,hardStateRecord}){
-    struct stat status{};
-    if(fstatat(directory.v,floor.c_str(),&status,AT_SYMLINK_NOFOLLOW)==0||errno!=ENOENT)
+    if(record_exists(directory.v,floor)||record_exists(mirrorDirectory.v,floor))
      fail("offline enrollment requires a slot without prior floors");
    }
   }
 #endif
-  Fd existing(openat(directory.v,record.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC));
+  Fd existing(openat(directory.v,record.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK));
   if(existing.v>=0){
    private_file(existing.v);if(modeValue!="resume")fail("slot already enrolled; use resume");
    auto r=J::parse(read_all(existing.v));if(!r.is_object()||!r.contains("token")||!r["token"].is_string())fail("invalid identity record");
    tokenValue=r["token"].get<std::string>();r.erase("token");
-   if(!valid_token(tokenValue)||r!=binding)fail("identity binding mismatch");
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+   // An intact legacy enrollment may opt in on ordinary resume only.
+   auto legacy=binding;
+   legacy.erase("floorMirror");
+   bool enableMirror=mirrorDirectory.v>=0&&!recoveryOnly&&r==legacy;
+   if(!valid_token(tokenValue)||(r!=binding&&!enableMirror))fail("identity binding mismatch");
    auto pending=read_recovery_record(pendingRecord,true);
    if(continuation&&pending.is_null())fail("no pending recovery publication");
    if(!continuation&&!pending.is_null())fail("pending recovery publication requires explicit continuation");
    if(recoveryOnly&&!continuation&&exists)fail("recovery inspection requires absent database");
    if(!exists&&!recoveryOnly)fail("enrolled database missing; restore safely, never recreate the voter");
+   if(enableMirror){
+    initialize_floor_mirror();
+    binding["token"]=tokenValue;
+    publish_record(directory.v,record,binding);
+   }
 #else
+   if(!valid_token(tokenValue)||r!=binding)fail("identity binding mismatch");
    if(!exists)fail("enrolled database missing; restore safely, never recreate the voter");
 #endif
   }else{
@@ -108,8 +130,7 @@ public:
     // A surviving record proves this is not a blank registry for this slot.
     // Leave it intact rather than minting a new token that cannot match it.
     for(const auto& prior:{securityRecord,hardStateRecord,recoveryRecord,pendingRecord}){
-     struct stat status{};
-     if(fstatat(directory.v,prior.c_str(),&status,AT_SYMLINK_NOFOLLOW)==0||errno!=ENOENT)
+     if(record_exists(directory.v,prior)||record_exists(mirrorDirectory.v,prior))
       fail("identity records exist without a slot binding");
     }
    }else
@@ -125,21 +146,134 @@ public:
  }
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
 private:
- J read_recovery_record(const std::string& name,bool optional=false){
-  Fd fd(openat(directory.v,name.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK));
+ static bool record_exists(int dir,const std::string& name){
+  if(dir<0)return false;
+  struct stat status{};
+  if(fstatat(dir,name.c_str(),&status,AT_SYMLINK_NOFOLLOW)==0)return true;
+  if(errno!=ENOENT)fail("cannot stat identity record");
+  return false;
+ }
+ J read_record(int dir,const std::string& name,bool optional){
+  if(dir<0&&optional)return J();
+  Fd fd(openat(dir,name.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK));
   if(fd.v<0){if(optional&&errno==ENOENT)return J();fail("recovery record unavailable");}
   private_file(fd.v);auto j=J::parse(read_all(fd.v));
   if(!j.is_object()||j.at("version")!=1||j.at("token")!=tokenValue)fail("invalid token-bound recovery record");
   return j;
  }
- void publish_recovery_record(const J& j,const std::string& record){
+ J read_recovery_record(const std::string& name,bool optional=false){
+  return read_record(directory.v,name,optional);
+ }
+ static void publish_record(int dir,const std::string& record,const J& j){
   std::string temp=record+"."+random_token()+".tmp";
-  Fd out(openat(directory.v,temp.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600));
-  if(out.v<0)fail("recovery challenge creation failed");
+  Fd out(openat(dir,temp.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600));
+  if(out.v<0)fail("identity record creation failed");
   try{
    private_file(out.v);write_all(out.v,j.dump()+"\n");
-   if(renameat(directory.v,temp.c_str(),directory.v,record.c_str())!=0||fsync(directory.v)!=0)fail("recovery challenge publish failed");
-  }catch(...){unlinkat(directory.v,temp.c_str(),0);throw;}
+   if(renameat(dir,temp.c_str(),dir,record.c_str())!=0||fsync(dir)!=0)fail("identity record publish failed");
+  }catch(...){unlinkat(dir,temp.c_str(),0);throw;}
+ }
+ void publish_recovery_record(const J& j,const std::string& record){
+  publish_record(directory.v,record,j);
+ }
+ struct HardFloor {int term,vote,commit;};
+ struct SecurityFloor {
+  int config;
+  unsigned allowed;
+  std::array<std::uint64_t,7> epochs{};
+  std::array<std::string,7> certificates{},keys{};
+  bool bound;
+ };
+ static int floor_integer(const J& record,const char* key,int lo,int hi){
+  const auto& value=record.at(key);
+  if(!value.is_number_integer()||value.get<double>()<lo||value.get<double>()>hi)fail("invalid identity floor value");
+  return value.get<int>();
+ }
+ static HardFloor parse_hard_floor(const J& record){
+  if(record.size()!=5)fail("invalid hard-state floor record");
+  HardFloor value{floor_integer(record,"term",0,2147483647),floor_integer(record,"vote",-1,6),
+                 floor_integer(record,"commit",0,2147483646)};
+  if(!value.term&&value.vote!=-1)fail("invalid hard-state vote");
+  return value;
+ }
+ static SecurityFloor parse_security_floor(const J& record){
+  const bool bound=record.size()==7;
+  if((record.size()!=5&&!bound)||!record.at("epochs").is_array()||record.at("epochs").size()!=7)
+   fail("invalid security floor record");
+  SecurityFloor value{floor_integer(record,"configIndex",0,2147483647),
+                      static_cast<unsigned>(floor_integer(record,"allowed",0,127)),{},{},{},bound};
+  if(bound){
+   if(!record.at("activeCertificates").is_array()||!record.at("activeKeys").is_array()||
+      record.at("activeCertificates").size()!=7||record.at("activeKeys").size()!=7)fail("invalid active credential floor");
+   value.certificates=record.at("activeCertificates").get<std::array<std::string,7>>();
+   value.keys=record.at("activeKeys").get<std::array<std::string,7>>();
+  }
+  const std::string zero(64,'0');
+  for(unsigned i=0;i<7;++i){
+   auto epoch=record.at("epochs")[i].get<std::string>();
+   if(epoch.empty()||epoch.size()>20||epoch.find_first_not_of("0123456789")!=std::string::npos)
+    fail("invalid security floor epoch");
+   value.epochs[i]=std::stoull(epoch);
+   if(std::to_string(value.epochs[i])!=epoch)fail("invalid security floor epoch");
+   if(bound&&(!valid_token(value.certificates[i])||!valid_token(value.keys[i])||
+      (value.certificates[i]==zero)!=(value.keys[i]==zero)||
+      (!value.epochs[i])!=(value.certificates[i]==zero)||(!value.epochs[i]&&(value.allowed&(1u<<i)))))
+    fail("invalid active credential floor");
+  }
+  return value;
+ }
+ static void compare_floors(const HardFloor& previous,const HardFloor& next){
+  if(next.term<previous.term||next.commit<previous.commit||
+     (next.term==previous.term&&previous.vote!=-1&&next.vote!=previous.vote))
+   fail("hard-state floor rollback or double vote");
+ }
+ static void compare_floors(const SecurityFloor& previous,const SecurityFloor& next){
+  if(next.config<previous.config)fail("security floor rollback");
+  if(previous.bound&&!next.bound)fail("active credential floor missing or downgraded");
+  const auto added=next.allowed&~previous.allowed;
+  for(unsigned i=0;i<7;++i){
+   auto epoch=previous.epochs[i];
+   if(epoch>next.epochs[i])fail("security floor epoch rollback");
+   if((added&(1u<<i))&&(!next.bound||!previous.bound||epoch||!next.epochs[i]))fail("security floor pin reactivation");
+   if(next.bound&&!previous.bound&&epoch>1)fail("legacy rotated security floor requires explicit migration");
+   if(previous.bound&&epoch==next.epochs[i]&&
+      (previous.certificates[i]!=next.certificates[i]||previous.keys[i]!=next.keys[i]))
+    fail("active credential changed at same epoch");
+  }
+ }
+ struct FloorCopies {
+  J primary,mirror;
+  const J& latest()const{return mirror.is_null()?primary:mirror;}
+ };
+ template<class Parse>
+ FloorCopies read_floor_copies(const std::string& name,Parse parse,bool enablingMirror=false){
+  FloorCopies copies{read_record(directory.v,name,true),read_record(mirrorDirectory.v,name,true)};
+  if(!copies.primary.is_null()&&!copies.mirror.is_null()){
+   // Mirrored writes always sync the mirror before publishing the primary.
+   // During initial opt-in the primary still governs a legacy enrollment.
+   auto primary=parse(copies.primary),mirror=parse(copies.mirror);
+   if(enablingMirror)compare_floors(mirror,primary);
+   else compare_floors(primary,mirror);
+  }
+  return copies;
+ }
+ void initialize_floor_mirror(){
+  auto hard=read_floor_copies(hardStateRecord,parse_hard_floor,true);
+  auto security=read_floor_copies(securityRecord,parse_security_floor,true);
+  if(hard.primary.is_null()||security.primary.is_null())fail("enabling the mirror requires both original floors");
+  if(parse_security_floor(security.primary).config>parse_hard_floor(hard.primary).commit)
+   fail("invalid mirrored floor configuration index");
+  publish_record(mirrorDirectory.v,hardStateRecord,hard.primary);
+  publish_record(mirrorDirectory.v,securityRecord,security.primary);
+ }
+ void publish_floor(const std::string& name,const FloorCopies& copies,const J& next){
+  // Both copies must be durable before the caller can enable transport.
+  if(mirrorDirectory.v>=0){
+   if(copies.mirror!=next)publish_record(mirrorDirectory.v,name,next);
+   else if(fsync(mirrorDirectory.v)!=0)fail("floor mirror sync failed");
+  }
+  if(copies.primary!=next)publish_record(directory.v,name,next);
+  else if(mirrorDirectory.v>=0&&fsync(directory.v)!=0)fail("primary floor sync failed");
  }
  void require_recovery_inspection(){
   if(!recoveryOnly)fail("offline recovery inspection required");
@@ -151,31 +285,10 @@ public:
  // independently verify the signed manifest BEFORE consuming the nonce.
  J recovery_floors(){
   require_recovery_inspection();
-  auto security=read_recovery_record(securityRecord),hard=read_recovery_record(hardStateRecord);
-  auto integer=[](const J& j,const char* key,int lo,int hi){
-   const auto& v=j.at(key);
-   if(!v.is_number_integer()||v.get<double>()<lo||v.get<double>()>hi)fail("invalid recovery floor value");
-   return v.get<int>();
-  };
-  if((security.size()!=5&&security.size()!=7)||hard.size()!=5||!security.at("epochs").is_array()||security.at("epochs").size()!=7)
-   fail("invalid recovery floor shape");
-  int term=integer(hard,"term",0,2147483647),vote=integer(hard,"vote",-1,6),commit=integer(hard,"commit",0,2147483646);
-  if(!term&&vote!=-1)fail("invalid recovery floor vote");
-  integer(security,"configIndex",0,commit);integer(security,"allowed",0,127);
-  for(const auto& v:security.at("epochs")){
-   auto text=v.get<std::string>();
-   if(text.empty()||text.size()>20||text.find_first_not_of("0123456789")!=std::string::npos||
-      std::to_string(std::stoull(text))!=text)fail("invalid recovery floor epoch");
-  }
-  if(security.size()==7){
-   if(!security.at("activeCertificates").is_array()||!security.at("activeKeys").is_array()||
-      security.at("activeCertificates").size()!=7||security.at("activeKeys").size()!=7)fail("invalid recovery credential map");
-   for(unsigned i=0;i<7;++i){
-    auto cert=security.at("activeCertificates")[i].get<std::string>(),key=security.at("activeKeys")[i].get<std::string>();
-    if(!valid_token(cert)||!valid_token(key)||(cert==std::string(64,'0'))!=(key==std::string(64,'0'))||
-       ((security.at("epochs")[i]=="0")!=(cert==std::string(64,'0'))))fail("invalid recovery credential map");
-   }
-  }
+  auto security=read_floor_copies(securityRecord,parse_security_floor).latest();
+  auto hard=read_floor_copies(hardStateRecord,parse_hard_floor).latest();
+  if(security.is_null()||hard.is_null())fail("recovery record unavailable");
+  if(parse_security_floor(security).config>parse_hard_floor(hard).commit)fail("invalid recovery floor configuration index");
   security.erase("token");hard.erase("token");
   return J{{"security",security},{"hardState",hard}};
  }
@@ -268,36 +381,17 @@ public:
  void observe_hard_state(int term,int vote,int commit){
   if(recoveryOnly)fail("recovery inspection cannot publish hard state");
   if(term<0||vote< -1||vote>=7||commit<0||commit>=2147483647||(!term&&vote!=-1)||hardStateRecord.empty())fail("invalid hard-state floor");
-  auto compare=[&](int previousTerm,int previousVote,int previousCommit){
-   if(term<previousTerm||commit<previousCommit||(term==previousTerm&&previousVote!=-1&&vote!=previousVote))
-    fail("hard-state floor rollback or double vote");
-  };
+  const HardFloor current{term,vote,commit};
   if(hardStateSeen){
-   compare(hardTerm,hardVote,hardCommit);
+   compare_floors(HardFloor{hardTerm,hardVote,hardCommit},current);
    if(term==hardTerm&&vote==hardVote&&commit==hardCommit)return;
   }
   J next={{"version",1},{"token",tokenValue},{"term",term},{"vote",vote},{"commit",commit}};
-  Fd existing(openat(directory.v,hardStateRecord.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC));
-  if(existing.v>=0){
-   private_file(existing.v);auto old=J::parse(read_all(existing.v));
-   if(!old.is_object()||old.size()!=5||old.at("version")!=1||old.at("token")!=tokenValue)fail("invalid hard-state floor record");
-   auto bounded=[&](const char* name,int lo,int hi){
-    const auto& v=old.at(name);if(!v.is_number_integer()||v.get<double>()<lo||v.get<double>()>hi)fail("invalid hard-state floor value");
-    return v.get<int>();
-   };
-   int previousTerm=bounded("term",0,2147483647),previousVote=bounded("vote",-1,6),previousCommit=bounded("commit",0,2147483646);
-   if(!previousTerm&&previousVote!=-1)fail("invalid hard-state vote");
-   compare(previousTerm,previousVote,previousCommit);
-   if(old==next){hardStateSeen=true;hardTerm=term;hardVote=vote;hardCommit=commit;return;}
-  }else if(errno!=ENOENT||hardStateSeen||(modeValue!="new"&&!creatingFloors))fail("hard-state floor missing; cannot resume");
-  std::string temp=hardStateRecord+"."+random_token()+".tmp";
-  Fd out(openat(directory.v,temp.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600));
-  if(out.v<0)fail("hard-state floor creation failed");
-  try{
-   private_file(out.v);write_all(out.v,next.dump()+"\n");
-   if(renameat(directory.v,temp.c_str(),directory.v,hardStateRecord.c_str())!=0||fsync(directory.v)!=0)fail("hard-state floor publish failed");
-   hardStateSeen=true;hardTerm=term;hardVote=vote;hardCommit=commit;
-  }catch(...){unlinkat(directory.v,temp.c_str(),0);throw;}
+  auto copies=read_floor_copies(hardStateRecord,parse_hard_floor);
+  if(!copies.latest().is_null())compare_floors(parse_hard_floor(copies.latest()),current);
+  else if(hardStateSeen||(modeValue!="new"&&!creatingFloors))fail("hard-state floor missing; cannot resume");
+  publish_floor(hardStateRecord,copies,next);
+  hardStateSeen=true;hardTerm=term;hardVote=vote;hardCommit=commit;
  }
  // Independent local high-water mark, not a distributed vote or term fence.
  // Store only security transitions. A restored journal must not regress any
@@ -318,41 +412,12 @@ public:
    }
    next["activeCertificates"]=certificates;next["activeKeys"]=keys;
   }else for(unsigned i=0;i<7;++i)if(!certificates[i].empty()||!keys[i].empty())fail("partial active credential floor");
-  Fd existing(openat(directory.v,securityRecord.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC));
-  if(existing.v>=0){
-   private_file(existing.v);auto old=J::parse(read_all(existing.v));
-   if(!old.is_object()||(old.size()!=5&&old.size()!=7)||old.at("version")!=1||old.at("token")!=tokenValue||!old.at("epochs").is_array()||old.at("epochs").size()!=7||
-      !old.at("configIndex").is_number_integer()||!old.at("allowed").is_number_integer())fail("invalid security floor record");
-   auto revision=old.at("configIndex").get<long long>(),mask=old.at("allowed").get<long long>();
-   if(revision<0||revision>configIndex||mask<0||mask>=128)fail("security floor rollback");
-   const auto added=allowed&~static_cast<unsigned>(mask);
-   bool previousBound=old.size()==7;
-   if(previousBound&&(!bound||!old.at("activeCertificates").is_array()||!old.at("activeKeys").is_array()||
-     old.at("activeCertificates").size()!=7||old.at("activeKeys").size()!=7))fail("active credential floor missing or downgraded");
-   for(unsigned i=0;i<7;++i){
-    auto text=old.at("epochs")[i].get<std::string>();
-    if(text.empty()||text.size()>20||text.find_first_not_of("0123456789")!=std::string::npos)fail("invalid security floor epoch");
-    auto epoch=std::stoull(text);if(std::to_string(epoch)!=text||epoch>epochs[i])fail("security floor epoch rollback");
-    if((added&(1u<<i))&&(!bound||!previousBound||epoch||!epochs[i]))fail("security floor pin reactivation");
-    if(bound&&!previousBound&&epoch>1)fail("legacy rotated security floor requires explicit migration");
-    if(previousBound){
-     auto cert=old.at("activeCertificates")[i].get<std::string>(),key=old.at("activeKeys")[i].get<std::string>();
-     if(!valid_token(cert)||!valid_token(key))fail("invalid previous active credential floor");
-     if(epoch==epochs[i]&&(cert!=certificates[i]||key!=keys[i]))fail("active credential changed at same epoch");
-    }
-   }
-   floorSeen=true;if(old==next)return;
-  }else{
-   if(errno!=ENOENT||floorSeen||(modeValue!="new"&&!creatingFloors))fail("security floor missing; cannot resume");
-  }
-  std::string temp=securityRecord+"."+random_token()+".tmp";
-  Fd out(openat(directory.v,temp.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600));
-  if(out.v<0)fail("security floor creation failed");
-  try{
-   private_file(out.v);write_all(out.v,next.dump()+"\n");
-   if(renameat(directory.v,temp.c_str(),directory.v,securityRecord.c_str())!=0||fsync(directory.v)!=0)fail("security floor publish failed");
-   floorSeen=true;
-  }catch(...){unlinkat(directory.v,temp.c_str(),0);throw;}
+  auto copies=read_floor_copies(securityRecord,parse_security_floor);
+  if(!copies.latest().is_null()){
+   compare_floors(parse_security_floor(copies.latest()),SecurityFloor{configIndex,allowed,epochs,certificates,keys,bound});
+  }else if(floorSeen||(modeValue!="new"&&!creatingFloors))fail("security floor missing; cannot resume");
+  publish_floor(securityRecord,copies,next);
+  floorSeen=true;
  }
 #endif
  const std::string& token()const{return tokenValue;}
