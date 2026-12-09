@@ -64,6 +64,7 @@ jobs:
           chmod +x wasmer-raft-guest.sh
           c++ -O2 -std=c++17 native-wasi-sidecar.cpp -pthread -lssl -lcrypto -o wasi-dist/raftdb-wasi-sidecar
           RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-raft-tests.py wasi-dist/raftdb-wasi-sidecar ./wasmer-local.sh --tls
+          RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar
       - uses: actions/upload-artifact@v4
         with:
           name: raftdb-wasi-${{ github.event.workflow_run.head_sha || github.sha }}

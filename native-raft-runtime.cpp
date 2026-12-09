@@ -91,7 +91,7 @@ static void install_application(Db& db,const Snapshot& snap){
 }
 struct NodeHost {
  Db& db;int id,n,port,fd=-1;bool initializing=false,fatal=false,installPending=false,snapshotDirty=false;
- Snapshot snapshot;Stage stage;
+ Snapshot snapshot;Stage stage;I nextClient=0;
 #if defined(RAFTDB_WASI_PIPE)
  std::string pipeManifest;int logicalTime=0;
  int now(){return logicalTime;}
@@ -99,11 +99,11 @@ struct NodeHost {
  unsigned long long tls_received()const{return 0;}
  unsigned long long tls_rejected()const{return 0;}
  unsigned long long tls_dropped()const{return 0;}
- int operator_max()const{return 2147483646;}
+ int operator_max()const{return 999999999;}
  NodeHost(Db& d,int i,int count,int p):db(d),id(i),n(count),port(p){}
 #else
  std::unique_ptr<NativeTlsTransport> tls;
- std::unique_ptr<NativeClientGateway> api;I nextClient=0;
+ std::unique_ptr<NativeClientGateway> api;
  const char* transport_name()const{return tls?"mtls13":"udp-lab";}
  unsigned long long tls_received()const{return tls?tls->received():0;}
  unsigned long long tls_rejected()const{return tls?tls->denied():0;}
@@ -260,71 +260,85 @@ static void receive_frames(){
   std::memcpy(reinterpret_cast<void*>(inbox_ptr()),frame.data(),FRAME);deliver(node->now(),FRAME);
  }
 }
-// Gateway work is serialized with the replicated state machine. A query
-// commits a fresh secFence before it can read any policy or application row.
-struct PendingClient {std::shared_ptr<NativeClientGateway::Request> request;int id,term;bool reading;};
-static std::vector<PendingClient> pendingClients;
+#endif
+// Shared secured operation protocol. The TLS/JWT host supplies a verified
+// actor, never a caller-provided identity. Both native and WASI execute
+// authorization, quorum fences and data queries in the database process.
+struct ClientOperation {int id,term;bool reading;std::string actor;native_query::J body;};
+using ClientJson=native_query::J;
+static ClientJson client_result(int status,ClientJson body){return {{"status",status},{"body",std::move(body)}};}
+static ClientJson client_error(int status,const char* msg){return client_result(status,ClientJson{{"error",msg}});}
 static int client_id(){
  auto& n=*node;
  if(!n.nextClient){I max=1000000000+n.id-8;Statement s(n.db.db,"SELECT COALESCE(MAX(request_id),0) FROM local_receipts WHERE request_id>=1000000000 AND request_id%8=?");s.integer(1,n.id);if(s.row())max=std::max(max,s.number(0));for(int k=get(16,0)+1;k<=get(4,0);++k){I id=get(13,k);if(id>=1000000000&&id%8==n.id)max=std::max(max,id);}n.nextClient=max+8;}
  if(n.nextClient>2147483646)throw std::runtime_error("Client ID exhaustion");int id=int(n.nextClient);n.nextClient+=8;return id;
 }
+static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::vector<ClientOperation>& pending){
+ using J=ClientJson;
+ if(get(1,0)!=2||pending.size()>=8)return client_error(503,"Leader/quorum unavailable");
+ try{
+  native_domain::sec_name(J(actor));auto op=b.at("op").get<std::string>();bool reading=op=="query"||op=="export";
+  if(b.contains("actor")||b.contains("ts")||b.contains("lc"))throw std::runtime_error("Reserved field");
+  J cmd={{"actor",actor},{"ts",ts}};
+  if(reading){
+   cmd["op"]="secFence";if(b.contains("plan")==b.contains("select"))throw std::runtime_error("Choose plan or SELECT");
+   if(b.contains("select"))b["plan"]=native_select::compile(b.at("select").get<std::string>(),b.value("params",J::array()));
+  }else{
+   if(op!="secWrite"&&op!="secIdentity"&&op!="secPolicy"&&op!="secConstraint")throw std::runtime_error("Unsupported operation");
+   cmd=b;cmd["actor"]=actor;cmd["ts"]=ts;if(!cmd.contains("ik"))throw std::runtime_error("Idempotency key required");
+  }
+  auto raw=cmd.dump();int id=client_id();parse(node->db,id,raw);
+  std::memcpy(reinterpret_cast<void*>(command_ptr()),raw.data(),raw.size());
+  int term=get(2,0);if(submit_command(id,int(raw.size()))!=id)return client_error(503,"Leader/quorum unavailable");
+  pending.push_back({id,term,reading,actor,std::move(b)});return J{{"pending",id}};
+ }catch(...){if(node->fatal)throw;return client_error(400,"Invalid secured operation");}
+}
+static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool cancel=false){
+ using J=ClientJson;
+ auto it=std::find_if(pending.begin(),pending.end(),[&](const ClientOperation& p){return p.id==id;});
+ if(it==pending.end())return client_error(503,"Request unavailable");
+ if(cancel||get(1,0)!=2||get(2,0)!=it->term){pending.erase(it);return client_error(503,"Quorum unavailable; retry with same idempotency key");}
+ Statement s(node->db.db,"SELECT r.log_index,r.outcome,t.recorded_at FROM local_receipts r JOIN temporal_transactions t ON t.tx=r.log_index WHERE r.request_id=?");s.integer(1,id);
+ if(!s.row())return J{{"pending",id}};
+ auto p=std::move(*it);pending.erase(it);
+ I rev=s.number(0),at=s.number(2);auto outcome=s.str(1);
+ if(outcome!="applied")return client_result(outcome=="rejected: authorization denied"?403:409,J{{"requestId",id},{"revision",rev},{"outcome",outcome}});
+ if(!p.reading)return client_result(200,J{{"requestId",id},{"revision",rev},{"outcome",outcome}});
+ try{
+  native_domain::Policy policy(node->db,rev,at,p.actor);if(!policy.present())return client_error(403,"Authorization denied");
+  auto& b=p.body;bool historical=b.contains("revision")||b.contains("at")||b.contains("from")||b.contains("to");
+  if(b.contains("revision")&&!b.at("revision").is_number_integer())throw std::runtime_error("Invalid revision");
+  I dataRev=b.contains("revision")?b.at("revision").get<I>():rev;if(dataRev<0||dataRev>rev)throw std::runtime_error("Unavailable revision");
+  bool snapshot=!b.contains("from");if(b.contains("to")&&snapshot)throw std::runtime_error("Invalid interval");
+  double from=snapshot?(b.contains("at")?double(native_query::instant(b["at"])):double(at)):double(native_query::instant(b["from"]));
+  double to=snapshot?from+1:b.contains("to")&&!b["to"].is_null()?double(native_query::instant(b["to"])):INF;
+  bool exporting=b.at("op")=="export";
+  auto result=native_query::query(node->db,dataRev,from,to,snapshot,b.at("plan").dump(),[&](const std::string& table,const J& row){return policy.read(table,row,historical,exporting);});
+  return client_result(200,std::move(result));
+ }catch(...){return client_error(400,"Invalid or unauthorized query");}
+}
+static std::vector<ClientOperation> clientOperations;
+#if !defined(RAFTDB_WASI_PIPE)
+struct PendingClient {std::shared_ptr<NativeClientGateway::Request> request;int id;};
+static std::vector<PendingClient> pendingClients;
 static void service_api(){
- using J=native_query::J;using G=NativeClientGateway;
- auto error=[](const char* s){return J{{"error",s}};};
+ using G=NativeClientGateway;
+ auto finish=[](const std::shared_ptr<G::Request>& q,const ClientJson& r){G::finish(q,r.at("status").get<int>(),r.at("body"));};
  if(auto q=node->api->take()){
-  if(G::Clock::now()>=q->deadline||get(1,0)!=2||pendingClients.size()>=8)G::finish(q,503,error("Leader/quorum unavailable"));
-  else try{
-   auto b=q->body;auto op=b.at("op").get<std::string>();
-   bool reading=op=="query"||op=="export";
-   if(b.contains("actor")||b.contains("ts")||b.contains("lc"))throw std::runtime_error("Reserved field");
+  if(G::Clock::now()>=q->deadline)finish(q,client_error(503,"Leader/quorum unavailable"));
+  else{
    auto ts=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-   J cmd={{"actor",q->actor},{"ts",ts}};
-   if(reading){
-    cmd["op"]="secFence";if(b.contains("plan")==b.contains("select"))throw std::runtime_error("Choose plan or SELECT");
-    if(b.contains("select")){q->body["plan"]=native_select::compile(b.at("select").get<std::string>(),b.value("params",J::array()));}
-   }
-   else {
-    if(op!="secWrite"&&op!="secIdentity"&&op!="secPolicy"&&op!="secConstraint")throw std::runtime_error("Unsupported operation");
-    cmd=b;cmd["actor"]=q->actor;cmd["ts"]=ts;if(!cmd.contains("ik"))throw std::runtime_error("Idempotency key required");
-   }
-   auto raw=cmd.dump();int id=client_id();parse(node->db,id,raw);
-   std::memcpy(reinterpret_cast<void*>(command_ptr()),raw.data(),raw.size());
-   int term=get(2,0);if(submit_command(id,int(raw.size()))!=id)G::finish(q,503,error("Leader/quorum unavailable"));else pendingClients.push_back({q,id,term,reading});
-  }catch(...){if(node->fatal)throw;G::finish(q,400,error("Invalid secured operation"));}
+   auto r=client_begin(q->actor,q->body,ts,clientOperations);
+   if(r.contains("pending"))pendingClients.push_back({q,r.at("pending").get<int>()});else finish(q,r);
+  }
  }
  for(auto it=pendingClients.begin();it!=pendingClients.end();){
-  auto p=*it;auto q=p.request;bool finished=true;
-  if(G::Clock::now()>=q->deadline||get(1,0)!=2||get(2,0)!=p.term)G::finish(q,503,error("Quorum unavailable; retry with same idempotency key"));
-  else {
-   Statement s(node->db.db,"SELECT r.log_index,r.outcome,t.recorded_at FROM local_receipts r JOIN temporal_transactions t ON t.tx=r.log_index WHERE r.request_id=?");s.integer(1,p.id);
-   if(!s.row())finished=false;
-   else {
-    bool verified=false;try{verified=node->api->verify(q->token)==q->actor;}catch(...){}
-    if(!verified)G::finish(q,401,error("Unauthorized"));
-    else {
-     I rev=s.number(0),at=s.number(2);auto outcome=s.str(1);
-     if(outcome!="applied")G::finish(q,outcome=="rejected: authorization denied"?403:409,J{{"requestId",p.id},{"revision",rev},{"outcome",outcome}});
-     else if(!p.reading)G::finish(q,200,J{{"requestId",p.id},{"revision",rev},{"outcome",outcome}});
-     else try{
-      native_domain::Policy policy(node->db,rev,at,q->actor);if(!policy.present())G::finish(q,403,error("Authorization denied"));
-      else {
-       auto b=q->body;bool historical=b.contains("revision")||b.contains("at")||b.contains("from")||b.contains("to");
-       I dataRev=b.contains("revision")?b.at("revision").get<I>():rev;
-       if(b.contains("revision")&&!b.at("revision").is_number_integer())throw std::runtime_error("Invalid revision");
-       if(dataRev<0||dataRev>rev)throw std::runtime_error("Unavailable revision");
-       bool snapshot=!b.contains("from");if(b.contains("to")&&snapshot)throw std::runtime_error("Invalid interval");
-       double from=snapshot?(b.contains("at")?double(native_query::instant(b["at"])):double(at)):double(native_query::instant(b["from"]));
-       double to=snapshot?from+1:b.contains("to")&&!b["to"].is_null()?double(native_query::instant(b["to"])):INF;
-       bool exporting=b.at("op")=="export";
-       auto result=native_query::query(node->db,dataRev,from,to,snapshot,b.at("plan").dump(),[&](const std::string& table,const J& row){return policy.read(table,row,historical,exporting);});
-       G::finish(q,200,std::move(result));
-      }
-     }catch(...){G::finish(q,400,error("Invalid or unauthorized query"));}
-    }
-   }
-  }
-  if(finished)it=pendingClients.erase(it);else ++it;
+  auto q=it->request;int id=it->id;
+  bool expired=G::Clock::now()>=q->deadline,verified=false;
+  if(!expired)try{verified=node->api->verify(q->token)==q->actor;}catch(...){}
+  auto r=client_poll(id,clientOperations,expired||!verified);
+  if(!expired&&!verified)r=client_error(401,"Unauthorized");
+  if(r.contains("pending"))++it;else{finish(q,r);it=pendingClients.erase(it);}
  }
 }
 
@@ -391,13 +405,17 @@ int main(int argc,char** argv){
   host.configure();host.recover();std::cout<<"{\"ready\":"<<id<<"}\n"<<std::flush;
   std::string line;
   while(std::getline(std::cin,line)){
-   if(line.size()>2048)throw std::runtime_error("Bridge line limit");
+   if(line.size()>131072)throw std::runtime_error("Bridge line limit");
    if(line.rfind("@tick ",0)==0){host.logicalTime=int(integer(line.substr(6),host.logicalTime,2000000000));tick(host.logicalTime);std::cout<<"{\"bridgeAck\":true}\n"<<std::flush;}
    else if(line.rfind("@frame ",0)==0){auto frame=raft_pipe::unhex(line.substr(7));int from=raft_pipe::field(frame,1),to=raft_pipe::field(frame,2),kind=raft_pipe::field(frame,0);
     if(from<0||from>=n||from==id||to!=id||kind<1||kind>6)throw std::runtime_error("Invalid inbound bridge frame");
     std::memcpy(reinterpret_cast<void*>(inbox_ptr()),frame.data(),FRAME);deliver(host.logicalTime,FRAME);std::cout<<"{\"bridgeAck\":true}\n"<<std::flush;
+   }else if(line.rfind("@api-start ",0)==0){
+    auto j=ClientJson::parse(line.substr(11));auto r=client_begin(native_domain::sec_name(j.at("actor")),j.at("body"),native_query::instant(j.at("ts")),clientOperations);std::cout<<r.dump()<<"\n"<<std::flush;
+   }else if(line.rfind("@api-poll ",0)==0||line.rfind("@api-cancel ",0)==0){
+    bool cancel=line.rfind("@api-cancel ",0)==0;int id=int(integer(line.substr(cancel?12:10),1000000000,2147483646));std::cout<<client_poll(id,clientOperations,cancel).dump()<<"\n"<<std::flush;
    }else if(!line.empty()&&line[0]=='@')throw std::runtime_error("Unsupported bridge control");
-   else command_line(line);
+   else {if(line.size()>2048)throw std::runtime_error("Operator command limit");command_line(line);}
    if(host.fatal)throw std::runtime_error("Faulted WASI Raft host");
   }node=nullptr;return 0;
  }catch(const std::exception& e){std::cerr<<"raftdb-wasi-guest: "<<e.what()<<"\n";return 1;}

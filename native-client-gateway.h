@@ -5,11 +5,32 @@
 #include <openssl/rsa.h>
 #include <ctime>
 #include <cctype>
+#include <cstdint>
+#include <map>
+#include <set>
+#include <sstream>
+#include <charconv>
+#include <nlohmann/json.hpp>
 class NativeClientGateway {
 public:
- using J=native_query::J;using Clock=std::chrono::steady_clock;
+ using J=nlohmann::json;using Clock=std::chrono::steady_clock;
  struct Request{std::string actor,token;J body;Clock::time_point deadline;std::mutex mutex;std::condition_variable cv;bool done=false;int status=503;J response={{"error","Unavailable"}};};
 private:
+ static J gateway_parse(const std::string& raw){
+  if(raw.size()>65536)throw std::runtime_error("JSON input limit");
+  std::vector<std::set<std::string>> stack;
+  return J::parse(raw,[&](int depth,J::parse_event_t event,J& parsed){
+   if(depth>40)throw std::runtime_error("JSON depth limit");
+   if(event==J::parse_event_t::object_start)stack.emplace_back();
+   if(event==J::parse_event_t::key&&(stack.empty()||!stack.back().insert(parsed.get<std::string>()).second))throw std::runtime_error("Duplicate JSON key");
+   if(event==J::parse_event_t::object_end)stack.pop_back();return true;
+  });
+ }
+ static std::string gateway_subject(const J& v){
+  if(!v.is_string())throw std::runtime_error("Invalid subject");auto s=v.get<std::string>();
+  auto alnum=[](char c){return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9');};
+  if(s.empty()||s.size()>48||!alnum(s[0]))throw std::runtime_error("Invalid subject");for(char c:s)if(!alnum(c)&&c!='_'&&c!='-')throw std::runtime_error("Invalid subject");return s;
+ }
  SSL_CTX* ctx=nullptr;EVP_PKEY* key=nullptr;int listener=-1;std::thread worker;std::atomic<bool> stop{false};
  std::mutex mutex;std::shared_ptr<Request> queued;std::string issuer,audience,kid;
  static std::string decode(const std::string& s){
@@ -53,7 +74,7 @@ private:
    if(bytes.size()!=end+4+len)throw std::runtime_error("Invalid body framing");
    auto a=headers.find("authorization");if(a==headers.end()||a->second.rfind("Bearer ",0)!=0){send_response(s.get(),fd,401,{{"error","Unauthorized"}});return;}
    std::string token=a->second.substr(7),actor;try{actor=verify(token);}catch(...){send_response(s.get(),fd,401,{{"error","Unauthorized"}});return;}
-   auto body=native_query::parse(bytes.substr(end+4));if(!body.is_object())throw std::runtime_error("Invalid request");
+   auto body=gateway_parse(bytes.substr(end+4));if(!body.is_object())throw std::runtime_error("Invalid request");
    auto q=std::make_shared<Request>();q->actor=actor;q->token=token;q->body=std::move(body);q->deadline=Clock::now()+std::chrono::seconds(4);
    {std::lock_guard<std::mutex> g(mutex);queued=q;}
    std::unique_lock<std::mutex> g(q->mutex);q->cv.wait_until(g,q->deadline,[&]{return q->done||stop;});
@@ -75,14 +96,14 @@ public:
  std::string verify(const std::string& token)const{
   if(token.size()>8192)throw std::runtime_error("JWT size");
   auto a=token.find('.'),b=a==std::string::npos?a:token.find('.',a+1);if(a==std::string::npos||b==std::string::npos||token.find('.',b+1)!=std::string::npos)throw std::runtime_error("JWT shape");
-  auto h=native_query::parse(decode(token.substr(0,a)));auto p=native_query::parse(decode(token.substr(a+1,b-a-1)));auto sig=decode(token.substr(b+1));
+  auto h=gateway_parse(decode(token.substr(0,a)));auto p=gateway_parse(decode(token.substr(a+1,b-a-1)));auto sig=decode(token.substr(b+1));
   if(!h.is_object()||!p.is_object()||h.value("alg","")!="RS256"||h.value("kid","")!=kid||(h.contains("typ")&&h.at("typ")!="JWT")||h.contains("crit")||h.contains("jku")||h.contains("jwk")||h.contains("x5u")||h.contains("x5c"))throw std::runtime_error("JWT header");
   std::unique_ptr<EVP_MD_CTX,decltype(&EVP_MD_CTX_free)> m(EVP_MD_CTX_new(),&EVP_MD_CTX_free);EVP_PKEY_CTX* pk=nullptr;
   if(!m||EVP_DigestVerifyInit(m.get(),&pk,EVP_sha256(),nullptr,key)!=1||EVP_PKEY_CTX_set_rsa_padding(pk,RSA_PKCS1_PADDING)!=1||EVP_DigestVerify(m.get(),reinterpret_cast<const unsigned char*>(sig.data()),sig.size(),reinterpret_cast<const unsigned char*>(token.data()),b)!=1)throw std::runtime_error("JWT signature");
   if(p.value("iss","")!=issuer)throw std::runtime_error("JWT issuer");auto aud=p.at("aud");bool ok=aud==audience;if(aud.is_array()){ok=false;for(auto& x:aud)if(x==audience)ok=true;}if(!ok)throw std::runtime_error("JWT audience");
-  auto now=std::time(nullptr);auto time=[&](const char* n){auto v=p.at(n);if(!v.is_number_integer())throw std::runtime_error("JWT time");return v.get<I>();};
+  auto now=std::time(nullptr);auto time=[&](const char* n){auto v=p.at(n);if(!v.is_number_integer())throw std::runtime_error("JWT time");return v.get<std::int64_t>();};
   if(time("exp")<=now||(p.contains("nbf")&&time("nbf")>now)||(p.contains("iat")&&time("iat")>now))throw std::runtime_error("JWT expired or premature");
-  return native_domain::sec_name(p.at("sub"));
+  return gateway_subject(p.at("sub"));
  }
  std::shared_ptr<Request> take(){std::lock_guard<std::mutex> g(mutex);auto q=queued;queued.reset();return q;}
  static void finish(const std::shared_ptr<Request>& q,int code,J result){std::lock_guard<std::mutex> g(q->mutex);q->status=code;q->response=std::move(result);q->done=true;q->cv.notify_one();}

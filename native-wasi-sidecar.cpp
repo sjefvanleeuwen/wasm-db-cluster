@@ -2,6 +2,7 @@
 // certificate keys remain outside the guest; no SQL or consensus here.
 #include "native-tls-transport.h"
 #include "raft-pipe-codec.h"
+#include "native-client-gateway.h"
 #include <nlohmann/json.hpp>
 #include <iostream>
 #include <charconv>
@@ -40,19 +41,19 @@ struct Child {
   while(Clock::now()<deadline){pollfd p{fd,events,0};int n=poll(&p,1,50);if(n>0){if(p.revents&events)return;if(p.revents&(POLLERR|POLLHUP|POLLNVAL))throw std::runtime_error("Guest pipe closed");}if(n<0&&errno!=EINTR)throw std::runtime_error("Guest poll failed");}throw std::runtime_error("Guest response deadline");
  }
  void write_line(const std::string& s,Clock::time_point deadline){
-  if(s.size()>2048)throw std::runtime_error("Bridge command limit");auto line=s+"\n";size_t off=0;
+  if(s.size()>131072)throw std::runtime_error("Bridge command limit");auto line=s+"\n";size_t off=0;
   while(off<line.size()){auto n=::write(input,line.data()+off,line.size()-off);if(n>0){off+=n;continue;}if(n<0&&(errno==EAGAIN||errno==EWOULDBLOCK||errno==EINTR)){waitfd(input,POLLOUT,deadline);continue;}throw std::runtime_error("Guest write failed");}
  }
  std::string read_line(Clock::time_point deadline){
   for(;;){auto pos=buffered.find('\n');if(pos!=std::string::npos){auto line=buffered.substr(0,pos);buffered.erase(0,pos+1);return line;}
-   if(buffered.size()>4*1024*1024)throw std::runtime_error("Guest response limit");
+   if(buffered.size()>4*1024*1024+4096)throw std::runtime_error("Guest response limit");
    char b[8192];auto n=::read(output,b,sizeof b);if(n>0){buffered.append(b,n);continue;}if(n==0)throw std::runtime_error("Guest exited");if(errno==EAGAIN||errno==EWOULDBLOCK||errno==EINTR){waitfd(output,POLLIN,deadline);continue;}throw std::runtime_error("Guest read failed");
   }
  }
 };
 int main(int argc,char** argv){
  try{
-  if(argc!=10||std::string(argv[5])!="--tls")throw std::runtime_error("WASI sidecar transport mode requires --tls CA CERT KEY PIN_DIRECTORY");
+  if((argc!=10&&argc!=18)||std::string(argv[5])!="--tls"||(argc==18&&std::string(argv[10])!="--api"))throw std::runtime_error("WASI sidecar transport mode requires --tls CA CERT KEY PIN_DIRECTORY");
   std::signal(SIGPIPE,SIG_IGN);int n=integer(argv[3],3,7);if(n!=3&&n!=5&&n!=7)throw std::runtime_error("Invalid peers");int id=integer(argv[2],0,n-1),port=integer(argv[4],1024,65535-n);
   std::string pins=manifest(argv[9],n);
   const char* env=std::getenv("RAFTDB_WASI_GUEST");std::string runner=env?env:"./wasmer-raft-guest.sh";
@@ -66,7 +67,12 @@ int main(int argc,char** argv){
     return j;
    }throw std::runtime_error("Guest frame budget");
   };
-  auto ready=exchange("",false,true);if(ready!=J{{"ready",id}})throw std::runtime_error("Guest not ready");std::cout<<ready.dump()<<"\n"<<std::flush;
+  auto ready=exchange("",false,true);if(ready!=J{{"ready",id}})throw std::runtime_error("Guest not ready");
+  std::unique_ptr<NativeClientGateway> api;
+  if(argc==18)api=std::make_unique<NativeClientGateway>(integer(argv[11],1024,65535),argv[12],argv[13],argv[14],argv[15],argv[16],argv[17]);
+  struct Pending {std::shared_ptr<NativeClientGateway::Request> request;int id;};std::vector<Pending> clients;
+  auto finish=[](const std::shared_ptr<NativeClientGateway::Request>& q,const J& r){NativeClientGateway::finish(q,r.at("status").get<int>(),r.at("body"));};
+  std::cout<<ready.dump()<<"\n"<<std::flush;
   auto started=Clock::now(),last=started;std::string pending;
   for(;;){
    auto now=Clock::now();if(now-last>=std::chrono::milliseconds(15)){
@@ -74,6 +80,24 @@ int main(int argc,char** argv){
     exchange("@tick "+std::to_string(ms),true);last=now;
    }
    NativeTlsTransport::Frame frame{};for(int i=0;i<16&&tls.receive(frame);++i)exchange("@frame "+raft_pipe::hex(frame.data(),frame.size()),true);
+   if(api){
+    if(auto q=api->take()){
+     if(Clock::now()>=q->deadline)NativeClientGateway::finish(q,503,{{"error","Leader/quorum unavailable"}});
+     else {
+      auto ts=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+      auto line="@api-start "+J{{"actor",q->actor},{"ts",ts},{"body",q->body}}.dump();
+      if(line.size()>131072)NativeClientGateway::finish(q,400,{{"error","Request limit"}});
+      else {auto r=exchange(line,false);if(r.contains("pending"))clients.push_back({q,r.at("pending").get<int>()});else finish(q,r);}
+     }
+    }
+    for(auto it=clients.begin();it!=clients.end();){
+     auto q=it->request;bool expired=Clock::now()>=q->deadline,verified=false;
+     if(!expired)try{verified=api->verify(q->token)==q->actor;}catch(...){}
+     auto r=exchange(std::string(expired||!verified?"@api-cancel ":"@api-poll ")+std::to_string(it->id),false);
+     if(!expired&&!verified)r=J{{"status",401},{"body",{{"error","Unauthorized"}}}};
+     if(r.contains("pending"))++it;else{finish(q,r);it=clients.erase(it);}
+    }
+   }
    pollfd p{STDIN_FILENO,POLLIN,0};int rc=poll(&p,1,5);
    if(rc<0&&errno!=EINTR)throw std::runtime_error("Operator poll failed");
    if(rc>0&&(p.revents&(POLLIN|POLLHUP))){
