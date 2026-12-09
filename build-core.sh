@@ -8,6 +8,8 @@ mkdir -p core-dist/vendor/sqljs
 core-dist/query-kernel-native-test
 "${CXX:-clang++}" --target=wasm32 -O2 -std=c++17 -nostdlib -fno-builtin -Wl,--no-entry -Wl,--export-all -Wl,--allow-undefined -Wl,--strip-all state-machine.cpp -o state-machine.wasm
 "${CXX:-clang++}" -O2 -std=c++17 state-machine-native-test.cpp -lsqlite3 -o core-dist/state-machine-native-test
+"${CXX:-clang++}" -O2 -std=c++17 native-runtime.cpp -lsqlite3 -o core-dist/raftdb-local
+python3 native-runtime-tests.py core-dist/raftdb-local
 core-dist/state-machine-native-test
 cp raft-node.wasm query-kernel.wasm state-machine.wasm core-dist/
 cp node_modules/sql.js/dist/sql-wasm.js node_modules/sql.js/dist/sql-wasm.wasm core-dist/vendor/sqljs/

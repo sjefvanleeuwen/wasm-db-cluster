@@ -104,3 +104,21 @@ M3 state ABI v2: C++ controls replicated transaction, idempotency replay, integr
 M3 state ABI v3: bounded C++ JSON envelope decoder, security dispatch and preflight, and temporal batch iteration. See MIGRATION.md.
 
 M3 state ABI v4: C++ typed structural command checks, recursive cascade control and managed-SQL sequencing. See MIGRATION.md.
+
+
+### Standalone native local runtime (M4 initial)
+
+Build independently of Node.js with a C++17 compiler and SQLite development headers:
+
+```sh
+c++ -O2 -std=c++17 native-runtime.cpp -lsqlite3 -o raftdb-local
+./raftdb-local local.sqlite init
+./raftdb-local local.sqlite set 1 1000 products A 0 null '{"price":100}'
+./raftdb-local local.sqlite set 2 1100 products A 100 200 '{"price":85}'
+./raftdb-local local.sqlite get products A 1 150
+./raftdb-local local.sqlite get products A 2 150
+./raftdb-local local.sqlite history products A
+python3 native-runtime-tests.py ./raftdb-local
+```
+
+Local-only trusted operator CLI; separate plaintext SQLite format, no distributed or secured API compatibility yet. Do not open an existing cluster database with this executable. See MIGRATION.md.
