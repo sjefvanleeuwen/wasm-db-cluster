@@ -57,7 +57,7 @@ jobs:
           node-version: '22'
       - name: Compare Wasmer against the reference temporal engine
         run: |
-          npm ci --no-audit --no-fund
+          if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
           RAFTDB_REFERENCE_ONLY=1 node cross-target-tests.js ./wasmer-local.sh
       - name: Verify three independent Wasmer Raft guests over native mTLS
         run: |
