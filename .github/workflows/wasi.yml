@@ -15,6 +15,7 @@ on:
       - 'analytics_profile.py'
       - 'query-aggregate.h'
       - '.github/workflows/wasi.yml'
+      - '.github/actions/wasmer/**'
   workflow_run:
     workflows: ["RaftDB Core CI"]
     types: [in_progress]
@@ -54,10 +55,7 @@ jobs:
       - name: Build C++ and SQLite together for WASI
         run: bash build-wasi.sh
       - name: Install pinned Wasmer release
-        run: |
-          curl -fsSL --retry 3 https://get.wasmer.io -o "$RUNNER_TEMP/install-wasmer.sh"
-          bash "$RUNNER_TEMP/install-wasmer.sh" v7.5.0
-          echo "$HOME/.wasmer/bin" >> "$GITHUB_PATH"
+        uses: ./.github/actions/wasmer
       - name: Verify native kernel suite in Wasmer
         run: |
           wasmer --version
