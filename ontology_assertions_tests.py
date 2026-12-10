@@ -65,6 +65,10 @@ def verify_assertions(request, write, token, order_relation, supplier_relation):
     concurrent = assert_target("supplier-2", assertion="second-source", **{"from": 10, "to": 20})
     assert len(related(at=15, revision=concurrent["revision"])) == 2
     assert_target("supplier-2", assertion="second-source", subject="other-order", status=409)
+    assert_target("supplier-1", assertion="next-version", version="v3", status=409, **{"from": 10, "to": 20})
+    assert_target("supplier-2", assertion="next-version", version="v3", **{"from": 10, "to": 20})
+    assert [row["values"]["assertion"] for row in related(at=15, version="v3")] == ["next-version"]
+    assert len(related(at=15)) == 2
 
     # A generic endpoint delete cannot leave dangling valid time. The sibling
     # write in the same committed batch is rolled back with the delete.
@@ -102,6 +106,7 @@ def verify_assertions(request, write, token, order_relation, supplier_relation):
         assert related(at=15, revision=corrected["revision"])[0]["values"] == active
         assert related(at=15, revision=first["revision"])[0]["values"]["recordedBy"] == "root"
         assert [row["values"]["assertion"] for row in related(at=15)] == ["second-source"]
+        assert [row["values"]["assertion"] for row in related(at=15, version="v3")] == ["next-version"]
         print("PASS: named bitemporal assertions, writer and source history, distinct-target cardinality, "
               "endpoint integrity, current policy masking and snapshot recovery")
 

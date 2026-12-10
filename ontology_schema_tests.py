@@ -148,6 +148,11 @@ def verify_schema(api, token, leader, until, call, start, stop):
         "tenant": "A", "oldName": "Replacement", "original": True}, 10)])
     assert rows("legacySupplier", at=10) == [{"tenant": "A", "oldName": "Replacement", "original": True}]
     assert rows("legacySupplier", revision=before_legacy["revision"], at=10)[0]["oldName"] == "Office supply"
+    model("v3", second)
+    stage("v3", "adopt-v3", {"supplier": {"relation": "legacySupplier", "fields": {"name": "oldName"}}})
+    next_version = preview("adopt-v3")
+    write("ontologySchemaApply", tenant="A", draft="adopt-v3", base=next_version["base"])
+    assert get("v3")["classes"] == next_plan["classes"]
     verify_after_snapshot = verify_assertions(request, write, token, relation, "legacySupplier")
 
     elected = until(leader)
