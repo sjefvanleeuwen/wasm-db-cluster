@@ -559,6 +559,52 @@ with tempfile.TemporaryDirectory() as d:
                     return current,challenge,proof,reply
                 return until(attempt)
 
+            def activate_recovery(operation,staged,activated,mask):
+                proposal=None
+                reply_lost=False
+                def attempt():
+                    nonlocal proposal,reply_lost
+                    current=leader()
+                    if current is None:return None
+                    before=call(current,'status')
+                    membership=call(current,'membership')
+                    status=call(current,'status')
+                    term=status['term']
+                    if status['role']!=2 or before['term']!=term:return None
+                    if (membership['jointVoters'] or membership['committedJoint'] or
+                            membership['configIndex']!=membership['committedConfigIndex']):return None
+                    assert membership['committedVoters']==mask,membership
+                    registry=membership['identityRegistry']
+                    actual=registry['records'][operation['slot']]
+                    applied=registry['appliedIndex']
+                    if actual==activated:
+                        assert proposal is not None or reply_lost,actual
+                        if proposal is not None:assert applied>=proposal[0],(proposal,applied)
+                        return True
+                    assert actual==staged,(actual,staged)
+                    if proposal is not None:
+                        index,earliest_term,latest_term=proposal
+                        if applied<index:return None
+                        assert not (earliest_term==latest_term==term),(
+                            'Same-term activation did not apply at acknowledged index',proposal,actual,membership)
+                        # Reissue the exact staged credential only after a
+                        # newer term has applied through the previous index.
+                        if term<=latest_term:return None
+                    if membership['last']!=membership['commit'] or applied!=membership['commit']:return None
+                    proposal=None
+                    code,reply=api(current,operation,root_token)
+                    if transient_proof_response(code,reply):
+                        reply_lost=True
+                        return None
+                    assert code==202 and reply['accepted'] and not reply['committed'],(code,reply)
+                    index=reply['proposalIndex']
+                    assert index==reply['authorizationRevision']+1,(index,reply)
+                    # Bracket the term because a leader can change between
+                    # the status sample and the acknowledged proposal.
+                    proposal=(index,term,call(current,'status')['term'])
+                    return None
+                until(attempt)
+
             ssl('req','-newkey','rsa:2048','-nodes','-subj','/CN=Candidate node3','-keyout',certs/'candidate.key','-out',certs/'candidate.csr')
             ssl('x509','-req','-in',certs/'candidate.csr','-CA',certs/'ca.pem','-CAkey',certs/'ca.key','-CAcreateserial','-days','2','-out',certs/'candidate.pem')
             der=subprocess.run(['openssl','x509','-in',str(certs/'candidate.pem'),'-outform','DER'],capture_output=True,check=True).stdout
@@ -1129,10 +1175,13 @@ with tempfile.TemporaryDirectory() as d:
                         code,p=api(l,stage,root_token);assert code==202,(code,p)
                         expected_records[lost].update(epoch=str(int(previous_epoch)+1),stagedFingerprint=recover_fp,stagedPublicKeyFingerprint=recover_key)
                         until(lambda:all(call(i,'membership')['identityRegistry']['records']==expected_records for i in nodes))
-                        l=until(leader)
-                        code,p=api(l,{'op':'identityActivate','slot':lost,'expectedEpoch':str(int(previous_epoch)+1),'stagedFingerprint':recover_fp},root_token)
-                        assert code==202,(code,p)
-                        expected_records[lost].update(epoch=str(int(previous_epoch)+2),activeFingerprint=recover_fp,activePublicKeyFingerprint=recover_key,stagedFingerprint='0'*64,stagedPublicKeyFingerprint='0'*64)
+                        staged=expected_records[lost]
+                        operation={'op':'identityActivate','slot':lost,'expectedEpoch':staged['epoch'],'stagedFingerprint':recover_fp}
+                        activated={**staged,'epoch':str(int(previous_epoch)+2),'activeFingerprint':recover_fp,
+                                   'activePublicKeyFingerprint':recover_key,'stagedFingerprint':'0'*64,
+                                   'stagedPublicKeyFingerprint':'0'*64}
+                        activate_recovery(operation,staged,activated,lost_mask)
+                        expected_records[lost]=activated
                         until(lambda:all(call(i,'membership')['identityRegistry']['records']==expected_records for i in nodes))
                         challenge=offline('--recovery-challenge')
                         assert challenge['slot']==lost and challenge['floors']['security']['epochs'][lost]==previous_epoch
