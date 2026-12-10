@@ -20,7 +20,17 @@ Send these values as strings inside the wrapper. A conversion to a JSON number b
 
 Temporal snapshots preserve the wrapper and its original decimal scale or time precision. A missing property stays absent and an explicit `null` stays null. The validity coordinates of the query still use UTC milliseconds. A timestamp stored inside a row is a property with its own precision.
 
-The shared query engine supports typed equality, filters, ordering and joins. Comparison uses the exact value within a type. For example, decimals `0.1` and `0.10` join as equal, while the two encodings remain distinct in stored history. A `bigint` is a distinct type from an ordinary JSON number. Existing row and columnar aggregation can group these values and count rows. Legacy numeric calculations report an error when passed an exact typed operand.
+The shared query engine supports typed equality, filters, ordering and joins. Comparison uses the exact value within a type. For example, decimals `0.1` and `0.10` join as equal, while the two encodings remain distinct in stored history. A `bigint` is a distinct type from an ordinary JSON number. Existing row and columnar aggregation can group these values and count rows. Legacy numeric aggregates report an error when passed an exact typed operand.
+
+A `project` field can compute exact `add`, `subtract`, or `multiply`. Each operand selects an input field through `{"field":"amount"}` or provides a tagged value through `{"value":...}`. Both operands must be decimals or both must be bigints. A null operand returns null. Decimal addition and subtraction keep the larger input scale, and multiplication adds the scales. An operation that exceeds the precision, scale, or query work limit returns an error.
+
+```json
+{
+  "op":"project",
+  "input":{"op":"scan","table":"invoices"},
+  "fields":[{"as":"total","compute":{"op":"add","left":{"field":"net"},"right":{"field":"tax"}}}]
+}
+```
 
 The restricted SELECT compiler uses the same query engine. For instance, pass the wrapper for bigint `9007199254740993` as the parameter in `SELECT name FROM accounts WHERE externalId = ? ORDER BY name`. The separate managed SQLite scratch SQL path retains its existing SQL value types.
 

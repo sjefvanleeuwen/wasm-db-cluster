@@ -317,3 +317,41 @@ with tempfile.TemporaryDirectory() as d:
         write_typed(i,set_('typedValues','invalid',{'value':bad}),expected=1)
     assert run('latest')==typed_rev
     print('PASS: lossless typed scalar histories, SELECT, temporal comparisons and bounds')
+
+    def compute(alias,op,left,right):
+        return {'as':alias,'compute':{'op':op,'left':left,'right':right}}
+
+    calculation={'op':'project','input':scan('typedValues'),'fields':[
+        'name',
+        compute('next','add',{'field':'id'},{'value':typed('bigint','1')}),
+        compute('balance','subtract',{'field':'amount'},{'value':typed('decimal','0.29')}),
+        compute('product','multiply',{'field':'amount'},{'value':typed('decimal','-12.40')}),
+        compute('empty','add',{'field':'id'},{'value':None}),
+    ]}
+    assert values(snap(calculation,rev=typed_rev))==[
+        {'name':'late','next':typed('bigint','9007199254740994'),
+         'balance':typed('decimal','-0.19'),'product':typed('decimal','-1.240'),'empty':None},
+        {'name':'early','next':typed('bigint','9007199254740993'),
+         'balance':typed('decimal','-0.19'),'product':typed('decimal','-1.2400'),'empty':None},
+    ]
+    assert values(snap({'op':'limit','count':1,'input':calculation},rev=typed_rev))[0]['name']=='late'
+    for kind,op,left,right,expected in [
+        ('bigint','add','-123456789012345678901234567890','123456789012345678901234567891','1'),
+        ('bigint','multiply','12345678901234567890','12345678901234567890','152415787532388367501905199875019052100'),
+        ('bigint','subtract','-9999999999999999999','-9999999999999999999','0'),
+        ('decimal','add','-0.10','0.10000','0.00000'),
+        ('decimal','subtract','-0.10','-1.00001','0.90001'),
+    ]:
+        p={'op':'project','input':scan('typedLookup'),'fields':[
+            compute('value',op,{'value':typed(kind,left)},{'value':typed(kind,right)})]}
+        assert values(snap(p,rev=typed_rev))==[{'value':typed(kind,expected)}]
+    for left,right,op in [
+        (typed('decimal','1.0'),typed('bigint','1'),'add'),
+        (typed('bigint','9'*128),typed('bigint','1'),'add'),
+        (typed('decimal','0.'+'1'*64),typed('decimal','0.1'),'multiply'),
+        (typed('decimal','1.0'),typed('decimal','3.0'),'divide'),
+    ]:
+        p={'op':'project','input':scan('typedLookup'),'fields':[
+            compute('value',op,{'value':left},{'value':right})]}
+        run('snapshot',typed_rev,50,json.dumps(p),expected=1)
+    print('PASS: bounded exact arithmetic through public temporal projection')

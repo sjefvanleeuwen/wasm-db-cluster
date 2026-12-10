@@ -11,6 +11,7 @@
 #include <cmath>
 #include <numeric>
 #include <tuple>
+#include <optional>
 #include "query-aggregate.h"
 #include "typed-values.h"
 extern "C" {
@@ -334,6 +335,7 @@ public:
 
 class Engine {
  Db& db;Context context;ScanFilter filter;bool external=false;int nodes=0,scans=0,predicates=0;long long planning=0;
+ std::size_t exactWork=0;
  std::map<std::string,Rows> cache;
  using Yield=std::function<bool(Row)>;
  bool scan_each(const J& p,const Yield& yield){
@@ -655,11 +657,62 @@ class Engine {
   require(bi>=0,"Disconnected join graph");result=join(parts[bi],parts[bj],best,"join");used.insert(aliases[bi]);used.insert(aliases[bj]);
   while(used.size()<parts.size()){bj=-1;for(int j=0;j<int(parts.size());++j){if(used.count(aliases[j]))continue;auto on=onFor(used,aliases[j]);if(on.empty())continue;double pairs=estimate(result,parts[j],on),c=result.size()+parts[j].size()+pairs;if(bj<0||c<cost||(c==cost&&pairs<priorPairs)){bj=j;best=on;cost=c;priorPairs=pairs;}}require(bj>=0,"Disconnected join graph");result=join(std::move(result),parts[bj],best,"join");used.insert(aliases[bj]);}return result;
  }
- static std::map<std::string,std::string> projection(const J& f){
-  require(f.is_array()&&!f.empty()&&f.size()<=64,"Invalid projection");std::map<std::string,std::string> fields;
-  for(const auto& x:f){auto a=x.is_string()?name(x,true):name(x.at("as"),true),b=x.is_string()?name(x,true):name(x.at("field"),true);require(fields.emplace(a,b).second,"Duplicate projection alias");}return fields;
+ struct Operand {
+  std::string field;
+  J value;
+  const J& read(const Row& row) const { return field.empty()?value:get(row,field); }
+ };
+ struct Calculation { typed_values::Arithmetic op; Operand left,right; };
+ struct ProjectionField {
+  std::string alias,field;
+  std::optional<Calculation> calculation;
+ };
+ static Operand projection_operand(const J& input){
+  require(input.is_object()&&input.size()==1,"Invalid exact arithmetic operand");
+  if(input.contains("field"))return {name(input.at("field"),true),{}};
+  const auto& literal=input.at("value");
+  require(literal.is_null()||bool(typed_values::scalar(literal)),"Expected an exact typed literal");
+  return {{},literal};
  }
- static Row projected(Row r,const std::map<std::string,std::string>& fields){J v=J::object();for(auto& f:fields)v[f.first]=get(r,f.second);r.values=std::move(v);return r;}
+ static std::vector<ProjectionField> projection(const J& f){
+  require(f.is_array()&&!f.empty()&&f.size()<=64,"Invalid projection");
+  std::vector<ProjectionField> fields;
+  std::set<std::string> aliases;
+  for(const auto& x:f){
+   auto alias=x.is_string()?name(x,true):name(x.at("as"),true);
+   require(aliases.insert(alias).second,"Duplicate projection alias");
+   if(x.is_string()||x.contains("field")){
+    fields.push_back({std::move(alias),name(x.is_string()?x:x.at("field"),true),{}});
+    continue;
+   }
+   const auto& calculation=x.at("compute");
+   require(calculation.is_object()&&calculation.size()==3,"Invalid exact arithmetic expression");
+   const auto op=calculation.at("op").get<std::string>();
+   using typed_values::Arithmetic;
+   require(op=="add"||op=="subtract"||op=="multiply","Unsupported exact arithmetic operation");
+   const auto kind=op=="add"?Arithmetic::add:op=="subtract"?Arithmetic::subtract:Arithmetic::multiply;
+   fields.push_back({std::move(alias),{},Calculation{kind,
+     projection_operand(calculation.at("left")),projection_operand(calculation.at("right"))}});
+  }
+  return fields;
+ }
+ Row projected(Row row,const std::vector<ProjectionField>& fields){
+  J values=J::object();
+  for(const auto& field:fields){
+   if(!field.calculation){values[field.alias]=get(row,field.field);continue;}
+   const auto& calculation=*field.calculation;
+   const auto& left=calculation.left.read(row);
+   const auto& right=calculation.right.read(row);
+   if(left.is_null()||right.is_null()){values[field.alias]=nullptr;continue;}
+   const auto a=typed_values::scalar(left),b=typed_values::scalar(right);
+   exactWork+=calculation.op==typed_values::Arithmetic::multiply?a.text.size()*b.text.size():
+              a.text.size()+b.text.size()+typed_values::max_scale;
+   require(exactWork<=4000000,"Exact arithmetic work limit exceeded");
+   values[field.alias]=typed_values::calculate(calculation.op,a,b);
+  }
+  row.values=std::move(values);
+  return row;
+ }
  bool streamable(const J& p,int depth)const{
   if(depth>32||!p.is_object())return false;auto op=p.value("op","");
   if(op=="scan")return true;

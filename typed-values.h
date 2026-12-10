@@ -1,11 +1,13 @@
 #pragma once
 
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include <cstddef>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace typed_values {
 using J = nlohmann::json;
@@ -214,5 +216,91 @@ inline int compare(Scalar a, Scalar b) {
  if (a.kind == Kind::instant) { a.text.remove_suffix(1); b.text.remove_suffix(1); }
  if (a.kind == Kind::instant || a.kind == Kind::time) return ordering(time_key(a.text),time_key(b.text));
  return ordering(a.text,b.text);
+}
+
+enum class Arithmetic { add, subtract, multiply };
+
+inline std::string_view significant_digits(std::string_view value) {
+ const auto first = value.find_first_not_of('0');
+ return value.substr(first == value.npos ? value.size()-1 : first);
+}
+
+inline std::string coefficient(const DecimalParts& value, std::size_t scale) {
+ std::string result(value.whole);
+ result += value.fraction;
+ result.append(scale-value.fraction.size(),'0');
+ return std::string(significant_digits(result));
+}
+
+inline std::string add_digits(std::string_view a, std::string_view b) {
+ std::string result;
+ int carry = 0;
+ while (!a.empty() || !b.empty() || carry) {
+  int total = carry;
+  for (auto* operand : {&a,&b}) if (!operand->empty()) {
+   total += operand->back()-'0';
+   operand->remove_suffix(1);
+  }
+  result += char('0'+total%10);
+  carry = total/10;
+ }
+ std::reverse(result.begin(),result.end());
+ return result;
+}
+
+// The caller orders the coefficients before subtracting.
+inline std::string subtract_digits(std::string a, std::string_view b) {
+ int borrow = 0;
+ for (auto i = a.rbegin(); i != a.rend(); ++i) {
+  int difference = *i-'0'-borrow;
+  if (!b.empty()) { difference -= b.back()-'0'; b.remove_suffix(1); }
+  borrow = difference < 0;
+  *i = char('0'+difference+10*borrow);
+ }
+ return std::string(significant_digits(a));
+}
+
+inline std::string multiply_digits(std::string_view a, std::string_view b) {
+ std::vector<int> digits(a.size()+b.size());
+ for (std::size_t i = 0; i < a.size(); ++i)
+  for (std::size_t j = 0; j < b.size(); ++j)
+   digits[i+j+1] += (a[i]-'0')*(b[j]-'0');
+ for (std::size_t i = digits.size()-1; i > 0; --i) {
+  digits[i-1] += digits[i]/10;
+  digits[i] %= 10;
+ }
+ std::string result;
+ for (int digit : digits) result += char('0'+digit);
+ return std::string(significant_digits(result));
+}
+
+inline J calculate(Arithmetic op, Scalar a, Scalar b) {
+ if (a.kind != b.kind || (a.kind != Kind::bigint && a.kind != Kind::decimal))
+  throw std::runtime_error("Exact arithmetic requires two decimals or two bigints");
+ auto x = parts(a.text), y = parts(b.text);
+ const std::size_t scale = op == Arithmetic::multiply ? x.fraction.size()+y.fraction.size() :
+                           std::max(x.fraction.size(),y.fraction.size());
+ if (scale > max_scale) throw std::runtime_error("Exact arithmetic exceeds supported scale");
+ bool negative = x.negative;
+ std::string result;
+ if (op == Arithmetic::multiply) {
+  result = multiply_digits(coefficient(x,x.fraction.size()),coefficient(y,y.fraction.size()));
+  negative = x.negative != y.negative;
+ } else {
+  if (op == Arithmetic::subtract) y.negative = !y.negative;
+  auto ax = coefficient(x,scale), by = coefficient(y,scale);
+  if (x.negative == y.negative) result = add_digits(ax,by);
+  else {
+   bool swap = ax.size() != by.size() ? ax.size() < by.size() : ax < by;
+   negative = swap ? y.negative : x.negative;
+   result = swap ? subtract_digits(std::move(by),ax) : subtract_digits(std::move(ax),by);
+  }
+ }
+ const bool nonzero = result != "0";
+ if (result.size() <= scale) result.insert(0,scale+1-result.size(),'0');
+ if (result.size() > max_digits) throw std::runtime_error("Exact arithmetic exceeds supported precision");
+ if (scale) result.insert(result.size()-scale,1,'.');
+ if (negative && nonzero) result.insert(0,1,'-');
+ return encode(a.kind,std::move(result));
 }
 }
