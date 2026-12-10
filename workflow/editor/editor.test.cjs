@@ -541,3 +541,86 @@ test('exchange data associations with explicit activity input and output structu
   await page.getByRole('button', { name: 'Delete element' }).click();
   assert.equal(await page.locator('.data-association').count(), 1);
 });
+
+test('exchange analytic flow conditions, loop markers and event-based gateway settings', async t => {
+  const page = await openEditor(t);
+  const apply = () => page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await addElement(page, 'exclusiveGateway', 'Process_1');
+  await addElement(page, 'inclusiveGateway', 'Process_1');
+  await addElement(page, 'sendTask', 'Process_1');
+  await page.locator('[name="loop-kind"]').selectOption('standard');
+  await page.getByText('Documentation', { exact: true }).click();
+  await page.locator('[name="documentation"]').fill('Send confirmation through the order service.');
+  await apply();
+  await addElement(page, 'receiveTask', 'Process_1');
+  await page.locator('[name="loop-kind"]').selectOption('sequential');
+  await apply();
+  await addElement(page, 'receiveTask', 'Process_1');
+  await addElement(page, 'receiveTask', 'Process_1');
+  await addElement(page, 'eventBasedGateway', 'Process_1');
+  await page.locator('[name="event-gateway-type"]').selectOption('Parallel');
+  await apply();
+  await page.getByRole('status').filter({ hasText: 'must instantiate the process' }).waitFor();
+  await page.locator('[name="gateway-instantiation"]').check();
+  await apply();
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'sendTask_1');
+  await page.locator('[name="sequence-kind"]').selectOption('conditional');
+  const expression = '$approved and $stock > 0';
+  await page.locator('[name="condition"]').fill(expression);
+  await apply();
+  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'receiveTask_1');
+  await page.locator('[name="sequence-kind"]').selectOption('default');
+  await apply();
+  await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'sendTask_1');
+  await page.getByRole('status').filter({ hasText: 'to a receive task' }).waitFor();
+  await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'receiveTask_2');
+  await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'receiveTask_3');
+  await connect(page, 'sequenceFlow', 'inclusiveGateway_1', 'receiveTask_2');
+  await page.getByRole('status').filter({ hasText: 'cannot have other incoming' }).waitFor();
+  await connect(page, 'sequenceFlow', 'inclusiveGateway_1', 'eventBasedGateway_1');
+  await page.getByRole('status').filter({ hasText: 'cannot have an incoming' }).waitFor();
+  assert.equal(await page.locator('.loop-marker.standard').count(), 1);
+  assert.equal(await page.locator('.loop-marker.sequential').count(), 1);
+  assert.equal(await page.locator('.flow-marker.default').count(), 1);
+  assert.equal(await page.locator('[data-bpmn-id="inclusiveGateway_1"] .symbol').count(), 1);
+
+  const xml = await download(page);
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent`);
+  const evidence = await independent.evaluate(async xml => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      const { warnings } = await viewer.importXML(xml);
+      const registry = viewer.get('elementRegistry');
+      const activity = id => registry.get(id).businessObject;
+      const eventGateway = activity('eventBasedGateway_1');
+      const send = activity('sendTask_1');
+      const receive = activity('receiveTask_1');
+      const condition = activity('sequenceFlow_1').conditionExpression;
+      return {
+        warnings: warnings.map(warning => warning.message),
+        gateway: [eventGateway.eventGatewayType, eventGateway.instantiate],
+        flow: [activity('exclusiveGateway_1').default.id, condition.$type, condition.body],
+        activities: [send.$type, send.loopCharacteristics.$type, send.documentation[0].text,
+          receive.$type, receive.loopCharacteristics.$type, receive.loopCharacteristics.isSequential],
+        notation: ['sendTask_1', 'inclusiveGateway_1', 'eventBasedGateway_1'].map(id =>
+          registry.getGraphics(id).querySelectorAll('path, circle').length),
+        exported: (await viewer.saveXML()).xml
+      };
+    } finally { viewer.destroy(); }
+  }, xml);
+  assert.deepEqual(evidence.warnings, []);
+  assert.deepEqual(evidence.gateway, ['Parallel', true]);
+  assert.deepEqual(evidence.flow, ['sequenceFlow_2', 'bpmn:FormalExpression', expression]);
+  assert.deepEqual(evidence.activities, ['bpmn:SendTask', 'bpmn:StandardLoopCharacteristics',
+    'Send confirmation through the order service.', 'bpmn:ReceiveTask', 'bpmn:MultiInstanceLoopCharacteristics', true]);
+  assert.ok(evidence.notation.every(count => count > 0));
+  await page.locator('#open-file').setInputFiles({
+    name: 'analytic-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(evidence.exported)
+  });
+  await page.waitForFunction(() => document.getElementById('document').value === 'analytic-export.bpmn');
+  assert.equal(await page.locator('.flow-marker.default').count(), 1);
+  assert.equal(await page.locator('.loop-marker').count(), 2);
+});

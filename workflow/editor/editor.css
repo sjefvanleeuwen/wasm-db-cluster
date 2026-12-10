@@ -85,6 +85,9 @@ fieldset { margin: 12px 0; padding: 8px; border: 1px solid #d6deea; border-radiu
 .end-event { stroke-width: 4; }
 .call-activity { stroke-width: 3; }
 .symbol { fill: none; stroke: #34425a; stroke-width: 1.65; pointer-events: none; }
+.filled-symbol { fill: #34425a; stroke: #34425a; pointer-events: none; }
+.white-symbol { fill: none; stroke: #fff; pointer-events: none; }
+.flow-marker { fill: #fff; stroke: #34425a; stroke-width: 1.65; pointer-events: none; }
 .label { fill: #17233a; font-size: 13px; pointer-events: none; }
 .edge { fill: none; stroke: #34425a; stroke-width: 1.7; marker-end: url(#arrow); pointer-events: none; }
 .message-flow { stroke-dasharray: 6 4; marker-start: url(#open-circle); marker-end: url(#open-arrow); }
