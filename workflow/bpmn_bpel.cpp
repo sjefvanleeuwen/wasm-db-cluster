@@ -2,6 +2,7 @@
 #include "bpmn_bpel_contract.hpp"
 #include <deque>
 #include <limits>
+#include <regex>
 
 namespace raftdb::workflow::bpel {
 namespace {
@@ -9,10 +10,21 @@ using namespace detail;
 
 using NodeIndex = std::map<std::string,xmlNode*>;
 
+struct Edge {
+ std::string target;
+ xmlNode* xml;
+ xmlNode* condition;
+};
+
 struct Node {
  xmlNode* xml;
- std::vector<std::string> incoming,outgoing;
+ std::vector<std::string> incoming;
+ std::vector<Edge> outgoing;
 };
+
+bool gateway(xmlNode* node) {
+ return is(node,"parallelGateway")||is(node,"exclusiveGateway");
+}
 
 std::string checked_id(xmlNode* node) {
  const auto id=attr(node,"id");
@@ -190,7 +202,7 @@ class Translator {
     if(!start_.empty())unsupported(element,"Only one Message Start Event is supported");
     start_=id;
    }else if(is(element,"endEvent"))++ends;
-   else if(!is(element,"task")&&!is(element,"sendTask")&&!is(element,"parallelGateway"))
+   else if(!is(element,"task")&&!is(element,"sendTask")&&!gateway(element))
     unsupported(element,"Flow node is outside this BPEL profile");
    if(!graph_.emplace(id,Node{element,{},{}}).second)unsupported(element,"Duplicate flow node");
   }
@@ -199,11 +211,14 @@ class Translator {
 
   // Source document order controls deterministic branch emission.
   for(auto* flow:children(process_,model,"sequenceFlow")){
-   element_kinds(flow,model,{"documentation"});
+   element_kinds(flow,model,{"documentation","conditionExpression"});
    if(attr(flow,"isImmediate")=="false"||attr(flow,"isImmediate")=="0")unsupported(flow,"Deferred flow is unsupported");
    const auto from=attr(flow,"sourceRef"),to=attr(flow,"targetRef");
    if(!graph_.count(from)||!graph_.count(to))unsupported(flow,"Unknown sequence flow endpoint");
-   graph_.at(from).outgoing.push_back(to);
+   auto& source=graph_.at(from);
+   auto* condition=one(flow,model,"conditionExpression",false);
+   if(condition&&!is(source.xml,"exclusiveGateway"))unsupported(flow,"Conditions require an exclusive split");
+   source.outgoing.push_back({to,flow,condition});
    graph_.at(to).incoming.push_back(from);
   }
   for(const auto& entry:graph_){
@@ -212,12 +227,14 @@ class Translator {
     if(!node.incoming.empty()||node.outgoing.size()!=1)unsupported(node.xml,"Invalid start degree");
    }else if(is(node.xml,"endEvent")){
     if(node.incoming.size()!=1||!node.outgoing.empty())unsupported(node.xml,"Invalid end degree");
-   }else if(is(node.xml,"parallelGateway")){
+   }else if(gateway(node.xml)){
     const auto& direction=attr(node.xml,"gatewayDirection");
     const bool fork=node.incoming.size()==1&&node.outgoing.size()>1;
     const bool join=node.incoming.size()>1&&node.outgoing.size()==1;
     if((!fork&&!join)||(!direction.empty()&&direction!="Unspecified"&&direction!=(fork?"Diverging":"Converging")))
-     unsupported(node.xml,"Expected a parallel split or merge");
+     unsupported(node.xml,is(node.xml,"parallelGateway")?"Expected a parallel split or merge":"Expected an exclusive split or merge");
+    if(join&&(!attr(node.xml,"default").empty()||node.outgoing.front().condition))
+     unsupported(node.xml,"A join cannot select a default or conditional branch");
    }else if(node.incoming.size()!=1||node.outgoing.size()!=1)unsupported(node.xml,"Expected a single input and output");
   }
  }
@@ -386,8 +403,8 @@ class Translator {
   while(!pending.empty()){
    const auto current=std::move(pending.front());
    pending.pop_front();
-   for(const auto& next:graph_.at(current).outgoing){
-    if(found.emplace(next,found.at(current)+1).second)pending.push_back(next);
+   for(const auto& edge:graph_.at(current).outgoing){
+    if(found.emplace(edge.target,found.at(current)+1).second)pending.push_back(edge.target);
    }
   }
   return found;
@@ -395,11 +412,11 @@ class Translator {
 
  std::string paired_merge(const Node& split) const {
   std::vector<std::map<std::string,std::size_t>> branches;
-  for(const auto& next:split.outgoing)branches.push_back(distances(next));
+  for(const auto& edge:split.outgoing)branches.push_back(distances(edge.target));
   std::string best;
   std::size_t score=std::numeric_limits<std::size_t>::max();
   for(const auto& [id,node]:graph_){
-   if(!is(node.xml,"parallelGateway")||node.incoming.size()!=branches.size()||node.outgoing.size()!=1)continue;
+   if(!is(node.xml,tag(split.xml))||node.incoming.size()!=branches.size()||node.outgoing.size()!=1)continue;
    std::size_t total=0;
    bool shared=true;
    for(const auto& branch:branches){
@@ -409,8 +426,51 @@ class Translator {
    }
    if(shared&&total<score){score=total;best=id;}
   }
-  if(best.empty())unsupported(split.xml,"Parallel branches need a matching merge");
+  if(best.empty())unsupported(split.xml,"Gateway branches need a matching merge of the same kind");
   return best;
+ }
+
+ std::string condition(xmlNode* expression) const {
+  element_kinds(expression,model,{});
+  auto language=attr(expression,"language");
+  if(language.empty())language=attr(definitions_,"expressionLanguage");
+  if(!language.empty()&&language!="http://www.w3.org/1999/XPath")unsupported(expression,"Expected XPath 1.0");
+  const auto text=content(expression);
+  static const std::regex comparison(R"xpath(\s*getDataObject\s*\(\s*(?:'([^']*)'|"([^"]*)")\s*\)\s*(!?=)\s*('[^']*'|"[^"]*")\s*)xpath");
+  std::smatch parsed;
+  if(text.size()>1024||!std::regex_match(text,parsed,comparison))
+   unsupported(expression,"Expected getDataObject with one literal name compared to one string literal");
+  const auto named=parsed[1].matched?parsed[1].str():parsed[2].str();
+  std::string id;
+  for(const auto& [key,node]:data_){
+   if(!is(node,"dataObject")||named.empty()||named!=attr(node,"name"))continue;
+   if(!id.empty())unsupported(expression,"Ambiguous XPath data object "+named);
+   id=key;
+  }
+  if(!ready_data_.count(id))unsupported(expression,"XPath data object must be initialized by the start event");
+  return "$"+data_variables_.at(id)+" "+parsed[3].str()+" "+parsed[4].str();
+ }
+
+ void emit_exclusive(const Node& node,const std::string& join,xmlNode* parent) {
+  auto* decision=add(parent,"if");
+  prop(decision,"name",activity_name(node.xml));
+  const auto default_id=attr(node.xml,"default");
+  const Edge* otherwise=nullptr;
+  bool first=true;
+  for(const auto& edge:node.outgoing){
+   if(attr(edge.xml,"id")==default_id){
+    if(edge.condition)unsupported(edge.xml,"The default flow cannot have a condition");
+    otherwise=&edge;
+    continue;
+   }
+   if(!edge.condition)unsupported(edge.xml,"Expected an exclusive branch condition");
+   auto* branch=first?decision:add(decision,"elseif");
+   add(branch,"condition",condition(edge.condition));
+   region(edge.target,join,branch);
+   first=false;
+  }
+  if(!otherwise)unsupported(node.xml,"The exclusive split requires an explicit default flow");
+  region(otherwise->target,join,add(decision,"else"));
  }
 
  void region(std::string current,const std::string& stop,xmlNode* parent) {
@@ -422,25 +482,28 @@ class Translator {
   while(current!=stop){
    const auto& node=graph_.at(current);
    if(!emitted_.insert(current).second)unsupported(node.xml,"Flow revisits a node or crosses a block boundary");
-   if(is(node.xml,"parallelGateway")){
+   if(gateway(node.xml)){
     element_kinds(node.xml,model,{"documentation","incoming","outgoing"});
-    if(node.outgoing.size()==1)unsupported(node.xml,"Parallel merge has no matching split in this region");
+    if(node.outgoing.size()==1)unsupported(node.xml,"Gateway merge has no matching split in this region");
     const auto join=paired_merge(node);
     if(join==stop)unsupported(node.xml,"Nested split crosses the enclosing merge");
-    auto* flow=add(sequence,"flow");
-    prop(flow,"name",activity_name(node.xml));
-    for(const auto& next:node.outgoing)region(next,join,flow);
+    if(is(node.xml,"exclusiveGateway"))emit_exclusive(node,join,sequence);
+    else {
+     auto* flow=add(sequence,"flow");
+     prop(flow,"name",activity_name(node.xml));
+     for(const auto& edge:node.outgoing)region(edge.target,join,flow);
+    }
     const auto& close=graph_.at(join);
     element_kinds(close.xml,model,{"documentation","incoming","outgoing"});
-    if(!emitted_.insert(join).second)unsupported(close.xml,"Parallel merge is shared across regions");
-    current=close.outgoing.front();
+    if(!emitted_.insert(join).second)unsupported(close.xml,"Gateway merge is shared across regions");
+    current=close.outgoing.front().target;
    }else{
     leaf(node.xml,sequence);
     if(node.outgoing.empty()){
-     if(!stop.empty())unsupported(node.xml,"Parallel branch ended before its matching merge");
+     if(!stop.empty())unsupported(node.xml,"Gateway branch ended before its matching merge");
      break;
     }
-    current=node.outgoing.front();
+    current=node.outgoing.front().target;
    }
   }
  }

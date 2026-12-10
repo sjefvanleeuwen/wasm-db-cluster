@@ -24,6 +24,7 @@ from zipfile import ZipFile
 BPEL = '{http://docs.oasis-open.org/wsbpel/2.0/process/executable}'
 SOAP = 'http://schemas.xmlsoap.org/soap/envelope/'
 CONTRACT = 'urn:raftdb:bpel:contract'
+SAMPLE = 'north & west <A17>'
 ODE_SHA256 = '176683123da69da750e687fce539dd0b94a8f0f262ccaf07861be2272f123294'
 XSD_SHA256 = 'e28692b17c13bf1532224041b70d92cff13b0c98b3e0b1aa61dbd87dd33a2240'
 XML_SCHEMA_SHA256 = '61960fb3131e38022caad5360e2f33a3382578ab3c80cd58bd74320ede61b20c'
@@ -88,6 +89,57 @@ def check_structure(mapper, fixture, work):
     path.write_bytes(output)
     print('PASS: deterministic mapped BPEL, typed payload routes, matched parallel structure and refusal diagnostics')
     return path
+
+
+def check_exclusive(mapper, fixture, work):
+    model = (fixture / 'intake.bpmn').read_text(encoding='utf-8')
+    model = model.replace('xmlns:tns=', 'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:tns=', 1)
+    model = model.replace('parallelGateway', 'exclusiveGateway')
+    model = model.replace('id="fork" gatewayDirection="Diverging"',
+                          'id="fork" gatewayDirection="Diverging" default="chooseEast"')
+    model = model.replace('<bpmn:exclusiveGateway id="merge"', '<bpmn:task id="central"/>\n    <bpmn:exclusiveGateway id="merge"')
+    choice_west = '<bpmn:sequenceFlow id="chooseWest" sourceRef="fork" targetRef="west"/>'
+    condition = ('<bpmn:conditionExpression xsi:type="bpmn:tFormalExpression" '
+                 'language="http://www.w3.org/1999/XPath">')
+    west = f"{condition}getDataObject('Received Payload') = '{escape(SAMPLE)}'</bpmn:conditionExpression>"
+    central = f"{condition}getDataObject('Received Payload') != 'fallback'</bpmn:conditionExpression>"
+    model = model.replace(choice_west, f'{choice_west[:-2]}>{west}</bpmn:sequenceFlow>')
+    model = model.replace('<bpmn:sequenceFlow id="joinWest"',
+                          '<bpmn:sequenceFlow id="chooseCentral" sourceRef="fork" targetRef="central">'
+                          f'{central}</bpmn:sequenceFlow>\n'
+                          '    <bpmn:sequenceFlow id="joinCentral" sourceRef="central" targetRef="merge"/>\n'
+                          '    <bpmn:sequenceFlow id="joinWest"')
+
+    directory = work / 'exclusive'
+    directory.mkdir()
+    shutil.copyfile(fixture / 'contract.wsdl', directory / 'contract.wsdl')
+    source = directory / 'intake.bpmn'
+    source.write_text(model, encoding='utf-8')
+    mapped = convert(mapper, source)
+    decision = ET.fromstring(mapped).find(f'{BPEL}sequence/{BPEL}if')
+    assert [child.tag.removeprefix(BPEL) for child in decision] == ['condition', 'sequence', 'elseif', 'else']
+    assert decision[0].text == f"$ReceivedPayload = '{SAMPLE}'"
+    assert decision[2].findtext(BPEL + 'condition') == "$ReceivedPayload != 'fallback'"
+    assert decision[2].find(f'{BPEL}sequence/{BPEL}empty').get('name') == 'central'
+    assert decision[3].find(f'{BPEL}sequence/{BPEL}invoke').get('operation') == 'sendEast'
+
+    candidate = directory / 'invalid.bpmn'
+    invalid_models = [
+        (model.replace(' default="chooseEast"', ''), 'exclusive branch condition'),
+        (model.replace('default="chooseEast"', 'default="chooseWest"'), 'default flow cannot have a condition'),
+        (model.replace('getDataObject(\'Received Payload\')', 'getDataObject(\'unknown\')'), 'XPath data object must be initialized'),
+        (model.replace('getDataObject(\'Received Payload\')', 'otherFunction()'), 'Expected getDataObject'),
+        (model.replace('http://www.w3.org/1999/XPath', 'urn:unknown:language'), 'Expected XPath 1.0'),
+    ]
+    for bad_model, message in invalid_models:
+        candidate.write_text(bad_model, encoding='utf-8')
+        result = subprocess.run([mapper, candidate], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+        assert result.returncode != 0 and not result.stdout and message.encode() in result.stderr, result.stderr.decode()
+
+    artifact = directory / 'intake.bpel'
+    artifact.write_bytes(mapped)
+    print('PASS: ordered XPath conditions, explicit exclusive default, matched merge and refusal diagnostics')
+    return source, artifact
 
 
 def validate_schema(document, schema_path):
@@ -160,10 +212,10 @@ def activity_trace(log):
     return result
 
 
-def verify_ode(archive, catalina, fixture, artifact, work):
+def verify_ode(archive, catalina, fixture, artifact, work, cases):
     assert sha256(archive.read_bytes()).hexdigest() == ODE_SHA256
     base = work / 'tomcat'
-    base.mkdir()
+    base.mkdir(parents=True)
     shutil.copytree(catalina / 'conf', base / 'conf')
     for folder in ('logs', 'temp', 'work'):
         (base / folder).mkdir()
@@ -222,36 +274,36 @@ def verify_ode(archive, catalina, fixture, artifact, work):
                 return application_log.is_file() and 'Deployment of artifact intake successful' in application_log.read_text(
                     encoding='utf-8', errors='replace')
             wait_until(deployed)
-            order = 'north & west <A17>'
-            with soap(endpoint, f'<m:Order xmlns:m="{CONTRACT}">{escape(order)}</m:Order>', 'urn:raftdb:bpel:submit') as accepted:
-                assert accepted.status in (200, 202)
-            trace = [traffic.get(timeout=15) for _ in range(3)]
-            # A one-way dispatch can reach the receiving server out of activity order.
-            assert sorted(entry[1] for entry in trace) == [
-                'urn:raftdb:bpel:finish', 'urn:raftdb:bpel:sendEast', 'urn:raftdb:bpel:sendWest',
-            ], trace
-            assert all(path == '/audit' and received == order for path, _, received in trace), trace
             management = 'http://127.0.0.1:8080/ode/processes/InstanceManagement'
-            def completed():
+            def completed(count):
                 request = ('<m:listInstances xmlns:m="http://www.apache.org/ode/pmapi">'
                            '<filter></filter><order></order><limit>10</limit></m:listInstances>')
                 with soap(management, request, '') as response:
                     listing = ET.fromstring(response.read())
                 states = [item.text for item in listing.iter() if item.tag.split('}')[-1] == 'status']
                 assert not any(state in ('FAILED', 'TERMINATED', 'ERROR') for state in states), states
-                return states == ['COMPLETED']
-            wait_until(completed)
-            activity_events = activity_trace(log_path)
-            starts = [index for index, (event, name, _) in enumerate(activity_events)
-                      if (event, name) == ('ActivityExecStartEvent', 'complete')]
-            assert len(starts) == 1, activity_events
-            instance = activity_events[starts[0]][2]
-            for branch in ('west', 'east'):
-                ends = [index for index, entry in enumerate(activity_events)
-                        if entry == ('ActivityExecEndEvent', branch, instance)]
-                assert len(ends) == 1 and ends[0] < starts[0], activity_events
-            assert traffic.empty()
-            print('PASS: Apache ODE completed the mapped receive, two joined SOAP sends and final SOAP notification')
+                return states == ['COMPLETED'] * count
+
+            for count, (payload, operations, branches) in enumerate(cases, 1):
+                body = f'<m:Order xmlns:m="{CONTRACT}">{escape(payload)}</m:Order>'
+                with soap(endpoint, body, 'urn:raftdb:bpel:submit') as accepted:
+                    assert accepted.status in (200, 202)
+                trace = [traffic.get(timeout=15) for _ in operations]
+                # A one-way dispatch can reach the receiving server out of activity order.
+                assert sorted(entry[1] for entry in trace) == sorted('urn:raftdb:bpel:' + entry for entry in operations), trace
+                assert all(path == '/audit' and received == payload for path, _, received in trace), trace
+                wait_until(lambda: completed(count))
+                activity_events = activity_trace(log_path)
+                starts = [index for index, (event, name, _) in enumerate(activity_events)
+                          if (event, name) == ('ActivityExecStartEvent', 'complete')]
+                assert len(starts) == count, activity_events
+                instance = activity_events[starts[-1]][2]
+                ends = [(index, name) for index, (event, name, owner) in enumerate(activity_events)
+                        if event == 'ActivityExecEndEvent' and owner == instance and name in ('west', 'central', 'east')]
+                assert sorted(name for _, name in ends) == sorted(branches), activity_events
+                assert all(index < starts[-1] for index, _ in ends), activity_events
+                assert traffic.empty()
+            print(f'PASS: Apache ODE completed {len(cases)} {work.name} case(s) with exact SOAP payloads and activity traces')
         except Exception:
             print(log_path.read_text(encoding='utf-8', errors='replace')[-16000:])
             if application_log.is_file():
@@ -282,9 +334,11 @@ def main():
     with tempfile.TemporaryDirectory(prefix='raftdb-bpel-') as scratch:
         work = Path(scratch)
         output = check_structure(args.mapper, args.fixture, work)
+        exclusive_source, exclusive_output = check_exclusive(args.mapper, args.fixture, work)
         if args.bpmn_schema:
             validate_schema(args.fixture / 'intake.bpmn', args.bpmn_schema)
-            print('PASS: BPMN fixture conforms to the BPMN XML schema')
+            validate_schema(exclusive_source, args.bpmn_schema)
+            print('PASS: parallel and exclusive fixtures conform to the BPMN XML schema')
         if args.schema:
             assert args.xml_schema
             content = args.schema.read_bytes()
@@ -294,10 +348,18 @@ def main():
             local.write_bytes(content.replace(b'http://www.w3.org/2001/xml.xsd',
                                               args.xml_schema.resolve().as_uri().encode()))
             validate_schema(output, local)
-            print('PASS: generated BPEL conforms to the OASIS WS-BPEL 2.0 executable schema')
+            validate_schema(exclusive_output, local)
+            print('PASS: both generated artifacts conform to the OASIS WS-BPEL 2.0 executable schema')
         if args.ode:
             assert args.catalina_home
-            verify_ode(args.ode, args.catalina_home, args.fixture, output, work)
+            verify_ode(args.ode, args.catalina_home, args.fixture, output, work / 'parallel', [
+                (SAMPLE, ['sendWest', 'sendEast', 'finish'], ['west', 'east']),
+            ])
+            verify_ode(args.ode, args.catalina_home, args.fixture, exclusive_output, work / 'exclusive-routing', [
+                (SAMPLE, ['sendWest', 'finish'], ['west']),
+                ('central', ['finish'], ['central']),
+                ('fallback', ['sendEast', 'finish'], ['east']),
+            ])
 
 
 if __name__ == '__main__':
