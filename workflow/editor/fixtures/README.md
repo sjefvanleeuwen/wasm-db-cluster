@@ -14,4 +14,6 @@
 
 `choreography-timer.bpmn` models a scheduled inspection with an absolute date between two exchanges. The inspection initiator did not participate in the preceding booking. The native regression verifies that changing the event to a relative timer diagnoses the sequence.
 
+`choreography-event-gateway.bpmn` models a quote with alternatives to book, cancel or time out. The native tests edit the model to check diagnostics for mismatched sender and receiver roles, an incompatible catch event, and a timed branch that involves a participant absent from the preceding activity.
+
 `chor-js/oneTask.bpmn` is copied byte for byte from the chor-js 0.7.1 test resources at revision `0de67c1f5fd53ff1a34b0491dc6b0b4bcd75f111`. It includes a two-message exchange whose return flow is listed first in XML. [Upstream fixture](https://github.com/bptlab/chor-js/blob/0de67c1f5fd53ff1a34b0491dc6b0b4bcd75f111/test/resources/oneTask.bpmn) · [MIT license](chor-js/LICENSE)

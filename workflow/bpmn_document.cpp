@@ -314,6 +314,20 @@ BpmnInspection BpmnBundle::inspect() const {
    const auto choreography_activity=[](xmlNode* candidate) {
     return semantic(candidate,"choreographyTask") || semantic(candidate,"subChoreography") || semantic(candidate,"callChoreography");
    };
+   auto event_definition=[&](xmlNode* event,const char* type)->xmlNode* {
+    for (auto* definition=event->children; definition; definition=definition->next) {
+     auto* candidate=semantic(definition,"eventDefinitionRef") ? target_of(definition,trim_space(content(definition))) : definition;
+     if (semantic(candidate,type)) return candidate;
+    }
+    return nullptr;
+   };
+   auto activity_participants=[&](xmlNode* activity) {
+    std::set<xmlNode*> participants;
+    for (auto* ref=activity->children; ref; ref=ref->next)
+     if (semantic(ref,"participantRef")) participants.insert(target_of(ref,trim_space(content(ref))));
+    participants.erase(nullptr);
+    return participants;
+   };
    if (semantic(node,"participantMultiplicity")) {
     const auto minimum=xmlHasProp(node,BAD_CAST "minimum") ? nonnegative_integer(property(node,"minimum")) : std::optional<int>{0};
     const auto maximum=nonnegative_integer(property(node,"maximum"));
@@ -448,11 +462,7 @@ BpmnInspection BpmnBundle::inspect() const {
     }
    }
    if (semantic(node,"intermediateCatchEvent") && (semantic(node->parent,"choreography") || semantic(node->parent,"subChoreography"))) {
-    xmlNode* timer=nullptr;
-    for (auto* definition=node->children; definition; definition=definition->next) {
-     auto* candidate=semantic(definition,"eventDefinitionRef") ? target_of(definition,trim_space(content(definition))) : definition;
-     if (semantic(candidate,"timerEventDefinition")) timer=candidate;
-    }
+    auto* timer=event_definition(node,"timerEventDefinition");
     bool relative=false;
     for (auto* expression=timer ? timer->children : nullptr; expression; expression=expression->next)
      if (semantic(expression,"timeDuration") || semantic(expression,"timeCycle")) relative=true;
@@ -467,15 +477,52 @@ BpmnInspection BpmnBundle::inspect() const {
      }
      bool valid=true;
      for (auto* before:predecessors) {
-      std::set<xmlNode*> participants;
-      for (auto* ref=before->children; ref; ref=ref->next)
-       if (semantic(ref,"participantRef")) participants.insert(target_of(ref,trim_space(content(ref))));
+      const auto participants=activity_participants(before);
       for (auto* after:successors) {
        auto* initiator=target_of(after,property(after,"initiatingParticipantRef"));
        if (initiator && !participants.count(initiator)) valid=false;
       }
      }
      if (!valid) issue("invalid-relative-choreography-timer","The next initiator must participate in the choreography activity before a relative timer");
+    }
+   }
+   if (semantic(node,"eventBasedGateway") && (semantic(node->parent,"choreography") || semantic(node->parent,"subChoreography"))) {
+    std::set<xmlNode*> senders, receivers, required;
+    std::vector<xmlNode*> preceding;
+    bool has_timer=false, compatible=true;
+    for (auto* flow=node->parent->children; flow; flow=flow->next) {
+     if (!semantic(flow,"sequenceFlow")) continue;
+     auto* source=target_of(flow,property(flow,"sourceRef"));
+     auto* target=target_of(flow,property(flow,"targetRef"));
+     if (target==node && choreography_activity(source)) preceding.push_back(source);
+     if (source!=node || !target) continue;
+     if (choreography_activity(target)) {
+      const auto participants=activity_participants(target);
+      required.insert(participants.begin(),participants.end());
+      if (semantic(target,"choreographyTask") && participants.size()==2) {
+       auto* sender=target_of(target,property(target,"initiatingParticipantRef"));
+       if (participants.count(sender)) {
+        senders.insert(sender);
+        for (auto* participant:participants) if (participant!=sender) receivers.insert(participant);
+       }
+      }
+     } else if (semantic(target,"intermediateCatchEvent")) {
+      if (event_definition(target,"timerEventDefinition")) has_timer=true;
+      else if (!event_definition(target,"signalEventDefinition")) compatible=false;
+     } else {
+      const std::string kind=reinterpret_cast<const char*>(target->name);
+      if (kind.size()<7 || kind.compare(kind.size()-7,7,"Gateway")!=0) compatible=false;
+     }
+    }
+    if (!compatible) issue("invalid-choreography-event-gateway-target","Use an activity, another gateway, a timer catch or a signal catch");
+    if (senders.size()>1 && receivers.size()>1)
+     issue("invalid-choreography-event-gateway-roles","The task branches must share a sender or a receiver");
+    if (has_timer) for (auto* before:preceding) {
+     const auto visible=activity_participants(before);
+     if (!std::includes(visible.begin(),visible.end(),required.begin(),required.end(),std::less<xmlNode*>{})) {
+      issue("invalid-choreography-event-gateway-timer","When the gateway has a timer, its branch participants must take part in the preceding activity");
+      break;
+     }
     }
    }
    if (semantic(node,"sequenceFlow")) {

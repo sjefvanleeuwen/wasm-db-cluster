@@ -353,6 +353,60 @@ test('model choreography catch events and enforce relative timer visibility', as
   assert.match(profile.exported, /<bpmn:timeDate[^>]*>2027-01-01T10:00:00Z<\/bpmn:timeDate>/);
 });
 
+test('model choreography event-based gateway branches with shared roles', async t => {
+  const page = await openEditor(t);
+  await page.locator('#new-type').selectOption('choreography');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  for (const kind of ['choreographyTask', 'eventBasedGateway', 'choreographyTask', 'choreographyTask', 'timerCatch', 'conditionalCatch'])
+    await addElement(page, kind);
+  await page.locator('[data-bpmn-id="intermediateCatchEvent_1"] .shape').click();
+  await page.getByLabel('Timer kind').selectOption('timeDuration');
+  await page.getByLabel('Trigger expression').fill('PT5M');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  const third = page.locator('[data-bpmn-id="choreographyTask_3"] .shape');
+  const participants = async ({ top, bottom, topName, bottomName }) => {
+    await third.click();
+    if (top) await page.locator('[name="choreography-top"]').selectOption(top);
+    if (bottom) await page.locator('[name="choreography-bottom"]').selectOption(bottom);
+    if (topName) await page.locator('[name="choreography-top-name"]').fill(topName);
+    if (bottomName) await page.locator('[name="choreography-bottom-name"]').fill(bottomName);
+    await page.getByRole('button', { name: 'Apply changes' }).click();
+  };
+  await participants({ top: '@new', bottom: '@new', topName: 'Inspector', bottomName: 'Broker' });
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'choreographyTask_1', 'eventBasedGateway_1');
+  await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'choreographyTask_2');
+  await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'choreographyTask_3');
+  await page.getByRole('status').filter({ hasText: 'must share a sender or a receiver' }).waitFor();
+  await participants({ top: 'participant_1' });
+  await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'choreographyTask_3');
+  assert.ok(await page.locator('[data-bpmn-id="sequenceFlow_3"]').count());
+  await participants({ top: 'participant_3' });
+  await page.getByRole('status').filter({ hasText: 'must share a sender or a receiver' }).waitFor();
+  await participants({ top: 'participant_3', bottom: 'participant_2' });
+  assert.equal(await page.locator('[data-bpmn-id="choreographyTask_3"] [data-participant-band="participant_3"]').count(), 1);
+  await participants({ top: 'participant_1', bottom: 'participant_4' });
+  await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'intermediateCatchEvent_2');
+  await page.getByRole('status').filter({ hasText: 'another gateway, a timer catch or a signal catch' }).waitFor();
+  await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'intermediateCatchEvent_1');
+  await page.getByRole('status').filter({ hasText: 'its branch participants must take part' }).waitFor();
+  await participants({ bottom: 'participant_2' });
+  await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'intermediateCatchEvent_1');
+  assert.ok(await page.locator('[data-bpmn-id="sequenceFlow_4"]').count());
+  const xml = await download(page);
+  const { BpmnModdle } = await import('bpmn-moddle');
+  const { rootElement, warnings } = await new BpmnModdle().fromXML(xml);
+  assert.deepEqual(warnings, []);
+  const model = rootElement.rootElements.find(node => node.$type === 'bpmn:Choreography');
+  const gateway = model.flowElements.find(node => node.$type === 'bpmn:EventBasedGateway');
+  assert.deepEqual(model.flowElements.filter(flow => flow.sourceRef === gateway).map(flow => flow.targetRef.id),
+    ['choreographyTask_2', 'choreographyTask_3', 'intermediateCatchEvent_1']);
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent-choreography`);
+  const profile = await independentChoreography(independent, xml, 'choreographyTask_2');
+  assert.match(profile.exported, /<bpmn:eventBasedGateway id="eventBasedGateway_1"/);
+});
+
 test('create reusable choreography tasks and exchange linked calls with chor-js', async t => {
   const page = await openEditor(t);
   await page.locator('#new-type').selectOption('choreography');

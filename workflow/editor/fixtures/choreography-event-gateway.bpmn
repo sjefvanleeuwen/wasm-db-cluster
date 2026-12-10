@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  id="QuoteDefinitions" targetNamespace="urn:raftdb:choreography:event-gateway">
+  <bpmn:choreography id="QuoteChoreography" name="Handle a shipping quote">
+    <bpmn:participant id="Sender" name="Sender"/>
+    <bpmn:participant id="Carrier" name="Carrier"/>
+    <bpmn:participant id="Broker" name="Broker"/>
+    <bpmn:messageFlow id="Quote" sourceRef="Sender" targetRef="Carrier"/>
+    <bpmn:messageFlow id="Booking" sourceRef="Sender" targetRef="Carrier"/>
+    <bpmn:messageFlow id="Cancellation" sourceRef="Sender" targetRef="Carrier"/>
+    <bpmn:choreographyTask id="RequestQuote" initiatingParticipantRef="Sender">
+      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef>
+      <bpmn:messageFlowRef>Quote</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:eventBasedGateway id="QuoteOutcome"/>
+    <bpmn:choreographyTask id="BookShipment" initiatingParticipantRef="Sender">
+      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef>
+      <bpmn:messageFlowRef>Booking</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:choreographyTask id="CancelShipment" initiatingParticipantRef="Sender">
+      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef>
+      <bpmn:messageFlowRef>Cancellation</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:intermediateCatchEvent id="QuoteTimeout">
+      <bpmn:timerEventDefinition>
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">PT5M</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:intermediateCatchEvent id="ConditionalWait">
+      <bpmn:conditionalEventDefinition>
+        <bpmn:condition xsi:type="bpmn:tFormalExpression">true()</bpmn:condition>
+      </bpmn:conditionalEventDefinition>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:sequenceFlow id="Outcome" sourceRef="RequestQuote" targetRef="QuoteOutcome"/>
+    <bpmn:sequenceFlow id="Book" sourceRef="QuoteOutcome" targetRef="BookShipment"/>
+    <bpmn:sequenceFlow id="Cancel" sourceRef="QuoteOutcome" targetRef="CancelShipment"/>
+    <bpmn:sequenceFlow id="Timeout" sourceRef="QuoteOutcome" targetRef="QuoteTimeout"/>
+  </bpmn:choreography>
+</bpmn:definitions>

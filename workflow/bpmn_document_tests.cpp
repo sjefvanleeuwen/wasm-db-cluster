@@ -208,6 +208,30 @@ int main(int argc,char** argv) {
   check(has_issue(relative.inspect().diagnostics,"InspectionTime","invalid-relative-choreography-timer"),
         "A relative timer must diagnose an initiator who did not participate in the preceding exchange");
 
+  const std::string gateway_file="choreography-event-gateway.bpmn";
+  auto choreography_gateway=BpmnBundle::read(choreography_path.parent_path()/gateway_file,"choreography-event-gateway");
+  check(choreography_gateway.inspect().diagnostics.empty(),"A choreography event gateway should accept compatible tasks and a timer");
+  choreography_gateway.set_reference(gateway_file,"CancelShipment","initiatingParticipantRef","Carrier");
+  check(has_issue(choreography_gateway.inspect().diagnostics,"QuoteOutcome","invalid-choreography-event-gateway-roles"),
+        "Task branches that share neither sender nor receiver must be diagnosed");
+  choreography_gateway.set_reference(gateway_file,"CancelShipment","initiatingParticipantRef","Sender");
+  choreography_gateway.set_reference(gateway_file,"Timeout","targetRef","ConditionalWait");
+  check(has_issue(choreography_gateway.inspect().diagnostics,"QuoteOutcome","invalid-choreography-event-gateway-target"),
+        "Conditional events must be diagnosed when reached directly from a choreography event gateway");
+  choreography_gateway.set_reference(gateway_file,"Timeout","targetRef","QuoteTimeout");
+  choreography_gateway.set_reference(gateway_file,"Cancellation","targetRef","Broker");
+  auto unshared_parties=choreography_gateway.xml_documents().at(gateway_file);
+  const auto cancel_task=unshared_parties.find("id=\"CancelShipment\"");
+  const auto recipient=unshared_parties.find("<bpmn:participantRef>Carrier</bpmn:participantRef>",cancel_task);
+  check(recipient!=std::string::npos,"Expected the cancellation participant in the event gateway fixture");
+  unshared_parties.replace(recipient,std::string("<bpmn:participantRef>Carrier</bpmn:participantRef>").size(),
+                           "<bpmn:participantRef>Broker</bpmn:participantRef>");
+  const auto event_fixture=scratch.directory/"choreography-event-gateway-incompatible.bpmn";
+  std::ofstream(event_fixture,std::ios::binary)<<unshared_parties;
+  const auto unshared=BpmnBundle::read(event_fixture,"choreography-event-gateway-unshared");
+  check(has_issue(unshared.inspect().diagnostics,"QuoteOutcome","invalid-choreography-event-gateway-timer"),
+        "An event gateway with a timer must diagnose branch participants absent from the preceding activity");
+
   std::cout<<"PASS: native BPMN document export, local imports, ID and QName resolution, DI and extensions, and draft versus deployment\n";
  } catch (const std::exception& e) {
   std::cerr<<e.what()<<'\n';

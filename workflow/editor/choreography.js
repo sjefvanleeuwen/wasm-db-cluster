@@ -129,12 +129,53 @@ const BpmnEditorChoreography = (() => {
         throw new Error('The next initiator must participate in the preceding choreography activity.');
     }
     verifyRelativeTimers(document, source.parentElement, { connection: [source, target] });
+    verifyEventGateways(document, source.parentElement, { connection: [source, target] });
+  }
+
+  function sequenceConnections(document, scope, extra) {
+    const connections = children(scope, MODEL, 'sequenceFlow')
+      .map(flow => [member(document, flow, 'sourceRef'), member(document, flow, 'targetRef')]);
+    if (extra) connections.push(extra);
+    return connections;
+  }
+
+  function verifyEventGateways(document, scope, edit) {
+    const connections = sequenceConnections(document, scope, edit.connection);
+    const affected = new Set(edit.connection ?? []);
+    if (edit.activity) for (const [source, target] of connections) {
+      if (source === edit.activity) affected.add(target);
+      if (target === edit.activity) affected.add(source);
+    }
+    const parties = activity => activity === edit.activity ? edit.participants : refs(document, activity, 'participantRef').map(id);
+    const initiator = activity => activity === edit.activity ? edit.initiator : id(member(document, activity, 'initiatingParticipantRef'));
+    const catchTrigger = node => local(node, 'intermediateCatchEvent') ? BpmnEditorEvents.descriptor(document, node)?.trigger : '';
+    for (const gateway of affected) {
+      if (!local(gateway, 'eventBasedGateway')) continue;
+      const branches = connections.filter(([source]) => source === gateway).map(([, target]) => target).filter(Boolean);
+      if (branches.some(target => !isActivity(target) && !target.localName.endsWith('Gateway') &&
+          !['timer', 'signal'].includes(catchTrigger(target))))
+        throw new Error('A choreography event gateway leads to an activity, another gateway, a timer catch or a signal catch.');
+      const senders = new Set(), receivers = new Set();
+      for (const branch of branches.filter(isTask)) {
+        const sender = initiator(branch);
+        const receiver = parties(branch).find(party => party !== sender);
+        if (sender && receiver) {
+          senders.add(sender);
+          receivers.add(receiver);
+        }
+      }
+      if (senders.size > 1 && receivers.size > 1)
+        throw new Error('The task branches of a choreography event gateway must share a sender or a receiver.');
+      if (!branches.some(branch => catchTrigger(branch) === 'timer')) continue;
+      const required = new Set(branches.filter(isActivity).flatMap(parties));
+      const predecessors = connections.filter(([source, target]) => target === gateway && isActivity(source)).map(([source]) => parties(source));
+      if (predecessors.some(participants => [...required].some(party => !participants.includes(party))))
+        throw new Error('When a choreography event gateway has a timer, its branch participants must take part in the preceding activity.');
+    }
   }
 
   function verifyRelativeTimers(document, scope, edit) {
-    const connections = children(scope, MODEL, 'sequenceFlow')
-      .map(flow => [member(document, flow, 'sourceRef'), member(document, flow, 'targetRef')]);
-    if (edit.connection) connections.push(edit.connection);
+    const connections = sequenceConnections(document, scope, edit.connection);
     const outgoingBySource = new Map();
     for (const outgoing of connections) {
       const source = outgoing[0];
@@ -180,6 +221,7 @@ const BpmnEditorChoreography = (() => {
         throw new Error('Keep the next initiator among the participants of this choreography activity.');
     }
     verifyRelativeTimers(document, activity.parentElement, { activity, participants, initiator });
+    verifyEventGateways(document, activity.parentElement, { activity, participants, initiator });
   }
 
   function setReference(document, node, key, target) {

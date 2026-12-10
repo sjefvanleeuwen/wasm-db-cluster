@@ -49,7 +49,7 @@ const BpmnEditorAuthoring = (() => {
   const choreographyTypes = new Set(['choreographyTask', 'expandedSubChoreography', 'collapsedSubChoreography', 'callChoreography']);
   const choreographyPalette = new Set(['startEvent', 'endEvent', 'timerStartEvent', 'signalStartEvent', 'conditionalStartEvent',
     'timerCatch', 'signalCatch', 'conditionalCatch', 'terminateEndEvent', ...choreographyTypes, 'exclusiveGateway', 'parallelGateway',
-    'textAnnotation']);
+    'eventBasedGateway', 'textAnnotation']);
   const artifacts = new Set(['association', 'textAnnotation', 'group']);
   const conversations = new Set(['conversation', 'subConversation', 'callConversation']);
   const dataShapes = new Set(['dataObjectReference', 'dataStoreReference']);
@@ -865,7 +865,7 @@ const BpmnEditorAuthoring = (() => {
         throw new Error('Sequence flows join flow nodes and cannot leave an end event or enter a start or boundary event.');
       if (isEventSubProcess(source.model) || isEventSubProcess(target.model))
         throw new Error('An event subprocess cannot have incoming or outgoing sequence flows.');
-      if (local(source.model, 'eventBasedGateway')) {
+      if (local(source.model, 'eventBasedGateway') && !choreography.isScope(source.model.parentElement)) {
         const siblings = Array.from(document.index.values()).filter(node => local(node, 'sequenceFlow') &&
           readRef(document, node, 'sourceRef') === source.model).map(node => readRef(document, node, 'targetRef'));
         if (!BpmnEditorEvents.isEventGatewayTarget(document, target.model, siblings))
