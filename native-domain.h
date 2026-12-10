@@ -82,8 +82,8 @@ public:
   const auto& roles=ident["roles"];for(int i=0;i<int(roles.size());++i)qk_policy_roles()[i]=d.id(roles[i]);
   for(int i=0;i<int(rules.size());++i){const auto& p=rules[i];qk_policy_action()[i]=d.id(p["action"]);qk_policy_table()[i]=p["table"]=="*"?0:d.id(p["table"]);qk_policy_subject()[i]=p.contains("subject")?d.id(p["subject"]):0;qk_policy_role()[i]=p.contains("role")?d.id(p["role"]):0;
    qk_policy_condition()[i]=p.contains("where");qk_policy_actual()[i]=qk_policy_expected()[i]=0;
-   if(p.contains("where")){const auto& w=p["where"];auto f=w["field"].get<std::string>();if(row.contains(f)&&scalar(row[f]))qk_policy_actual()[i]=d.id(row[f]);
-    if(w.contains("equals"))qk_policy_expected()[i]=d.id(w["equals"]);else {auto a=w["attr"].get<std::string>();if(ident["attrs"].contains(a))qk_policy_expected()[i]=d.id(ident["attrs"][a]);}}
+   if(p.contains("where")){const auto& w=p["where"];auto f=w["field"].get<std::string>();if(row.contains(f)&&scalar(row[f]))qk_policy_actual()[i]=d.id(row[f],true);
+    if(w.contains("equals"))qk_policy_expected()[i]=d.id(w["equals"],true);else {auto a=w["attr"].get<std::string>();if(ident["attrs"].contains(a))qk_policy_expected()[i]=d.id(ident["attrs"][a],true);}}
   }
   int n=qk_policy_match(rules.size(),act,tab,sub,tenant,rowTenant,roles.size());check(n);
   std::vector<int> matches(qk_index(),qk_index()+n);std::vector<std::string> names;
@@ -125,7 +125,7 @@ static void validate_integrity(Host& c){
   auto parents=facts(c.db,unique?rule["table"].get<std::string>():rule["parent"].get<std::string>(),c.revision);
   auto children=unique?Facts{}:facts(c.db,rule["child"].get<std::string>(),c.revision);
   if(parents.size()+children.size()>std::size_t(qk_integrity_capacity()))throw IntegrityReject("Constraint scan limit");
-  Dict d;auto encode=[&](const Facts& a,const J& f,int offset){for(int i=0;i<int(a.size());++i){auto k=tuple(a[i],f,scoped);qk_integrity_keys()[offset+i]=k.is_null()?0:d.id(k);qk_integrity_from()[offset+i]=a[i].from;qk_integrity_to()[offset+i]=a[i].to;}};
+  Dict d;auto encode=[&](const Facts& a,const J& f,int offset){for(int i=0;i<int(a.size());++i){auto k=tuple(a[i],f,scoped);qk_integrity_keys()[offset+i]=k.is_null()?0:d.id(k,true);qk_integrity_from()[offset+i]=a[i].from;qk_integrity_to()[offset+i]=a[i].to;}};
   encode(parents,unique?rule["fields"]:rule["references"],0);encode(children,rule["fields"],parents.size());
   int rc=unique?qk_integrity_unique(parents.size(),1000000-work):qk_integrity_fk(parents.size(),children.size(),1000000-work);work+=qk_integrity_work();
   if(rc!=0)throw IntegrityReject("Temporal integrity violation or work limit");
@@ -142,7 +142,8 @@ struct CascadeContext {
 };
 static CascadeContext* cascade=nullptr;
 static std::vector<std::pair<double,double>> gaps(CascadeContext& c,const Facts& parents,const Fact& child,const J& k){
- int n=0;for(const auto& f:parents)if(key(tuple(f,c.rule["references"],c.rule.value("tenantScoped",true)))==key(k)){
+ int n=0;const auto expected=semantic_key(k);
+ for(const auto& f:parents)if(semantic_key(tuple(f,c.rule["references"],c.rule.value("tenantScoped",true)))==expected){
   if(n>=qk_integrity_capacity())throw IntegrityReject("Cascade scan limit");
   qk_integrity_keys()[n]=1;qk_integrity_from()[n]=f.from;qk_integrity_to()[n]=f.to;++n;
  }

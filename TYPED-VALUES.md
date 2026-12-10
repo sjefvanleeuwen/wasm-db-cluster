@@ -1,0 +1,27 @@
+# Exact values in the shared query engine
+
+RaftDB can carry exact scalar values in temporal facts using a versioned JSON representation. For example, an amount with two fractional digits is:
+
+```json
+{"$raftdb.scalar/v1":{"type":"decimal","value":"0.10"}}
+```
+
+Send these values as strings inside the wrapper. A conversion to a JSON number before sending can lose digits. To validate the wrappers in a new temporal write, set `"valueFormat":"raftdb-scalar/v1"` on the `temporal` or `secWrite` command. Ordinary JSON and older journals retain their representation. In an untyped write, an object that does not match the complete, valid wrapper remains ordinary JSON. An exact match opts the value into typed query comparisons.
+
+| Type | Encoded value |
+|---|---|
+| `bigint` | Signed integer with up to 128 digits and no leading zeros |
+| `decimal` | Signed base-10 number with up to 128 digits, including up to 64 fractional digits. Fractional trailing zeros preserve the supplied scale. Exponents are outside this format. |
+| `bytes` | Canonical padded Base64 with up to 4,096 decoded bytes. Joins and ordering compare the byte values. |
+| `date` | Gregorian `YYYY-MM-DD` from year 0001 through 9999 |
+| `time` | Local `HH:MM:SS` with up to nine fractional digits |
+| `instant` | UTC `YYYY-MM-DDTHH:MM:SSZ` with up to nine fractional digits before `Z`. The current profile excludes leap seconds. |
+| `zone` | A name such as `Europe/Amsterdam`. The name alone establishes no offset or transition rules. |
+
+Temporal snapshots preserve the wrapper and its original decimal scale or time precision. A missing property stays absent and an explicit `null` stays null. The validity coordinates of the query still use UTC milliseconds. A timestamp stored inside a row is a property with its own precision.
+
+The shared query engine supports typed equality, filters, ordering and joins. Comparison uses the exact value within a type. For example, decimals `0.1` and `0.10` join as equal, while the two encodings remain distinct in stored history. A `bigint` is a distinct type from an ordinary JSON number. Existing row and columnar aggregation can group these values and count rows. Legacy numeric calculations report an error when passed an exact typed operand.
+
+The restricted SELECT compiler uses the same query engine. For instance, pass the wrapper for bigint `9007199254740993` as the parameter in `SELECT name FROM accounts WHERE externalId = ? ORDER BY name`. The separate managed SQLite scratch SQL path retains its existing SQL value types.
+
+Existing command and result size limits still apply. In particular, a Raft command must fit into its replicated payload, even when a value fits the standalone typed value limit.

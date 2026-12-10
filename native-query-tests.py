@@ -259,3 +259,61 @@ with tempfile.TemporaryDirectory() as d:
         graph={'op':'joinGraph','inputs':[scan('big','b'),scan('products','p'),scan('orders','o')],'edges':[{'left':'b.id','right':'p.id'},{'left':'p.id','right':'o.pid'}]}
         assert sorted(v['b.id'] for v in values(spill(graph)))==[1,2]
         print('PASS: native external event sweep beyond 10000 rows per group and spill-aware C++ DP join graph')
+
+    def typed(kind,value):
+        return {'$raftdb.scalar/v1':{'type':kind,'value':value}}
+
+    malformed={'$raftdb.scalar/v1':{'type':'date','value':'1900-02-29'}}
+    legacy=apply(31,set_('payloads','legacy',{'metadata':malformed}))
+    assert run('get','payloads','legacy',legacy,50)[0]['value']=={'metadata':malformed}
+    amount=typed('decimal','0.10')
+    earlier=typed('instant','2024-02-29T23:59:59.123456788Z')
+    later=typed('instant','2024-02-29T23:59:59.123456789Z')
+    first={
+        'name':'early','id':typed('bigint','9007199254740992'),'amount':amount,
+        'data':typed('bytes','/w=='),'calendar':typed('date','2024-02-29'),
+        'start':typed('time','01:02:03.123456789'),'moment':earlier,
+        'zone':typed('zone','Europe/Amsterdam'),'optional':None,
+    }
+    second={
+        **{k:v for k,v in first.items() if k!='optional'},
+        'name':'late','id':typed('bigint','9007199254740993'),
+        'amount':typed('decimal','0.1'),'moment':later,'data':typed('bytes','//8='),
+    }
+    def write_typed(request,*changes,expected=0):
+        return run('apply',request,json.dumps({'op':'temporal','ts':1000+request,
+            'valueFormat':'raftdb-scalar/v1','changes':list(changes)}),expected=expected)
+
+    typed_rev=write_typed(32,set_('typedValues','b',first),set_('typedValues','a',second),
+                          set_('typedLookup','a',{'amount':typed('decimal','0.100')}))['revision']
+    assert run('get','typedValues','b',typed_rev,50)[0]['value']==first
+    assert run('get','typedValues','a',typed_rev,50)[0]['value']==second
+    assert run('get','typedValues','b',legacy,50)==[]
+    select=run('select-snapshot',typed_rev,50,'SELECT id, amount FROM typedValues WHERE id >= ? ORDER BY id',
+               json.dumps([first['id']]))
+    assert values(select['rows'])==[{k:row[k] for k in ('id','amount')} for row in (first,second)]
+    assert values(run('select-snapshot',typed_rev,50,'SELECT name FROM typedValues WHERE id = ?',
+                      json.dumps([second['id']]))['rows'])==[{'name':'late'}]
+    assert not run('select-snapshot',typed_rev,50,'SELECT id FROM typedValues WHERE id = ?',
+                   json.dumps([9007199254740992]))['rows']
+    for field in ('moment','data'):
+        assert [x['name'] for x in values(snap({'op':'sort','input':scan('typedValues'),
+            'by':[{'field':field}]},rev=typed_rev))]==['early','late']
+    assert len(snap({**scan('typedValues'),'attribute':{'field':'amount','equals':typed('decimal','0.1000')}},
+                    rev=typed_rev))==2
+    for op in ('group','columnarGroup'):
+        typed_group={'op':op,'input':scan('typedValues'),'by':['amount'],'measures':[{'fn':'count','as':'n'}]}
+        assert values(snap(typed_group,rev=typed_rev))==[{'amount':second['amount'],'n':2}]
+    typed_join={'op':'join','left':scan('typedValues','src'),'right':scan('typedLookup','lookup'),
+                'on':[{'left':'src.amount','right':'lookup.amount'}]}
+    assert len(snap(typed_join,rev=typed_rev))==2
+    assert len(snap({'op':'limit','count':3,'input':typed_join},rev=typed_rev))==2
+
+    for i,bad in enumerate([
+        malformed, typed('decimal','1e-1'), typed('decimal','0.'+'1'*65),
+        typed('bigint','1'+'0'*128), typed('bytes','/x=='), typed('time','24:00:00'),
+        typed('instant','2024-02-29T00:00:00.1234567890Z'), typed('zone','../Europe/Amsterdam'),
+    ],start=40):
+        write_typed(i,set_('typedValues','invalid',{'value':bad}),expected=1)
+    assert run('latest')==typed_rev
+    print('PASS: lossless typed scalar histories, SELECT, temporal comparisons and bounds')

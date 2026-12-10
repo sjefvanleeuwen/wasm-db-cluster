@@ -181,6 +181,7 @@ static Host parse_temporal(Db& db,I request,const std::string& raw,bool replicat
  using namespace native_query;
  require(raw.size()<(replicated?512u:65537u),"Command size invalid");auto j=parse(raw);
  require(j.is_object()&&j.at("op")=="temporal","Only temporal command supported");
+ const bool typed=j.contains("valueFormat")&&j["valueFormat"]=="raftdb-scalar/v1";
  I recorded=instant(j.at("ts"));const auto& changes=j.at("changes");require(changes.is_array()&&!changes.empty()&&changes.size()<=8,"Expected 1–8 temporal changes");
  std::set<std::pair<std::string,std::string>> seen;std::vector<Change> batch;
  for(const auto& ch:changes){
@@ -190,7 +191,11 @@ static Host parse_temporal(Db& db,I request,const std::string& raw,bool replicat
   I from=ch.contains("from")?instant(ch.at("from")):recorded;double to=ch.contains("to")&&!ch.at("to").is_null()?double(instant(ch.at("to"))):INF;
   require((!ch.contains("to")||ch.at("to").is_null()||ch.contains("from"))&&from<to,"Invalid temporal span");
   bool set=op=="set";require(set||op=="delete","Invalid temporal operation");std::string v;
-  if(set){require(ch.at("value").is_object(),"Expected JSON object");v=normalized(ch.at("value")).dump();}
+  if(set){
+   const auto& row=ch.at("value");require(row.is_object(),"Expected JSON object");
+   if(typed)typed_values::validate_tree(row);
+   v=normalized(row).dump();
+  }
   batch.push_back({table,k,v,from,to,set,!ch.contains("from")});
  }
  Host c{db,request,0,recorded,0,raw,"applied",batch.front()};c.changes=std::move(batch);c.body=j;if(j.contains("lc")){require(j["lc"].is_number_integer()&&j["lc"].get<double>()>=0&&j["lc"].get<double>()<=SAFE,"Invalid logical clock");c.proposedLogical=j["lc"].get<I>();}return c;

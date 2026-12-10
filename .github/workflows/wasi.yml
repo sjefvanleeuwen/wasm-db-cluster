@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'native-query.h'
+      - 'typed-values.h'
       - 'native-domain.h'
       - 'native-ontology-catalog.h'
       - 'ontology_catalog_tests.py'
