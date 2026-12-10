@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  id="parallelDefinitions" targetNamespace="urn:raftdb:parallel">
+  <bpmn:process id="parallel" isExecutable="true">
+    <bpmn:startEvent id="start"/>
+    <bpmn:parallelGateway id="fork"/>
+    <bpmn:userTask id="approve"/>
+    <bpmn:userTask id="check"/>
+    <bpmn:parallelGateway id="join"/>
+    <bpmn:endEvent id="end"/>
+    <bpmn:sequenceFlow id="entry" sourceRef="start" targetRef="fork"/>
+    <bpmn:sequenceFlow id="approval" sourceRef="fork" targetRef="approve"/>
+    <bpmn:sequenceFlow id="checking" sourceRef="fork" targetRef="check"/>
+    <bpmn:sequenceFlow id="approved" sourceRef="approve" targetRef="join"/>
+    <bpmn:sequenceFlow id="checked" sourceRef="check" targetRef="join"/>
+    <bpmn:sequenceFlow id="finished" sourceRef="join" targetRef="end"/>
+  </bpmn:process>
+</bpmn:definitions>

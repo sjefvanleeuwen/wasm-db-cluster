@@ -5,7 +5,7 @@ The workflow branch targets **Complete BPMN Conformance** against OMG BPMN 2.0.2
 | OMG conformance class | Evidence on this branch today | Completion step |
 |---|---|---|
 | Process Modeling | The native document model can import, edit and export BPMN bundles. The standalone editor edits labels, shape geometry and routes, with Chromium interchange evidence on the first diagram profile. The broader modeling palette, collaborations and conversations are open. | W8.6 |
-| Process Execution | The versioned kernel, timers, worker leases and replicated transitions support selected workflows. The BPMN activity lifecycle and token semantics still require coverage. | W8.8 |
+| Process Execution | The versioned kernel, timers, worker leases and replicated transitions support selected workflows. The standalone BPMN executor now has token traces for exclusive, parallel and inclusive routing, with scalar data mappings and a second engine comparison. | W8.8 |
 | BPEL Process Execution | The BPMN to WS-BPEL 2.0 mapping and execution comparison are open. This class also requires Process Execution. | W8.10 |
 | Choreography Modeling | Choreography tasks, participant interactions and their notation are open. | W8.9 |
 
@@ -52,6 +52,35 @@ The native `workflow_bpmn_documents` regression edits and reimports a two-file o
 The standalone browser editor loads the diagram's shapes and edges through their BPMN DI references. It supports label edits, shape and label bounds, and adding, removing or dragging intermediate edge waypoints. It exports standard BPMN XML and preserves the document structure, unsupported content, extensions and local import paths. [Editor usage and supported elements](editor/README.md)
 
 The local Chromium test opens the OMG BPMN MIWG A.1.0 reference diagram in both the editor and bpmn-js. It edits a start-event label and its bounds, moves the source shape, and reroutes its outgoing sequence flow. bpmn-js reads and renders the edited XML with the same semantic references and updated coordinates. The editor then reopens XML exported by bpmn-js. A second browser test exercises directory import and export with W8.1's multiple documents and opaque extensions. [Chromium regression](editor/editor.test.cjs) · [MIWG reference attribution](editor/fixtures/README.md)
+
+## W8.7 token execution
+
+`workflow_bpmn_execute` loads a versioned BPMN document with one executable process, a None start, and one or more None end events. The CLI emits JSON Lines with lifecycle events, tokens parked on sequence flows, pending work, and scalar process data. Generic tasks advance automatically. User, manual, and unbound service tasks hold a token until the host completes their activation ID. An invalid completion leaves the marking and data intact.
+
+```sh
+cmake -S workflow -B build/workflow
+cmake --build build/workflow
+build/workflow/workflow_bpmn_execute workflow/fixtures/execution/routing.bpmn approval-v1 amount=125.5
+```
+
+In the example, use the activation number reported for `review` in the next input line, such as `complete 2 reviewScore=91`. Values accept booleans, finite numbers, and strings with the `s:` prefix. Quote an entire `NAME=s:TEXT` binding when it contains spaces. The routing example maps a process data object to an input port and a task output port to a second object. XPath 1.0 conditions can refer to scalar variables and data-object references by ID. The executor uses explicit scalar output values from the host.
+
+| Requirement | Evidence |
+|---|---|
+| 13.4.1 parallel split and join | Both activities start. Completing either one leaves its token parked on the join's input until the other completes. |
+| 13.4.2 exclusive choice, document order and default | Output scores drive the branch. A score matching two conditions takes the first. A score below both thresholds takes the default. |
+| 13.4.3 inclusive split and join | All four combinations of branch conditions are checked. The join waits for the other branch if it has live work and proceeds if the other branch was skipped. |
+| 13.4.4 event-based and 13.4.5 complex gateways | Open. |
+
+`workflow_bpmn_execution` checks internal token markings, activity lifecycle order, data mapping, and failed actions. The independent suite compares taken flows, wait states, I/O values and completion with bpmn-engine 26.0.6. A reference expression adapter evaluates the four fixture conditions, and the native test covers XPath. [Native tests](bpmn_execution_tests.cpp) · [Trace comparison](execution-check/trace.test.js) · [bpmn-engine API](https://github.com/paed01/bpmn-engine/blob/master/docs/API.md)
+
+```sh
+cd workflow/execution-check
+npm ci --ignore-scripts
+WORKFLOW_EXECUTE_COMMAND='["../../build/workflow/workflow_bpmn_execute"]' npm test
+```
+
+The execution profile reports an error for unsupported executable constructs such as typed mappings, transformations, and required extension semantics. Restart, subscriptions, host effects, and Raft replication for this token executor are part of the later W8.8 integration.
 
 ## Evidence and integration
 

@@ -1,0 +1,144 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { Engine } from 'bpmn-engine';
+
+const fixtures = fileURLToPath(new URL('../fixtures/execution/', import.meta.url));
+const executable = JSON.parse(process.env.WORKFLOW_EXECUTE_COMMAND ?? '["workflow_bpmn_execute"]');
+const nativeFixtures = process.env.WORKFLOW_NATIVE_FIXTURES ?? fixtures;
+const monitored = new Set(['activity.wait', 'activity.end', 'flow.take']);
+
+const scenarios = [
+  ...[91, 50, 49].map((score) => ({
+    name: `exclusive score ${score}`,
+    model: 'routing',
+    inputs: { amount: 125.5 },
+    actions: [{ node: 'review', output: { reviewScore: score } }],
+  })),
+  ...[['approve', 'check'], ['check', 'approve']].map((order) => ({
+    name: `parallel ${order.join(' then ')}`,
+    model: 'parallel',
+    actions: order.map((node) => ({ node })),
+  })),
+  ...[[true, true], [true, false], [false, true], [false, false]].map(([needLegal, needFinance]) => ({
+    name: `inclusive legal=${needLegal}, finance=${needFinance}`,
+    model: 'inclusive',
+    inputs: { needLegal, needFinance },
+    actions: [needLegal && { node: 'legal' }, needFinance && { node: 'finance' }].filter(Boolean),
+  })),
+];
+
+// bpmn-engine delegates formal expressions to callers. This resolver covers the four
+// fixture expressions explicitly. The engines share neither an XPath implementation
+// nor token routing and data mapping code.
+const expressions = {
+  resolveExpression(expression, { environment }) {
+    const data = environment.variables.data;
+    switch (expression.trim()) {
+      case '$calculatedScore >= 90': return data.score >= 90;
+      case '$score >= 50': return data.score >= 50;
+      case '$needLegal': return data.needLegal;
+      case '$needFinance': return data.needFinance;
+      default: throw new Error(`unrecognized fixture expression ${expression}`);
+    }
+  },
+};
+
+function variableArguments(values = {}) {
+  return Object.entries(values).map(([name, value]) => `${name}=${value}`);
+}
+
+async function* native(scenario) {
+  const { model, inputs, actions } = scenario;
+  const [command, ...prefix] = executable;
+  const path = `${nativeFixtures.replace(/[\\/]$/, '')}/${model}.bpmn`;
+  const child = spawn(command, [...prefix, path, 'reference-v1', ...variableArguments(inputs)], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    signal: AbortSignal.timeout(15000),
+  });
+  let errors = '';
+  child.stderr.setEncoding('utf8').on('data', (data) => { errors += data; });
+  const closed = once(child, 'close');
+  closed.catch(() => {});
+  const reader = createInterface({ input: child.stdout });
+  try {
+    const lines = reader[Symbol.asyncIterator]();
+    const next = async () => {
+      const line = await lines.next();
+      assert(!line.done, `native trace ended unexpectedly\n${errors}`);
+      const step = JSON.parse(line.value);
+      assert(!step.error, step.error);
+      return step;
+    };
+    let step = await next();
+    yield step;
+    for (const action of actions) {
+      const work = step.work.find(({ element }) => element === action.node);
+      assert(work, `no native pending work for ${action.node}`);
+      child.stdin.write([`complete ${work.activation}`, ...variableArguments(action.output)].join(' ') + '\n');
+      step = await next();
+      yield step;
+    }
+  } finally {
+    reader.close();
+    child.stdin.end();
+    const [exit] = await closed;
+    assert.equal(exit, 0, errors);
+  }
+}
+
+async function* reference({ model, inputs, actions }) {
+  const source = await readFile(join(fixtures, `${model}.bpmn`), 'utf8');
+  const engine = new Engine({ source, expressions });
+  const listener = new EventEmitter();
+  const events = [];
+  const waits = new Set();
+  listener.on('activity.wait', ({ id }) => { waits.add(id); });
+  for (const type of monitored) {
+    listener.on(type, (api) => { events.push([type, api.id]); });
+  }
+  const execution = await engine.execute({ listener, variables: { data: { ...inputs } } });
+  const snapshot = () => ({
+    events: events.splice(0).sort(),
+    work: execution.getPostponed().filter(({ id }) => waits.has(id)).map(({ id, content }) => ({
+      element: id,
+      inputs: Object.fromEntries((content.ioSpecification?.dataInputs ?? []).map(({ id, value }) => [id, value])),
+    })).sort((a, b) => a.element.localeCompare(b.element)),
+    completed: engine.state === 'idle',
+  });
+  try {
+    yield snapshot();
+    for (const action of actions) {
+      const pending = execution.getPostponed().find(({ id }) => id === action.node);
+      assert(pending, `no reference pending work for ${action.node}`);
+      const dataOutputs = Object.entries(action.output ?? {}).map(([id, value]) => ({ id, value }));
+      pending.signal(dataOutputs.length ? { ioSpecification: { dataOutputs } } : {});
+      yield snapshot();
+    }
+  } finally {
+    if (engine.state === 'running') await engine.stop();
+  }
+}
+
+for (const scenario of scenarios) {
+  test(scenario.name, { timeout: 20000 }, async () => {
+    const expected = [];
+    for await (const step of reference(scenario)) expected.push(step);
+    let count = 0;
+    for await (const step of native(scenario)) {
+      assert.deepEqual({
+        events: step.trace.filter(({ type }) => monitored.has(type)).map(({ type, element }) => [type, element]).sort(),
+        work: step.work.map(({ element, inputs }) => ({ element, inputs }))
+          .sort((a, b) => a.element.localeCompare(b.element)),
+        completed: step.state === 'completed',
+      }, expected[count], `marking ${count}`);
+      ++count;
+    }
+    assert.equal(count, expected.length);
+  });
+}
