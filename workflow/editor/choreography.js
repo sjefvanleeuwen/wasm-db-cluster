@@ -129,6 +129,7 @@ const BpmnEditorChoreography = (() => {
         throw new Error('The next initiator must participate in the preceding choreography activity.');
     }
     verifyRelativeTimers(document, source.parentElement, { connection: [source, target] });
+    verifyBoundaryTimers(document, source.parentElement, { connection: [source, target] });
     verifyEventGateways(document, source.parentElement, { connection: [source, target] });
     verifyLinks(document, source.parentElement, { connection: [source, target] });
   }
@@ -293,6 +294,25 @@ const BpmnEditorChoreography = (() => {
       verifyRelativeTimers(entry.document, entry.model.parentElement, { timer: entry.model, timerKind: value.expressionType });
   }
 
+  function verifyBoundaryTimers(document, scope, edit) {
+    const hosts = new Set(children(scope, MODEL, 'boundaryEvent').filter(event =>
+      BpmnEditorEvents.descriptor(document, event)?.trigger === 'timer').map(event => member(document, event, 'attachedToRef')));
+    if (edit.boundaryHost) hosts.add(edit.boundaryHost);
+    if (!hosts.size) return;
+    const participants = activity => activity === edit.activity ? edit.participants : refs(document, activity, 'participantRef').map(id);
+    for (const connection of sequenceConnections(document, scope, edit.connection)) {
+      const [source, target] = connection;
+      if (!isActivity(source) || !isActivity(target) || !hosts.has(target)) continue;
+      if (connection !== edit.connection && source !== edit.activity && target !== edit.activity && target !== edit.boundaryHost) continue;
+      if (participants(target).some(party => !participants(source).includes(party)))
+        throw new Error('All participants of an activity with a boundary timer must participate in the preceding choreography activity.');
+    }
+  }
+
+  function verifyBoundaryTimer(document, host) {
+    verifyBoundaryTimers(document, host.parentElement, { boundaryHost: host });
+  }
+
   function verifyNeighbors(document, activity, participants, initiator) {
     const knownFlows = children(activity.parentElement, MODEL, 'sequenceFlow');
     for (const flow of knownFlows) {
@@ -306,6 +326,7 @@ const BpmnEditorChoreography = (() => {
         throw new Error('Keep the next initiator among the participants of this choreography activity.');
     }
     verifyRelativeTimers(document, activity.parentElement, { activity, participants, initiator });
+    verifyBoundaryTimers(document, activity.parentElement, { activity, participants });
     verifyEventGateways(document, activity.parentElement, { activity, participants, initiator });
     verifyLinks(document, activity.parentElement, { activity, participants, initiator });
   }
@@ -710,5 +731,5 @@ const BpmnEditorChoreography = (() => {
 
   return { isTask, isSub, isScope, isActivity, isCall, isGlobal, expanded, membersFor, multiplicity, initialize, verify, verifySub, apply, applySub,
     subFields, fields, callTargetChoices, callFields, verifyCall, applyCall, verifySequence, verifyTimerEdit, linkDefinition, addLink,
-    syncLinks, verifyLinkEdit, contentBounds, draw, decorations };
+    syncLinks, verifyLinkEdit, verifyBoundaryTimer, contentBounds, draw, decorations };
 })();

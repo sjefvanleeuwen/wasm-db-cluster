@@ -20,4 +20,6 @@
 
 `choreography-links.bpmn` connects a booking step and a release step through named Link Event definitions. Native tests resolve both directions and check the same remaining participant constraint as a direct sequence flow.
 
+`choreography-boundary.bpmn` includes message, signal and timed attachments on two consecutive choreography activities. The native regression checks the attachment scope and verifies that the timed activity uses participants from the preceding activity.
+
 `chor-js/oneTask.bpmn` is copied byte for byte from the chor-js 0.7.1 test resources at revision `0de67c1f5fd53ff1a34b0491dc6b0b4bcd75f111`. It includes a two-message exchange whose return flow is listed first in XML. [Upstream fixture](https://github.com/bptlab/chor-js/blob/0de67c1f5fd53ff1a34b0491dc6b0b4bcd75f111/test/resources/oneTask.bpmn) · [MIT license](chor-js/LICENSE)

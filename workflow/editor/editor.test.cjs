@@ -458,6 +458,63 @@ test('model named choreography links and verify the equivalent activity sequence
   assert.deepEqual(retained.get('intermediateCatchEvent_1').source.map(node => node.id), ['linkEventDefinition_1']);
 });
 
+test('attach choreography boundary events to the activity frame or a receiving band', async t => {
+  const page = await openEditor(t);
+  await page.locator('#new-type').selectOption('choreography');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await addElement(page, 'choreographyTask');
+  await addElement(page, 'choreographyTask');
+  const preceding = page.locator('[data-bpmn-id="choreographyTask_1"]');
+  const next = page.locator('[data-bpmn-id="choreographyTask_2"]');
+  await next.locator('.shape').click();
+  await page.locator('[name="choreography-bottom"]').selectOption('@new');
+  await page.locator('[name="choreography-bottom-name"]').fill('Auditor');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'choreographyTask_1', 'choreographyTask_2');
+  await addElement(page, 'boundaryTimer', 'choreographyTask_2');
+  await page.getByRole('status').filter({ hasText: 'All participants of an activity with a boundary timer' }).waitFor();
+  await next.locator('.shape').click();
+  await page.locator('[name="choreography-bottom"]').selectOption('participant_2');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await addElement(page, 'boundaryTimer', 'choreographyTask_2');
+  await page.getByLabel('Timer kind').selectOption('timeDuration');
+  await page.getByLabel('Trigger expression').fill('PT10M');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await addElement(page, 'boundaryMessageNonInterrupting', 'choreographyTask_1#participant_2');
+  await addElement(page, 'boundarySignal', 'choreographyTask_1');
+  const message = page.locator('[data-bpmn-id="boundaryEvent_2"] .shape');
+  const signal = page.locator('[data-bpmn-id="boundaryEvent_3"] .shape');
+  const frame = preceding.locator('.choreography-outline');
+  const numeric = async (element, names) => Promise.all(names.map(async name => Number(await element.getAttribute(name))));
+  const [x, y, width, height] = await numeric(frame, ['x', 'y', 'width', 'height']);
+  assert.equal((await numeric(message, ['cy']))[0], y + height);
+  const [sx, sy] = await numeric(signal, ['cx', 'cy']);
+  assert.equal(sx, x + width);
+  assert.ok(sy > y + 24 && sy < y + height - 24);
+  assert.match(await message.getAttribute('class'), /non-interrupting/);
+  await preceding.locator('.shape').click();
+  await page.locator('[name="shape-y"]').fill(String(y + 40));
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  assert.equal((await numeric(message, ['cy']))[0], y + height + 40);
+  assert.equal((await numeric(signal, ['cy']))[0], sy + 40);
+  const xml = await download(page);
+  const { BpmnModdle } = await import('bpmn-moddle');
+  const moddle = new BpmnModdle();
+  const { rootElement, warnings } = await moddle.fromXML(xml);
+  assert.deepEqual(warnings, []);
+  const choreography = rootElement.rootElements.find(node => node.$type === 'bpmn:Choreography');
+  const boundaries = choreography.flowElements.filter(node => node.$type === 'bpmn:BoundaryEvent');
+  assert.deepEqual(boundaries.map(node => [node.attachedToRef.id, node.eventDefinitions[0].$type]), [
+    ['choreographyTask_2', 'bpmn:TimerEventDefinition'], ['choreographyTask_1', 'bpmn:MessageEventDefinition'],
+    ['choreographyTask_1', 'bpmn:SignalEventDefinition']]);
+  assert.equal(boundaries[1].cancelActivity, false);
+  const { xml: independent } = await moddle.toXML(rootElement, { format: true });
+  await page.locator('#open-file').setInputFiles({ name: 'boundary-roundtrip.bpmn', mimeType: 'application/xml', buffer: Buffer.from(independent) });
+  await message.waitFor();
+  assert.equal((await numeric(message, ['cy']))[0], y + height + 40);
+});
+
 test('create reusable choreography tasks and exchange linked calls with chor-js', async t => {
   const page = await openEditor(t);
   await page.locator('#new-type').selectOption('choreography');

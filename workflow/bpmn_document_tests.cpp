@@ -257,6 +257,30 @@ int main(int argc,char** argv) {
   check(has_issue(invalid_link.inspect().diagnostics,"LinkedExchange","invalid-choreography-link-sequence"),
         "The equivalent activity sequence through a pair of links must retain the next initiator's participation");
 
+  const std::string boundary_file="choreography-boundary.bpmn";
+  auto boundaries=BpmnBundle::read(choreography_path.parent_path()/boundary_file,"choreography-boundary");
+  const auto boundaries_model=boundaries.inspect();
+  check(boundaries_model.diagnostics.empty() &&
+        resolves(boundaries_model,boundary_file,"ExtraInformation","attachedToRef",boundary_file,"BookShipment") &&
+        resolves(boundaries_model,boundary_file,"WaitForLoading","attachedToRef",boundary_file,"LoadShipment"),
+        "A choreography boundary catch should resolve its activity attachment");
+  boundaries.set_reference(boundary_file,"ExtraInformation","attachedToRef","Carrier");
+  check(has_issue(boundaries.inspect().diagnostics,"ExtraInformation","invalid-choreography-boundary-attachment"),
+        "The message boundary must attach to a choreography task");
+  boundaries.set_reference(boundary_file,"ExtraInformation","attachedToRef","BookShipment");
+  boundaries.set_reference(boundary_file,"LoadingRequest","targetRef","Broker");
+  auto new_recipient=boundaries.xml_documents().at(boundary_file);
+  const auto loading_task=new_recipient.find("id=\"LoadShipment\"");
+  const std::string carrier="<bpmn:participantRef>Carrier</bpmn:participantRef>";
+  const auto loading_recipient=new_recipient.find(carrier,loading_task);
+  check(loading_recipient!=std::string::npos,"Expected the loading recipient in the boundary fixture");
+  new_recipient.replace(loading_recipient,carrier.size(),"<bpmn:participantRef>Broker</bpmn:participantRef>");
+  const auto boundary_fixture=scratch.directory/"choreography-boundary-incompatible.bpmn";
+  std::ofstream(boundary_fixture,std::ios::binary)<<new_recipient;
+  const auto incompatible_boundary=BpmnBundle::read(boundary_fixture,"choreography-boundary-incompatible");
+  check(has_issue(incompatible_boundary.inspect().diagnostics,"WaitForLoading","invalid-choreography-boundary-timer"),
+        "A timed activity cannot add a participant unavailable in its preceding exchange");
+
   std::cout<<"PASS: native BPMN document export, local imports, ID and QName resolution, DI and extensions, and draft versus deployment\n";
  } catch (const std::exception& e) {
   std::cerr<<e.what()<<'\n';

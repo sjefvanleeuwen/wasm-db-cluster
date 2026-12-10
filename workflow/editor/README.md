@@ -35,6 +35,8 @@ A **Throw link event** and **Catch link event** with the same **Link name** conn
 
 Use an **Event-based gateway** for alternative exchanges. Its directly connected tasks must share a sender or a receiver. A timer or signal catch can provide another branch. With a timer branch, the participants on the outgoing branches must also have taken part in the preceding activity.
 
+For a choreography boundary event, use **Attach to** to choose its activity. For a boundary message, choose the receiving participant's band on a task. The editor keeps the event attached when the activity moves. A boundary timer requires all of the timed activity's participants to have taken part in the preceding choreography activity.
+
 Add a sub-choreography to group interactions. Use **Expand in this diagram** to show its contents, then choose the sub-choreography in **In** when adding a child. **Add participant band** extends the group's roster. Nested activities choose participants from that roster. Collapsing the group hides its children and preserves their diagram geometry.
 
 Add a **Call choreography** to reference a reusable task or a full choreography. Choose an existing definition in the document or one referenced by a QName in a local BPMN import. For a new **Reusable choreography task**, enter its name and initiating message. An optional return message follows the opposite direction. Map the called roles to the caller's participants. A local reusable task definition is shared by all calls that reference it. Use the same call inspector to edit its messages.

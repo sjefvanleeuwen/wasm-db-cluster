@@ -487,6 +487,28 @@ BpmnInspection BpmnBundle::inspect() const {
      if (!valid) issue("invalid-relative-choreography-timer","The next initiator must participate in the choreography activity before a relative timer");
     }
    }
+   if (semantic(node,"boundaryEvent") && (semantic(node->parent,"choreography") || semantic(node->parent,"subChoreography"))) {
+    auto* host=target_of(node,property(node,"attachedToRef"));
+    const bool message=event_definition(node,"messageEventDefinition"), timer=event_definition(node,"timerEventDefinition");
+    const bool supported=message || timer || event_definition(node,"signalEventDefinition") ||
+     event_definition(node,"conditionalEventDefinition") || event_definition(node,"cancelEventDefinition") ||
+     event_definition(node,"compensateEventDefinition");
+    if (!supported || !choreography_activity(host) || host->parent!=node->parent || (message && !semantic(host,"choreographyTask")))
+     issue("invalid-choreography-boundary-attachment","Attach a compatible boundary event to an activity in its own choreography scope");
+    else if (timer) {
+     const auto required=activity_participants(host);
+     for (auto* flow=node->parent->children; flow; flow=flow->next) {
+      if (!semantic(flow,"sequenceFlow") || target_of(flow,property(flow,"targetRef"))!=host) continue;
+      auto* preceding=target_of(flow,property(flow,"sourceRef"));
+      if (!choreography_activity(preceding)) continue;
+      const auto participants=activity_participants(preceding);
+      if (!std::includes(participants.begin(),participants.end(),required.begin(),required.end(),std::less<xmlNode*>{})) {
+       issue("invalid-choreography-boundary-timer","All participants of the timed activity must participate in the preceding choreography activity");
+       break;
+      }
+     }
+    }
+   }
    if (semantic(node,"eventBasedGateway") && (semantic(node->parent,"choreography") || semantic(node->parent,"subChoreography"))) {
     std::set<xmlNode*> senders, receivers, required;
     std::vector<xmlNode*> preceding;
