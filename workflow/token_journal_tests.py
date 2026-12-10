@@ -301,8 +301,14 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
 
     trigger = {'op': 'workflowTokenTrigger', **race_pin, 'at': 200, 'ik': 'event-win',
                'expected': 1, 'activation': armed['work'][1]['activation'], 'ref': 'cancelRequest'}
+    # Token endpoints must keep the same tenant boundary after failover;
+    # unauthorized reads or signals cannot consume another tenant's wait.
+    request(race_query, 403, outside)
+    request(trigger, 403, outside)
+    assert request(race_query)['state'] == armed
     fired = request(trigger)
     assert request(trigger) == fired
+    request({**trigger, 'ref': 'readySignal'}, 409)
     race_done = request(race_query)['state']
     assert race_done['terminal'] and not race_done['work']
     race_trace = {(event['type'], event['element']) for event in race_done['trace']}
