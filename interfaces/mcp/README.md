@@ -4,6 +4,7 @@ This MCP server uses standard input and output and connects to the HTTPS RaftDB 
 
 | Tool | Result |
 |---|---|
+| `read_workflow_state` | Read one workflow case through the authenticated gateway, with optional valid-time and recording-revision coordinates. Returns only the gateway-visible case state and observed database revision; it does not expose workflow actions or decision evidence. |
 | `read_fact` | Read one entity key under a published ontology and adopted schema. Fields use stable property IDs. |
 | `read_history` | Read the visible portions of a half-open validity interval at one recording revision. |
 | `traverse` | Follow a named relationship in either direction and return authorized assertion sources and recording revisions. |
@@ -15,7 +16,9 @@ This MCP server uses standard input and output and connects to the HTTPS RaftDB 
 | `propose_note_correction` and `read_note_proposal` | Propose a correction against the note's recording revision and read its review status. |
 | `review_note_correction` | Approve or reject a pending correction under the caller's review policy. |
 
-Use the tenant, catalog and exact version in every request. Model a decision note as a class and its evidence as a named relationship. The `recall` tool takes the note's stable class ID, key and evidence predicate. One Raft authorization fence covers the adopted schema, decision row and evidence assertions. The schema must have been adopted by the selected recording revision. The gateway applies current catalog, assertion, endpoint, row and field permissions to that point. Requests pinned to an earlier time or revision require history access. Recall also requires history access for its evidence at the pinned point.
+Ontology-memory requests use tenant, catalog and exact version. Workflow-state reads use tenant and instance, with optional valid-time and recording-revision coordinates. Model a decision note as a class and its evidence as a named relationship. The `recall` tool takes the note's stable class ID, key and evidence predicate. One Raft authorization fence covers the adopted schema, decision row and evidence assertions. The schema must have been adopted by the selected recording revision. The gateway applies current catalog, assertion, endpoint, row and field permissions to that point. Requests pinned to an earlier time or revision require history access. Recall also requires history access for its evidence at the pinned point.
+
+Workflow-state reads delegate to `workflowState`. The gateway enforces the caller's current tenant and `WorkflowCase` permissions. Supplying `at` or `revision` makes the read historical and requires current history permission. The MCP wrapper returns the gateway's state and `asOfRevision` without deriving permitted actions or replaying decisions.
 
 The tools return structured content along with a text representation for clients that use text responses. Source references are returned as data from RaftDB. Date, decimal, wide integer and other exact values retain the engine's tagged scalar representation. [RaftDB typed values](../../TYPED-VALUES.md) · [MCP tools](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)
 

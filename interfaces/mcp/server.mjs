@@ -21,6 +21,7 @@ const argsTraverse = z.object({
   direction: z.enum(['incoming', 'outgoing']),
 });
 const argsRecall = z.object({ ...entityShape, ...pointShape, evidencePredicate: stableId });
+const argsWorkflowState = z.object({ tenant: stableId, instance: stableId, ...pointShape });
 const argsImpact = z.object({
   tenant: stableId, draft: stableId, revision: revisionType, at: validTime,
   mapping: z.record(stableId, z.array(stableId).min(1).max(16)).optional(),
@@ -111,6 +112,14 @@ export function createMcpServer(createExecutor) {
       }
     });
   }
+  readTool('read_workflow_state', 'Read the authenticated, tenant-scoped state of one workflow case at an optional valid time and recording revision.',
+    argsWorkflowState, async (args, run) => {
+      const result = await run({
+        op: 'workflowState', tenant: args.tenant, instance: args.instance, ...coordinatesOf(args),
+      });
+      return { tenant: args.tenant, instance: args.instance,
+        state: result.state, asOfRevision: result.asOfRevision };
+    });
   readTool('read_fact', 'Read visible properties of one named record at a valid time and recording revision.',
     argsAt, async (args, run) => readFacts(args, run, await getSchema(args, run)));
   readTool('read_history', 'Read visible effective intervals at one recording revision.',
