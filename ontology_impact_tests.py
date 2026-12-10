@@ -1,13 +1,17 @@
 """Verify historical, authorized ontology what-if previews over HTTPS."""
 
 import copy
+import json
+import os
+from pathlib import Path
+import subprocess
 
 from ontology_catalog_tests import encoded_parts
 from ontology_interchange_tests import BASE, SH, XSD, fixture, literal, ref
 from ontology_migration_tests import verify_migration
 
 
-def verify_impact(api, token, leader, until, call, start, stop):
+def verify_impact(api, token, leader, until, call, start, stop, *, mcp=False, ca=None, first_gateway_port=None):
     root = token("root")
     scope = {"tenant": "A", "catalog": "purchase"}
     serial = 0
@@ -60,7 +64,8 @@ def verify_impact(api, token, leader, until, call, start, stop):
                           {"id": "summary", "source": "order", "target": "supplier", "name": "Supplier summary"},
                           {"id": "backup", "source": "order", "target": "supplier", "name": "Backup supplier"},
                           {"id": "billing", "source": "order", "target": "supplier", "name": "Billing supplier"}],
-        "rules": [{"id": "summarize", "kind": "subproperty", "child": "supplier-link", "parent": "summary"}],
+        "rules": [{"id": "summarize", "kind": "subproperty", "child": "supplier-link", "parent": "summary"},
+                  {"id": "backup-summary", "kind": "subproperty", "child": "backup", "parent": "summary"}],
     }
     stage("v1", "initial", v1)
     published = write("ontologyPublish", tenant="A", draft="initial")
@@ -108,7 +113,10 @@ def verify_impact(api, token, leader, until, call, start, stop):
     inferred = {item["status"]: item for item in before["inferences"]}
     removed = inferred["removed"]["before"]["values"]
     assert removed["predicate"] == "summary"
-    assert removed["proofs"][0]["premises"][0]["values"]["source"] == "urn:invoice:01"
+    assert {proof["premises"][0]["values"]["assertion"] for proof in removed["proofs"]} == {
+        "invoice", "backup-agreement",
+    }
+    assert len(removed["proofs"]) == 2
     assert removed["proofs"][0]["rules"][0]["publicationRevision"] == published["publicationRevision"]
     added = inferred["added"]["after"]["values"]
     assert added["predicate"] == "billing"
@@ -132,6 +140,40 @@ def verify_impact(api, token, leader, until, call, start, stop):
             if inference[side] is not None:
                 assert all("source" not in premise["values"] for proof in inference[side]["values"]["proofs"]
                            for premise in proof["premises"])
+
+    # Exercise the same explanation and draft preview through the public MCP tools.
+    # The reader can see both independent justifications, then loses access to one
+    # premise. Both MCP tools must preserve only the still-authorized proof.
+    write("secIdentity", subject="impact-reader", value={"tenant": "A", "roles": ["ontology-author", "impact-reader"]})
+    for action in ("read", "history"):
+        policy(f"impact-reader-{action}", "impact-reader", action)
+    write("secPolicy", key="impact-reader-hide-invoice", value={
+        "effect": "deny", "action": "read", "role": "impact-reader", "table": "OntologyAssertions",
+        "columns": "*", "where": {"field": "assertion", "equals": "invoice"},
+    })
+    impact_reader = token("impact-reader")
+    mcp_args = {
+        "scope": {"tenant": "A", "catalog": "purchase", "version": "v1"},
+        "inference": {"tenant": "A", "catalog": "purchase", "version": "v1", "predicate": "summary",
+                       "entity": "order-1", "direction": "outgoing", "at": 8, "revision": registered["revision"]},
+        "impact": {"tenant": "A", "draft": "split", "revision": registered["revision"], "at": 8,
+                   "mapping": {"supplier-link": ["domestic-supplier", "external-supplier"]}},
+    }
+    direct = request({"op": "ontologyInferences", **mcp_args["inference"], "revision": registered["revision"]}, impact_reader)
+    direct_row = next(row for row in direct["rows"] if row["values"]["object"] == "supplier-1")
+    assert [proof["premises"][0]["values"]["assertion"] for proof in direct_row["values"]["proofs"]] == ["backup-agreement"]
+    preview_reader = request({"op": "ontologyImpactPreview", **mcp_args["impact"]}, impact_reader)
+    reader_removed = next(item for item in preview_reader["inferences"] if item["status"] == "removed")["before"]["values"]
+    assert [proof["premises"][0]["values"]["assertion"] for proof in reader_removed["proofs"]] == ["backup-agreement"]
+    if mcp:
+        node = leader()
+        assert node is not None and ca is not None and first_gateway_port is not None
+        env = {**os.environ, "RAFTDB_HTTPS_ORIGIN": f"https://127.0.0.1:{first_gateway_port + node}",
+               "RAFTDB_HTTPS_CA": str(ca), "RAFTDB_ACCESS_TOKEN": impact_reader,
+               "RAFTDB_TEST_ONTOLOGY_TOOLS": json.dumps(mcp_args)}
+        script = Path(__file__).parent / "interfaces/mcp/ontology-impact-test.mjs"
+        subprocess.run(["node", script], env=env, check=True, timeout=30)
+        print("PASS: MCP inference explanation and ontology impact preview label results and filter each proof by current access")
     write("secPolicy", key="impact-author-history", value=None)
     hidden = request(query, author)
     assert hidden["facts"] == hidden["inferences"] == []
