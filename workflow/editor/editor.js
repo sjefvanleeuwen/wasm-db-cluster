@@ -57,8 +57,8 @@
   }
 
   function expanded(entry) {
-    return authoring.isSubProcess(entry.model) &&
-      ['true', '1'].includes(documentModel.attribute(entry.element, 'isExpanded'));
+    return choreography.expanded(entry) || (authoring.isSubProcess(entry.model) &&
+      ['true', '1'].includes(documentModel.attribute(entry.element, 'isExpanded')));
   }
 
   function textBounds(entry) {
@@ -71,10 +71,10 @@
       return { x: (left.x + right.x) / 2 - 60, y: (left.y + right.y) / 2 - 20, width: 120, height: 16 };
     }
     const box = documentModel.bounds(entry.geometry);
-    if (choreography.isTask(entry.model) && entry.bands?.length >= 2) {
-      const bands = entry.bands.map(band => documentModel.bounds(band.geometry)).sort((a, b) => a.y - b.y);
-      const head = bands[0].y + bands[0].height;
-      return { x: box.x + 5, y: head + 2, width: box.width - 10, height: Math.max(12, bands.at(-1).y - head - 4) };
+    if (choreography.isActivity(entry.model) && entry.bands?.length >= 2) {
+      const gap = choreography.contentBounds(entry);
+      return { x: box.x + 5, y: gap.y + 2, width: box.width - 10,
+        height: choreography.expanded(entry) ? 20 : Math.max(12, gap.height - 4) };
     }
     if (['participant', 'lane'].includes(entry.model.localName)) {
       return horizontalPool(entry)
@@ -103,7 +103,7 @@
 
   function fit() {
     const points = entries.flatMap(entry => {
-      const geometry = choreography.isTask(entry.model) ? [...geometryFor(entry), ...choreography.decorations(entry)] : geometryFor(entry);
+      const geometry = choreography.isActivity(entry.model) ? [...geometryFor(entry), ...choreography.decorations(entry)] : geometryFor(entry);
       if (!labelOf(entry)) return geometry;
       const { x, y, width, height } = textBounds(entry);
       return [...geometry, { x, y }, { x: x + width, y: y + height }];
@@ -161,7 +161,7 @@
   }
 
   function drawShape(group, entry, box) {
-    if (choreography.isTask(entry.model)) {
+    if (choreography.isActivity(entry.model)) {
       choreography.draw(svg, group, entry, box);
       return;
     }
@@ -435,6 +435,8 @@
       field('label').value = labelOf(entry);
       control('choreography-fields').hidden = !choreography.isTask(entry.model);
       if (choreography.isTask(entry.model)) choreographyFields(entry);
+      control('subchoreography-fields').hidden = !choreography.isSub(entry.model);
+      if (choreography.isSub(entry.model)) subChoreographyFields(entry);
       control('shape-fields').hidden = entry.kind !== 'shape';
       control('route-fields').hidden = entry.kind !== 'edge';
       if (entry.kind === 'shape') fillBounds('shape', documentModel.bounds(entry.geometry));
@@ -579,7 +581,7 @@
       select.replaceChildren(option('', 'Choose a participant'), ...config.participants.map(participant => {
         const id = documentModel.attribute(participant, 'id');
         return option(id, documentModel.attribute(participant, 'name') || id);
-      }), option('@new', 'Create a participant'));
+      }), ...(config.newAllowed ? [option('@new', 'Create a participant')] : []));
       select.value = documentModel.attribute(config[side], 'id');
       field(`choreography-${side}-name`).value =
         documentModel.attribute(config[side], 'name') || documentModel.attribute(config[side], 'id');
@@ -600,6 +602,65 @@
       requestVisible: field('choreography-request-visible').checked, response: field('choreography-reply').value,
       responsePresent: field('choreography-reply-present').checked,
       responseVisible: field('choreography-reply-visible').checked, loop: field('choreography-loop').value };
+  }
+
+  function readSubChoreography() {
+    const rows = [...control('subchoreography-members').children];
+    return { members: rows.map(row => ({ id: row.querySelector('select').value, name: row.querySelector('input[type="text"]').value })),
+      initiator: rows.findIndex(row => row.querySelector('input[type="radio"]').checked),
+      loop: field('subchoreography-loop').value, expanded: field('subchoreography-expanded').checked };
+  }
+
+  function subChoreographyFields(entry, values) {
+    const config = choreography.subFields(entry);
+    const data = values ?? config;
+    control('subchoreography-members').replaceChildren(...data.members.map((member, index) => {
+      const row = document.createElement('div');
+      row.className = 'choreography-member';
+      const chooseLabel = document.createElement('label');
+      chooseLabel.textContent = `Participant ${index + 1}`;
+      const choose = document.createElement('select');
+      choose.append(option('', 'Choose a participant'), ...config.available.map(participant => {
+        const id = documentModel.attribute(participant, 'id');
+        return option(id, documentModel.attribute(participant, 'name') || id);
+      }));
+      if (config.newAllowed) choose.append(option('@new', 'Create a participant'));
+      choose.value = member.id;
+      chooseLabel.append(choose);
+      const nameLabel = document.createElement('label');
+      nameLabel.textContent = 'Participant name';
+      const name = document.createElement('input');
+      name.type = 'text';
+      name.maxLength = 1024;
+      name.value = member.name;
+      nameLabel.append(name);
+      choose.addEventListener('change', () => {
+        const participant = current.index.get(choose.value);
+        name.value = documentModel.attribute(participant, 'name') || documentModel.attribute(participant, 'id');
+      });
+      const initiatingLabel = document.createElement('label');
+      initiatingLabel.className = 'toggle';
+      const initiating = document.createElement('input');
+      initiating.type = 'radio';
+      initiating.name = 'subchoreography-initiator';
+      initiating.checked = data.initiator === index;
+      initiatingLabel.append(initiating, ' Initiating participant');
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = 'Remove band';
+      remove.disabled = data.members.length <= 2;
+      remove.addEventListener('click', () => {
+        const remaining = readSubChoreography();
+        remaining.members.splice(index, 1);
+        if (remaining.initiator === index) remaining.initiator = 0;
+        else if (remaining.initiator > index) remaining.initiator -= 1;
+        subChoreographyFields(entry, remaining);
+      });
+      row.append(chooseLabel, nameLabel, initiatingLabel, remove);
+      return row;
+    }));
+    field('subchoreography-loop').value = data.loop;
+    field('subchoreography-expanded').checked = values ? data.expanded : choreography.expanded(entry);
   }
 
   function listElements() {
@@ -963,6 +1024,21 @@
     const participant = current.index.get(event.target.value);
     field(`choreography-${side}-name`).value = documentModel.attribute(participant, 'name') || documentModel.attribute(participant, 'id');
   });
+  control('add-choreography-band').addEventListener('click', () => {
+    const entry = entries[selection];
+    const values = readSubChoreography();
+    const config = choreography.subFields(entry);
+    const participant = config.available.find(participant =>
+      !values.members.some(member => member.id === documentModel.attribute(participant, 'id')));
+    if (!participant && !config.newAllowed) {
+      status('All participants from the enclosing sub-choreography are already used.');
+      return;
+    }
+    values.members.push(participant ? { id: documentModel.attribute(participant, 'id'),
+      name: documentModel.attribute(participant, 'name') || documentModel.attribute(participant, 'id') }
+      : { id: '@new', name: '' });
+    subChoreographyFields(entry, values);
+  });
   shapeKind.addEventListener('change', refreshScopes);
   control('shape-maker').addEventListener('submit', event => {
     event.preventDefault();
@@ -1055,6 +1131,8 @@
       const mapping = documentModel.isDataAssociation(entry.model) ? readMapping() : null;
       const choreographyValues = choreography.isTask(entry.model) ? readChoreography() : null;
       const choreographyTask = choreographyValues && choreography.verify(entry, choreographyValues);
+      const subChoreography = choreography.isSub(entry.model) ? readSubChoreography() : null;
+      if (subChoreography) choreography.verifySub(entry, subChoreography);
       const [gatewayType, instantiate] = [field('event-gateway-type').value, field('gateway-instantiation').checked];
       if (pool) authoring.verifyPoolChange(current, entry.model, field('process').value, entries);
       const calledElement = call ? authoring.verifyCalledElement(current, documents, entry.model, field('called-element').value) : null;
@@ -1174,6 +1252,12 @@
       authoring.setDocumentation(entry.model, field('documentation').value);
       if (choreographyTask) {
         authoring.applyChoreography(entry, choreographyValues, choreographyTask);
+        openDiagram(entry.id);
+      }
+      if (subChoreography) {
+        authoring.applySubChoreography(entry, subChoreography);
+        if (choreography.expanded(entry) !== subChoreography.expanded)
+          entry.element.setAttribute('isExpanded', String(subChoreography.expanded));
         openDiagram(entry.id);
       }
       if (pool) {

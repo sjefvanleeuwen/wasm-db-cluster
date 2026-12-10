@@ -15,6 +15,8 @@ const BpmnEditorAuthoring = (() => {
     scriptTask: ['Script task', 108, 72],
     businessRuleTask: ['Business rule task', 118, 72],
     choreographyTask: ['Choreography task', 155, 94],
+    expandedSubChoreography: ['Expanded sub-choreography', 565, 225, 'subChoreography'],
+    collapsedSubChoreography: ['Collapsed sub-choreography', 180, 90, 'subChoreography'],
     callActivity: ['Call activity', 128, 80],
     expandedSubProcess: ['Expanded subprocess', 440, 184, 'subProcess'],
     collapsedSubProcess: ['Collapsed subprocess', 140, 80, 'subProcess'],
@@ -42,8 +44,9 @@ const BpmnEditorAuthoring = (() => {
   const activities = new Set(['task', 'userTask', 'serviceTask', 'sendTask', 'receiveTask', 'manualTask', 'scriptTask',
     'businessRuleTask', 'callActivity', ...subprocesses]);
   const flowNodes = new Set([...activities, 'startEvent', 'endEvent', 'exclusiveGateway', 'parallelGateway',
-    'inclusiveGateway', 'eventBasedGateway', 'complexGateway', 'choreographyTask']);
-  const choreographyPalette = new Set(['startEvent', 'endEvent', 'choreographyTask', 'exclusiveGateway', 'parallelGateway', 'textAnnotation']);
+    'inclusiveGateway', 'eventBasedGateway', 'complexGateway', 'choreographyTask', 'subChoreography']);
+  const choreographyTypes = new Set(['choreographyTask', 'expandedSubChoreography', 'collapsedSubChoreography']);
+  const choreographyPalette = new Set(['startEvent', 'endEvent', ...choreographyTypes, 'exclusiveGateway', 'parallelGateway', 'textAnnotation']);
   const artifacts = new Set(['association', 'textAnnotation', 'group']);
   const conversations = new Set(['conversation', 'subConversation', 'callConversation']);
   const dataShapes = new Set(['dataObjectReference', 'dataStoreReference']);
@@ -111,6 +114,7 @@ const BpmnEditorAuthoring = (() => {
     const before = Array.from(parent.children).find(child => {
       if (local(parent, 'definitions')) return child.namespaceURI === BPMNDI || local(child, 'relationship');
       if (child.namespaceURI !== MODEL) return false;
+      if (choreography.isSub(parent)) return !artifacts.has(type) && artifacts.has(child.localName);
       if (isCollaboration(parent) || choreography.isScope(parent)) {
         if (type === 'participant') return !['documentation', 'extensionElements', 'participant'].includes(child.localName);
         if (type === 'messageFlow') return !['documentation', 'extensionElements', 'participant', 'messageFlow'].includes(child.localName);
@@ -179,7 +183,8 @@ const BpmnEditorAuthoring = (() => {
     if (BpmnEditorEvents.types[shapeKind]?.[1] === 'boundaryEvent')
       return entries.filter(entry => activities.has(entry.model.localName)).map(entry => [entry.id, semanticName(entry.model)]);
     const { scope } = diagramScope(document, diagramIndex);
-    if (choreography.isScope(scope)) return [[indexId(scope), semanticName(scope)]];
+    if (choreography.isScope(scope)) return [[indexId(scope), semanticName(scope)],
+      ...entries.filter(choreography.expanded).map(entry => [entry.id, semanticName(entry.model)])];
     if (conversations.has(shapeKind)) {
       if (!isCollaboration(scope)) return [];
       return [[indexId(scope), semanticName(scope)], ...entries.filter(entry => local(entry.model, 'subConversation'))
@@ -206,14 +211,16 @@ const BpmnEditorAuthoring = (() => {
     const { scope } = diagramScope(document, diagramIndex);
     if (choreography.isScope(scope)) return Object.entries(types).filter(([type]) => choreographyPalette.has(type));
     if (local(scope, 'globalConversation')) return [['participant', types.participant]];
-    if (isCollaboration(scope)) return Object.entries(types).filter(([type]) => type !== 'choreographyTask');
+    if (isCollaboration(scope)) return Object.entries(types).filter(([type]) => !choreographyTypes.has(type));
     if (local(scope, 'process') || isSubProcess(scope)) return Object.entries(types).filter(([type]) =>
-      type !== 'participant' && type !== 'choreographyTask' && !conversations.has(type));
+      type !== 'participant' && !choreographyTypes.has(type) && !conversations.has(type));
     return [];
   }
 
   function positionFor(container, entries, width, height) {
-    const containerBounds = container ? bounds(container.geometry) : null;
+    const outer = container ? bounds(container.geometry) : null;
+    const subChoreography = choreography.isSub(container?.model);
+    const containerBounds = subChoreography ? choreography.contentBounds(container) : outer;
     const parentModel = container && (container.model.localName === 'participant'
       ? participantProcess(container.document, container.model) : container.model);
     const laneMembers = local(parentModel, 'lane') ? new Set(directLaneIds(parentModel)) : null;
@@ -229,10 +236,12 @@ const BpmnEditorAuthoring = (() => {
           y < box.y + box.height + 12 && y + height + 12 > box.y)) {
         if (containerBounds && (x + width + 12 > containerBounds.x + containerBounds.width ||
             y + height + 12 > containerBounds.y + containerBounds.height)) {
-          setNumbers(container.geometry, {
-            width: Math.max(containerBounds.width, x - containerBounds.x + width + 20),
-            height: Math.max(containerBounds.height, y - containerBounds.y + height + 20)
-          });
+          const growth = {
+            width: Math.max(outer.width, x - containerBounds.x + width + 20),
+            height: outer.height + Math.max(0, y - containerBounds.y + height + 20 - containerBounds.height)
+          };
+          if (subChoreography) BpmnEditorDocument.moveShape(container, { ...outer, ...growth }, entries);
+          else setNumbers(container.geometry, growth);
         }
         return { x, y, width, height };
       }
@@ -407,6 +416,8 @@ const BpmnEditorAuthoring = (() => {
     const parent = document.index.get(scopeId);
     if (!parent || !scopes(document, diagramIndex, entries, type).some(([id]) => id === scopeId))
       throw new Error('Choose a process or link a pool to a process first.');
+    if (choreography.isSub(parent) && choreographyTypes.has(type) && new Set(choreography.membersFor(document, parent)).size < 2)
+      throw new Error('Give the sub-choreography two participants before adding an activity.');
     const eventType = BpmnEditorEvents.types[type];
     if (modelType === 'boundaryEvent') return addBoundary(document, plane, parent, entries, types[type], eventType);
     const container = entries.find(entry => entry.model === parent ||
@@ -437,11 +448,14 @@ const BpmnEditorAuthoring = (() => {
       shape.setAttribute('isExpanded', type === 'collapsedSubProcess' ? 'false' : 'true');
       if (type === 'collapsedSubProcess') addSubDiagram(document, model);
     }
+    if (choreography.isSub(model)) {
+      shape.setAttribute('isExpanded', type === 'expandedSubChoreography' ? 'true' : 'false');
+    }
     const box = type === 'group' ? groupPosition(entries, container)
       : conversations.has(type) ? conversationPosition(entries, width, height) : positionFor(container, entries, width, height);
     const geometry = shape.appendChild(create(shape, DC, 'dc', 'Bounds'));
     setNumbers(geometry, box);
-    if (choreography.isTask(model)) choreography.initialize({ document, model, element: shape, geometry }, { addModel, addDi });
+    if (choreography.isActivity(model)) choreography.initialize({ document, model, element: shape, geometry }, { addModel, addDi });
     changed(document);
     return indexId(model);
   }
@@ -512,7 +526,7 @@ const BpmnEditorAuthoring = (() => {
     const dx = value.x - previous.x;
     const dy = value.y - previous.y;
     const container = local(entry.model, 'participant') ? participantProcess(document, entry.model)
-      : isSubProcess(entry.model) ? entry.model : null;
+      : isSubProcess(entry.model) || choreography.isSub(entry.model) ? entry.model : null;
     const laneMembers = local(entry.model, 'lane') ? new Set([entry.model, ...entry.model.querySelectorAll('*')]
       .filter(model => local(model, 'lane')).flatMap(directLaneIds)) : null;
     const members = entries.filter(candidate => candidate !== entry && candidate.kind === 'shape' &&
@@ -529,11 +543,11 @@ const BpmnEditorAuthoring = (() => {
       return width * height;
     };
     const lane = lanes.reduce((smallest, candidate) => !smallest || area(candidate) < area(smallest) ? candidate : smallest, null);
-    const containingShape = lane ?? entries.find(candidate => isSubProcess(candidate.model) &&
+    const containingShape = lane ?? entries.find(candidate => (isSubProcess(candidate.model) || choreography.isSub(candidate.model)) &&
       candidate.model === entry.model.parentElement) ?? (owner && entries.find(candidate => local(candidate.model, 'participant') &&
       participantProcess(document, candidate.model) === owner));
     if (containingShape && (dx || dy || value.width !== previous.width || value.height !== previous.height)) {
-      const box = bounds(containingShape.geometry);
+      const box = choreography.isSub(containingShape.model) ? choreography.contentBounds(containingShape) : bounds(containingShape.geometry);
       if (value.x < box.x || value.y < box.y || value.x + value.width > box.x + box.width ||
           value.y + value.height > box.y + box.height) throw new Error('Keep the shape inside its container.');
     }
@@ -702,6 +716,7 @@ const BpmnEditorAuthoring = (() => {
       if (parent !== target.model.parentElement || (!local(parent, 'process') && !isSubProcess(parent) && !choreography.isScope(parent)))
         throw new Error(choreography.isScope(parent) || choreography.isScope(target.model.parentElement)
           ? 'Sequence flows must stay within one choreography.' : 'Sequence flows must stay within one process or subprocess.');
+      if (choreography.isScope(parent)) choreography.verifySequence(document, source.model, target.model);
     } else if (type === 'messageFlow') {
       const supported = (entry, throwing) => local(entry.model, 'participant') || activities.has(entry.model.localName) ||
         (entry.event?.trigger === 'message' && entry.event.throwing === throwing);
@@ -760,10 +775,17 @@ const BpmnEditorAuthoring = (() => {
         removed.add(node);
     }
     const membership = removedConversationMembership(document, removed);
-    const cleanup = (entry.bands ?? []).map(band => band.element);
+    const diagramShapes = document.diagrams.flatMap(diagram => children(child(diagram, BPMNDI, 'BPMNPlane'), BPMNDI, 'BPMNShape'));
+    const removedShapes = new Set(diagramShapes.filter(shape => removed.has(readRef(document, shape, 'bpmnElement')))
+      .map(indexId).filter(Boolean));
+    const diReference = (node, key) => BpmnEditorDocument.localDiReference(document, node, attribute(node, key));
+    const removedBands = new Set(diagramShapes.filter(shape => removedShapes.has(diReference(shape, 'choreographyActivityShape'))));
+    for (const band of removedBands) if (indexId(band)) removedShapes.add(indexId(band));
+    const cleanup = [];
     for (const node of document.xml.documentElement.querySelectorAll('*')) {
       if (removed.has(node) || [...removed].some(removedNode => removedNode.contains(node))) continue;
-      if (node.namespaceURI === BPMNDI && removed.has(readRef(document, node, 'bpmnElement'))) {
+      if (node.namespaceURI === BPMNDI && (removed.has(readRef(document, node, 'bpmnElement')) || removedBands.has(node) ||
+          node.localName === 'BPMNEdge' && ['sourceElement', 'targetElement'].some(key => removedShapes.has(diReference(node, key))))) {
         cleanup.push(node.localName === 'BPMNPlane' ? node.parentElement : node);
       } else if (node.namespaceURI === MODEL) {
         const target = removableReferences.has(node.localName) && resolve(document, node, node.textContent);
@@ -997,5 +1019,6 @@ const BpmnEditorAuthoring = (() => {
     setConversationMessages, addActivityPort: (document, activity, output) => dataPort(document, activity, output).port,
     conversationMembers, addRootDeclaration: (document, type, attributes) => addModel(document, document.xml.documentElement, type, attributes),
     applyChoreography: (entry, values, validated) => choreography.apply(entry, values, { addModel, addDi }, validated),
+    applySubChoreography: (entry, values) => choreography.applySub(entry, values, { addModel, addDi }),
     makeId, isSubProcess, isEventSubProcess, laneChoices, selectedLanes, laneBoundsFor, setLaneMembership };
 })();

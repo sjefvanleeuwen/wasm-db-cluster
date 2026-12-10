@@ -10,7 +10,7 @@ const BpmnEditorDocument = (() => {
     'exclusiveGateway', 'parallelGateway', 'participant', 'subProcess', 'textAnnotation', 'lane',
     'dataObjectReference', 'dataStoreReference', 'sendTask', 'receiveTask', 'inclusiveGateway', 'eventBasedGateway', 'group',
     'conversation', 'subConversation', 'callConversation', 'manualTask', 'scriptTask', 'businessRuleTask',
-    'adHocSubProcess', 'transaction', 'complexGateway', 'choreographyTask']);
+    'adHocSubProcess', 'transaction', 'complexGateway', 'choreographyTask', 'subChoreography']);
   const BOUNDS = ['x', 'y', 'width', 'height'];
 
   function children(node, ns, name) {
@@ -145,9 +145,19 @@ const BpmnEditorDocument = (() => {
     const entries = [];
     const bands = [];
     let skipped = 0;
+    const collapsed = [];
+    const hiddenShapes = new Set();
+    for (const shape of children(plane, BPMNDI, 'BPMNShape')) {
+      const model = resolve(document, shape, attribute(shape, 'bpmnElement'));
+      if (model?.localName === 'subChoreography' && !['true', '1'].includes(attribute(shape, 'isExpanded'))) collapsed.push(model);
+    }
     for (const element of plane?.children ?? []) {
       if (element.namespaceURI !== BPMNDI || !['BPMNShape', 'BPMNEdge'].includes(element.localName)) continue;
       const model = resolve(document, element, attribute(element, 'bpmnElement'));
+      if (model && collapsed.some(scope => scope !== model && scope.contains(model))) {
+        if (element.localName === 'BPMNShape') hiddenShapes.add(attribute(element, 'id'));
+        continue;
+      }
       const id = attribute(model, 'id');
       const label = child(element, BPMNDI, 'BPMNLabel');
       const labelBounds = child(label, DC, 'Bounds');
@@ -174,12 +184,12 @@ const BpmnEditorDocument = (() => {
       }
       skipped += 1;
     }
-    const choreographyShapes = new Map(entries.filter(entry => entry.model.localName === 'choreographyTask')
+    const choreographyShapes = new Map(entries.filter(entry => ['choreographyTask', 'subChoreography'].includes(entry.model.localName))
       .map(entry => [attribute(entry.element, 'id'), entry]));
     for (const band of bands) {
       const owner = choreographyShapes.get(band.owner);
       if (owner) (owner.bands ??= []).push(band);
-      else skipped += 1;
+      else if (!hiddenShapes.has(band.owner)) skipped += 1;
     }
     return { entries, skipped };
   }
@@ -302,7 +312,7 @@ const BpmnEditorDocument = (() => {
   }
 
   return { MODEL, BPMNDI, DI, DC, XSI, children, child, attribute, bounds, point, create, setNumbers,
-    parse, parseXml, importPath, resolve, resolveImported, reindex, diagram, isDataAssociation, routeEndpoints,
+    parse, parseXml, importPath, resolve, resolveImported, reindex, diagram, isDataAssociation, routeEndpoints, localDiReference,
     moveShape, moveWaypoint, insertWaypoint, removeWaypoint,
     setLabel, missingImports, exportFile };
 })();

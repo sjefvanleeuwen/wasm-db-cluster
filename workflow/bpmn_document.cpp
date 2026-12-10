@@ -54,7 +54,7 @@ enum class ReferenceKind { none, local_id, qualified };
 
 ReferenceKind attribute_reference(xmlNode* node, const std::string& field) {
  if (in_namespace(node,diagram_namespace) &&
-     (field=="bpmnElement" || field=="choreographyActivityShape"))
+     (field=="bpmnElement" || field=="choreographyActivityShape" || field=="sourceElement" || field=="targetElement"))
   return ReferenceKind::qualified;
  if (!in_namespace(node,model_namespace)) return ReferenceKind::none;
  if (field=="sourceRef" || field=="targetRef") {
@@ -283,7 +283,10 @@ BpmnInspection BpmnBundle::inspect() const {
    auto issue=[&](const char* code,const char* reason) {
     result.diagnostics.push_back({address(file,node),code,reason});
    };
-   if (semantic(node,"choreographyTask")) {
+   const auto choreography_activity=[](xmlNode* candidate) {
+    return semantic(candidate,"choreographyTask") || semantic(candidate,"subChoreography") || semantic(candidate,"callChoreography");
+   };
+   if (choreography_activity(node)) {
     auto* scope=node->parent;
     while (semantic(scope,"subChoreography")) scope=scope->parent;
     std::set<xmlNode*> participants;
@@ -299,9 +302,11 @@ BpmnInspection BpmnBundle::inspect() const {
      }
     }
     auto* initiator=target_of(node,property(node,"initiatingParticipantRef"));
-    if (!valid_members || participants.size()!=2 || !participants.count(initiator))
-     issue("invalid-choreography-participants","A choreography task needs two distinct participants and one initiator");
-    else {
+    const bool atomic=semantic(node,"choreographyTask");
+    if (!valid_members || participants.size()<2 || (atomic && participants.size()!=2) || !participants.count(initiator))
+     issue("invalid-choreography-participants",atomic ? "A choreography task needs two distinct participants and one initiator" :
+                                                     "A choreography activity needs at least two distinct participants and one initiator");
+    else if (atomic) {
      std::set<xmlNode*> senders;
      for (auto* message:messages) {
       if (!semantic(message,"messageFlow") || message->parent!=scope) continue;
@@ -313,6 +318,18 @@ BpmnInspection BpmnBundle::inspect() const {
       issue("invalid-choreography-exchange","The initiating message must leave the initiator and the optional return message must reverse that exchange");
     }
    }
+   if (semantic(node,"sequenceFlow")) {
+    auto* before=target_of(node,property(node,"sourceRef"));
+    auto* after=target_of(node,property(node,"targetRef"));
+    if (choreography_activity(before) && choreography_activity(after)) {
+     auto* initiator=target_of(after,property(after,"initiatingParticipantRef"));
+     bool involved=false;
+     for (auto* member=before->children; member; member=member->next)
+      if (semantic(member,"participantRef") && target_of(member,trim_space(content(member)))==initiator) involved=true;
+     if (initiator && !involved)
+      issue("invalid-choreography-sequence","The next initiator must participate in the preceding choreography activity");
+    }
+   }
    if (in_namespace(node,diagram_namespace) && is(node,"BPMNShape") &&
        !property(node,"choreographyActivityShape").empty()) {
     auto* owner=target_of(node,property(node,"choreographyActivityShape"));
@@ -321,12 +338,13 @@ BpmnInspection BpmnBundle::inspect() const {
      return;
     }
     auto* task=target_of(owner,property(owner,"bpmnElement"));
-    if (!semantic(task,"choreographyTask")) return;
+    if (!choreography_activity(task)) return;
     auto* participant=target_of(node,property(node,"bpmnElement"));
     auto* initiator=target_of(task,property(task,"initiatingParticipantRef"));
     const auto role=property(node,"participantBandKind");
-    const auto matches_role=participant==initiator ? role=="top_initiating" || role=="bottom_initiating" :
-                                                    role=="top_non_initiating" || role=="bottom_non_initiating";
+    const bool middle=!semantic(task,"choreographyTask");
+    const auto matches_role=participant==initiator ? role=="top_initiating" || role=="bottom_initiating" || (middle && role=="middle_initiating") :
+                                                    role=="top_non_initiating" || role=="bottom_non_initiating" || (middle && role=="middle_non_initiating");
     bool belongs=false;
     for (auto* member=task->children; member; member=member->next)
      if (semantic(member,"participantRef") && target_of(member,trim_space(content(member)))==participant) belongs=true;

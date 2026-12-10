@@ -27,6 +27,8 @@ For richer process models, the palette includes manual, script and business-rule
 
 Choose **Choreography** to author a standalone exchange. Add a choreography task, choose or create the participants for the top and bottom bands, and select which participant initiates. Name the initiating message and add an optional return message. Each message can be shown at its sender's band. Editing a shared participant name updates that participant's other bands. Task moves and resizes update the attached bands and their explicit label bounds. [Choreography modeling coverage](MODELING-COVERAGE.md#w89-choreography-modeling)
 
+Add a sub-choreography to group interactions. Use **Expand in this diagram** to show its contents, then choose the sub-choreography in **In** when adding a child. **Add participant band** extends the group's roster. Nested activities choose participants from that roster. Collapsing the group hides its children and preserves their diagram geometry.
+
 ## Browser and interchange tests
 
 ```sh

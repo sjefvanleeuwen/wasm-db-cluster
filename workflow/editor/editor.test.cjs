@@ -99,7 +99,10 @@ async function independentChoreography(page, xml, taskId, modify = false) {
         bounds: [task.x, task.y, task.width, task.height],
         bands: bands.map(band => [band.businessObject.id, band.diBand.participantBandKind,
           band.diBand.isMessageVisible ?? false, band.x, band.y, band.width, band.height]),
-        messages: model.messageFlowRef.map(flow => [flow.sourceRef.id, flow.targetRef.id, flow.messageRef?.name]),
+        messages: (model.messageFlowRef ?? []).map(flow => [flow.sourceRef.id, flow.targetRef.id, flow.messageRef?.name]),
+        collapsed: task.collapsed,
+        nested: task.children.filter(child => !child.diBand && child.businessObject?.$type === 'bpmn:ChoreographyTask')
+          .map(child => child.businessObject.id),
         rendered: !!registry.getGraphics(task).querySelector('rect')
       };
       if (modify) {
@@ -225,6 +228,89 @@ test('import the independently authored chor-js choreography fixture', async t =
   assert.deepEqual(profile.bands.map(band => band.slice(0, 3)),
     [['Participant_P1', 'top_initiating', true], ['Participant_P2', 'bottom_non_initiating', false]]);
   assert.equal(profile.messages.length, 2);
+});
+
+test('author expanded and collapsed sub-choreography with scoped participants and nested tasks', async t => {
+  const page = await openEditor(t);
+  await page.locator('#new-type').selectOption('choreography');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  const add = async (kind, scope) => {
+    await page.locator('#shape-kind').selectOption(kind);
+    if (scope) await page.locator('#shape-scope').selectOption(scope);
+    await page.getByRole('button', { name: 'Add element', exact: true }).click();
+  };
+  await add('expandedSubChoreography');
+  const expanded = page.locator('[data-bpmn-id="subChoreography_1"]');
+  await expanded.locator('.shape').click();
+  await page.getByRole('button', { name: 'Add participant band' }).click();
+  const rows = page.locator('#subchoreography-members .choreography-member');
+  await rows.nth(2).locator('input[type="text"]').fill('Broker');
+  await rows.nth(1).locator('input[type="radio"]').check();
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  assert.equal(await expanded.locator('[data-participant-band]').count(), 3);
+  assert.equal(await expanded.locator('[data-participant-band="participant_2"]').getAttribute('data-initiating'), 'true');
+  await add('choreographyTask', 'subChoreography_1');
+  await add('choreographyTask', 'subChoreography_1');
+  const next = page.locator('[data-bpmn-id="choreographyTask_2"]');
+  await next.locator('.shape').click();
+  await page.locator('select[name="choreography-bottom"]').selectOption('participant_3');
+  await page.locator('select[name="choreography-initiator"]').selectOption('bottom');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByText('Connect elements', { exact: true }).click();
+  const connect = async () => {
+    await page.locator('#edge-source').selectOption({ label: 'Choreography task (choreographyTask_1)' });
+    await page.locator('#edge-target').selectOption({ label: 'Choreography task (choreographyTask_2)' });
+    await page.getByRole('button', { name: 'Add connection', exact: true }).click();
+  };
+  await connect();
+  assert.match(await page.getByRole('status').textContent(), /next initiator must participate/);
+  await next.locator('.shape').click();
+  await page.locator('select[name="choreography-initiator"]').selectOption('top');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await connect();
+  assert.equal(await page.locator('[data-bpmn-id="sequenceFlow_1"]').count(), 1);
+  await add('collapsedSubChoreography', 'Choreography_1');
+  const collapsed = page.locator('[data-bpmn-id="subChoreography_2"]');
+  assert.equal(await collapsed.locator('.choreography-marker').count(), 1);
+  await collapsed.locator('.shape').click();
+  await page.getByLabel('Expand in this diagram').check();
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await add('choreographyTask', 'subChoreography_2');
+  assert.equal(await page.locator('[data-bpmn-id="choreographyTask_3"]').count(), 1);
+  await page.locator('#element').selectOption({ label: 'Collapsed sub-choreography (subChoreography)' });
+  await page.getByLabel('Expand in this diagram').uncheck();
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  assert.equal(await page.locator('[data-bpmn-id="choreographyTask_3"]').count(), 0);
+  const xml = await download(page);
+  assert.match(xml, /bpmnElement="subChoreography_2"/);
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent-choreography`);
+  const reference = await independentChoreography(independent, xml, 'subChoreography_1');
+  assert.equal(reference.collapsed, false);
+  assert.deepEqual(reference.bands.map(band => band.slice(0, 2)),
+    [['participant_1', 'top_non_initiating'], ['participant_2', 'middle_initiating'], ['participant_3', 'bottom_non_initiating']]);
+  assert.deepEqual(reference.nested, ['choreographyTask_1', 'choreographyTask_2']);
+  const collapsedView = await independentChoreography(independent, reference.exported, 'subChoreography_2');
+  assert.equal(collapsedView.collapsed, true);
+  await page.locator('#open-file').setInputFiles({
+    name: 'independent-sub-choreography.bpmn', mimeType: 'application/xml', buffer: Buffer.from(reference.exported)
+  });
+  await page.locator('#element').selectOption({ label: 'Collapsed sub-choreography (subChoreography)' });
+  assert.equal(await page.locator('[data-bpmn-id="choreographyTask_3"]').count(), 0);
+  await page.getByLabel('Expand in this diagram').check();
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  assert.equal(await page.locator('[data-bpmn-id="choreographyTask_3"]').count(), 1);
+  await page.getByRole('button', { name: 'Delete element', exact: true }).click();
+  const removed = await download(page);
+  assert.doesNotMatch(removed, /id="subChoreography_2"|id="choreographyTask_3"/);
+  assert.match(removed, /id="subChoreography_1"/);
+  assert.match(removed, /id="choreographyTask_1"/);
+  const bands = await page.evaluate(xml => {
+    const model = new DOMParser().parseFromString(xml, 'application/xml');
+    return [...model.querySelectorAll('[choreographyActivityShape]')].every(band =>
+      model.querySelector(`[id="${band.getAttribute('choreographyActivityShape')}"]`));
+  }, removed);
+  assert.ok(bands);
 });
 
 async function clickFlow(page, id) {

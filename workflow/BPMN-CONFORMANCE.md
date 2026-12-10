@@ -7,7 +7,7 @@ The workflow branch targets **Complete BPMN Conformance** against OMG BPMN 2.0.2
 | Process Modeling | The native document model can import, edit and export BPMN bundles. The standalone editor edits labels, shape geometry and routes, with Chromium interchange evidence on the first diagram profile. The broader modeling palette, collaborations and conversations are open. | W8.6 |
 | Process Execution | The versioned kernel, timers, worker leases and replicated transitions support selected workflows. The standalone BPMN executor has scalar data mappings and native traces for all five gateway types within its current execution profile. | W8.8 |
 | BPEL Process Execution | The BPMN to WS-BPEL 2.0 mapping and execution comparison are open. This class also requires Process Execution. | W8.10 |
-| Choreography Modeling | The editor authors standalone choreography tasks with participant bands and messages. Native draft validation and Chromium exchange cover this profile. | W8.9 |
+| Choreography Modeling | The editor authors standalone choreography tasks and sub-choreographies with participant bands and messages. Native draft validation and Chromium exchange cover this profile. | W8.9 |
 
 The W1–W7 baseline exercised the native adapters and native XML importer. Chromium and Wasmer exercised the portable kernel and extensions. The approval fixture adds a native CLI regression for one document. It represents a request reaching a review task and ending on approval. The test compares the imported process ID, version, initial node, transitions and terminal node. The same document passed local validation against the five OMG schemas. [Baseline CI](https://github.com/sjefvanleeuwen/wasm-db-cluster/actions/runs/48235690719) · [Approval fixture](fixtures/approval.bpmn) · [CLI regression](bpmn_approval_test.cmake) · [OMG schema files](https://www.omg.org/spec/BPMN/machine-readable)
 
@@ -107,7 +107,7 @@ Timer discovery across cases, recurring timers, timer boundary events, cross-cas
 
 ## W8.9 choreography modeling
 
-The standalone editor authors two-participant choreography tasks, initiating and return messages, participant bands, loop markers, and sequence flows within the choreography. The native document model resolves the semantic and DI references, checks task exchanges and band roles, and preserves opaque XML on export. Chromium exchanges authored tasks and an independently authored example with chor-js 0.7.1. The modeling matrix tracks the remaining choreography requirements. [Choreography modeling evidence](editor/MODELING-COVERAGE.md#w89-choreography-modeling)
+The standalone editor authors two-participant choreography tasks, initiating and return messages, participant bands, loop markers, and sequence flows within the choreography. The editor authors expanded and collapsed sub-choreographies with scoped participant rosters and nested activities. The native document model resolves the semantic and DI references, checks task exchanges, band roles and the direct activity sequence rule, and preserves opaque XML on export. Chromium exchanges authored tasks and sub-choreographies and an independently authored task with chor-js 0.7.1. The modeling matrix tracks the remaining choreography requirements. [Choreography modeling evidence](editor/MODELING-COVERAGE.md#w89-choreography-modeling)
 
 ## Evidence and integration
 

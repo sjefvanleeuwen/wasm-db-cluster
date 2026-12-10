@@ -6,9 +6,16 @@ const BpmnEditorChoreography = (() => {
   const name = node => attribute(node, 'name') || id(node);
   const local = (node, kind) => node?.namespaceURI === MODEL && node.localName === kind;
   const isTask = node => local(node, 'choreographyTask');
-  const isScope = node => local(node, 'choreography');
+  const isSub = node => local(node, 'subChoreography');
+  const isScope = node => local(node, 'choreography') || isSub(node);
+  const isActivity = node => isTask(node) || isSub(node);
+  const expanded = entry => isSub(entry.model) && ['true', '1'].includes(attribute(entry.element, 'isExpanded'));
   const member = (document, node, key) => resolve(document, node, attribute(node, key));
   const refs = (document, node, key) => children(node, MODEL, key).map(ref => resolve(document, ref, ref.textContent));
+
+  function membersFor(document, owner) {
+    return isSub(owner) ? refs(document, owner, 'participantRef').filter(node => local(node, 'participant')) : children(owner, MODEL, 'participant');
+  }
 
   function taskState(entry) {
     const { document, model } = entry;
@@ -28,20 +35,20 @@ const BpmnEditorChoreography = (() => {
   function fields(entry) {
     const { document, model } = entry;
     const current = taskState(entry);
-    const participants = children(model.parentElement, MODEL, 'participant');
+    const participants = membersFor(document, model.parentElement);
     const display = flow => attribute(member(document, flow, 'messageRef'), 'name') || attribute(flow, 'name');
     return { participants, top: current.top, bottom: current.bottom, initiating: current.initiating,
       request: display(current.first), response: display(current.second), responsePresent: Boolean(current.second),
       requestVisible: current.shown(current.initiating),
       responseVisible: current.shown(current.initiating === current.top ? current.bottom : current.top),
-      loop: attribute(model, 'loopType') || 'None' };
+      loop: attribute(model, 'loopType') || 'None', newAllowed: !isSub(model.parentElement) };
   }
 
   function verify(entry, values) {
     const current = taskState(entry);
-    const available = new Set(children(entry.model.parentElement, MODEL, 'participant').map(id));
+    const available = new Set(membersFor(entry.document, entry.model.parentElement).map(id));
     for (const [participant, label] of [[values.top, values.topName], [values.bottom, values.bottomName]]) {
-      if ((!available.has(participant) && participant !== '@new') || !label.trim())
+      if ((!available.has(participant) && (participant !== '@new' || isSub(entry.model.parentElement))) || !label.trim())
         throw new Error('Choose a participant and enter a name for each band.');
     }
     if (values.top !== '@new' && values.top === values.bottom)
@@ -52,7 +59,29 @@ const BpmnEditorChoreography = (() => {
         current.flows.some(flow => !local(flow, 'messageFlow')) || current.flows.length > 2 ||
         current.flows.length !== Number(Boolean(current.first)) + Number(Boolean(current.second)))
       throw new Error('This task has participant or message links outside the editable profile.');
+    verifyNeighbors(entry.document, entry.model, [values.top, values.bottom], values[values.initiating]);
     return current;
+  }
+
+  function verifySequence(document, source, target) {
+    if (!isActivity(source) || !isActivity(target)) return;
+    const initiator = member(document, target, 'initiatingParticipantRef');
+    if (initiator && !refs(document, source, 'participantRef').includes(initiator))
+      throw new Error('The next initiator must participate in the preceding choreography activity.');
+  }
+
+  function verifyNeighbors(document, activity, participants, initiator) {
+    const knownFlows = children(activity.parentElement, MODEL, 'sequenceFlow');
+    for (const flow of knownFlows) {
+      const source = member(document, flow, 'sourceRef'), target = member(document, flow, 'targetRef');
+      if (target === activity && isActivity(source) && source !== activity &&
+          !refs(document, source, 'participantRef').some(participant => id(participant) === initiator))
+        throw new Error('The initiator must participate in the preceding choreography activity.');
+      if (source !== activity || !isActivity(target) || target === activity) continue;
+      const next = member(document, target, 'initiatingParticipantRef');
+      if (next && !participants.includes(id(next)))
+        throw new Error('Keep the next initiator among the participants of this choreography activity.');
+    }
   }
 
   function setReference(document, node, key, target) {
@@ -92,25 +121,34 @@ const BpmnEditorChoreography = (() => {
     const box = bounds(entry.geometry);
     const current = taskState(entry).bands;
     const plane = element.parentElement;
-    const altitude = Math.min(24, box.height / 3);
+    const altitude = Math.min(24, box.height / (participants.length + 1));
     participants.forEach((participant, index) => {
-      const position = index ? 'bottom' : 'top';
+      const position = index === 0 ? 'top' : index === participants.length - 1 ? 'bottom' : 'middle';
       const previous = current[index];
       const band = previous?.element ?? callbacks.addDi(document, plane, participant, 'BPMNShape');
       setReference(document, band, 'bpmnElement', participant);
       const first = participant === initiating;
       band.setAttribute('participantBandKind', `${position}_${first ? 'initiating' : 'non_initiating'}`);
       band.setAttribute('choreographyActivityShape', attribute(band, 'choreographyActivityShape') || id(element));
-      band.setAttribute('isMessageVisible', String(first ? values.requestVisible : values.responsePresent && values.responseVisible));
-      if (!previous) setNumbers(band.appendChild(create(band, DC, 'dc', 'Bounds')), {
-        x: box.x, y: index ? box.y + box.height - altitude : box.y, width: box.width, height: altitude
-      });
+      if (values) band.setAttribute('isMessageVisible', String(first ? values.requestVisible : values.responsePresent && values.responseVisible));
+      else if (!previous) band.setAttribute('isMessageVisible', 'false');
+      if (!previous || current.length !== participants.length) {
+        const geometry = previous?.geometry ?? band.appendChild(create(band, DC, 'dc', 'Bounds'));
+        const y = position === 'bottom' ? box.y + box.height - altitude : box.y + altitude * index;
+        const before = bounds(previous?.geometry);
+        const label = bounds(previous?.labelBounds);
+        if (before && label) setNumbers(previous.labelBounds, { x: label.x + box.x - before.x, y: label.y + y - before.y });
+        setNumbers(geometry, { x: box.x, y, width: box.width, height: altitude });
+      }
     });
+    for (const extra of current.slice(participants.length)) extra.element.remove();
   }
 
   function apply(entry, values, callbacks, current) {
     const { document, model } = entry;
-    const scope = model.parentElement;
+    const owner = model.parentElement;
+    let scope = owner;
+    while (isSub(scope)) scope = scope.parentElement;
     const find = (ref, label) => {
       const participant = ref === '@new' ? callbacks.addModel(document, scope, 'participant', {}) : document.index.get(ref);
       if (attribute(participant, 'name') !== label.trim()) participant.setAttribute('name', label.trim());
@@ -132,12 +170,80 @@ const BpmnEditorChoreography = (() => {
   }
 
   function initialize(entry, callbacks) {
-    const participants = children(entry.model.parentElement, MODEL, 'participant');
+    const participants = membersFor(entry.document, entry.model.parentElement);
+    if (isSub(entry.model)) {
+      const chosen = participants.slice(0, 2);
+      applySub(entry, { members: [0, 1].map(index => ({
+        id: chosen[index] ? id(chosen[index]) : '@new', name: name(chosen[index]) || `Participant ${index + 1}`
+      })), initiator: 0, loop: 'None' }, callbacks);
+      return;
+    }
     apply(entry, { top: participants[0] ? id(participants[0]) : '@new', topName: name(participants[0]) || 'Participant 1',
       bottom: participants[1] ? id(participants[1]) : '@new', bottomName: name(participants[1]) || 'Participant 2',
       initiating: 'top', request: 'Request', response: '', responsePresent: false,
       requestVisible: true, responseVisible: false, loop: 'None' },
     callbacks, taskState(entry));
+  }
+
+  function subFields(entry) {
+    const { document, model } = entry;
+    const state = taskState(entry);
+    const ordered = state.bands.length === state.participants.length ? state.bands.map(band => band.model) : state.participants;
+    return { available: membersFor(document, model.parentElement), newAllowed: !isSub(model.parentElement),
+      members: ordered.map(participant => ({ id: id(participant), name: name(participant) })),
+      initiator: ordered.indexOf(state.initiating), loop: attribute(model, 'loopType') || 'None' };
+  }
+
+  function verifySub(entry, values) {
+    const { members, initiator } = values;
+    const ids = members.map(({ id }) => id);
+    const names = new Set(ids.filter(id => id !== '@new'));
+    const config = subFields(entry);
+    const available = new Set(config.available.map(id));
+    if (members.length < 2 || !members[initiator] || names.size !== ids.filter(id => id !== '@new').length ||
+        members.some(member => !member.name.trim() || (!available.has(member.id) && (member.id !== '@new' || !config.newAllowed))))
+      throw new Error('Choose at least two distinct named participants and one initiator.');
+    for (const child of entry.model.children) {
+      if (isActivity(child) && refs(entry.document, child, 'participantRef').some(participant => !names.has(id(participant))))
+        throw new Error('Retain the participants used by activities inside this sub-choreography.');
+    }
+    const bands = taskState(entry).bands;
+    const removed = new Set(bands.slice(members.length).map(band => id(band.element)));
+    if (removed.size && Array.from(entry.element.parentElement.children).some(edge => edge.localName === 'BPMNEdge' &&
+        ['sourceElement', 'targetElement'].some(key => removed.has(attribute(edge, key).split(':').at(-1)))))
+      throw new Error('An existing diagram connector is still attached to a band being removed.');
+    verifyNeighbors(entry.document, entry.model, ids, ids[initiator]);
+  }
+
+  function applySub(entry, values, callbacks) {
+    const { document, model } = entry;
+    const members = values.members.map(item => {
+      const participant = item.id === '@new' ? callbacks.addModel(document, model.parentElement, 'participant', {}) : document.index.get(item.id);
+      if (attribute(participant, 'name') !== item.name.trim()) participant.setAttribute('name', item.name.trim());
+      return participant;
+    });
+    const initiating = members[values.initiator];
+    setReference(document, model, 'initiatingParticipantRef', initiating);
+    const subsequent = Array.from(model.children).find(child => child.namespaceURI === MODEL &&
+      !['documentation', 'extensionElements', 'auditing', 'monitoring', 'categoryValueRef', 'incoming', 'outgoing',
+        'participantRef'].includes(child.localName));
+    setRefs(document, model, 'participantRef', members, subsequent);
+    if (values.loop !== (attribute(model, 'loopType') || 'None')) model.setAttribute('loopType', values.loop);
+    writeBands(entry, members, initiating, null, callbacks);
+    document.changed = true;
+    reindex(document);
+  }
+
+  function contentBounds(entry) {
+    const outer = bounds(entry.geometry);
+    const bands = (entry.bands ?? []).map(band => bounds(band.geometry)).sort((a, b) => a.y - b.y);
+    let gap = bands.length < 2 ? outer : { ...outer, height: 0 };
+    for (let i = 1; i < bands.length; i += 1) {
+      const y = bands[i - 1].y + bands[i - 1].height;
+      const height = bands[i].y - y;
+      if (height > gap.height) gap = { ...outer, y, height };
+    }
+    return gap;
   }
 
   function centerText(svg, label, box, className) {
@@ -167,6 +273,11 @@ const BpmnEditorChoreography = (() => {
     const ink = svg('g', { 'data-participant-band': id(band.model), 'data-initiating': String(sender), 'clip-path': `url(#${clipId})` });
     ink.append(svg('rect', { ...rect, class: sender ? 'choreography-band' : 'choreography-band responding' }),
       centerText(svg, name(band.model), note, 'choreography-participant-label'));
+    if (Number(attribute(child(band.model, MODEL, 'participantMultiplicity'), 'maximum')) > 1) {
+      const x = rect.x + rect.width / 2, y = rect.y + rect.height - 3;
+      const path = [-3, 0, 3].map(dx => `M ${x + dx},${y - 5} v 5`).join(' ');
+      ink.append(svg('path', { class: 'choreography-loop-marker choreography-multiplicity', d: path }));
+    }
     group.append(ink);
     if (!badge) return;
     const icon = messageGeometry(band, rect, index, state.bands.length);
@@ -195,7 +306,8 @@ const BpmnEditorChoreography = (() => {
     group.append(svg('rect', { ...box, rx: 9, class: 'shape choreography-outline' }), clip);
     state.bands.forEach((band, index) => decorate(group, svg, band, box, index, state, offset, clipId));
     group.append(svg('rect', { ...box, rx: 9, class: 'choreography-border' }));
-    const y = state.bands.length ? bounds(state.bands.at(-1).geometry).y + offset.y - 9 : box.y + box.height - 10;
+    const middle = contentBounds(entry);
+    const y = middle.y + middle.height + offset.y - 9;
     const x = box.x + box.width / 2;
     const loop = attribute(entry.model, 'loopType');
     let path;
@@ -203,6 +315,11 @@ const BpmnEditorChoreography = (() => {
     if (loop === 'MultiInstanceParallel') path = [-4, 0, 4].map(dx => `M ${x + dx},${y - 4} v 8`).join(' ');
     if (loop === 'MultiInstanceSequential') path = [-3, 0, 3].map(dy => `M ${x - 5},${y + dy} h 10`).join(' ');
     if (path) group.append(svg('path', { class: 'choreography-loop-marker', d: path }));
+    if (isSub(entry.model) && !expanded(entry)) {
+      const center = path ? x + 17 : x;
+      group.append(svg('rect', { x: center - 5, y: y - 5, width: 10, height: 10, class: 'choreography-marker' }),
+        svg('path', { class: 'choreography-loop-marker', d: `M ${center - 3},${y} h 6 M ${center},${y - 3} v 6` }));
+    }
   }
 
   function decorations(entry) {
@@ -216,5 +333,6 @@ const BpmnEditorChoreography = (() => {
     return points;
   }
 
-  return { isTask, isScope, initialize, verify, apply, fields, draw, decorations };
+  return { isTask, isSub, isScope, isActivity, expanded, membersFor, initialize, verify, verifySub, apply, applySub, subFields, fields,
+    verifySequence, contentBounds, draw, decorations };
 })();
