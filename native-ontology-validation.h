@@ -94,6 +94,7 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
  std::set<std::string> outputs,object_target_predicates;
  for(const auto& shape:published.at("shapes")){
   outputs.insert(shape.at("predicate").get<std::string>());
+  if(shape.contains("disjoint"))outputs.insert(shape.at("disjoint").get<std::string>());
   if(shape.contains("targetPredicate")){
    const auto& trigger=shape.at("targetPredicate").get_ref<const std::string&>();
    outputs.insert(trigger);
@@ -151,6 +152,15 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
     const auto& expected=shape.at("hasValue").get_ref<const std::string&>();
     if(values==objects.end()||!values->second.count(expected))
      fail("HasValueConstraintComponent",{{"expected",expected}});
+   }
+   if(shape.contains("disjoint")&&values!=objects.end()){
+    const auto& other_predicate=shape.at("disjoint").get_ref<const std::string&>();
+    const auto other=objects.find({other_predicate,subject});
+    if(other!=objects.end())for(const auto& value:values->second)
+     if(other->second.count(value)){
+      require(results.size()<4000,"Ontology validation result limit");
+      fail("DisjointConstraintComponent",{{"value",value},{"disjoint",other_predicate}});
+     }
    }
    if(count&&shape.contains("valueClass")&&
       !classes_by_type.count({range,shape.at("valueClass").get<std::string>()})){

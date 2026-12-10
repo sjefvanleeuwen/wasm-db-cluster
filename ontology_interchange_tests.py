@@ -243,6 +243,7 @@ def verify_interchange(api, token, leader, until, call, start, stop):
     verify_subject_targets(request, write, draft, publish)
     verify_object_targets(request, write, draft, publish)
     verify_has_value(request, write, draft, publish)
+    verify_disjoint(request, write, draft, publish)
 
 
 def qualified_fixture():
@@ -803,3 +804,141 @@ def verify_has_value(request, write, draft, publish):
     # Corrections preserve the earlier bitemporal view.
     assert report(initial["revision"], 10)["conforms"]
     print("PASS: SHACL hasValue exact named-IRI profile, rejection cases, snapshot and atomic temporal enforcement")
+
+
+def disjoint_fixture():
+    return [
+        {"@id": MODEL, "@graph": [
+            {"@id": BASE + "order", "@type": [OWL + "Class"]},
+            {"@id": BASE + "supplier", "@type": [OWL + "Class"]},
+            {"@id": BASE + "supplied-by", "@type": [OWL + "ObjectProperty"],
+             RDFS + "domain": [ref(BASE + "order")], RDFS + "range": [ref(BASE + "supplier")]},
+            {"@id": BASE + "approved-by", "@type": [OWL + "ObjectProperty"],
+             RDFS + "domain": [ref(BASE + "order")], RDFS + "range": [ref(BASE + "supplier")]},
+            {"@id": BASE + "other-source", "@type": [OWL + "Class"]},
+        ]},
+        {"@id": SHAPES, "@graph": [
+            {"@id": BASE + "order-shape", "@type": [SH + "NodeShape"],
+             SH + "targetClass": [ref(BASE + "order")], SH + "property": [ref("_:distinct-supplier")]},
+            {"@id": "_:distinct-supplier", "@type": [SH + "PropertyShape"],
+             SH + "path": [ref(BASE + "supplied-by")], SH + "disjoint": [ref(BASE + "approved-by")]},
+        ]},
+    ]
+
+
+def verify_disjoint(request, write, draft, publish):
+    scope = {"tenant": "A", "catalog": "disjoint-links", "version": "v1"}
+    model = disjoint_fixture()
+
+    literal_path = disjoint_fixture()
+    literal_path[1]["@graph"][1][SH + "disjoint"] = [literal(BASE + "approved-by")]
+    rejected = draft("disjoint-literal-path", "bad-literal", literal_path, catalog=scope["catalog"])
+    assert not rejected["supported"] and "named IRI" in rejected["diagnostic"]
+
+    blank_path = disjoint_fixture()
+    blank_path[1]["@graph"][1][SH + "disjoint"] = [ref("_:path")]
+    rejected = draft("disjoint-blank-path", "bad-blank", blank_path, catalog=scope["catalog"])
+    assert not rejected["supported"] and "Blank RDF identifiers" in rejected["diagnostic"]
+
+    multiple_paths = disjoint_fixture()
+    multiple_paths[1]["@graph"][1][SH + "disjoint"].append(ref(BASE + "missing-path"))
+    rejected = draft("disjoint-multiple-paths", "bad-multiple", multiple_paths, catalog=scope["catalog"])
+    assert not rejected["supported"] and "once in its shape graph" in rejected["diagnostic"]
+
+    cross_graph = disjoint_fixture()
+    cross_graph[1]["@graph"][1].pop(SH + "disjoint")
+    cross_graph[0]["@graph"].append(
+        {"@id": "_:distinct-supplier", SH + "disjoint": [ref(BASE + "approved-by")]}
+    )
+    rejected = draft("disjoint-wrong-graph", "bad-graph", cross_graph, catalog=scope["catalog"])
+    assert not rejected["supported"] and "once in its shape graph" in rejected["diagnostic"]
+
+    wrong_source = disjoint_fixture()
+    wrong_source[0]["@graph"][4][RDFS + "subClassOf"] = [ref(BASE + "order")]
+    wrong_source[0]["@graph"][3][RDFS + "domain"] = [ref(BASE + "other-source")]
+    rejected = draft("disjoint-wrong-source", "bad-source", wrong_source, catalog=scope["catalog"])
+    assert not rejected["supported"] and "share the focus class" in rejected["diagnostic"]
+
+    preview = draft("disjoint-order-shape", "v1", model, catalog=scope["catalog"])
+    assert preview["supported"]
+    shape, = preview["shapes"]
+    assert shape["predicate"] == "supplied-by" and shape["disjoint"] == "approved-by"
+    publication = publish("disjoint-order-shape")
+    schema_key = {"tenant": "A", "draft": "disjoint-order-adoption"}
+    write("ontologySchemaDraft", **{**scope, **schema_key}, parts=0)
+    plan = request({"op": "ontologySchemaPreview", **schema_key})
+    schema_revision = write("ontologySchemaApply", **schema_key, base=plan["base"])["schemaRevision"]
+    classes = plan["classes"]
+    order_table = classes["order"]["relation"]
+    supplier_table = classes["supplier"]["relation"]
+
+    def set_entity(table, key):
+        return {"op": "set", "table": table, "key": key, "from": 0, "value": {"tenant": "A"}}
+
+    baseline = write("secWrite", changes=[
+        set_entity(order_table, "order-1"),
+        set_entity(supplier_table, "supplier-a"),
+        set_entity(supplier_table, "supplier-b"),
+    ])["revision"]
+
+    def report(revision, at):
+        return request({"op": "ontologyValidateSnapshot", **scope, "revision": revision, "at": at, "facts": "asserted"})
+
+    def assert_violation(revision, at, expected_value):
+        result = report(revision, at)
+        assert not result["conforms"] and result["checked"] == 1
+        issue, = result["results"]
+        assert issue["component"] == SH + "DisjointConstraintComponent"
+        assert issue["predicate"] == "supplied-by" and issue["disjoint"] == "approved-by"
+        assert issue["value"] == expected_value
+
+    def edge(op, assertion, predicate, obj, start, end):
+        fields = {"tenant": "A", "catalog": scope["catalog"], "version": scope["version"],
+                  "assertion": assertion, "predicate": predicate, "subject": "order-1", "object": obj,
+                  "source": "urn:disjoint:test", "from": start, "to": end}
+        return write(op, **fields)
+
+    first = edge("ontologyAssert", "supplied-a", "supplied-by", "supplier-a", 0, 20)["revision"]
+    distinct = edge("ontologyAssert", "approved-b", "approved-by", "supplier-b", 0, 20)["revision"]
+    assert report(distinct, 5)["conforms"]
+
+    # A trusted assertion import that would create a shared value is rejected atomically.
+    exported = request({"op": "ontologyAssertions", **scope, "predicate": "approved-by", "entity": "order-1",
+                        "direction": "outgoing", "at": 5, "revision": distinct, "format": "nquads-v1"})["document"]
+    imported_overlap = exported.replace('"approved-b"', '"imported-overlap"', 1).replace('"supplier-b"', '"supplier-a"', 1)
+    raw = imported_overlap.encode("utf-8")
+    chunks = [raw[offset:offset+96].hex() for offset in range(0, len(raw), 96)]
+    import_key = {"tenant": "A", "draft": "disjoint-import-overlap"}
+    write("ontologyAssertionImportDraft", **{**scope, **import_key}, base=distinct, format="nquads-v1", parts=len(chunks))
+    for index, chunk in enumerate(chunks):
+        write("ontologyAssertionImportPart", **import_key, index=index, hex=chunk)
+    import_rejected = write("ontologyAssertionImportApply", 409, **import_key)
+    assert import_rejected["outcome"] == "rejected: ontology graph constraint"
+    assert report(distinct, 5)["conforms"]
+
+    overlap = edge("ontologyAssert", "approved-a", "approved-by", "supplier-a", 5, 10)["revision"]
+    assert report(overlap, 4)["conforms"]
+    assert_violation(overlap, 5, "supplier-a")
+    assert report(overlap, 10)["conforms"]
+
+    graph = {"tenant": "A", "catalog": scope["catalog"], "version": scope["version"],
+             "schemaRevision": schema_revision, "dataRevision": overlap,
+             "from": 10, "to": 15, "source": "urn:disjoint:atomic"}
+    rejected = write("ontologyGraphWrite", 409, **graph, edits=[
+        ["connect", "approved-by", "atomic-overlap", "order-1", "supplier-a"],
+    ])
+    assert rejected["outcome"] == "rejected: ontology graph constraint"
+    assert report(rejected["revision"], 12)["conforms"]
+
+    corrected = write("ontologyGraphWrite", **graph, edits=[
+        ["disconnect", "supplied-by", "supplied-a", "order-1", "supplier-a"],
+        ["connect", "supplied-by", "supplied-b", "order-1", "supplier-b"],
+        ["disconnect", "approved-by", "approved-b", "order-1", "supplier-b"],
+        ["connect", "approved-by", "approved-a-at-10", "order-1", "supplier-a"],
+    ])
+    assert report(corrected["revision"], 9)["conforms"] is False
+    assert report(corrected["revision"], 12)["conforms"]
+    assert report(corrected["revision"], 15)["conforms"]
+    # The pinned pre-correction view retains its original relationship values.
+    assert report(overlap, 12)["conforms"]
+    print("PASS: SHACL disjoint exact relationship-value sets, import rejections, snapshots and temporal atomic correction")
