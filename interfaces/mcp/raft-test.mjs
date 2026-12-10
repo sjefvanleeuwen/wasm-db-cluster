@@ -15,23 +15,42 @@ await client.connect(new StdioClientTransport({
 }));
 try {
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map(tool => tool.name).sort(), ['read_fact', 'read_history', 'recall', 'traverse']);
+  assert.deepEqual(tools.map(tool => tool.name).sort(),
+    ['explain_inference', 'preview_ontology_impact', 'read_fact', 'read_history', 'recall', 'traverse']);
   const scope = { tenant: 'A', catalog: 'trade', version: 'v1', at: 10 };
   const coordinates = { ...scope, classId: 'order', key: 'p1', evidencePredicate: 'supplier-link' };
   const note = await client.callTool({ name: 'recall', arguments: coordinates });
+  const inferred = await client.callTool({ name: 'explain_inference', arguments: {
+    ...scope, predicate: 'supplies', entity: 's1', direction: 'outgoing',
+  } });
   if (process.argv[2] === 'revoked') {
     assert.equal(note.isError, true);
     assert.equal(note.structuredContent, undefined);
+    assert.equal(inferred.isError, true);
   } else {
     assert.notEqual(note.isError, true, JSON.stringify(note.content));
     const data = note.structuredContent;
     assert.equal(data.facts[0].properties.total['$raftdb.scalar/v1'].value, '0.10');
     if (process.argv[2] === 'masked') {
       assert.deepEqual(data.assertions, []);
-      assert.doesNotMatch(JSON.stringify(note), /urn:graphql:invoice|recordingRevision/);
+      assert.deepEqual(inferred.structuredContent.conclusions, []);
+      assert.doesNotMatch(JSON.stringify(note), /urn:graphql:(invoice|contract)|recordingRevision/);
     } else {
-      assert.equal(data.assertions[0].values.source, 'urn:graphql:invoice');
+      assert.ok(data.assertions.some(row => row.values.source === 'urn:graphql:invoice'));
       assert.ok(data.assertions[0].values.recordingRevision <= data.revision);
+      assert.equal(inferred.structuredContent.kind, 'inferred');
+      const proofs = inferred.structuredContent.conclusions[0].values.proofs;
+      assert.equal(proofs.length, process.argv[2] === 'one-proof' ? 1 : 2);
+      if (process.argv[2] === 'one-proof') assert.doesNotMatch(JSON.stringify(proofs), /purchase-contract/);
+      const draft = await client.callTool({ name: 'preview_ontology_impact', arguments: {
+        tenant: 'A', draft: 'graph-v2', revision: Number(process.env.RAFTDB_TEST_DRAFT_REVISION), at: 10,
+      } });
+      assert.equal(draft.structuredContent?.kind, 'proposal', JSON.stringify(draft.content));
+      assert.equal(draft.structuredContent.preview.base.version, 'v1');
+      assert.equal(draft.structuredContent.preview.draft.version, 'v2');
+      if (process.argv[2] === 'one-proof') {
+        assert.doesNotMatch(JSON.stringify(draft.structuredContent.preview.facts), /purchase-contract/);
+      }
       const traversal = await client.callTool({ name: 'traverse', arguments: {
         ...scope, direction: 'outgoing', entity: 'p1', predicate: 'supplier-link',
       } });

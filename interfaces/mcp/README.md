@@ -8,6 +8,8 @@ This MCP server uses standard input and output and connects to the HTTPS RaftDB 
 | `read_history` | Read the visible portions of a half-open validity interval at one recording revision. |
 | `traverse` | Follow a named relationship in either direction and return authorized assertion sources and recording revisions. |
 | `recall` | Read a note or decision record and follow an outgoing relationship to its evidence at the same effective and recording point. |
+| `explain_inference` | Read derived relationships with each independently visible proof and its published rule. |
+| `preview_ontology_impact` | Compare a staged draft to the publication active at a pinned point. |
 
 Use the tenant, catalog and exact version in every request. Model a decision note as a class and its evidence as a named relationship. The `recall` tool takes the note's stable class ID, key and evidence predicate. Each operation checks current catalog, row and field access. Evidence traversal also checks the gateway's assertion and endpoint policies. Requests pinned to an earlier time or revision require history access. Recall uses the note's pinned coordinates for its evidence lookup and consequently requires history access for that evidence.
 

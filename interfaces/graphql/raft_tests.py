@@ -33,7 +33,7 @@ def verify_graphql(api, token, leader, until, ca, first_gateway_port, *, test_mc
 
         return until(attempt)
 
-    write('secIdentity', subject='alice', value={'tenant': 'A', 'roles': ['ontology-reader', 'writer']})
+    write('secIdentity', subject='alice', value={'tenant': 'A', 'roles': ['ontology-author', 'writer']})
     for action in ('read', 'write', 'history'):
         for role in ('security-admin', 'writer'):
             write('secPolicy', key=f'{role}-{action}', value={
@@ -51,8 +51,9 @@ def verify_graphql(api, token, leader, until, ca, first_gateway_port, *, test_mc
         ],
         'relationships': [
             {'id': 'supplier-link', 'name': 'Supplier', 'source': 'order', 'target': 'supplier', 'maxTargets': 1},
+            {'id': 'supplies', 'name': 'Supplies', 'source': 'supplier', 'target': 'order'},
         ],
-        'rules': [],
+        'rules': [{'id': 'supplies-inverse', 'kind': 'inverse', 'relationship': 'supplier-link', 'inverse': 'supplies'}],
     }
     parts = encoded_parts(model)
     write('ontologyDraft', **scope, draft='graph-v1', parts=len(parts), source='urn:graphql:trade')
@@ -84,6 +85,19 @@ def verify_graphql(api, token, leader, until, ca, first_gateway_port, *, test_mc
                           'delivery': exact('instant', '2026-03-04T11:00:00.123456789Z')})
     edge = write('ontologyAssert', **scope, predicate='supplier-link', subject='p1', object='s1',
                  assertion='purchase-supplier', source='urn:graphql:invoice', **{'from': 0})
+    preview_revision = edge['revision']
+    if test_mcp:
+        write('ontologyAssert', **scope, predicate='supplier-link', subject='p1', object='s1',
+              assertion='purchase-contract', source='urn:graphql:contract', **{'from': 0})
+        draft = {**model, 'classes': [
+            {**term, 'name': 'Purchase Order Updated'} if term['id'] == 'order' else term
+            for term in model['classes']]}
+        parts = encoded_parts(draft)
+        write('ontologyDraft', tenant='A', catalog='trade', version='v2', draft='graph-v2',
+              parts=len(parts), source='urn:graphql:next')
+        for index, chunk in enumerate(parts):
+            part = write('ontologyPart', tenant='A', draft='graph-v2', index=index, hex=chunk)
+        preview_revision = part['revision']
 
     script = Path(__file__).with_name('server.mjs')
     origin = f'https://127.0.0.1:{first_gateway_port + node}'
@@ -92,7 +106,10 @@ def verify_graphql(api, token, leader, until, ca, first_gateway_port, *, test_mc
 
     def verify_mcp(mode):
         if test_mcp:
-            subprocess.run(['node', mcp, mode], env={**env, 'RAFTDB_ACCESS_TOKEN': reader}, check=True, timeout=30)
+            subprocess.run(['node', mcp, mode], env={
+                **env, 'RAFTDB_ACCESS_TOKEN': reader,
+                'RAFTDB_TEST_DRAFT_REVISION': str(preview_revision),
+            }, check=True, timeout=30)
 
     server = subprocess.Popen(['node', script], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
@@ -129,6 +146,11 @@ def verify_graphql(api, token, leader, until, ca, first_gateway_port, *, test_mc
                       'supplier_hlink': {'label': 'Acme'}},
         }}, result
         verify_mcp('visible')
+        if test_mcp:
+            write('secPolicy', key='hide-contract-assertion', value={
+                'effect': 'deny', 'action': 'read', 'subject': 'alice', 'table': 'OntologyAssertions',
+                'columns': ['object'], 'where': {'field': 'assertion', 'equals': 'purchase-contract'}})
+            verify_mcp('one-proof')
         write('secPolicy', key='hide-edge', value={'effect': 'deny', 'action': 'read', 'subject': 'alice',
               'table': 'OntologyAssertions', 'columns': ['object']})
         hidden = request(query)
@@ -154,7 +176,7 @@ def verify_graphql(api, token, leader, until, ca, first_gateway_port, *, test_mc
         verify_mcp('revoked')
         print('PASS: GraphQL publication, exact scalars, pinned schedules, historical traversal and authorization over Raft HTTPS')
         if test_mcp:
-            print('PASS: MCP scoped recall, named evidence, temporal history and live authorization over Raft HTTPS')
+            print('PASS: MCP scoped recall, named evidence, temporal history, alternate proofs and draft impact over Raft HTTPS')
     finally:
         server.terminate()
         server.wait(timeout=5)

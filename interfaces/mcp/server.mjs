@@ -21,6 +21,11 @@ const argsTraverse = z.object({
   direction: z.enum(['incoming', 'outgoing']),
 });
 const argsRecall = z.object({ ...entityShape, ...pointShape, evidencePredicate: stableId });
+const argsImpact = z.object({
+  tenant: stableId, draft: stableId, revision: revisionType, at: validTime,
+  mapping: z.record(stableId, z.array(stableId).min(1).max(16)).optional(),
+  limit: z.number().int().min(1).max(128).optional(),
+});
 
 function scopeOf({ tenant, catalog, version }) {
   return { tenant, catalog, version };
@@ -56,7 +61,7 @@ async function traverse(args, run) {
     op: 'ontologyAssertions', ...scopeOf(args), predicate: args.predicate, entity: args.entity,
     direction: args.direction, ...coordinatesOf(args),
   });
-  return { ...scopeOf(args), revision: result.revision, assertions: result.rows };
+  return { ...scopeOf(args), revision: result.revision, kind: 'asserted', assertions: result.rows };
 }
 
 function toolResult(value) {
@@ -93,13 +98,23 @@ export function createMcpServer(createExecutor) {
       const relationship = schema.relationships.find(rel => rel.id === args.evidencePredicate);
       if (!relationship || relationship.source !== args.classId) throw new GatewayError(404);
       const note = await readFacts(args, run, schema);
-      if (note.facts.length === 0) return { ...note, assertions: [] };
+      if (note.facts.length === 0) return { ...note, kind: 'asserted', assertions: [] };
       const { assertions } = await traverse({
         ...scopeOf(args), predicate: args.evidencePredicate, entity: args.key, direction: 'outgoing',
         revision: note.revision, at: note.facts[0].validFrom,
       }, run);
-      return { ...note, assertions };
+      return { ...note, kind: 'asserted', assertions };
     });
+  readTool('explain_inference', 'Return a derived relationship with the authorized premises of each proof.',
+    argsTraverse, async (args, run) => {
+      await getSchema(args, run);
+      const { revision, rows } = await run({ op: 'ontologyInferences', ...args });
+      return { ...scopeOf(args), revision, kind: 'inferred', conclusions: rows };
+    });
+  readTool('preview_ontology_impact', 'Compare an ontology draft with the publication active at a pinned historical point.',
+    argsImpact, async (args, run) => ({
+      kind: 'proposal', preview: await run({ op: 'ontologyImpactPreview', ...args }),
+    }));
   return server;
 }
 
