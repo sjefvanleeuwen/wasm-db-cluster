@@ -600,7 +600,7 @@ def verify_object_targets(request, write, draft, publish):
         issue, = result["results"]
         assert issue == {"shape": shape["id"], "shapeIri": shape["shapeIri"], "focus": subject,
                          "predicate": "approved-by", "targetPredicate": "review-of", "targetEndpoint": "object",
-                         "component": SH + "MinCountConstraintComponent", "severity": SH + "Warning",
+                         "component": SH + "MinCountConstraintComponent", "severity": SH + "Violation",
                          "observed": 0, "minCount": 1}
 
     def named(id_, predicate, subject, object_, start, stop):
