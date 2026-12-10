@@ -326,10 +326,21 @@ static J assembled(Db& db,const J& draft,I revision,J* bindingLookup=nullptr){
  }
 #if defined(RAFTDB_BPMN_EXECUTION)
  if(token){
-  require(package.size()==2&&files.size()==1,"BPMN token programs require one standalone source file");
+  require((package.size()==2||package.size()==3)&&files.size()==1,"BPMN token programs require one standalone source file");
   const auto xml=bundle::decode_base64(files.at(entry).get_ref<const std::string&>());
   const auto program=raftdb::workflow::bpmn::Program::compile(xml,draft.at("version").get<std::string>());
   require(program.process()==draft.at("definition"),"BPMN token program does not match the draft");
+  if(package.contains("bindings")){
+   J graph={{"steps",J::object()}};
+   require(package.at("bindings").is_object()&&package.at("bindings").contains("tasks")&&
+           package.at("bindings").at("tasks").is_array(),"Invalid workflow ontology bindings");
+   for(const auto& task:package.at("bindings").at("tasks")){
+    const auto element=sec_name(task.at("element"));
+    binding_require(program.has_element(element),"task-reference-unresolved");
+    graph["steps"][element]=J::object();
+   }
+   package["bindings"]=ontology_bindings(db,package.at("bindings"),graph,draft,revision);
+  }
   package["program"]={{"fingerprint",program.fingerprint()},{"sourceXml",program.source()}};
  }
 #endif

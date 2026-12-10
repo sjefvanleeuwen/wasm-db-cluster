@@ -39,6 +39,8 @@ static bool has_fields(const J& value, std::initializer_list<const char*> fields
 
 struct Definition {
  J pin, graph;
+ bool token_program = false;
+ J program;
  std::map<std::string, J> impacted_steps;
 };
 
@@ -76,13 +78,13 @@ static std::map<std::string, Definition> impact_definitions(Db& db, const J& bod
   }
   const auto visible = policy.read(definition_policy, record, historical);
   if (!has_fields(visible, {"definition", "version", "revision"})) continue;
-  if (!record.contains("graph") || !record.at("graph").is_object()) {
-   if (record.contains("program") && visible.contains("program")) issues.insert("unsupported-bpmn-token-binding");
-   else if (!record.contains("program") && !record.contains("bindings")) issues.insert("unregistered-binding");
+  const bool token_program = record.contains("program") && visible.contains("program");
+  const bool graph_program = record.contains("graph") && record.at("graph").is_object() &&
+                             visible.contains("graph") && visible.at("graph").is_object();
+  if (!token_program && !graph_program) {
+   if (!record.contains("bindings")) issues.insert("unregistered-binding");
    continue;
   }
-  if (!visible.contains("graph")) continue;
-  const auto& graph = visible.at("graph");
   if (!record.contains("bindings")) { issues.insert("unregistered-binding"); continue; }
   if (!visible.contains("bindings")) continue;
   const auto& bindings = visible.at("bindings");
@@ -96,7 +98,9 @@ static std::map<std::string, Definition> impact_definitions(Db& db, const J& bod
   Definition definition{{{"definition", visible.at("definition")}, {"version", visible.at("version")},
                          {"revision", visible.at("revision")}, {"catalog", pin.at("catalog")},
                          {"ontologyVersion", pin.at("version")},
-                         {"publicationRevision", pin.at("publicationRevision")}}, graph.at("steps"), {}};
+                         {"publicationRevision", pin.at("publicationRevision")}},
+                        token_program ? J::object() : visible.at("graph").at("steps"),
+                        token_program, token_program ? visible.at("program") : J(), {}};
   for (const auto& task : bindings.at("tasks")) {
    const auto step = task.at("element").get<std::string>();
    std::vector<dependencies::Node> matches;
@@ -165,10 +169,63 @@ static J impact_cases(Db& db, const J& body, const Policy& policy, I revision, I
   if (!has_fields(visible, {"instance", "definition", "version", "state", "instanceRevision", "dataRevision", "terminal"})) continue;
   if (result.size() >= limit) { issues.insert("case-limit"); break; }
   const auto& definition = found->second;
-  result.push_back({{"instance", visible.at("instance")}, {"definition", definition.pin},
-                    {"step", visible.at("state")}, {"instanceRevision", visible.at("instanceRevision")},
-                    {"eventRevision", visible.at("dataRevision")},
-                    {"position", position(definition, visible.at("state"))}});
+  J active_steps = J::array();
+  std::string case_position;
+  std::string reachability = "resolved";
+  if (!definition.token_program) {
+   case_position = position(definition, visible.at("state"));
+  } else {
+#if defined(RAFTDB_BPMN_EXECUTION)
+   const auto event_revision = visible.at("instanceRevision").get<I>();
+   const auto event_key = secured_workflow::case_key(identity) + ":" + std::to_string(event_revision);
+   Statement checkpoint_row(db.db, "SELECT value_json FROM temporal_versions WHERE relation=? AND entity_key=? "
+                                   "AND tx_from<=? AND (tx_to IS NULL OR tx_to>?) LIMIT 1");
+   checkpoint_row.text(1, secured_workflow::events); checkpoint_row.text(2, event_key);
+   checkpoint_row.integer(3, revision); checkpoint_row.integer(4, revision);
+   if (!checkpoint_row.row()) {
+    issues.insert("token-checkpoint-unavailable");
+    reachability = "unavailable"; case_position = "unknown";
+   } else {
+    const auto journal = J::parse(checkpoint_row.str(0));
+    try {
+     namespace bpmn = raftdb::workflow::bpmn;
+     const auto program = bpmn::Program::compile(definition.program.at("sourceXml").get<std::string>(),
+                                                 definition.pin.at("version").get<std::string>());
+     const auto checkpoint = bpmn::checkpoint_json::decode(journal.at("checkpoint"));
+     require(checkpoint.program == program.fingerprint() &&
+             checkpoint.program == definition.program.at("fingerprint"),
+             "Workflow impact checkpoint program mismatch");
+     const auto execution = bpmn::Execution::restore(program, checkpoint);
+     const auto snapshot = execution.snapshot();
+     bool affected_active = false;
+     for (const auto& work : snapshot.work) {
+      active_steps.push_back(work.element);
+      if (definition.impacted_steps.count(work.element)) affected_active = true;
+     }
+     if (affected_active) case_position = "at-affected-step";
+     else {
+      issues.insert("token-case-reachability-unresolved");
+      reachability = "unresolved";
+      case_position = "unknown";
+     }
+    } catch (const std::exception&) {
+     issues.insert("token-checkpoint-invalid");
+     reachability = "unavailable"; case_position = "unknown";
+    }
+   }
+#else
+   issues.insert("token-runtime-unavailable");
+   reachability = "unavailable"; case_position = "unknown";
+#endif
+  }
+  J item = {{"instance", visible.at("instance")}, {"definition", definition.pin},
+            {"step", visible.at("state")}, {"instanceRevision", visible.at("instanceRevision")},
+            {"eventRevision", visible.at("dataRevision")}, {"position", case_position}};
+  if (definition.token_program) {
+   item["activeSteps"] = std::move(active_steps);
+   item["reachability"] = reachability;
+  }
+  result.push_back(std::move(item));
  }
  return result;
 }

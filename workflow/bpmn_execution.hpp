@@ -30,6 +30,7 @@ public:
  const std::string& version() const;
  const std::string& source() const;
  const std::string& fingerprint() const;
+ bool has_element(const std::string& id) const;
 };
 
 struct TraceEvent {
