@@ -432,6 +432,9 @@
       fillBounds('label', textBounds(entry));
       const pool = entry.model.localName === 'participant' && entry.model.parentElement.localName !== 'globalConversation';
       control('process-link').hidden = !pool;
+      const oriented = ['participant', 'lane'].includes(entry.model.localName);
+      control('orientation').hidden = !oriented;
+      field('orientation').value = String(horizontalPool(entry));
       if (pool) {
         const processes = authoring.availableProcesses(current, entry.model);
         const previous = authoring.participantProcess(current, entry.model);
@@ -533,6 +536,8 @@
       control('event-gateway-type').hidden = !eventGateway;
       control('gateway-direction').hidden = !entry.model.localName.endsWith('Gateway');
       field('gateway-direction').value = documentModel.attribute(entry.model, 'gatewayDirection') || 'Unspecified';
+      control('exclusive-marker').hidden = entry.model.localName !== 'exclusiveGateway';
+      field('exclusive-marker').checked = ['true', '1'].includes(documentModel.attribute(entry.element, 'isMarkerVisible'));
       control('gateway-instantiation').hidden = !eventGateway;
       field('event-gateway-type').value = documentModel.attribute(entry.model, 'eventGatewayType') || 'Exclusive';
       field('gateway-instantiation').checked = ['true', '1'].includes(documentModel.attribute(entry.model, 'instantiate'));
@@ -1065,6 +1070,13 @@
       }
       if (direction && direction !== (documentModel.attribute(entry.model, 'gatewayDirection') || 'Unspecified'))
         entry.model.setAttribute('gatewayDirection', direction);
+      if (['participant', 'lane'].includes(entry.model.localName) && field('orientation').value !== String(horizontalPool(entry)))
+        entry.element.setAttribute('isHorizontal', field('orientation').value);
+      if (entry.model.localName === 'exclusiveGateway') {
+        const marked = ['true', '1'].includes(documentModel.attribute(entry.element, 'isMarkerVisible'));
+        const requested = field('exclusive-marker').checked;
+        if (marked !== requested) entry.element.setAttribute('isMarkerVisible', String(requested));
+      }
       if (implementationTasks.has(entry.model.localName)) {
         const implementation = field('task-implementation').value.trim();
         if (implementation) entry.model.setAttribute('implementation', implementation);

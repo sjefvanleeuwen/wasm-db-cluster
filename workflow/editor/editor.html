@@ -83,6 +83,9 @@
         <label id="name-field">Label <input name="label" maxlength="1024"></label>
         <label id="annotation-field" hidden>Annotation text <textarea name="annotation" rows="3" maxlength="1024"></textarea></label>
         <label id="process-link" hidden>Pool process <select name="process"></select></label>
+        <label id="orientation" hidden>Pool or lane orientation <select name="orientation">
+          <option value="true">Horizontal</option><option value="false">Vertical</option>
+        </select></label>
         <label id="call-link" hidden>Called element <input name="called-element"></label>
         <label id="call-conversation" hidden>Called collaboration <input name="called-collaboration"></label>
         <label id="conversation-messages" hidden>Grouped message flows <select multiple name="conversation-messages"></select></label>
@@ -123,6 +126,8 @@
           <option value="Unspecified">Unspecified</option><option value="Converging">Converging</option>
           <option value="Diverging">Diverging</option><option value="Mixed">Mixed</option>
         </select></label>
+        <label id="exclusive-marker" class="toggle" hidden><input name="exclusive-marker" type="checkbox">
+          Show exclusive gateway marker</label>
         <label id="gateway-instantiation" class="toggle" hidden><input name="gateway-instantiation" type="checkbox">
           Instantiate the process</label>
         <label id="loop-kind" hidden>Loop marker <select name="loop-kind">
