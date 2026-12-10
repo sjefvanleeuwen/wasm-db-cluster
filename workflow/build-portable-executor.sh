@@ -7,6 +7,7 @@ build_root=${BUILD_ROOT:-"$repo_root/build/portable-executor/$mode"}
 prefix="$build_root/libxml-install"
 source_dir="$build_root/libxml2-2.14.6"
 archive="$build_root/libxml2-2.14.6.tar.xz"
+iconv_prefix="$build_root/libiconv-install"
 
 mkdir -p "$build_root"
 curl -fsSL --retry 3 --retry-connrefused \
@@ -21,6 +22,20 @@ if [[ "$mode" == wasi ]]; then
   cross_args+=("-DCMAKE_TOOLCHAIN_FILE=$toolchain")
   cpp_flags='-fwasm-exceptions -mllvm -wasm-use-legacy-eh=false'
   exe_flags='-fwasm-exceptions'
+  iconv_archive="$build_root/libiconv-1.18.tar.gz"
+  iconv_source="$build_root/libiconv-1.18"
+  curl -fsSL --retry 3 --retry-connrefused \
+    https://ftp.gnu.org/gnu/libiconv/libiconv-1.18.tar.gz -o "$iconv_archive"
+  printf '%s  %s\n' '3b08f5f4f9b4eb82f151a7040bfd6fe6c6fb922efe4b1659c66ea933276965e8' "$iconv_archive" | sha256sum --check
+  tar -xzf "$iconv_archive" -C "$build_root"
+  (
+    cd "$iconv_source"
+    CC="$WASI_SDK_PATH/bin/clang" AR="$WASI_SDK_PATH/bin/llvm-ar" \
+      RANLIB="$WASI_SDK_PATH/bin/llvm-ranlib" ./configure \
+      --host=wasm32-wasi --prefix="$iconv_prefix" --enable-static --disable-shared --disable-nls
+    make -j2
+    make install
+  )
 elif [[ "$mode" == emscripten ]]; then
   cpp_flags=''
   exe_flags=''
@@ -29,8 +44,13 @@ else
   exit 2
 fi
 
+iconv_args=()
+if [[ "$mode" == wasi ]]; then
+  iconv_args+=("-DIconv_INCLUDE_DIR=$iconv_prefix/include"
+    "-DIconv_LIBRARY=$iconv_prefix/lib/libiconv.a")
+fi
 cmake -S "$source_dir" -B "$build_root/libxml-build" \
-  "${cross_args[@]}" \
+  "${cross_args[@]}" "${iconv_args[@]}" \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX="$prefix" \
   -DBUILD_SHARED_LIBS=OFF \
@@ -55,16 +75,21 @@ cmake -S "$source_dir" -B "$build_root/libxml-build" \
   -DLIBXML2_WITH_ICU=OFF
 cmake --build "$build_root/libxml-build" --parallel --target install
 
+mkdir -p "$build_root/include"
+cp -R /usr/include/nlohmann "$build_root/include/"
+
 project_args=(
   -DWORKFLOW_LOCAL_SQLITE=OFF
   -DWORKFLOW_REPLICATED=OFF
   -DWORKFLOW_XML=ON
   -DWORKFLOW_LIBXML2_ROOT="$prefix"
+  -DWORKFLOW_NLOHMANN_INCLUDE_DIR="$build_root/include"
   -DCMAKE_BUILD_TYPE=Release
 )
 if [[ "$mode" == wasi ]]; then
   project_args+=("-DCMAKE_TOOLCHAIN_FILE=$toolchain"
     -DWORKFLOW_WASI=ON
+    "-DWORKFLOW_ICONV_ROOT=$iconv_prefix"
     "-DCMAKE_CXX_FLAGS=$cpp_flags" "-DCMAKE_EXE_LINKER_FLAGS=$exe_flags")
 elif [[ "$mode" == emscripten ]]; then
   project_args+=(-DCMAKE_CXX_FLAGS=-fexceptions)

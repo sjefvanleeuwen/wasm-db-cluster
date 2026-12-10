@@ -50,6 +50,7 @@ jobs:
       - uses: emscripten-core/setup-emsdk@v15
         with:
           version: '5.0.1'
+      - run: sudo apt-get update && sudo apt-get install -y nlohmann-json3-dev
       - name: Build the BPMN executor and XPath dependency for WebAssembly
         run: bash workflow/build-portable-executor.sh emscripten
       - run: |
@@ -88,6 +89,7 @@ jobs:
           echo 'b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4  /tmp/wasi.tar.gz' | sha256sum -c -
           tar xzf /tmp/wasi.tar.gz -C /tmp
           echo 'WASI_SDK_PATH=/tmp/wasi-sdk-34.0-x86_64-linux' >> "$GITHUB_ENV"
+      - run: sudo apt-get update && sudo apt-get install -y nlohmann-json3-dev
       - name: Compile C++ WASI test
         run: |
           mkdir -p build/workflow-wasi
