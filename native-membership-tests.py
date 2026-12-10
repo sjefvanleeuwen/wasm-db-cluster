@@ -324,6 +324,45 @@ with tempfile.TemporaryDirectory() as d:
             assert registry['records'][target]['epoch']=='0'
             assert registry['records'][target]['activeFingerprint']=='0'*64
             assert not (pins/'node3.pem').exists()
+
+            # An independently started host with a different sparse-genesis
+            # mask must fail to exchange Raft state with this cluster. Include
+            # node3's certificate in its manifest so the mismatch is the
+            # genesis digest, not a missing-file startup error.
+            mismatch_pins=root/'mismatched-genesis'
+            mismatch_pins.mkdir()
+            for peer in (0,1,2,5,6):
+                shutil.copyfile(certs/f'node{peer}.pem',mismatch_pins/f'node{peer}.pem')
+            shutil.copyfile(certs/'node3.pem',mismatch_pins/'node3.pem')
+            mismatch_identity=root/'mismatched-identities'
+            mismatch_identity.mkdir(mode=0o700)
+            mismatch_args=args(6)
+            mismatch_args[1]=str(root/'mismatched-node6.sqlite')
+            mismatch_args[9]=str(mismatch_pins)
+            mismatch_env=env('new',mismatch_identity,slot=6)
+            mismatch_env['RAFTDB_GENESIS_EMPTY_MASK']='16'
+            mismatched=subprocess.Popen(mismatch_args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE,text=True,bufsize=1,env=mismatch_env)
+            nodes[6]=mismatched
+            try:
+                assert read(mismatched)=={'ready':6}
+                divergent_before=call(6,'membership')
+                authoritative_before=call(leader(),'membership')
+                assert divergent_before['identityRegistry']['emptyGenesisMask']==16
+                assert authoritative_before['identityRegistry']['emptyGenesisMask']==24
+                assert divergent_before['commit']<authoritative_before['commit'],(divergent_before,authoritative_before)
+                # Observe through many local reconnect and Raft heartbeat cycles,
+                # retaining the learner's pre-catch-up index throughout.
+                deadline=time.monotonic()+10.0
+                while time.monotonic()<deadline:
+                    divergent=call(6,'membership')
+                    authoritative=call(leader(),'membership')
+                    assert divergent['commit']==divergent_before['commit'],(divergent_before,divergent,authoritative)
+                    assert authoritative['commit']>=authoritative_before['commit'],(authoritative_before,authoritative)
+                    time.sleep(0.25)
+                print('PASS: sparse-genesis mask mismatch stays isolated across repeated peer reconnects')
+            finally:
+                stop(6)
             reject(args(target),'local certificate pin mismatch',mode='new')
             assert not (root/'node3.sqlite').exists()
             promotion={'op':'membershipPropose','targetMask':7|slot,'expectedMask':7,
