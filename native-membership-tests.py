@@ -531,6 +531,34 @@ with tempfile.TemporaryDirectory() as d:
                 assert record['slot']==i and record['epoch']=='1' and not record['revoked']
                 assert record['activeFingerprint']==hashlib.sha256(fingerprint).hexdigest()
         if experimental:
+            def transient_proof_response(code, reply):
+                return code==503 and reply.get('error') in (
+                    'Leader/quorum unavailable',
+                    'Quorum unavailable; retry with same idempotency key',
+                )
+            def signed_identity_proof(current,challenge_request,der,key,op):
+                code,challenge=api(current,challenge_request,root_token)
+                if transient_proof_response(code,challenge):return None
+                assert code==200,(code,challenge,challenge_request)
+                signature=subprocess.run(['openssl','dgst','-sha256','-sign',str(certs/key),
+                                          '-sigopt','rsa_padding_mode:pss','-sigopt','rsa_pss_saltlen:digest'],
+                                         input=bytes.fromhex(challenge['message']),capture_output=True,check=True).stdout
+                proof={'op':op,'nonce':challenge['nonce'],'certificateDer':der.hex(),'signature':signature.hex()}
+                return challenge,proof
+            def verify_identity(challenge_request,der,key,expected=200,denied_token=None):
+                def attempt():
+                    current=leader()
+                    if current is None:return None
+                    signed=signed_identity_proof(current,challenge_request,der,key,'identityVerify')
+                    if signed is None:return None
+                    challenge,proof=signed
+                    if denied_token is not None:denied_on_leader(proof,denied_token,403)
+                    code,reply=api(current,proof,root_token)
+                    if transient_proof_response(code,reply):return None
+                    assert code==expected,(code,reply,challenge_request)
+                    return current,challenge,proof,reply
+                return until(attempt)
+
             ssl('req','-newkey','rsa:2048','-nodes','-subj','/CN=Candidate node3','-keyout',certs/'candidate.key','-out',certs/'candidate.csr')
             ssl('x509','-req','-in',certs/'candidate.csr','-CA',certs/'ca.pem','-CAkey',certs/'ca.key','-CAcreateserial','-days','2','-out',certs/'candidate.pem')
             der=subprocess.run(['openssl','x509','-in',str(certs/'candidate.pem'),'-outform','DER'],capture_output=True,check=True).stdout
@@ -551,13 +579,9 @@ with tempfile.TemporaryDirectory() as d:
             denied_on_leader(request,revoked_token,403)
             assert api(l,request,token('root',exp=1))[0]==401
             denied_on_leader({**request,'expectedEpoch':'0'},root_token,409)
-            code,challenge=api(l,request,root_token)
-            assert code==200 and challenge['proofOnly'] and not challenge['admissionEnabled'],(code,challenge)
-            signature=subprocess.run(['openssl','dgst','-sha256','-sign',str(certs/'candidate.key'),'-sigopt','rsa_padding_mode:pss','-sigopt','rsa_pss_saltlen:digest'],input=bytes.fromhex(challenge['message']),capture_output=True,check=True).stdout
-            verify={'op':'identityVerify','nonce':challenge['nonce'],'certificateDer':der.hex(),'signature':signature.hex()}
-            denied_on_leader(verify,alice_token,403)
-            code,verified=api(l,verify,root_token)
-            assert code==200 and verified['proofVerified'] and not verified['committed'] and not verified['admissionEnabled'],(code,verified)
+            proof_leader,challenge,verify,verified=verify_identity(request,der,'candidate.key',denied_token=alice_token)
+            assert challenge['proofOnly'] and not challenge['admissionEnabled'],challenge
+            assert verified['proofVerified'] and not verified['committed'] and not verified['admissionEnabled'],verified
             assert verified['certificateFingerprint']==fingerprint
             denied_on_leader(verify,root_token,403)
             # A different certificate with an already registered public key
@@ -566,30 +590,31 @@ with tempfile.TemporaryDirectory() as d:
             reused_der=subprocess.run(['openssl','x509','-in',str(certs/'reissued.pem'),'-outform','DER'],capture_output=True,check=True).stdout
             reused_fp=hashlib.sha256(reused_der).hexdigest()
             assert reused_fp!=registry['records'][3]['activeFingerprint']
-            code,reused_challenge=api(l,{**request,'certificateFingerprint':reused_fp},root_token)
-            assert code==200,(code,reused_challenge)
-            reused_sig=subprocess.run(['openssl','dgst','-sha256','-sign',str(certs/'node3.key'),'-sigopt','rsa_padding_mode:pss','-sigopt','rsa_pss_saltlen:digest'],input=bytes.fromhex(reused_challenge['message']),capture_output=True,check=True).stdout
-            code,reused_result=api(l,{'op':'identityVerify','nonce':reused_challenge['nonce'],'certificateDer':reused_der.hex(),'signature':reused_sig.hex()},root_token)
-            assert code==409,(code,reused_result)
+            l,_,_,_=verify_identity({**request,'certificateFingerprint':reused_fp},reused_der,'node3.key',409)
             assert registry['records'][3]['activePublicKeyFingerprint']!='0'*64
             assert call(l,'membership')['identityRegistry']['records']==registry['records']
-            with sqlite3.connect(root/f'node{l}.sqlite') as conn:
+            with sqlite3.connect(root/f'node{proof_leader}.sqlite') as conn:
                 raw=conn.execute('SELECT command FROM local_receipts WHERE log_index=?',(verified['authorizationRevision'],)).fetchone()[0]
                 record=json.loads(raw)
                 assert record['actor']=='root' and record['identityIntent']=={'op':'identityVerify','nonce':challenge['nonce']}
                 assert 'signature' not in record and 'certificateDer' not in record
             print('PASS: authenticated proof-only enrollment API, RSA-PSS signature, stale epoch, replay and durable authorization intent')
             def stage_request():
-                code,ticket=api(l,request,root_token)
-                assert code==200,(code,ticket)
-                sig=subprocess.run(['openssl','dgst','-sha256','-sign',str(certs/'candidate.key'),'-sigopt','rsa_padding_mode:pss','-sigopt','rsa_pss_saltlen:digest'],input=bytes.fromhex(ticket['message']),capture_output=True,check=True).stdout
-                return {'op':'identityStage','nonce':ticket['nonce'],'certificateDer':der.hex(),'signature':sig.hex(),'slot':3,'expectedEpoch':'1','certificateFingerprint':fingerprint,'publicKeyFingerprint':verified['publicKeyFingerprint']}
+                def attempt():
+                    current=leader()
+                    if current is None:return None
+                    signed=signed_identity_proof(current,request,der,'candidate.key','identityStage')
+                    if signed is None:return None
+                    _,proof=signed
+                    return current,{**proof,'slot':3,'expectedEpoch':'1','certificateFingerprint':fingerprint,
+                                    'publicKeyFingerprint':verified['publicKeyFingerprint']}
+                return until(attempt)
             # The signed challenge, the committed audit intent and the proposal
             # must agree. A mismatched intent consumes proof but changes nothing.
-            mismatched=stage_request();mismatched['slot']=4
+            l,mismatched=stage_request();mismatched['slot']=4
             denied_on_leader(mismatched,root_token,403)
             assert call(l,'membership')['identityRegistry']['records']==registry['records']
-            stage=stage_request()
+            l,stage=stage_request()
             denied_on_leader(stage,alice_token,403)
             denied_on_leader(stage,revoked_token,403)
             code,staged=api(l,stage,root_token)
@@ -921,19 +946,42 @@ with tempfile.TemporaryDirectory() as d:
                 ssl('x509','-req','-in',certs/'rotated.csr','-CA',certs/'ca.pem','-CAkey',certs/'ca.key','-CAcreateserial','-days','2','-out',certs/'rotated.pem')
                 new_der=subprocess.run(['openssl','x509','-in',str(certs/'rotated.pem'),'-outform','DER'],capture_output=True,check=True).stdout
                 new_fp=hashlib.sha256(new_der).hexdigest()
-                epoch=expected_records[rotating]['epoch']
+                previous_record=expected_records[rotating]
+                epoch=previous_record['epoch']
                 challenge_request={'op':'identityChallenge','slot':rotating,'expectedEpoch':epoch,'action':'stage','certificateFingerprint':new_fp}
-                def proof(op):
-                    code,c=api(l,challenge_request,root_token);assert code==200,(code,c)
-                    sig=subprocess.run(['openssl','dgst','-sha256','-sign',str(certs/'rotated.key'),'-sigopt','rsa_padding_mode:pss','-sigopt','rsa_pss_saltlen:digest'],input=bytes.fromhex(c['message']),capture_output=True,check=True).stdout
-                    return {'op':op,'nonce':c['nonce'],'certificateDer':new_der.hex(),'signature':sig.hex()}
-                code,p=api(l,proof('identityVerify'),root_token);assert code==200,(code,p)
+                _,_,_,p=verify_identity(challenge_request,new_der,'rotated.key')
                 new_key=p['publicKeyFingerprint']
-                stage=proof('identityStage')
-                stage.update(slot=rotating,expectedEpoch=epoch,certificateFingerprint=new_fp,publicKeyFingerprint=new_key)
-                code,p=api(l,stage,root_token);assert code==202,(code,p)
                 staged_epoch=str(int(epoch)+1)
-                expected_records[rotating].update(epoch=staged_epoch,stagedFingerprint=new_fp,stagedPublicKeyFingerprint=new_key)
+                staged_record={**previous_record,'epoch':staged_epoch,'stagedFingerprint':new_fp,
+                               'stagedPublicKeyFingerprint':new_key}
+                def stage_rotation():
+                    reply_lost=False
+                    def attempt():
+                        nonlocal reply_lost
+                        current=leader()
+                        if current is None:return None
+                        status=call(current,'membership')
+                        if status['last']!=status['commit'] or status['jointVoters'] or status['committedJoint']:return None
+                        assert status['committedVoters']==full,status
+                        actual=status['identityRegistry']['records'][rotating]
+                        # A lost response can race with a committed stage. Only
+                        # accept the exact expected credential and epoch in that case.
+                        if reply_lost and actual==staged_record:return True
+                        assert actual==previous_record,actual
+                        signed=signed_identity_proof(current,challenge_request,new_der,'rotated.key','identityStage')
+                        if signed is None:return None
+                        _,proof=signed
+                        stage={**proof,'slot':rotating,'expectedEpoch':epoch,'certificateFingerprint':new_fp,
+                               'publicKeyFingerprint':new_key}
+                        code,reply=api(current,stage,root_token)
+                        if transient_proof_response(code,reply):
+                            reply_lost=True
+                            return None
+                        assert code==202,(code,reply)
+                        return True
+                    until(attempt)
+                stage_rotation()
+                expected_records[rotating]=staged_record
                 until(lambda:all(call(i,'membership')['identityRegistry']['records']==expected_records for i in nodes))
                 activate={'op':'identityActivate','slot':rotating,'expectedEpoch':staged_epoch,'stagedFingerprint':new_fp}
                 denied_on_leader(activate,alice_token,403)
