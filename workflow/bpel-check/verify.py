@@ -28,6 +28,7 @@ WSDL = '{http://schemas.xmlsoap.org/wsdl/}'
 VARPROP = '{http://docs.oasis-open.org/wsbpel/2.0/varprop}'
 PROCESS = 'urn:raftdb:bpel:process'
 ERROR_END = 'OrderRejected'
+HELD_TERMINATE_CASE = 'hold this instance'
 SAMPLE = 'north & west <A17>'
 ODE_SHA256 = '176683123da69da750e687fce539dd0b94a8f0f262ccaf07861be2272f123294'
 XSD_SHA256 = 'e28692b17c13bf1532224041b70d92cff13b0c98b3e0b1aa61dbd87dd33a2240'
@@ -393,6 +394,20 @@ def check_terminate_end(mapper, fixture, work):
     variant = variant.replace('sourceRef="east" targetRef="merge"', 'sourceRef="east" targetRef="slowDelay"')
     variant = variant.replace('sourceRef="merge" targetRef="finalize"', 'sourceRef="fastDelay" targetRef="terminate"')
     variant = variant.replace('sourceRef="finalize" targetRef="complete"', 'sourceRef="slowDelay" targetRef="complete"')
+    fork = '<bpmn:parallelGateway id="fork" gatewayDirection="Diverging"/>'
+    variant = variant.replace(fork, '''<bpmn:exclusiveGateway id="selectHold" gatewayDirection="Diverging" default="skipHold"/>
+    <bpmn:intermediateCatchEvent id="holdCase"><bpmn:timerEventDefinition>
+      <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">PT15S</bpmn:timeDuration>
+    </bpmn:timerEventDefinition></bpmn:intermediateCatchEvent>
+    <bpmn:exclusiveGateway id="mergeHold" gatewayDirection="Converging"/>
+    ''' + fork)
+    variant = variant.replace('<bpmn:sequenceFlow id="split" sourceRef="prepare" targetRef="fork"/>', f'''<bpmn:sequenceFlow id="chooseHold" sourceRef="prepare" targetRef="selectHold"/>
+    <bpmn:sequenceFlow id="delayCase" sourceRef="selectHold" targetRef="holdCase">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">getDataObject('Received Payload') = '{HELD_TERMINATE_CASE}'</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="heldToMerge" sourceRef="holdCase" targetRef="mergeHold"/>
+    <bpmn:sequenceFlow id="skipHold" sourceRef="selectHold" targetRef="mergeHold"/>
+    <bpmn:sequenceFlow id="split" sourceRef="mergeHold" targetRef="fork"/>''')
     source = directory / 'intake.bpmn'
     source.write_text(variant, encoding='utf-8')
     mapped = convert(mapper, source)
@@ -648,23 +663,49 @@ def terminal_instance(management, expected):
 
 
 def verify_terminate_case(endpoint, management, traffic, log):
-    body = f'<m:Order xmlns:m="{CONTRACT}">{escape(SAMPLE)}</m:Order>'
-    with soap(endpoint, body, 'urn:raftdb:bpel:submit') as accepted:
-        assert accepted.status in (200, 202)
-    trace = {traffic.get(timeout=15)[:4] for _ in range(2)}
-    assert trace == {('/audit', 'urn:raftdb:bpel:' + operation, f'{{{CONTRACT}}}Order', SAMPLE)
-                     for operation in ('sendWest', 'sendEast')}, trace
-    _, instance = terminal_instance(management, 'TERMINATED')
-    assert instance.find('{*}fault-info') is None, ET.tostring(instance)
-    ident = instance.findtext('{*}iid')
+    def submit(payload):
+        body = f'<m:Order xmlns:m="{CONTRACT}">{escape(payload)}</m:Order>'
+        with soap(endpoint, body, 'urn:raftdb:bpel:submit') as accepted:
+            assert accepted.status in (200, 202)
+
+    def branch_messages(payload):
+        trace = {traffic.get(timeout=20)[:4] for _ in range(2)}
+        assert trace == {('/audit', 'urn:raftdb:bpel:' + operation, f'{{{CONTRACT}}}Order', payload)
+                         for operation in ('sendWest', 'sendEast')}, trace
+
+    def current_instances():
+        response = instance_listing(management)
+        instances = ET.fromstring(response).findall('.//{*}instance-info')
+        assert len(instances) <= 2 and not any(instance.find('{*}fault-info') is not None for instance in instances), response
+        return {instance.findtext('{*}iid'): instance.findtext('{*}status') for instance in instances}
+
+    submit(HELD_TERMINATE_CASE)
+    held, = wait_until(lambda: [owner for event, name, owner in activity_trace(log)
+                               if (event, name) == ('ActivityExecStartEvent', 'holdCase')])
+    submit(SAMPLE)
+    branch_messages(SAMPLE)
+
+    def first_termination():
+        states = current_instances()
+        for owner, state in states.items():
+            if owner != held and state == 'TERMINATED':
+                assert states.get(held) == 'ACTIVE', states
+                return owner
+        return None
+
+    first = wait_until(first_termination)
+    branch_messages(HELD_TERMINATE_CASE)
+    wait_until(lambda: current_instances() == {first: 'TERMINATED', held: 'TERMINATED'})
     events = activity_trace(log)
-    exit_start = events.index(('ActivityExecStartEvent', 'terminate', ident))
-    assert events.index(('ActivityExecEndEvent', 'fastDelay', ident)) < exit_start, events
-    assert events.index(('ActivityExecStartEvent', 'slowDelay', ident)) < exit_start, events
-    assert ('ActivityExecEndEvent', 'slowDelay', ident) not in events, events
-    assert ('ActivityExecStartEvent', 'complete', ident) not in events, events
+    assert events.index(('ActivityExecStartEvent', 'terminate', first)) < events.index(('ActivityExecEndEvent', 'holdCase', held))
+    for ident in (first, held):
+        exit_start = events.index(('ActivityExecStartEvent', 'terminate', ident))
+        assert events.index(('ActivityExecEndEvent', 'fastDelay', ident)) < exit_start, events
+        assert events.index(('ActivityExecStartEvent', 'slowDelay', ident)) < exit_start, events
+        assert ('ActivityExecEndEvent', 'slowDelay', ident) not in events, events
+        assert ('ActivityExecStartEvent', 'complete', ident) not in events, events
     assert traffic.empty()
-    print('PASS: Apache ODE exit terminated the instance and stopped its active sibling before the sibling SOAP send')
+    print('PASS: Apache ODE exit stopped each case’s active sibling branch and left the other process instance running')
 
 
 def verify_correlated_cases(endpoint, management, traffic, log):
