@@ -351,6 +351,8 @@ The integrated build at `606cb69` passed Core, Chromium, Wasmer and identity. Th
 
 The MCP acceptance case calls recall, history, traversal, inference and draft preview from an independent MCP client over stdio. The server uses the authenticated three-voter HTTPS fixture. Hiding one assertion removes its citation and proof. Revoking catalog access denies subsequent calls. Source-linked notes carry the verified writer and recording revision. Correction proposals remain pending until an authorized review. A minority returns an unconfirmed outcome, which the caller can retry with the same key. [MCP tools](interfaces/mcp/README.md)
 
+Named assertion traversals can export a pinned, policy-filtered RDF dataset in expanded JSON-LD or N-Quads. Local native HTTPS, Wasmer and unified Chromium tests cover corrections, temporal bounds, export permission checks and snapshot replay. The assertion dataset is a read-only exchange profile. [Assertion export](ONTOLOGY-CATALOG.md#rdf-and-json-ld-interchange)
+
 In the product design, SINTRILIS owns ontology authoring, review and publication. RaftDB owns replicated facts, write validation and query execution. A committed Raft revision identifies the knowledge available at that point. An immutable ontology version identifies the definitions and rules used to interpret it. A historical result records both coordinates and the business time at which the fact applied. Current access policy governs every read, including histories, inferred facts, explanations and previews.
 
 ### Phase 5 delivery plan

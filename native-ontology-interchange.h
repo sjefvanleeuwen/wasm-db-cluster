@@ -14,6 +14,7 @@ constexpr const char* owl="http://www.w3.org/2002/07/owl#";
 constexpr const char* shacl="http://www.w3.org/ns/shacl#";
 constexpr const char* xsd="http://www.w3.org/2001/XMLSchema#";
 constexpr const char* stable_id_predicate="urn:raftdb:vocab:stableId";
+constexpr const char* assertion_export_profile="raftdb-assertion-rows-v1";
 constexpr std::size_t quad_limit=4096;
 
 static std::string iri(const char* vocabulary,const char* term){return std::string(vocabulary)+term;}
@@ -296,6 +297,43 @@ static std::string print_nquads(const Dataset& data){
   result+=" .\n";
  }
  return result;
+}
+
+// Serialize already projected and authorized slices. Export nodes are local
+// to this document. The recorded assertion ID remains a stable literal.
+static J assertion_export(const J& scope,I revision,double from,double to,const J& rows){
+ constexpr const char* vocab="urn:raftdb:vocab:";
+ const auto graph="urn:raftdb:assertions:"+scope.at("tenant").get<std::string>()+":"+
+  scope.at("catalog").get<std::string>()+":"+scope.at("version").get<std::string>();
+ const std::string export_node="_:export";
+ Dataset data;
+ const auto resource=[&](const std::string& node,const std::string& predicate,const std::string& object){
+  add(data,{graph,node,predicate,object,{},{}});
+ };
+ const auto emit=[&](const std::string& node,const char* name,const J& value){
+  const auto type=value.is_string()?"string":value.is_boolean()?"boolean":"integer";
+  add(data,{graph,node,iri(vocab,name),value.is_string()?value.get<std::string>():value.dump(),iri(xsd,type),{},true});
+ };
+ resource(export_node,iri(rdf,"type"),iri(vocab,"AssertionExport"));
+ for(const char* field:{"tenant","catalog","version","predicate","entity","direction"})emit(export_node,field,scope.at(field));
+ emit(export_node,"revision",revision);
+ emit(export_node,"validFromMillis",static_cast<I>(from));
+ if(to!=INF)emit(export_node,"validToMillis",static_cast<I>(to));
+ emit(export_node,"includeRetracted",scope.value("includeRetracted",false));
+ std::size_t next=0;
+ for(const auto& row:rows){
+  const auto node="_:slice"+std::to_string(++next);
+  resource(export_node,iri(vocab,"slice"),node);
+  resource(node,iri(rdf,"type"),iri(vocab,"AssertionSlice"));
+  emit(node,"validFromMillis",row.at("validFrom"));
+  if(!row.at("validTo").is_null())emit(node,"validToMillis",row.at("validTo"));
+  const auto& values=row.at("values");
+  for(const char* field:{"assertion","subject","predicate","object","direction","asserted","source","recordedBy","recordingRevision"})
+   if(values.contains(field))emit(node,field,values.at(field));
+ }
+ const auto& format=scope.at("format");
+ auto document=format==jsonld_format?expanded_jsonld(data):J(print_nquads(data));
+ return {{"revision",revision},{"format",format},{"profile",assertion_export_profile},{"document",std::move(document)}};
 }
 static Dataset parse(const std::string& source,const std::string& format){
  if(format==jsonld_format)return expanded_jsonld(source);
