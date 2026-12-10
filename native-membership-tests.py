@@ -143,15 +143,15 @@ with tempfile.TemporaryDirectory() as d:
             assert code==expected,(code,reply,body.get('op'),expected,call(l,'membership'))
             return True
         until(attempt)
-        def accepted_leader_read(body,tok,expected=200):
-            def attempt():
-                current=leader()
-                if current is None:return None
-                code,reply=api(current,body,tok)
-                if code==503:return None
-                assert code==expected,(code,reply,body.get('op'),expected)
-                return current,reply
-            return until(attempt)
+    def accepted_leader_read(body,tok,expected=200):
+        def attempt():
+            current=leader()
+            if current is None:return None
+            code,reply=api(current,body,tok)
+            if code==503:return None
+            assert code==expected,(code,reply,body.get('op'),expected)
+            return current,reply
+        return until(attempt)
     def stable(mask,ids=None):
         ids=list(nodes) if ids is None else ids
         for i in ids:
