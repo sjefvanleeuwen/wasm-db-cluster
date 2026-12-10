@@ -1,0 +1,11 @@
+{
+  "name": "raftdb-bpmn-editor",
+  "private": true,
+  "scripts": {
+    "test": "node --test editor.test.cjs"
+  },
+  "devDependencies": {
+    "bpmn-js": "18.13.2",
+    "playwright": "1.51.1"
+  }
+}

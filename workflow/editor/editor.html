@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>RaftDB BPMN Editor</title>
+  <link rel="stylesheet" href="editor.css">
+  <script defer src="document.js"></script>
+  <script defer src="editor.js"></script>
+</head>
+<body>
+  <header>
+    <h1>RaftDB BPMN Editor</h1>
+    <div class="toolbar">
+      <label class="button">Open BPMN<input id="open-file" type="file" accept=".bpmn,.xml,application/xml,text/xml"></label>
+      <label class="button">Open folder<input id="open-folder" type="file" webkitdirectory multiple></label>
+      <button id="save-file" type="button" disabled>Save BPMN</button>
+      <button id="save-folder" type="button" disabled>Export folder</button>
+    </div>
+  </header>
+  <main>
+    <section class="workspace" aria-label="Diagram workspace">
+      <div class="selectors">
+        <label>Document <select id="document" disabled></select></label>
+        <label>Diagram <select id="diagram" disabled></select></label>
+      </div>
+      <p id="status" role="status">Open a BPMN diagram or select the folder that contains its imports.</p>
+      <svg id="canvas" aria-label="BPMN diagram">
+        <defs>
+          <marker id="arrow" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+            <path d="M 0 0 L 8 4 L 0 8 Z"></path>
+          </marker>
+        </defs>
+        <g id="drawing"></g>
+      </svg>
+    </section>
+    <aside aria-label="Element properties">
+      <h2>Properties</h2>
+      <label>Element <select id="element" disabled></select></label>
+      <p id="empty">Select a shape or sequence flow.</p>
+      <form id="properties" hidden>
+        <label>Label <input name="label" maxlength="1024"></label>
+        <fieldset id="shape-fields" hidden>
+          <legend>Shape bounds</legend>
+          <div class="coordinates">
+            <label>X <input name="shape-x" type="number" step="any"></label>
+            <label>Y <input name="shape-y" type="number" step="any"></label>
+            <label>Width <input name="shape-width" type="number" min="0.01" step="any"></label>
+            <label>Height <input name="shape-height" type="number" min="0.01" step="any"></label>
+          </div>
+        </fieldset>
+        <fieldset id="route-fields" hidden>
+          <legend>Route waypoints</legend>
+          <div id="waypoints"></div>
+          <button type="button" id="add-waypoint">Add bend</button>
+        </fieldset>
+        <fieldset>
+          <legend>Label bounds</legend>
+          <label class="toggle"><input id="position-label" type="checkbox"> Use explicit label bounds</label>
+          <div id="label-fields" class="coordinates" hidden>
+            <label>X <input name="label-x" type="number" step="any"></label>
+            <label>Y <input name="label-y" type="number" step="any"></label>
+            <label>Width <input name="label-width" type="number" min="0.01" step="any"></label>
+            <label>Height <input name="label-height" type="number" min="0.01" step="any"></label>
+          </div>
+        </fieldset>
+        <button type="submit" class="primary">Apply changes</button>
+      </form>
+    </aside>
+  </main>
+</body>
+</html>

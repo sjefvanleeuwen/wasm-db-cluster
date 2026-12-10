@@ -1,0 +1,216 @@
+'use strict';
+
+const BpmnEditorDocument = (() => {
+  const MODEL = 'http://www.omg.org/spec/BPMN/20100524/MODEL';
+  const BPMNDI = 'http://www.omg.org/spec/BPMN/20100524/DI';
+  const DI = 'http://www.omg.org/spec/DD/20100524/DI';
+  const DC = 'http://www.omg.org/spec/DD/20100524/DC';
+  const SHAPES = new Set(['startEvent', 'endEvent', 'task', 'userTask', 'serviceTask', 'callActivity', 'exclusiveGateway']);
+  const BOUNDS = ['x', 'y', 'width', 'height'];
+
+  function children(node, ns, name) {
+    return Array.from(node?.children ?? []).filter(child => child.namespaceURI === ns && child.localName === name);
+  }
+
+  function child(node, ns, name) {
+    return children(node, ns, name)[0];
+  }
+
+  function attribute(node, name) {
+    return node?.getAttribute(name) ?? '';
+  }
+
+  function number(node, key) {
+    const text = attribute(node, key).trim();
+    return text ? Number(text) : NaN;
+  }
+
+  function bounds(node) {
+    const value = Object.fromEntries(BOUNDS.map(key => [key, number(node, key)]));
+    return Object.values(value).every(Number.isFinite) && value.width > 0 && value.height > 0 ? value : null;
+  }
+
+  function point(node) {
+    const value = { x: number(node, 'x'), y: number(node, 'y') };
+    return Number.isFinite(value.x) && Number.isFinite(value.y) ? value : null;
+  }
+
+  function create(parent, ns, prefix, name) {
+    return parent.ownerDocument.createElementNS(ns, `${parent.lookupPrefix(ns) || prefix}:${name}`);
+  }
+
+  function setNumbers(node, values) {
+    for (const [key, value] of Object.entries(values)) {
+      if (number(node, key) !== value) node.setAttribute(key, String(value));
+    }
+  }
+
+  function indexSemantic(parent, index) {
+    for (const node of parent.children) {
+      if (node.namespaceURI !== MODEL || node.localName === 'extensionElements') continue;
+      const id = attribute(node, 'id');
+      if (id) index.set(id, index.has(id) ? null : node);
+      indexSemantic(node, index);
+    }
+  }
+
+  async function parse(path, source) {
+    if (source.size > 1024 * 1024) throw new Error(`${path} exceeds 1 MiB.`);
+    const bytes = await source.arrayBuffer();
+    const sample = new TextDecoder().decode(bytes.slice(0, 256));
+    const declaration = sample.match(/^<\?xml\s+[^?]*encoding=['"]([^'"]+)['"]/i);
+    const first = new Uint8Array(bytes, 0, Math.min(2, bytes.byteLength));
+    const utf16 = first[0] === 255 && first[1] === 254 ? 'utf-16le' :
+      first[0] === 254 && first[1] === 255 ? 'utf-16be' : null;
+    const text = new TextDecoder(utf16 ?? declaration?.[1] ?? 'utf-8', { fatal: true }).decode(bytes);
+    const xml = new DOMParser().parseFromString(text, 'application/xml');
+    const root = xml.documentElement;
+    if (xml.doctype || root.namespaceURI !== MODEL || root.localName !== 'definitions')
+      throw new Error(`${path} must contain well-formed BPMN definitions without a DTD.`);
+    const index = new Map();
+    indexSemantic(root, index);
+    return { path, source, xml, index, changed: false, diagrams: children(root, BPMNDI, 'BPMNDiagram') };
+  }
+
+  function resolve(document, scope, value) {
+    const name = value.trim().split(':');
+    if (name.length === 1) return document.index.get(name[0]);
+    if (name.length !== 2 || !name[0] || !name[1]) return;
+    const ns = scope.lookupNamespaceURI(name[0]);
+    if (ns && ns === attribute(document.xml.documentElement, 'targetNamespace')) return document.index.get(name[1]);
+  }
+
+  function diagram(document, index) {
+    const node = document.diagrams[index];
+    const plane = child(node, BPMNDI, 'BPMNPlane');
+    const entries = [];
+    let skipped = 0;
+    for (const element of plane?.children ?? []) {
+      if (element.namespaceURI !== BPMNDI || !['BPMNShape', 'BPMNEdge'].includes(element.localName)) continue;
+      const model = resolve(document, element, attribute(element, 'bpmnElement'));
+      const id = attribute(model, 'id');
+      const label = child(element, BPMNDI, 'BPMNLabel');
+      const labelBounds = child(label, DC, 'Bounds');
+      const base = { element, model, id, label, labelBounds, document };
+      if (element.localName === 'BPMNShape') {
+        const geometry = child(element, DC, 'Bounds');
+        const eventWithDefinition = model?.localName.endsWith('Event') && Array.from(model.children).some(child =>
+          child.namespaceURI === MODEL && /eventDefinition(?:Ref)?$/i.test(child.localName));
+        if (SHAPES.has(model?.localName) && !eventWithDefinition && bounds(geometry)) {
+          entries.push({ ...base, geometry, kind: 'shape' });
+          continue;
+        }
+      } else {
+        const geometry = children(element, DI, 'waypoint');
+        const source = document.index.get(attribute(model, 'sourceRef').trim());
+        const plainFlow = model?.localName === 'sequenceFlow' && !child(model, MODEL, 'conditionExpression') &&
+          attribute(source, 'default') !== id;
+        if (plainFlow && geometry.length >= 2 && geometry.every(point)) {
+          entries.push({ ...base, geometry, kind: 'edge' });
+          continue;
+        }
+      }
+      skipped += 1;
+    }
+    return { entries, skipped };
+  }
+
+  function moveShape(entry, value, entries) {
+    const previous = bounds(entry.geometry);
+    if (BOUNDS.every(key => previous[key] === value[key])) return;
+    const dx = value.x - previous.x;
+    const dy = value.y - previous.y;
+    for (const edge of entries) {
+      if (edge.kind !== 'edge') continue;
+      for (const [ref, waypoint] of [['sourceRef', edge.geometry[0]], ['targetRef', edge.geometry.at(-1)]]) {
+        if (attribute(edge.model, ref).trim() !== entry.id) continue;
+        const endpoint = point(waypoint);
+        setNumbers(waypoint, {
+          x: value.x + (endpoint.x - previous.x) * value.width / previous.width,
+          y: value.y + (endpoint.y - previous.y) * value.height / previous.height
+        });
+      }
+    }
+    if (bounds(entry.labelBounds) && (dx || dy)) {
+      const old = bounds(entry.labelBounds);
+      setNumbers(entry.labelBounds, { x: old.x + dx, y: old.y + dy });
+    }
+    setNumbers(entry.geometry, value);
+    entry.document.changed = true;
+  }
+
+  function moveWaypoint(entry, index, value) {
+    setNumbers(entry.geometry[index], value);
+    entry.document.changed = true;
+  }
+
+  function insertWaypoint(entry, index, value) {
+    const node = create(entry.element, DI, 'di', 'waypoint');
+    setNumbers(node, value);
+    entry.element.insertBefore(node, entry.geometry[index]);
+    entry.geometry.splice(index, 0, node);
+    entry.document.changed = true;
+  }
+
+  function removeWaypoint(entry, index) {
+    entry.geometry[index].remove();
+    entry.geometry.splice(index, 1);
+    entry.document.changed = true;
+  }
+
+  function setLabel(entry, name, geometry) {
+    if (attribute(entry.model, 'name') !== name) entry.model.setAttribute('name', name);
+    if (geometry) {
+      entry.label ??= entry.element.appendChild(create(entry.element, BPMNDI, 'bpmndi', 'BPMNLabel'));
+      entry.labelBounds ??= entry.label.appendChild(create(entry.label, DC, 'dc', 'Bounds'));
+      setNumbers(entry.labelBounds, geometry);
+    } else if (bounds(entry.labelBounds)) {
+      entry.labelBounds.remove();
+      entry.labelBounds = null;
+    }
+    entry.document.changed = true;
+  }
+
+  function importPath(path, location) {
+    if (!location || /^[\\/]|[\\:?#]/.test(location)) return null;
+    const parts = path.split('/');
+    parts.pop();
+    for (const name of location.split('/')) {
+      const part = decodeURIComponent(name);
+      if (part === '..') {
+        if (!parts.length) return null;
+        parts.pop();
+      } else if (part && part !== '.') {
+        if (/[\\/:]/.test(part)) return null;
+        parts.push(part);
+      }
+    }
+    return parts.join('/');
+  }
+
+  function missingImports(documents) {
+    const missing = [];
+    for (const document of documents.values()) {
+      for (const item of children(document.xml.documentElement, MODEL, 'import')) {
+        if (attribute(item, 'importType') !== MODEL) continue;
+        const source = attribute(item, 'location');
+        let target;
+        try { target = documents.get(importPath(document.path, source)); }
+        catch (error) { if (!(error instanceof URIError)) throw error; }
+        if (!target || attribute(target.xml.documentElement, 'targetNamespace') !== attribute(item, 'namespace'))
+          missing.push(`${document.path} → ${source || '(unspecified)'}`);
+      }
+    }
+    return missing;
+  }
+
+  function exportFile(document) {
+    if (!document.changed) return document.source;
+    const xml = new XMLSerializer().serializeToString(document.xml)
+      .replace(/^<\?xml\s+[^?]*\?>\r?\n?/i, '');
+    return new Blob(['<?xml version="1.0" encoding="UTF-8"?>\n', xml], { type: 'application/xml' });
+  }
+
+  return { attribute, bounds, point, parse, diagram, moveShape, moveWaypoint, insertWaypoint, removeWaypoint,
+    setLabel, missingImports, exportFile };
+})();

@@ -1,0 +1,247 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const http = require('node:http');
+const path = require('node:path');
+const { before, after, test } = require('node:test');
+const { chromium } = require('playwright');
+
+const routes = new Map([
+  ['/editor.html', ['editor.html', 'text/html']],
+  ['/editor.js', ['editor.js', 'text/javascript']],
+  ['/document.js', ['document.js', 'text/javascript']],
+  ['/editor.css', ['editor.css', 'text/css']],
+  ['/viewer.js', [require.resolve('bpmn-js/dist/bpmn-viewer.development.js'), 'text/javascript']]
+]);
+const server = http.createServer(async (request, response) => {
+  if (request.url === '/independent') {
+    response.writeHead(200, { 'Content-Type': 'text/html' });
+    response.end('<!doctype html><title>Independent BPMN viewer</title><div id="viewer" style="height:600px"></div><script src="/viewer.js"></script>');
+    return;
+  }
+  const file = routes.get(request.url);
+  if (!file) {
+    response.writeHead(404);
+    response.end();
+    return;
+  }
+  const body = await fs.readFile(path.resolve(__dirname, file[0]));
+  response.writeHead(200, { 'Content-Type': file[1] });
+  response.end(body);
+});
+
+let browser;
+let origin;
+before(async () => {
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  origin = `http://127.0.0.1:${server.address().port}`;
+  browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE });
+});
+after(async () => {
+  await browser?.close();
+  await new Promise(resolve => server.close(resolve));
+});
+
+async function openEditor(t, emulatedFolderPicker = false) {
+  const context = await browser.newContext({ acceptDownloads: true });
+  t.after(() => context.close());
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  const externalRequests = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.route('**/*', route => {
+    if (new URL(route.request().url()).origin === origin) return route.continue();
+    externalRequests.push(route.request().url());
+    return route.abort();
+  });
+  t.after(() => {
+    assert.deepEqual(errors, []);
+    assert.deepEqual(externalRequests, []);
+  });
+  if (emulatedFolderPicker)
+    await page.addInitScript(() => { window.showDirectoryPicker = () => navigator.storage.getDirectory(); });
+  await page.goto(`${origin}/editor.html`);
+  return page;
+}
+
+async function download(page) {
+  const event = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Save BPMN' }).click();
+  const file = await event;
+  return fs.readFile(await file.path(), 'utf8');
+}
+
+async function clickFlow(page, id) {
+  const coordinates = await page.locator(`[data-bpmn-id="${id}"] .edge-hit`).evaluate(line => {
+    const first = line.points.getItem(0);
+    const second = line.points.getItem(1);
+    const center = new DOMPoint((first.x + second.x) / 2, (first.y + second.y) / 2);
+    const { x, y } = center.matrixTransform(line.getScreenCTM());
+    return { x, y };
+  });
+  await page.mouse.click(coordinates.x, coordinates.y);
+}
+
+const startId = '_93c466ab-b271-4376-a427-f4c353d55ce8';
+const routeId = '_e16564d7-0c4c-413e-95f6-f668a3f851fb';
+
+async function inspectIndependent(page, xml) {
+  return page.evaluate(async ({ xml, startId, routeId }) => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      const { warnings } = await viewer.importXML(xml);
+      viewer.get('canvas').zoom('fit-viewport');
+      const registry = viewer.get('elementRegistry');
+      const start = registry.get(startId);
+      const edge = registry.get(routeId);
+      const label = registry.get(`${startId}_label`);
+      const diLabel = viewer.getDefinitions().diagrams[0].plane.planeElement.find(
+        element => element.bpmnElement?.id === startId)?.label?.bounds;
+      const renderedLabel = registry.getGraphics(label).querySelector('text').textContent;
+      const { xml: exported } = await viewer.saveXML({ format: true });
+      return {
+        warnings: warnings.map(warning => warning.message),
+        label: start.businessObject.name, renderedLabel,
+        bounds: [start.x, start.y, start.width, start.height],
+        labelBounds: diLabel ? [diLabel.x, diLabel.y, diLabel.width, diLabel.height] : null,
+        waypoints: edge.waypoints.map(({ x, y }) => [x, y]),
+        sequence: [edge.source.id, edge.target.id],
+        startOutline: !!registry.getGraphics(start).querySelector('circle'),
+        visibleWatermark: !!document.querySelector('.bjs-powered-by')?.getClientRects().length,
+        exported
+      };
+    } finally {
+      viewer.destroy();
+    }
+  }, { xml, startId, routeId });
+}
+
+test('MIWG A.1.0 labels, bounds, and a route round-trip between two Chromium renderers', async t => {
+  const fixture = path.join(__dirname, 'fixtures', 'A.1.0.bpmn');
+  const page = await openEditor(t);
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent`);
+  const original = await inspectIndependent(independent, await fs.readFile(fixture, 'utf8'));
+  assert.deepEqual(original.warnings, ['unsupported document encoding <ISO-8859-1>, falling back to UTF-8']);
+  assert.equal(original.renderedLabel, 'Start Event');
+  assert.deepEqual(original.bounds, [186, 336, 30, 30]);
+  assert.deepEqual(original.waypoints, [[216, 351], [234, 351], [258, 351]]);
+  assert.ok(original.startOutline);
+  assert.ok(original.visibleWatermark);
+
+  await page.locator('#open-file').setInputFiles(fixture);
+  const start = page.locator(`[data-bpmn-id="${startId}"]`);
+  await start.locator('.shape').click();
+  assert.equal(await start.locator('.label').textContent(), 'Start Event');
+  const label = page.locator('input[name="label"]');
+  assert.equal(await label.inputValue(), 'Start Event');
+  assert.equal(await page.locator('[name="label-x"]').inputValue(), '153.67766754457273');
+  assert.equal(await page.locator('[name="label-width"]').inputValue(), '94.93333333333335');
+  await label.fill('Accept request & notify');
+  await page.locator('[name="shape-x"]').fill('190');
+  await page.locator('[name="label-y"]').fill('382');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  assert.equal(await start.locator('.shape').getAttribute('cx'), '205');
+  assert.equal(await start.locator('.label').textContent(), 'Accept request & notify');
+
+  const route = page.locator(`[data-bpmn-id="${routeId}"]`);
+  await clickFlow(page, routeId);
+  assert.equal(await page.getByLabel('Point 1 X').inputValue(), '220');
+  await page.getByLabel('Point 2 Y').fill('365');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  assert.equal(await route.locator('.edge').getAttribute('points'), '220,351 234,365 258,351');
+  await route.locator('.waypoint-handle').hover();
+  const handle = await route.locator('.waypoint-handle').boundingBox();
+  const handleX = handle.x + handle.width / 2;
+  const handleY = handle.y + handle.height / 2;
+  await page.mouse.move(handleX, handleY);
+  await page.mouse.down();
+  await page.mouse.move(handleX + 15, handleY + 9, { steps: 3 });
+  await page.mouse.up();
+  const bend = [Number(await page.getByLabel('Point 2 X').inputValue()), Number(await page.getByLabel('Point 2 Y').inputValue())];
+  assert.ok(bend[0] > 234 && bend[1] > 365);
+
+  const edited = await download(page);
+  assert.match(edited, /Accept request &amp; notify/);
+  const result = await inspectIndependent(independent, edited);
+  assert.deepEqual(result.warnings, []);
+  assert.equal(result.label, 'Accept request & notify');
+  assert.equal(result.renderedLabel, 'Accept request & notify');
+  assert.deepEqual(result.bounds, [190, 336, 30, 30]);
+  assert.deepEqual(result.labelBounds, [153.67766754457273, 382, 94.93333333333335, 12.804751171875008]);
+  assert.deepEqual(result.waypoints, [[220, 351], bend, [258, 351]]);
+  assert.deepEqual(result.sequence, original.sequence);
+
+  await page.locator('#open-file').setInputFiles({
+    name: 'independent-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(result.exported)
+  });
+  await page.waitForFunction(() => document.getElementById('document').value === 'independent-export.bpmn');
+  assert.equal(await start.locator('.label').textContent(), 'Accept request & notify');
+  assert.equal(await route.locator('.edge').getAttribute('points'), `220,351 ${bend.join(',')} 258,351`);
+});
+
+test('importing and exporting a folder preserves local BPMN imports, notation, and opaque XML', async t => {
+  const page = await openEditor(t, true);
+  const fixtures = path.resolve(__dirname, '../fixtures/document');
+  await page.locator('#open-folder').setInputFiles(fixtures);
+  await page.getByRole('status').filter({ hasText: 'order.bpmn' }).waitFor();
+  const selector = page.locator('#document');
+  assert.equal(await selector.inputValue(), 'order.bpmn');
+  const call = page.locator('[data-bpmn-id="reviewOrder"]');
+  await call.locator('.shape').click();
+  assert.equal(await call.locator('.shape').getAttribute('class'), 'shape call-activity');
+  await page.locator('[name="label"]').fill('Review from folder');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await clickFlow(page, 'release');
+  await page.getByRole('button', { name: 'Add bend' }).click();
+  await page.getByLabel('Point 2 Y').fill('100');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.evaluate(() => {
+    const prototype = FileSystemFileHandle.prototype;
+    const createWritable = prototype.createWritable;
+    prototype.createWritable = function (...args) {
+      if (this.name === 'review.bpmn') {
+        prototype.createWritable = createWritable;
+        throw new DOMException('Test destination write failure', 'QuotaExceededError');
+      }
+      return createWritable.apply(this, args);
+    };
+  });
+  await page.getByRole('button', { name: 'Export folder' }).click();
+  await page.getByRole('status').filter({ hasText: 'Test destination write failure' }).waitFor();
+  const leftovers = await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const names = [];
+    for await (const name of root.keys()) names.push(name);
+    return names;
+  });
+  assert.deepEqual(leftovers, []);
+  await page.getByRole('button', { name: 'Export folder' }).click();
+  await page.getByRole('status').filter({ hasText: 'Exported 4 BPMN documents.' }).waitFor();
+  const exported = await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const library = await root.getDirectoryHandle('library');
+    const read = async (directory, name) => (await (await directory.getFileHandle(name)).getFile()).text();
+    return {
+      order: await read(root, 'order.bpmn'),
+      imported: await read(library, 'review.bpmn'),
+      required: await read(root, 'required-extension.bpmn')
+    };
+  });
+  assert.match(exported.order, /calledElement="review:reviewRequest"/);
+  assert.match(exported.order, /location="library\/review.bpmn"/);
+  assert.match(exported.order, /notes:audience="operators"/);
+  assert.match(exported.order, /bpmnElement="local:reviewOrder"/);
+  assert.match(exported.order, /<di:waypoint x="255" y="100"\/>/);
+  assert.match(exported.order, /name="Review from folder"/);
+  assert.equal(exported.imported, await fs.readFile(path.join(fixtures, 'library', 'review.bpmn'), 'utf8'));
+  assert.equal(exported.required, await fs.readFile(path.join(fixtures, 'required-extension.bpmn'), 'utf8'));
+  await page.getByRole('button', { name: 'Export folder' }).click();
+  await page.getByRole('status').filter({ hasText: 'Choose an empty export folder' }).waitFor();
+  await selector.selectOption('library/review.bpmn');
+  await page.getByRole('status').filter({ hasText: 'no supported diagram elements' }).waitFor();
+  await selector.selectOption('order.bpmn');
+  assert.equal(await call.locator('.label').textContent(), 'Review from folder');
+});

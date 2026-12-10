@@ -1,0 +1,26 @@
+# RaftDB BPMN Editor
+
+From the repository root, serve the editor on loopback.
+
+```sh
+python -m http.server 8000 --bind 127.0.0.1 --directory workflow/editor
+```
+
+Open [RaftDB BPMN Editor](http://127.0.0.1:8000/editor.html) in Chromium. The page needs only the local static files. It reads your models through the browser's file picker. The renderer and editing controls run in the browser.
+
+1. Use **Open BPMN** for one document or **Open folder** for locally imported `.bpmn` and `.bpmn20.xml` documents. Switch between documents and their diagrams using the selectors.
+2. Select a shape or sequence flow on the canvas or in **Element**. Edit its label, shape bounds, label bounds, or route coordinates in **Properties**, then choose **Apply changes**. Drag a shape to move it and its attached sequence-flow endpoints. Select a route to drag its intermediate waypoints. **Add bend** and **Remove point** edit a route before applying the changes.
+3. Use **Save BPMN** to download the open document, or **Export folder** to save the complete bundle to an empty directory on Chromium. Reopen that directory to continue editing. Export keeps relative paths and copies unedited files byte for byte.
+
+The editor displays BPMN DI already present in the selected document. It supports none start and end events, tasks, user and service tasks, call activities, exclusive gateways, and unconditional non-default sequence flows. The original XML retains unsupported elements, additional diagrams, extensions and imports. Edits write geometry to BPMNDI and keep the semantic IDs and references. Use the existing native CLI for draft reference and deployment diagnostics. [W8.1 document commands](../BPMN-CONFORMANCE.md#w81-versioned-bpmn-documents)
+
+## Browser and interchange tests
+
+```sh
+cd workflow/editor
+npm ci
+npx playwright install chromium
+npm test
+```
+
+An existing Chromium binary can be selected with `PLAYWRIGHT_CHROMIUM_EXECUTABLE`. The tests use the published OMG BPMN MIWG A.1.0 model and the separate bpmn-js viewer to check the original and edited diagrams. They compare semantic IDs, shape and label bounds, edge endpoints and waypoints, and rendered labels. The editor then opens XML written by bpmn-js. Folder tests use Chromium's origin-private filesystem through the same file-handle API as **Export folder**, with a substitute for the OS directory picker. bpmn-js is a test dependency, and its visible watermark is retained in the independent viewer. [Fixture attribution](fixtures/README.md) · [bpmn-js license](https://github.com/bpmn-io/bpmn-js/blob/v18.13.2/LICENSE)
