@@ -11,9 +11,10 @@
 #include <cmath>
 #include <numeric>
 #include <tuple>
-#include <optional>
+#include <variant>
 #include "query-aggregate.h"
 #include "typed-values.h"
+#include "typed-zone-rules.h"
 extern "C" {
  int qk_capacity(); int qk_abi();
  double* qk_lhs(); double* qk_rhs(); int* qk_kinds(); int* qk_index();
@@ -663,12 +664,17 @@ class Engine {
   const J& read(const Row& row) const { return field.empty()?value:get(row,field); }
  };
  struct Calculation { typed_values::Arithmetic op; Operand left,right; };
+ struct ZoneConversion {
+  Operand date,time,zone;
+  typed_values::ZoneRules rules;
+  typed_values::Fold fold;
+ };
  struct ProjectionField {
   std::string alias,field;
-  std::optional<Calculation> calculation;
+  std::variant<std::monostate,Calculation,ZoneConversion> expression;
  };
  static Operand projection_operand(const J& input){
-  require(input.is_object()&&input.size()==1,"Invalid exact arithmetic operand");
+  require(input.is_object()&&input.size()==1,"Invalid typed projection operand");
   if(input.contains("field"))return {name(input.at("field"),true),{}};
   const auto& literal=input.at("value");
   require(literal.is_null()||bool(typed_values::scalar(literal)),"Expected an exact typed literal");
@@ -686,8 +692,22 @@ class Engine {
     continue;
    }
    const auto& calculation=x.at("compute");
-   require(calculation.is_object()&&calculation.size()==3,"Invalid exact arithmetic expression");
+   require(calculation.is_object(),"Invalid typed projection expression");
    const auto op=calculation.at("op").get<std::string>();
+   if(op=="resolveZone"){
+    const auto rules=calculation.find("rules");
+    require(rules!=calculation.end(),"Named time zone requires pinned rules");
+    require(calculation.size()==5+calculation.contains("fold"),"Invalid time-zone projection expression");
+    const auto fold=calculation.value("fold","reject");
+    require(fold=="reject"||fold=="earlier"||fold=="later","Invalid time-zone fold policy");
+    using typed_values::Fold;
+    fields.push_back({std::move(alias),{},ZoneConversion{
+     projection_operand(calculation.at("date")),projection_operand(calculation.at("time")),
+     projection_operand(calculation.at("zone")),typed_values::ZoneRules(*rules),
+     fold=="earlier"?Fold::earlier:fold=="later"?Fold::later:Fold::reject}});
+    continue;
+   }
+   require(calculation.size()==3,"Invalid exact arithmetic expression");
    using typed_values::Arithmetic;
    require(op=="add"||op=="subtract"||op=="multiply","Unsupported exact arithmetic operation");
    const auto kind=op=="add"?Arithmetic::add:op=="subtract"?Arithmetic::subtract:Arithmetic::multiply;
@@ -696,19 +716,30 @@ class Engine {
   }
   return fields;
  }
+ void charge_exact_work(std::size_t amount){
+  exactWork+=amount;
+  require(exactWork<=4000000,"Typed projection work limit exceeded");
+ }
  Row projected(Row row,const std::vector<ProjectionField>& fields){
   J values=J::object();
   for(const auto& field:fields){
-   if(!field.calculation){values[field.alias]=get(row,field.field);continue;}
-   const auto& calculation=*field.calculation;
-   const auto& left=calculation.left.read(row);
-   const auto& right=calculation.right.read(row);
-   if(left.is_null()||right.is_null()){values[field.alias]=nullptr;continue;}
-   const auto a=typed_values::scalar(left),b=typed_values::scalar(right);
-   exactWork+=calculation.op==typed_values::Arithmetic::multiply?a.text.size()*b.text.size():
-              a.text.size()+b.text.size()+typed_values::max_scale;
-   require(exactWork<=4000000,"Exact arithmetic work limit exceeded");
-   values[field.alias]=typed_values::calculate(calculation.op,a,b);
+   if(const auto* calculation=std::get_if<Calculation>(&field.expression)){
+    const auto& left=calculation->left.read(row);
+    const auto& right=calculation->right.read(row);
+    if(left.is_null()||right.is_null()){values[field.alias]=nullptr;continue;}
+    const auto a=typed_values::scalar(left),b=typed_values::scalar(right);
+    charge_exact_work(calculation->op==typed_values::Arithmetic::multiply?a.text.size()*b.text.size():
+                      a.text.size()+b.text.size()+typed_values::max_scale);
+    values[field.alias]=typed_values::calculate(calculation->op,a,b);
+   }else if(const auto* conversion=std::get_if<ZoneConversion>(&field.expression)){
+    const auto& date=conversion->date.read(row);
+    const auto& time=conversion->time.read(row);
+    const auto& zone=conversion->zone.read(row);
+    if(date.is_null()||time.is_null()||zone.is_null()){values[field.alias]=nullptr;continue;}
+    charge_exact_work(conversion->rules.work());
+    values[field.alias]=conversion->rules.resolve(typed_values::scalar(date),typed_values::scalar(time),
+                                                typed_values::scalar(zone),conversion->fold);
+   }else values[field.alias]=get(row,field.field);
   }
   row.values=std::move(values);
   return row;

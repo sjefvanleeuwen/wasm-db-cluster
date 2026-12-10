@@ -35,3 +35,33 @@ A `project` field can compute exact `add`, `subtract`, or `multiply`. Each opera
 The restricted SELECT compiler uses the same query engine. For instance, pass the wrapper for bigint `9007199254740993` as the parameter in `SELECT name FROM accounts WHERE externalId = ? ORDER BY name`. The separate managed SQLite scratch SQL path retains its existing SQL value types.
 
 Existing command and result size limits still apply. In particular, a Raft command must fit into its replicated payload, even when a value fits the standalone typed value limit.
+
+## Resolve a local schedule with pinned rules
+
+Use the `resolveZone` projection function with typed date, time and zone operands. Supply the selected version of the named zone's transition rules. The query returns the original date, local time and zone, the rule version, the offset in seconds, and the resolved UTC instant at the supplied fractional precision.
+
+```json
+{
+  "as":"occurrence",
+  "compute":{
+    "op":"resolveZone",
+    "date":{"field":"startDate"},
+    "time":{"field":"startTime"},
+    "zone":{"field":"startZone"},
+    "fold":"later",
+    "rules":{
+      "zone":"Europe/Amsterdam",
+      "version":"2024a",
+      "fromUtc":"2024-01-01T00:00:00Z",
+      "toUtc":"2025-01-01T00:00:00Z",
+      "initialOffsetSeconds":3600,
+      "transitions":[
+        {"at":"2024-03-31T01:00:00Z","offsetSeconds":7200},
+        {"at":"2024-10-27T01:00:00Z","offsetSeconds":3600}
+      ]
+    }
+  }
+}
+```
+
+The rule payload accepts up to 512 ordered, whole-second UTC transitions within the stated half-open coverage interval. If a local time appears twice, choose `earlier` or `later`. The default `reject` reports ambiguity. A local time skipped by a forward transition produces an error. Conversion also requires enough rule coverage on both sides to account for every supported offset. A missing or mismatched rule payload produces an error. This makes conversion independent of the host time-zone database. The example uses the EU rules from the pinned [IANA 2024a data](https://data.iana.org/time-zones/tzdb-2024a/europe).
