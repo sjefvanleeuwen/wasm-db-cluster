@@ -106,6 +106,10 @@ with tempfile.TemporaryDirectory() as d:
             from interfaces.graphql.raft_tests import verify_graphql
             verify_graphql(api, token, leader, until, p/'ca.pem', port+3)
             sys.exit(0)
+        if '--ontology-impact' in sys.argv[2:]:
+            from ontology_impact_tests import verify_impact
+            verify_impact(api,token,leader,until)
+            sys.exit(0)
         if '--profile-analytics' in sys.argv[2:]:
             from analytics_profile import profile, workload
             fixture=workload()

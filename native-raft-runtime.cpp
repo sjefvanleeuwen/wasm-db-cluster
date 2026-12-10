@@ -1068,7 +1068,8 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
   const bool assertionLookup=native_ontology_assertions::lookup(op);
   const bool dependencyLookup=native_ontology_dependencies::lookup(op);
   const bool inferenceLookup=native_ontology_reasoning::lookup(op);
-  bool reading=op=="query"||op=="export"||catalogLookup||schemaLookup||assertionLookup||dependencyLookup||inferenceLookup;
+  const bool impactLookup=native_ontology_impact::lookup(op);
+  bool reading=op=="query"||op=="export"||catalogLookup||schemaLookup||assertionLookup||dependencyLookup||inferenceLookup||impactLookup;
   if(b.contains("actor")||b.contains("ts")||b.contains("lc"))throw std::runtime_error("Reserved field");
   J cmd={{"actor",actor},{"ts",ts}};
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
@@ -1088,6 +1089,7 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
    else if(assertionLookup)b=native_ontology_assertions::lookup_body(b);
    else if(dependencyLookup)b=native_ontology_dependencies::lookup_body(b);
    else if(inferenceLookup)b=native_ontology_reasoning::lookup_body(b);
+   else if(impactLookup)b=native_ontology_impact::lookup_body(b);
    else if(b.contains("view")){
     const bool snapshot=b.size()==4&&b.contains("at");
     const bool interval=b.size()==5&&b.contains("from")&&b.contains("to");
@@ -1186,6 +1188,12 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
  try{
   native_domain::Policy policy(node->db,rev,at,p.actor);if(!policy.present())return client_error(403,"Authorization denied");
   auto& b=p.body;
+  if(native_ontology_impact::lookup(b.at("op").get<std::string>())){
+   if(!native_ontology_impact::allowed(policy,b))return client_error(403,"Authorization denied");
+   if(b.at("revision").get<I>()>rev)return client_error(400,"Unavailable revision");
+   auto result=native_ontology_impact::read(node->db,b,p.actor,policy,rev);
+   return result.is_null()?client_error(404,"Ontology impact unavailable"):client_result(200,std::move(result));
+  }
   if(native_ontology_dependencies::lookup(b.at("op").get<std::string>())){
    if(!native_ontology_dependencies::allowed(policy,b))return client_error(403,"Authorization denied");
    const auto revision=b.value("revision",rev);
