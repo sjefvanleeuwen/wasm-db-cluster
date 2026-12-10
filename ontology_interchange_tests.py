@@ -172,6 +172,7 @@ def verify_interchange(api, token, leader, until, call, start, stop):
     report = validate(revision=baseline)
     assert report["conforms"] is False
     assert [issue["component"] for issue in report["results"]] == [SH + "MinCountConstraintComponent"]
+    assert report["results"][0]["severity"] == SH + "Violation"
     assert report["checked"] == 1 and report["publicationRevision"] == published and report["schemaRevision"] == adoption
     assert report["facts"] == "asserted" and report["at"] == 15 and report["revision"] == baseline
 
@@ -210,6 +211,7 @@ def verify_interchange(api, token, leader, until, call, start, stop):
     entailed = validate(revision=inferred, facts="entailed")
     assert entailed["conforms"] is False
     assert [issue["component"] for issue in entailed["results"]] == [SH + "MaxCountConstraintComponent"]
+    assert entailed["results"][0]["severity"] == SH + "Violation"
     write("ontologyRetract", **reverse)
     both = write("ontologyAssert", **supply, assertion="second-supplier", object="supplier-b", **{"from": 10, "to": 20})["revision"]
     report = validate(at=10, revision=both)
@@ -323,7 +325,7 @@ def verify_qualified_counts(request, write, draft, publish):
         assert not result["conforms"]
         assert issue == {"shape": shape["id"], "shapeIri": shape["shapeIri"], "focus": "order",
                          "predicate": "supplied-by", "component": SH + f"Qualified{bound}CountConstraintComponent",
-                         "observed": observed, "qualifiedClass": "certified", f"qualified{bound}Count": 1}
+                         "severity": SH + "Violation", "observed": observed, "qualifiedClass": "certified", f"qualified{bound}Count": 1}
 
     write("secWrite", changes=[instance("order", "order"), *(instance("supplier", s) for s in ("a", "b", "c"))])
     named("q-a", "order", "a")
@@ -385,7 +387,23 @@ def subject_target_fixture():
 
 def verify_subject_targets(request, write, draft, publish):
     scope = {"tenant": "A", "catalog": "approval", "version": "v1"}
+    invalid_severity = subject_target_fixture()
+    invalid_severity[1]["@graph"][1][SH + "severity"] = [ref(BASE + "Critical")]
+    unsupported = draft("approval-severity-invalid", "bad-severity-invalid", invalid_severity,
+                        catalog=scope["catalog"])
+    assert unsupported["supported"] is False and "supports only" in unsupported["diagnostic"]
+    repeated_severity = subject_target_fixture()
+    repeated_severity[1]["@graph"][1][SH + "severity"] = [ref(SH + "Info"), ref(SH + "Warning")]
+    unsupported = draft("approval-severity-repeated", "bad-severity-repeated", repeated_severity,
+                        catalog=scope["catalog"])
+    assert unsupported["supported"] is False and "single IRI" in unsupported["diagnostic"]
+    node_severity = subject_target_fixture()
+    node_severity[1]["@graph"][0][SH + "severity"] = [ref(SH + "Warning")]
+    unsupported = draft("approval-node-severity", "bad-node-severity", node_severity,
+                        catalog=scope["catalog"])
+    assert unsupported["supported"] is False and "NodeShape" in unsupported["diagnostic"]
     message_model = subject_target_fixture()
+    message_model[1]["@graph"][1][SH + "severity"] = [ref(SH + "Warning")]
     message_model[1]["@graph"][1][SH + "message"] = [
         literal("Approver required", XSD + "string"), {"@value": "An approver is required", "@language": "EN"}]
     bad_location = subject_target_fixture()
@@ -428,6 +446,7 @@ def verify_subject_targets(request, write, draft, publish):
     shape, = preview["shapes"]
     assert (shape["targetPredicate"], shape["class"], shape["predicate"], shape["graph"]) == (
         "needs-review", "order", "approved-by", SHAPES)
+    assert shape["severity"] == SH + "Warning"
     assert {(message["text"], message["language"]) for message in shape["messages"]} == {
         ("Approver required", None), ("An approver is required", "en")}
     published = publish("approval-subjects")
@@ -581,7 +600,8 @@ def verify_object_targets(request, write, draft, publish):
         issue, = result["results"]
         assert issue == {"shape": shape["id"], "shapeIri": shape["shapeIri"], "focus": subject,
                          "predicate": "approved-by", "targetPredicate": "review-of", "targetEndpoint": "object",
-                         "component": SH + "MinCountConstraintComponent", "observed": 0, "minCount": 1}
+                         "component": SH + "MinCountConstraintComponent", "severity": SH + "Warning",
+                         "observed": 0, "minCount": 1}
 
     def named(id_, predicate, subject, object_, start, stop):
         return write("ontologyAssert", **scope, assertion=id_, predicate=predicate, subject=subject, object=object_,
