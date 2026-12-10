@@ -313,35 +313,75 @@ const BpmnEditorExecutable = (() => {
     reindex(model);
   }
 
-  function assignment(association) {
-    const data = child(association, MODEL, 'assignment');
+  function mapping(association) {
     return {
-      from: child(data, MODEL, 'from')?.textContent ?? '',
-      to: child(data, MODEL, 'to')?.textContent ?? ''
+      transformation: child(association, MODEL, 'transformation')?.textContent ?? '',
+      rows: children(association, MODEL, 'assignment').map((data, index) => ({
+        index,
+        from: child(data, MODEL, 'from')?.textContent ?? '',
+        to: child(data, MODEL, 'to')?.textContent ?? ''
+      }))
     };
   }
 
-  function validateAssignment(node, from, to) {
-    const before = assignment(node);
-    if (before.from === from && before.to === to) return false;
-    if (Boolean(from.trim()) !== Boolean(to.trim())) throw new Error('An XPath assignment needs both From and To expressions.');
-    return true;
+  function validateMapping(node, changes) {
+    const previous = mapping(node).rows;
+    if (changes.rows.some(row => {
+      const before = previous[row.index];
+      return (row.from !== before?.from || row.to !== before?.to) && Boolean(row.from.trim()) !== Boolean(row.to.trim());
+    }))
+      throw new Error('An XPath assignment needs both From and To expressions.');
   }
 
-  function setAssignment(node, from, to) {
-    const before = child(node, MODEL, 'assignment');
-    if (!from.trim() && !to.trim()) {
-      before?.remove();
+  function writeXPath(parent, kind, value, before = null) {
+    const previous = child(parent, MODEL, kind);
+    if (previous?.textContent === value) return;
+    if (!value.trim()) {
+      previous?.remove();
       return;
     }
-    const current = before ?? node.appendChild(create(node, MODEL, 'bpmn', 'assignment'));
-    for (const [kind, text] of [['from', from], ['to', to]]) {
-      const expr = child(current, MODEL, kind) ?? current.appendChild(create(current, MODEL, 'bpmn', kind));
-      const prefix = expr.lookupPrefix(MODEL) || 'bpmn';
-      if (!expr.lookupPrefix(MODEL)) expr.setAttributeNS('http://www.w3.org/2000/xmlns/', 'xmlns:bpmn', MODEL);
-      expr.setAttributeNS(XSI, 'xsi:type', `${prefix}:tFormalExpression`);
-      expr.setAttribute('language', XPATH);
-      expr.textContent = text;
+    const target = previous ?? parent.insertBefore(create(parent, MODEL, 'bpmn', kind), before);
+    if (kind !== 'transformation') {
+      const prefix = target.lookupPrefix(MODEL) || 'bpmn';
+      if (!target.lookupPrefix(MODEL)) target.setAttributeNS('http://www.w3.org/2000/xmlns/', 'xmlns:bpmn', MODEL);
+      target.setAttributeNS(XSI, 'xsi:type', `${prefix}:tFormalExpression`);
+    }
+    target.setAttribute('language', XPATH);
+    target.textContent = value;
+  }
+
+  function setMapping(node, changes) {
+    const previous = children(node, MODEL, 'assignment');
+    writeXPath(node, 'transformation', changes.transformation, previous[0] ?? null);
+    const current = changes.rows.filter(row => row.from.trim() || row.to.trim());
+    const kept = new Set(current.map(row => row.index));
+    for (const [index, assignment] of previous.entries()) if (!kept.has(index)) assignment.remove();
+    for (const row of current) {
+      const expression = row.index === null ? node.appendChild(create(node, MODEL, 'bpmn', 'assignment')) : previous[row.index];
+      writeXPath(expression, 'from', row.from, child(expression, MODEL, 'to') ?? null);
+      writeXPath(expression, 'to', row.to);
+    }
+  }
+
+  function loopExpressions(activity) {
+    const standard = child(activity, MODEL, 'standardLoopCharacteristics');
+    const multi = child(activity, MODEL, 'multiInstanceLoopCharacteristics');
+    return {
+      condition: child(standard, MODEL, 'loopCondition')?.textContent ?? '',
+      cardinality: child(multi, MODEL, 'loopCardinality')?.textContent ?? '',
+      completion: child(multi, MODEL, 'completionCondition')?.textContent ?? ''
+    };
+  }
+
+  function setLoopExpressions(activity, fields) {
+    const standard = child(activity, MODEL, 'standardLoopCharacteristics');
+    if (standard) writeXPath(standard, 'loopCondition', fields.condition);
+    const multi = child(activity, MODEL, 'multiInstanceLoopCharacteristics');
+    if (multi) {
+      const before = Array.from(multi.children).find(node => node.namespaceURI === MODEL &&
+        !['documentation', 'extensionElements'].includes(node.localName));
+      writeXPath(multi, 'loopCardinality', fields.cardinality, before ?? null);
+      writeXPath(multi, 'completionCondition', fields.completion);
     }
   }
 
@@ -358,6 +398,6 @@ const BpmnEditorExecutable = (() => {
   }
 
   return { importKind, parseAsset, schemaAsset, typeTarget, validateType, setType, describeService, validateService,
-    setService, availableWsdlOperations, verifyNewService, createServiceBinding, assignment, validateAssignment, setAssignment,
-    diagnostics };
+    setService, availableWsdlOperations, verifyNewService, createServiceBinding, mapping, validateMapping, setMapping,
+    loopExpressions, setLoopExpressions, diagnostics };
 })();

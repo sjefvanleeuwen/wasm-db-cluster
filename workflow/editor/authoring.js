@@ -598,6 +598,10 @@ const BpmnEditorAuthoring = (() => {
       if (local(target.model, 'eventBasedGateway') && ['true', '1'].includes(attribute(target.model, 'instantiate')))
         throw new Error('An instantiating event-based gateway cannot have an incoming sequence flow.');
       const incoming = incomingSequenceFlows(document, target.id);
+      if (attribute(target.model, 'gatewayDirection') === 'Diverging' && incoming.length)
+        throw new Error('A diverging gateway cannot have multiple incoming sequence flows.');
+      if (attribute(source.model, 'gatewayDirection') === 'Converging' && outgoingSequenceFlows(document, source.id).length)
+        throw new Error('A converging gateway cannot have multiple outgoing sequence flows.');
       if (incoming.length && (local(source.model, 'eventBasedGateway') ||
           incoming.some(flow => local(document.index.get(attribute(flow, 'sourceRef')), 'eventBasedGateway'))))
         throw new Error('An event-based gateway target cannot have other incoming sequence flows.');
@@ -865,6 +869,19 @@ const BpmnEditorAuthoring = (() => {
     return Array.from(document.index.values()).filter(node => local(node, 'sequenceFlow') && attribute(node, 'targetRef') === id);
   }
 
+  function outgoingSequenceFlows(document, id) {
+    return Array.from(document.index.values()).filter(node => local(node, 'sequenceFlow') && attribute(node, 'sourceRef') === id);
+  }
+
+  function verifyGatewayDirection(document, model, direction) {
+    if ((attribute(model, 'gatewayDirection') || 'Unspecified') === direction) return;
+    const id = indexId(model);
+    if (direction === 'Diverging' && incomingSequenceFlows(document, id).length > 1)
+      throw new Error('A diverging gateway cannot have multiple incoming sequence flows.');
+    if (direction === 'Converging' && outgoingSequenceFlows(document, id).length > 1)
+      throw new Error('A converging gateway cannot have multiple outgoing sequence flows.');
+  }
+
   function verifyEventGateway(document, model, type, instantiate) {
     if (type === 'Parallel' && !instantiate) throw new Error('Parallel event-based gateways must instantiate the process.');
     if (instantiate && incomingSequenceFlows(document, indexId(model)).length)
@@ -879,7 +896,7 @@ const BpmnEditorAuthoring = (() => {
 
   return { newDocument, palette, scopes, addShape, moveShape, addConnection, availableProcesses, participantProcess,
     verifyPoolChange, setPool, deletion, verifyCalledElement, dataStores, setDataStore, sequenceProperties, verifySequenceProperties,
-    setSequenceProperties, verifyEventGateway, setEventGateway, messages, setMessage, isActivity: model => activities.has(model?.localName),
+    setSequenceProperties, verifyEventGateway, setEventGateway, verifyGatewayDirection, messages, setMessage, isActivity: model => activities.has(model?.localName),
     loopType, setLoop, setDocumentation, isConversation, incompleteConversations, verifyCalledCollaboration,
     availableConversationMessages, selectedConversationMessages: (document, node) => conversationMembers(document, node, 'messageFlowRef'),
     setConversationMessages, addActivityPort: (document, activity, output) => dataPort(document, activity, output).port,

@@ -21,6 +21,7 @@
   const edgeSource = control('edge-source');
   const edgeTarget = control('edge-target');
   const boundsKeys = ['x', 'y', 'width', 'height'];
+  const implementationTasks = new Set(['userTask', 'serviceTask', 'sendTask', 'receiveTask']);
   let documents = new Map();
   let current = null;
   let entries = [];
@@ -449,9 +450,11 @@
         ...bindings.map(binding => option(binding.key, binding.label)));
       const dataAssociation = documentModel.isDataAssociation(entry.model);
       control('xpath-fields').hidden = !dataAssociation;
-      const mapping = dataAssociation ? executable.assignment(entry.model) : {};
-      field('xpath-from').value = mapping.from ?? '';
-      field('xpath-to').value = mapping.to ?? '';
+      if (dataAssociation) {
+        const mapping = executable.mapping(entry.model);
+        field('xpath-transformation').value = mapping.transformation;
+        drawAssignmentRows(mapping.rows);
+      }
       control('store-link').hidden = !store;
       if (store) {
         const currentRef = documentModel.attribute(entry.model, 'dataStoreRef');
@@ -487,8 +490,17 @@
       field('condition').value = sequenceProperties?.expression ?? '';
       control('loop-kind').hidden = !authoring.isActivity(entry.model);
       field('loop-kind').value = authoring.loopType(entry.model);
+      const expressions = executable.loopExpressions(entry.model);
+      field('loop-condition').value = expressions.condition;
+      field('loop-cardinality').value = expressions.cardinality;
+      field('loop-completion').value = expressions.completion;
+      refreshLoopFields();
+      control('task-implementation').hidden = !implementationTasks.has(entry.model.localName);
+      field('task-implementation').value = documentModel.attribute(entry.model, 'implementation');
       const eventGateway = entry.model.localName === 'eventBasedGateway';
       control('event-gateway-type').hidden = !eventGateway;
+      control('gateway-direction').hidden = !entry.model.localName.endsWith('Gateway');
+      field('gateway-direction').value = documentModel.attribute(entry.model, 'gatewayDirection') || 'Unspecified';
       control('gateway-instantiation').hidden = !eventGateway;
       field('event-gateway-type').value = documentModel.attribute(entry.model, 'eventGatewayType') || 'Exclusive';
       field('gateway-instantiation').checked = ['true', '1'].includes(documentModel.attribute(entry.model, 'instantiate'));
@@ -540,6 +552,54 @@
     const source = current.index.get(id);
     field('message-name').value = id === '?new' ? 'Message' : documentModel.attribute(source, 'name');
     control('message-name').hidden = id !== '?new' && !source;
+  }
+
+  function readMapping() {
+    return {
+      transformation: field('xpath-transformation').value,
+      rows: Array.from(control('xpath-assignments').children, row => ({
+        index: row.dataset.index === undefined ? null : Number(row.dataset.index),
+        from: row.querySelector('[data-part=from]').value,
+        to: row.querySelector('[data-part=to]').value
+      }))
+    };
+  }
+
+  function drawAssignmentRows(assignments) {
+    const displayed = assignments.length ? assignments : [{ index: null, from: '', to: '' }];
+    control('xpath-assignments').replaceChildren(...displayed.map(({ index, from, to }, position) => {
+      const row = document.createElement('fieldset');
+      if (index !== null) row.dataset.index = index;
+      const legend = document.createElement('legend');
+      legend.textContent = `Assignment ${position + 1}`;
+      row.append(legend);
+      for (const [part, text] of [['from', from], ['to', to]]) {
+        const label = document.createElement('label');
+        const input = document.createElement('textarea');
+        input.dataset.part = part;
+        input.name = `xpath-${part}${position ? `-${position + 1}` : ''}`;
+        input.rows = 2;
+        input.value = text;
+        label.append(part === 'from' ? 'From' : 'To', input);
+        row.append(label);
+      }
+      if (displayed.length > 1 || index !== null) {
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.textContent = `Remove assignment ${position + 1}`;
+        remove.addEventListener('click', () => drawAssignmentRows(readMapping().rows.filter((_, n) => n !== position)));
+        row.append(remove);
+      }
+      return row;
+    }));
+  }
+
+  function refreshLoopFields() {
+    const activity = authoring.isActivity(entries[selection]?.model);
+    const kind = field('loop-kind').value;
+    control('loop-condition').hidden = !activity || kind !== 'standard';
+    control('loop-cardinality').hidden = !activity || kind === 'none' || kind === 'standard';
+    control('loop-completion').hidden = !activity || kind === 'none' || kind === 'standard';
   }
 
   function propertyList(container, data) {
@@ -855,6 +915,10 @@
   });
   field('message').addEventListener('change', refreshMessageName);
   field('service-operation').addEventListener('input', refreshServiceBinding);
+  field('loop-kind').addEventListener('change', refreshLoopFields);
+  control('add-xpath-assignment').addEventListener('click', () => {
+    drawAssignmentRows([...readMapping().rows, { index: null, from: '', to: '' }]);
+  });
   control('add-participant-mapping').addEventListener('click', () => {
     const entry = entries[selection];
     try {
@@ -900,8 +964,7 @@
       const structure = field('schema-type').value.trim();
       const operation = field('service-operation').value.trim();
       const wsdl = field('wsdl-operation').value;
-      const from = field('xpath-from').value;
-      const to = field('xpath-to').value;
+      const mapping = documentModel.isDataAssociation(entry.model) ? readMapping() : null;
       const [gatewayType, instantiate] = [field('event-gateway-type').value, field('gateway-instantiation').checked];
       if (pool) authoring.verifyPoolChange(current, entry.model, field('process').value, entries);
       const calledElement = call ? authoring.verifyCalledElement(current, documents, entry.model, field('called-element').value) : null;
@@ -914,7 +977,9 @@
       const service = entry.model.localName === 'serviceTask';
       const newBinding = service && wsdl ? executable.verifyNewService(documents, wsdl) : null;
       const serviceChanged = service && !newBinding && executable.validateService(current, documents, entry.model, operation);
-      const assignmentChanged = documentModel.isDataAssociation(entry.model) && executable.validateAssignment(entry.model, from, to);
+      if (mapping) executable.validateMapping(entry.model, mapping);
+      const direction = entry.model.localName.endsWith('Gateway') ? field('gateway-direction').value : null;
+      if (direction) authoring.verifyGatewayDirection(current, entry.model, direction);
       if (entry.kind === 'shape') {
         const previous = documentModel.bounds(entry.geometry);
         const next = readBounds('shape');
@@ -961,13 +1026,24 @@
         render();
       }
       if (sequence) authoring.setSequenceProperties(entry, field('sequence-kind').value, field('condition').value);
-      if (authoring.isActivity(entry.model)) authoring.setLoop(entry.model, field('loop-kind').value);
+      if (authoring.isActivity(entry.model)) {
+        authoring.setLoop(entry.model, field('loop-kind').value);
+        executable.setLoopExpressions(entry.model, { condition: field('loop-condition').value,
+          cardinality: field('loop-cardinality').value, completion: field('loop-completion').value });
+      }
+      if (direction && direction !== (documentModel.attribute(entry.model, 'gatewayDirection') || 'Unspecified'))
+        entry.model.setAttribute('gatewayDirection', direction);
+      if (implementationTasks.has(entry.model.localName)) {
+        const implementation = field('task-implementation').value.trim();
+        if (implementation) entry.model.setAttribute('implementation', implementation);
+        else entry.model.removeAttribute('implementation');
+      }
       if (eventGateway) authoring.setEventGateway(entry.model, gatewayType, instantiate);
       if (eventProperties.definition) events.setProperties(eventProperties, eventChanges);
       if (typeChanged) executable.setType(current, typed, structure);
       if (serviceChanged) executable.setService(entry.model, operation);
       if (newBinding) executable.createServiceBinding(current, documents, entry.model, newBinding);
-      if (assignmentChanged) executable.setAssignment(entry.model, from, to);
+      if (mapping) executable.setMapping(entry.model, mapping);
       authoring.setDocumentation(entry.model, field('documentation').value);
       if (pool) {
         authoring.setPool(current, entry.model, field('process').value, entries);

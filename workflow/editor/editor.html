@@ -119,12 +119,20 @@
         <label id="event-gateway-type" hidden>Gateway event type <select name="event-gateway-type">
           <option value="Exclusive">Exclusive</option><option value="Parallel">Parallel</option>
         </select></label>
+        <label id="gateway-direction" hidden>Gateway direction <select name="gateway-direction">
+          <option value="Unspecified">Unspecified</option><option value="Converging">Converging</option>
+          <option value="Diverging">Diverging</option><option value="Mixed">Mixed</option>
+        </select></label>
         <label id="gateway-instantiation" class="toggle" hidden><input name="gateway-instantiation" type="checkbox">
           Instantiate the process</label>
         <label id="loop-kind" hidden>Loop marker <select name="loop-kind">
           <option value="none">None</option><option value="standard">Standard loop</option>
           <option value="parallel">Parallel multi-instance</option><option value="sequential">Sequential multi-instance</option>
         </select></label>
+        <label id="loop-condition" hidden>XPath loop condition <textarea name="loop-condition" rows="2"></textarea></label>
+        <label id="loop-cardinality" hidden>XPath loop cardinality <textarea name="loop-cardinality" rows="2"></textarea></label>
+        <label id="loop-completion" hidden>XPath completion condition <textarea name="loop-completion" rows="2"></textarea></label>
+        <label id="task-implementation" hidden>Task implementation <input name="task-implementation"></label>
         <label id="trigger-timer-kind" hidden>Timer kind <select name="trigger-timer-kind">
           <option value="">Unspecified</option><option value="timeDate">Date</option>
           <option value="timeDuration">Duration</option><option value="timeCycle">Cycle</option>
@@ -151,9 +159,10 @@
           <button type="button" id="add-waypoint">Add bend</button>
         </fieldset>
         <fieldset id="xpath-fields" hidden>
-          <legend>XPath assignment</legend>
-          <label>From <textarea name="xpath-from" rows="2"></textarea></label>
-          <label>To <textarea name="xpath-to" rows="2"></textarea></label>
+          <legend>XPath data mapping</legend>
+          <label>Transformation <textarea name="xpath-transformation" rows="2"></textarea></label>
+          <div id="xpath-assignments"></div>
+          <button type="button" id="add-xpath-assignment">Add assignment</button>
         </fieldset>
         <fieldset>
           <legend>Label bounds</legend>
