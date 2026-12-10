@@ -226,9 +226,10 @@ with tempfile.TemporaryDirectory() as d:
             assert all(receipt[k]==v for k,v in operation.items()
                        if k not in ('certificateDer','signature','nonce'))
             return receipt
-        def completion_on_disk(slot,index):
+        def completion_replication(slot,index):
             with sqlite3.connect(root/f'node{slot}.sqlite') as conn:
-                return conn.execute('SELECT 1 FROM identity_operation_completions WHERE proposal_index=?',(index,)).fetchone()==(1,)
+                row=conn.execute('SELECT replicated FROM identity_operation_completions WHERE proposal_index=?',(index,)).fetchone()
+                return row[0] if row else None
         l=until(leader)
         denied_on_leader(status_request,alice_token,403)
         denied_on_leader(status_request,revoked_token,403)
@@ -357,7 +358,7 @@ with tempfile.TemporaryDirectory() as d:
             exports=until(matching_checkpoints)
             checkpoint_paths=[]
             for e in exports:
-                assert enroll_receipt['proposalIndex'] in json.loads(e['snapshot'])['identityCompletions']
+                assert enroll_receipt['proposalIndex'] in json.loads(e['snapshot'])['replicatedIdentityCompletions']
                 path=root/f"enrollment-checkpoint-{e['sourceSlot']}.json"
                 path.touch(mode=0o600)
                 path.write_text(json.dumps(e))
@@ -394,7 +395,7 @@ with tempfile.TemporaryDirectory() as d:
                 start(target)
                 state=call(target,'membership')
                 assert not state['voting'] and state['identityRegistry']['catchupOnly'],state
-                assert completion_on_disk(target,enroll_receipt['proposalIndex'])
+                assert completion_replication(target,enroll_receipt['proposalIndex'])==1
                 assert api(target,status_request,root_token)[0]==503
                 for request in recovered_requests:
                     assert call(target,f'receipt {request}')['outcome']=='applied'
@@ -602,50 +603,87 @@ with tempfile.TemporaryDirectory() as d:
             if previous_exe:
                 first=commit(101,1)['revision']
                 second=commit(102,2)['revision']
+                def snapshot_on_disk(slot):
+                    with sqlite3.connect(root/f'node{slot}.sqlite') as conn:
+                        payload=conn.execute('SELECT payload FROM native_raft_snapshot').fetchone()[0]
+                        return json.loads(payload)
                 for i in nodes:
                     call(i,'compact')
                     assert call(i,'status')['base']>=staged['proposalIndex']
-                    with sqlite3.connect(root/f'node{i}.sqlite') as conn:
-                        snapshot=conn.execute('SELECT payload FROM native_raft_snapshot').fetchone()[0]
-                        assert 'identityCompletions' not in json.loads(snapshot)
+                    assert 'identityCompletions' not in snapshot_on_disk(i)
                 cancel={'op':'identityCancelStage','slot':3,'expectedEpoch':'2','stagedFingerprint':fingerprint}
                 l=until(leader)
                 code,cancelled=api(l,cancel,root_token)
                 assert code==202,(code,cancelled)
+                legacy_index=cancelled['proposalIndex']
                 expected_records[3].update(epoch='3',stagedFingerprint='0'*64,stagedPublicKeyFingerprint='0'*64)
                 until(all_staged)
-                for i in nodes:
-                    assert call(i,'status')['base']<cancelled['proposalIndex']
+
+                # The previous release compacted identity mutations without writing receipts.
+                # Select a quorum with compacted logs and leave one voter with retained evidence.
+                for i in (0,1):
+                    assert call(i,'compact')['base']>=legacy_index
+                    assert 'identityCompletions' not in snapshot_on_disk(i)
+                retained=call(2,'status')
+                assert retained['base']<legacy_index<=retained['applied']
 
                 # Coordinated upgrade with the original journals, pins and independent records.
                 for i in list(nodes):stop(i)
                 hard_floors=[json.loads((identity/f'node{i}.hard-state').read_text()) for i in range(3)]
                 exe=current_exe
-                for i in range(3):start(i)
+                for i in (0,1):start(i)
                 until(leader);until(lambda:stable(7));until(all_staged)
+                read_completion(staged['proposalIndex'],404)
+                read_completion(legacy_index,404)
+
+                # Commit a new receipt before restarting voter 2, then require snapshot catch-up.
+                retire={'op':'identityRetire','slot':4,'expectedEpoch':'1',
+                        'activeFingerprint':expected_records[4]['activeFingerprint']}
+                code,retirement=api(until(leader),retire,root_token)
+                assert code==202,(code,retirement)
+                expected_records[4].update(epoch='2',revoked=True)
+                until(all_staged)
+                new_receipt=applied_completion(retirement,retire)
+                replicated_index=new_receipt['proposalIndex']
+                commit(103,3)
+                for i in nodes:
+                    assert call(i,'compact')['base']>retained['last']
+                    assert completion_replication(i,legacy_index) is None
+                    assert completion_replication(i,replicated_index)==1
+                    assert snapshot_on_disk(i)['replicatedIdentityCompletions']==[replicated_index]
+
+                start(2)
+                until(lambda:receipt_all(103));until(lambda:stable(7));until(all_staged)
+                assert call(2,'status')['base']>retained['last']
+                assert completion_replication(2,legacy_index)==0
+                assert completion_replication(2,replicated_index)==1
+                assert snapshot_on_disk(2)['replicatedIdentityCompletions']==[replicated_index]
+                # A fresh snapshot captured by the voter with extra legacy evidence must
+                # still match the snapshots captured by the other voters at the same index.
+                commit(104,4)
+                def matching_upgrade_snapshots():
+                    for i in nodes:call(i,'compact')
+                    snapshots=[snapshot_on_disk(i) for i in nodes]
+                    return snapshots[0] if all(s==snapshots[0] for s in snapshots) else None
+                snapshot=until(matching_upgrade_snapshots)
+                assert snapshot['replicatedIdentityCompletions']==[replicated_index]
+                assert 'identityCompletions' not in snapshot
                 for i in nodes:
                     assert call(i,f'get membershipFacts A {first} 50')[0]['value']=={'v':1}
                     assert call(i,f'get membershipFacts A {second} 50')[0]['value']=={'v':2}
                     floor=json.loads((identity/f'node{i}.hard-state').read_text())
                     assert floor['token']==hard_floors[i]['token']
                     assert floor['term']>=hard_floors[i]['term'] and floor['commit']>=hard_floors[i]['commit']
-                read_completion(staged['proposalIndex'],404)
-                upgraded_receipt=applied_completion(cancelled,cancel)
-                commit(103,3)
-                for i in nodes:
-                    call(i,'compact')
-                    with sqlite3.connect(root/f'node{i}.sqlite') as conn:
-                        snapshot=conn.execute('SELECT payload FROM native_raft_snapshot').fetchone()[0]
-                        assert cancelled['proposalIndex'] in json.loads(snapshot)['identityCompletions']
                 for i in list(nodes):stop(i)
                 for suffix in ('identity','hard-state','security-floor'):
                     record=f'node0.{suffix}'
                     assert (identity/record).read_bytes()==(floor_mirror/record).read_bytes()
                 for i in range(3):start(i)
                 until(leader);until(lambda:stable(7))
-                assert read_completion(cancelled['proposalIndex'])==upgraded_receipt
-                assert receipt_all(103)['outcome']=='applied'
-                print('PASS: coordinated identity upgrade preserves old snapshots, retained operations, history and new writes')
+                assert read_completion(replicated_index)==new_receipt
+                assert completion_replication(2,legacy_index)==0
+                assert until(lambda:receipt_all(104))['outcome']=='applied'
+                print('PASS: coordinated upgrade across different compaction points, local legacy receipts and replicated receipts survive snapshot catch-up and restart')
                 sys.exit(0)
             stage_request_body=completion_request(staged['proposalIndex'])
             denied_on_leader(stage_request_body,alice_token,403)
@@ -698,7 +736,7 @@ with tempfile.TemporaryDirectory() as d:
         assert call(3,'membership')['voting'] and call(3,'status')['base']>0
         if experimental:
             assert call(3,'membership')['identityRegistry']['records']==registry['records']
-            assert completion_on_disk(3,stage_receipt['proposalIndex'])
+            assert completion_replication(3,stage_receipt['proposalIndex'])==1
         assert call(3,f'get membershipFacts A {first} 50')[0]['value']=={'v':1}
         # In a four-member configuration, two remaining voters cannot commit.
         l=until(leader);stopped=[i for i in nodes if i!=l][:2]

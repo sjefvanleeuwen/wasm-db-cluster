@@ -34,10 +34,18 @@ int main(){
  assert(restored.snapshot()==staged.snapshot());
  bad=stagedBytes;bad[4+4*73+7]=1;bad[4+4*73+8]=1;
  assert(!restored.restore(bad)&&restored.snapshot()==staged.snapshot());
- Registry replayed;Command command{};
+ Registry replayed,legacyReplay;Command command{};
  assert(encode({3,0,Action::enroll,a,key_for(a)},command));
+ assert(command[3]==3&&replicates_completion(command));
+ auto legacyCommand=command;legacyCommand[3]=2;
+ assert(!replicates_completion(legacyCommand));
+ assert(legacyReplay.apply_committed(legacyCommand,7));
  assert(replayed.apply_committed(command,7));
  auto original=replayed.snapshot();
+ assert(legacyReplay.snapshot()==original);
+ auto malformedLegacy=legacyCommand;malformedLegacy[5]=4;
+ Change invalidChange{};
+ assert(!decode(malformedLegacy,invalidChange));
  assert(!replayed.apply_committed(command,7));
  for(unsigned pos: {0u,3u,4u,5u}){
   auto invalid=command;invalid[pos]=255;
@@ -47,6 +55,8 @@ int main(){
  assert(!encode({3,1,Action::revoke,b},command));
  assert(encode({3,1,Action::stage,b,key_for(b)},command));
  assert(replayed.apply_committed(command,7));
+ assert(legacyReplay.apply_committed(command,7));
+ assert(legacyReplay.snapshot()==replayed.snapshot());
  assert(encode({3,2,Action::activate,b},command));
  assert(!replayed.apply_committed(command,15));
  assert(replayed.apply_committed(command,7));

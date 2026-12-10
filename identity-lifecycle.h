@@ -16,6 +16,12 @@ enum class Action { enroll, stage, activate, cancel, revoke };
 struct Change { unsigned slot; std::uint64_t expected; Action action; Pin pin{}, publicKey{}; };
 // Canonical command payload, not a proof of authorization or commitment.
 using Command=std::array<unsigned char,78>;
+constexpr unsigned char legacyCommandVersion=2;
+constexpr unsigned char replicatedCompletionVersion=3;
+// Call after decoding; only version 3 guarantees a replicated receipt.
+inline bool replicates_completion(const Command& bytes){
+ return bytes[3]==replicatedCompletionVersion;
+}
 inline bool encode(const Change& c,Command& out){
  unsigned action=0;
  switch(c.action){
@@ -27,20 +33,23 @@ inline bool encode(const Change& c,Command& out){
   default:return false;
  }
  if(c.slot>=slots||((action<=3)==(c.pin==Pin{}))||((action<=2)==(c.publicKey==Pin{})))return false;
- Command b{};b[0]='I';b[1]='D';b[2]='C';b[3]=2;
+ Command b{};b[0]='I';b[1]='D';b[2]='C';b[3]=replicatedCompletionVersion;
  b[4]=static_cast<unsigned char>(c.slot);b[5]=static_cast<unsigned char>(action);
  for(unsigned k=0;k<8;++k)b[6+k]=static_cast<unsigned char>(c.expected>>(8*(7-k)));
  for(unsigned k=0;k<32;++k){b[14+k]=c.pin[k];b[46+k]=c.publicKey[k];}
  out=b;return true;
 }
 inline bool decode(const Command& b,Change& out){
- if(b[0]!='I'||b[1]!='D'||b[2]!='C'||b[3]!=2||b[4]>=slots||b[5]<1||b[5]>5)return false;
+ if(b[0]!='I'||b[1]!='D'||b[2]!='C'||
+    (b[3]!=legacyCommandVersion&&!replicates_completion(b))||b[4]>=slots||b[5]<1||b[5]>5)return false;
  Change c{};c.slot=b[4];
  constexpr Action actions[]={Action::enroll,Action::stage,Action::activate,Action::cancel,Action::revoke};
  c.action=actions[b[5]-1];
  for(unsigned k=0;k<8;++k)c.expected=(c.expected<<8)|b[6+k];
  for(unsigned k=0;k<32;++k){c.pin[k]=b[14+k];c.publicKey[k]=b[46+k];}
- Command canonical{};if(!encode(c,canonical)||canonical!=b)return false;
+ Command canonical{};if(!encode(c,canonical))return false;
+ canonical[3]=b[3];
+ if(canonical!=b)return false;
  out=c;return true;
 }
 class Registry {

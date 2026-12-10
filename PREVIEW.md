@@ -94,7 +94,7 @@ Upgrade the voters and offline recovery tools during a coordinated maintenance w
 2. Update the executables and Wasmer modules together. Keep each slot's data path, identity directory and mirror, runtime, genesis pins, cluster ID, and peer endpoints. Start with `RAFTDB_IDENTITY_MODE=resume`.
 3. Wait for an elected leader and check authenticated `membershipStatus`. Verify the expected voter set, credential epochs, and a known historical read before reopening the cluster to clients.
 
-The newer host reads earlier compacted snapshots and can reconstruct completion receipts for retained committed identity entries. An operation compacted by the older host has no separate completion receipt. Preserve current independent floors during any subsequent recovery. See the [recovery guide](RECOVERY.md) for rollback boundaries.
+The upgraded host reads earlier snapshots and replays version 2 identity commands. A voter can report an older completion receipt if its saved snapshot or retained log contains the evidence. A voter whose older snapshot and log lack that evidence can confirm the current identity state through `membershipStatus`. New version 3 commands produce receipts that travel through snapshot transfer and signed recovery checkpoints. Previous local receipts remain available on the voters that recorded them. Preserve current independent floors during any subsequent recovery. See the [recovery guide](RECOVERY.md) for rollback boundaries.
 
 ## Build the archives locally
 
