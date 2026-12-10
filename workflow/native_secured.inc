@@ -153,6 +153,58 @@ static J publication(Db& db,const J& body,I revision){
  return value;
 }
 
+static J ontology_bindings(Db& db,const J& raw,const J& graph,const J& draft,I revision){
+ require(raw.is_object()&&raw.size()==2&&raw.at("ontology").is_object()&&raw.at("tasks").is_array(),
+         "Invalid workflow ontology bindings");
+ const auto& pin=raw.at("ontology");
+ require(pin.size()==2,"Invalid workflow ontology pin");
+ J scope={{"tenant",draft.at("tenant")},{"catalog",sec_name(pin.at("catalog"))},
+          {"version",sec_name(pin.at("version"))}};
+ const auto version=native_ontology::record(db,native_ontology::versions,
+                        native_ontology::version_key(scope),revision);
+ require(!version.is_null(),"Workflow binding references an unpublished ontology version");
+ const auto& definition=version.at("definition");
+ require(definition.is_object()&&definition.size()==4,"Invalid published ontology definition");
+ std::map<std::string,std::string> properties,rules;
+ for(const auto& item:definition.at("properties"))
+  properties.emplace(sec_name(item.at("id")),item.at("class").get<std::string>()+":"+item.at("type").get<std::string>());
+ for(const auto& item:definition.at("rules"))rules.emplace(sec_name(item.at("id")),"rule");
+ const auto& steps=graph.at("steps");
+ require(raw.at("tasks").size()<=64,"Too many workflow task bindings");
+ J canonical={{"ontology",{{"catalog",scope.at("catalog")},{"version",scope.at("version")},
+                            {"publicationRevision",version.at("publicationRevision")}}},
+              {"tasks",J::array()}};
+ std::set<std::string> elements;
+ for(const auto& task:raw.at("tasks")){
+  require(task.is_object()&&task.size()==4,"Invalid workflow task binding");
+  const auto element=sec_name(task.at("element")),rule=sec_name(task.at("rule"));
+  require(steps.is_object()&&steps.contains(element),"Workflow binding references an unknown task");
+  require(elements.insert(element).second,"Duplicate workflow task binding");
+  require(rules.count(rule),"Workflow binding references an unknown ontology rule");
+  J mapped={{"element",element},{"rule",rule}};
+  for(const char* direction:{"inputs","outputs"}){
+   const auto& mappings=task.at(direction);
+   require(mappings.is_object()&&mappings.size()<=32,"Invalid workflow property mappings");
+   J result=J::object();
+   for(auto item=mappings.begin();item!=mappings.end();++item){
+    sec_name(item.key());
+    require(item.value().is_object()&&item.value().size()==2,"Invalid workflow property mapping");
+    const auto property=sec_name(item.value().at("property"));
+    const auto type=sec_name(item.value().at("type"));
+    const auto found=properties.find(property);
+    require(found!=properties.end(),"Workflow binding references an unknown ontology property");
+    const auto colon=found->second.find(':');
+    require(colon!=std::string::npos&&found->second.substr(colon+1)==type,
+            "Workflow property mapping type does not match ontology");
+    result[item.key()]={{"property",property},{"class",found->second.substr(0,colon)},{"type",type}};
+   }
+   mapped[direction]=std::move(result);
+  }
+  canonical["tasks"].push_back(std::move(mapped));
+ }
+ return canonical;
+}
+
 static J assembled(Db& db,const J& draft,I revision){
  const auto id=draft_id(draft);
  const int count=native_query::count(draft.at("parts"),1,bundle::max_parts);
@@ -178,11 +230,13 @@ static J assembled(Db& db,const J& draft,I revision){
  token=package.at("format")==bundle::token_format;
 #endif
  if(!token){
-  require(package.size()==3&&package.at("format")==bundle::format,"Invalid workflow package");
+  require((package.size()==3||package.size()==4)&&package.at("format")==bundle::format,"Invalid workflow package");
   const auto& graph=package.at("graph");
   require(graph.is_object()&&graph.size()==4&&graph.at("id")==draft.at("definition")&&
           graph.at("version")==draft.at("version"),"Workflow package does not match the draft");
   (void)workflow_replication::definition(db,graph.dump());
+  if(package.contains("bindings"))
+   package["bindings"]=ontology_bindings(db,package.at("bindings"),graph,draft,revision);
  }
  const auto& source=package.at("source");
  require(source.is_object()&&source.size()==2,"Invalid workflow source bundle");
@@ -252,6 +306,13 @@ static bool allowed_upload(const J& body,const Upload& context,const native_doma
   const bool ready=context.package.is_object();
   scope["graph"]=ready?context.package.value("graph",J()):J();
   scope["bundle"]=ready?context.package.at("source"):J();
+  if(ready&&context.package.contains("bindings")){
+   const auto& pin=context.package.at("bindings").at("ontology");
+   const J lookup={{"op","ontologyGet"},{"tenant",body.at("tenant")},
+                   {"catalog",pin.at("catalog")},{"version",pin.at("version")}};
+   if(!native_ontology::allowed(policy,lookup))return false;
+   scope["bindings"]=context.package.at("bindings");
+  }
 #if defined(RAFTDB_BPMN_EXECUTION)
   if(ready&&context.package.contains("program"))
    scope["programFingerprint"]=context.package.at("program").at("fingerprint");
@@ -285,23 +346,30 @@ static int execute_upload(Host& host,const native_domain::Policy& policy){
  const auto key=definition_id(context.draft);
  const auto previous=record(host.db,definitions,key,host.previous);
  const auto& source=context.package.at("source");
+ const J bindings=context.package.value("bindings",J());
 #if defined(RAFTDB_BPMN_EXECUTION)
  if(context.package.contains("program")){
   const auto& program=context.package.at("program");
-  if(!previous.is_null())return previous.value("program",J())==program&&previous.value("bundle",J())==source?0:
+  if(!previous.is_null())return previous.value("program",J())==program&&previous.value("bundle",J())==source&&
+                            previous.value("bindings",J())==bindings?0:
                             reject(host,"workflow-conflict");
-  store(host,definitions,key,J{{"program",program},{"bundle",source},{"format",bundle::token_format},
+  J published={{"program",program},{"bundle",source},{"format",bundle::token_format},
                                {"profile",{{"bpmn","token-execution-v1"},{"dmn",nullptr}}},
-                               {"publisher",body.at("actor")},{"revision",host.revision}});
+                               {"publisher",body.at("actor")},{"revision",host.revision}};
+  if(!bindings.is_null())published["bindings"]=bindings;
+  store(host,definitions,key,published);
   return 0;
  }
 #endif
  const auto& graph=context.package.at("graph");
- if(!previous.is_null())return previous.value("graph",J())==graph&&previous.value("bundle",J())==source?0:
+ if(!previous.is_null())return previous.value("graph",J())==graph&&previous.value("bundle",J())==source&&
+                           previous.value("bindings",J())==bindings?0:
                            reject(host,"workflow-conflict");
- store(host,definitions,key,J{{"graph",graph},{"bundle",source},{"format",bundle::format},
+ J published={{"graph",graph},{"bundle",source},{"format",bundle::format},
                              {"profile",{{"bpmn","linear-event-graph-v1"},{"dmn",nullptr}}},
-                             {"publisher",body.at("actor")},{"revision",host.revision}});
+                             {"publisher",body.at("actor")},{"revision",host.revision}};
+ if(!bindings.is_null())published["bindings"]=bindings;
+ store(host,definitions,key,published);
  return 0;
 }
 

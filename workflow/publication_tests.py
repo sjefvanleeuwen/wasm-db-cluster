@@ -30,7 +30,11 @@ def package():
            '<bpmndi:BPMNShape id="startShape" bpmnElement="start"><dc:Bounds x="10" y="10" width="36" height="36"/>'
            '</bpmndi:BPMNShape></bpmndi:BPMNPlane></bpmndi:BPMNDiagram>\r\n</bpmn:definitions>\r\n').encode()
     payload = {'format': 'raftdb-bpmn-bundle-v1', 'graph': graph,
-               'source': {'entry': 'approval.bpmn', 'files': {'approval.bpmn': base64.b64encode(xml).decode()}}}
+               'source': {'entry': 'approval.bpmn', 'files': {'approval.bpmn': base64.b64encode(xml).decode()}},
+               'bindings': {'ontology': {'catalog': 'procurement', 'version': 'v1'}, 'tasks': [{
+                   'element': steps[1], 'rule': 'supplier-is-organization',
+                   'inputs': {'orderTotal': {'property': 'order-total', 'type': 'decimal'}},
+                   'outputs': {'deliveryDate': {'property': 'delivery-date', 'type': 'date'}}}]}}
     assert len(json.dumps(graph, separators=(',', ':')).encode()) > 511
     return payload, xml, steps, transitions
 
@@ -60,12 +64,83 @@ def verify_publication(api, submit, token, leader, until, call, start, stop):
             return result
         return until(once)
 
+    catalog_sequence = 0
+
+    def catalog_request(body, actor=alice):
+        nonlocal catalog_sequence
+        catalog_sequence += 1
+        return request({**body, 'ik': f'workflow-binding-catalog-{catalog_sequence}'}, actor)
+
     def encoded(package):
         data = json.dumps(package, separators=(',', ':')).encode()
         return [data[i:i+96].hex() for i in range(0, len(data), 96)]
 
+    def candidate(value, draft_id, actor=alice, deploy_status=409):
+        candidate_graph = value['graph']
+        scope = {'tenant': 'A', 'definition': candidate_graph['id'], 'version': candidate_graph['version']}
+        staged = {'tenant': 'A', 'draft': draft_id}
+        chunks = encoded(value)
+        request({'op': 'workflowDraft', **scope, **staged, 'ik': draft_id + '-draft', 'parts': len(chunks)}, actor)
+        for index, chunk in enumerate(chunks):
+            request({'op': 'workflowPart', **staged, 'ik': f'{draft_id}-part-{index}', 'index': index, 'hex': chunk}, actor)
+        return request({'op': 'workflowDeploy', **staged, 'ik': draft_id + '-deploy'}, actor, deploy_status)
+
+    def rejected_binding(draft_id, change):
+        invalid = json.loads(json.dumps(manifest))
+        invalid['graph']['id'] = 'SupplierApproval' + draft_id
+        invalid['graph']['version'] = 'v1'
+        change(invalid['bindings'])
+        result = candidate(invalid, draft_id)
+        assert result.get('outcome') == 'workflow-invalid', (draft_id, result)
+
     manifest, xml, steps, transitions = package()
     graph = manifest['graph']
+    # Publish a small versioned catalog so the BPMN package can resolve all
+    # task-level rule and typed property references before immutable deploy.
+    submit('secIdentity', actor='root', subject='alice', value={
+        'tenant': 'A', 'roles': ['writer', 'ontology-author', 'ontology-reviewer', 'ontology-publisher']})
+    ontology = {'classes': [{'id': 'order', 'name': 'Purchase Order'}],
+                'properties': [{'id': 'order-total', 'name': 'Order total', 'class': 'order', 'type': 'decimal'},
+                               {'id': 'delivery-date', 'name': 'Delivery date', 'class': 'order', 'type': 'date'}],
+                'relationships': [],
+                'rules': [{'id': 'supplier-is-organization', 'kind': 'subclass',
+                           'child': 'order', 'parent': 'order'}]}
+    ontology['classes'].append({'id': 'organization', 'name': 'Organization'})
+    ontology['rules'][0].update({'child': 'order', 'parent': 'organization'})
+    ontology_data = json.dumps(ontology, separators=(',', ':')).encode()
+    ontology_parts = [ontology_data[i:i+96].hex() for i in range(0, len(ontology_data), 96)]
+    catalog_request({'op': 'ontologyDraft', 'tenant': 'A', 'catalog': 'procurement', 'version': 'v1',
+                     'draft': 'procurement-v1', 'parts': len(ontology_parts), 'source': 'urn:test:procurement-v1'})
+    for index, chunk in enumerate(ontology_parts):
+        catalog_request({'op': 'ontologyPart', 'tenant': 'A', 'draft': 'procurement-v1', 'index': index, 'hex': chunk})
+    catalog_request({'op': 'ontologyValidate', 'tenant': 'A', 'draft': 'procurement-v1'})
+    catalog_request({'op': 'ontologyReview', 'tenant': 'A', 'draft': 'procurement-v1'})
+    catalog_published = catalog_request({'op': 'ontologyPublish', 'tenant': 'A', 'draft': 'procurement-v1'})
+    rejected_binding('missing-version', lambda bindings: bindings['ontology'].update(version='missing'))
+    rejected_binding('missing-rule', lambda bindings: bindings['tasks'][0].update(rule='unknown-rule'))
+    rejected_binding('missing-property', lambda bindings: bindings['tasks'][0]['inputs']['orderTotal'].update(property='unknown-property'))
+    rejected_binding('wrong-property-type', lambda bindings: bindings['tasks'][0]['inputs']['orderTotal'].update(type='string'))
+
+    # A same-named version published only in tenant B cannot satisfy tenant A's pin.
+    submit('secIdentity', actor='root', subject='ontology-b-admin', value={
+        'tenant': 'B', 'roles': ['ontology-author', 'ontology-reviewer', 'ontology-publisher']})
+    tenant_b = token('ontology-b-admin')
+    foreign_model = {'classes': [{'id': 'order', 'name': 'Purchase Order'}], 'properties': [],
+                     'relationships': [], 'rules': []}
+    foreign_data = json.dumps(foreign_model, separators=(',', ':')).encode()
+    foreign_parts = [foreign_data[i:i+96].hex() for i in range(0, len(foreign_data), 96)]
+    catalog_request({'op': 'ontologyDraft', 'tenant': 'B', 'catalog': 'procurement', 'version': 'v2',
+                     'draft': 'foreign-v2', 'parts': len(foreign_parts), 'source': 'urn:test:foreign-v2'}, tenant_b)
+    for index, chunk in enumerate(foreign_parts):
+        catalog_request({'op': 'ontologyPart', 'tenant': 'B', 'draft': 'foreign-v2', 'index': index, 'hex': chunk}, tenant_b)
+    for op in ('ontologyValidate', 'ontologyReview', 'ontologyPublish'):
+        catalog_request({'op': op, 'tenant': 'B', 'draft': 'foreign-v2'}, tenant_b)
+    rejected_binding('cross-tenant-version', lambda bindings: bindings['ontology'].update(version='v2'))
+    hidden = json.loads(json.dumps(manifest))
+    hidden['graph']['id'] = 'HiddenCatalogWorkflow'
+    hidden['graph']['version'] = 'v1'
+    hidden_status = candidate(hidden, 'hidden-catalog', colleague, 403)
+    assert hidden_status.get('outcome') == 'rejected: authorization denied', hidden_status
     scope = {'tenant': 'A', 'definition': graph['id'], 'version': graph['version']}
     read = {'op': 'workflowDefinition', **scope}
     staged = {'tenant': 'A', 'draft': 'large-approval'}
@@ -104,6 +179,15 @@ def verify_publication(api, submit, token, leader, until, call, start, stop):
     definition = request(read)
     assert definition['graph'] == graph and definition['publisher'] == 'alice'
     assert definition['bundle'] == manifest['source']
+    assert definition['bindings']['ontology'] == {'catalog': 'procurement', 'version': 'v1',
+                                                   'publicationRevision': catalog_published['publicationRevision']}
+    assert definition['bindings']['tasks'] == [{
+        'element': steps[1], 'rule': 'supplier-is-organization',
+        'inputs': {'orderTotal': {'property': 'order-total', 'class': 'order', 'type': 'decimal'}},
+        'outputs': {'deliveryDate': {'property': 'delivery-date', 'class': 'order', 'type': 'date'}}}]
+    changed_bindings = json.loads(json.dumps(manifest))
+    changed_bindings['bindings']['tasks'][0]['inputs'] = {}
+    assert candidate(changed_bindings, 'binding-immutable', deploy_status=409).get('outcome') == 'workflow-conflict'
     assert base64.b64decode(definition['bundle']['files']['approval.bpmn'], validate=True) == xml
     request({**read, 'revision': deployed['publicationRevision'] - 1}, status=404)
     assert request({**read, 'revision': deployed['publicationRevision']}) == definition
