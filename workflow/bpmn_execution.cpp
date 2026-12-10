@@ -18,9 +18,10 @@ constexpr auto xpath_uri = "http://www.w3.org/1999/XPath";
 constexpr auto xsi_ns = "http://www.w3.org/2001/XMLSchema-instance";
 constexpr auto xsd_ns = "http://www.w3.org/2001/XMLSchema";
 constexpr std::size_t max_nodes = 256, max_flows = 512, max_live = 1024;
+constexpr std::size_t process_scope = max_nodes, max_scope_depth = 16;
 constexpr std::size_t max_dispatches = 4096;
 
-enum class Kind { start, end, task, work, catch_event, boundary, receive, exclusive, parallel, inclusive, event_based, complex };
+enum class Kind { start, end, task, work, subprocess, catch_event, boundary, receive, exclusive, parallel, inclusive, event_based, complex };
 enum class Trigger { message, signal };
 enum class ScalarType { boolean, number, string };
 
@@ -32,6 +33,7 @@ struct Binding {
 struct Node {
  std::string id;
  Kind kind;
+ std::size_t container;
  std::vector<std::size_t> incoming, outgoing;
  std::optional<std::size_t> fallback;
  std::map<std::string,std::string> input_map, output_map;
@@ -49,6 +51,11 @@ struct Flow {
  std::string condition;
 };
 
+struct ScopeDefinition {
+ std::size_t initial = 0;
+ std::vector<std::size_t> nodes;
+};
+
 struct Process {
  std::string id, version;
  std::vector<Node> nodes;
@@ -57,7 +64,7 @@ struct Process {
  std::map<std::string,std::string> aliases;
  std::map<std::string,Trigger> triggers;
  std::map<std::string,std::vector<Binding>> message_keys;
- std::size_t initial = 0;
+ std::map<std::size_t,ScopeDefinition> scopes;
 };
 
 struct Pending {
@@ -67,16 +74,38 @@ struct Pending {
  std::optional<Instant> due;
  std::uint64_t attached_to = 0;
  std::set<std::size_t> fired_boundary_timers;
+ std::uint64_t scope = 0;
+};
+
+struct Race {
+ std::size_t node;
+ std::uint64_t scope;
+};
+
+struct Marking {
+ std::map<std::size_t,std::size_t> tokens;
+ std::map<std::size_t,std::set<std::size_t>> resetting;
+
+ std::size_t count(std::size_t flow) const {
+  const auto found = tokens.find(flow);
+  return found == tokens.end() ? 0 : found->second;
+ }
+};
+
+struct ActiveScope {
+ std::size_t container;
+ std::uint64_t parent;
+ Marking marking;
 };
 
 struct State {
  bool started = false;
- std::vector<std::size_t> tokens;
+ // Scope zero is the process. Every other scope is keyed by its owning activity activation.
+ std::map<std::uint64_t,ActiveScope> scopes{{0,{process_scope,0,{}}}};
  std::map<std::uint64_t,Pending> work;
  Values data;
  std::uint64_t next = 1;
- std::map<std::size_t,std::set<std::size_t>> resetting;
- std::map<std::uint64_t,std::size_t> races;
+ std::map<std::uint64_t,Race> races;
 };
 
 bool in_ns(xmlNode* node, const char* uri) {
@@ -243,6 +272,7 @@ Kind node_kind(xmlNode* node) {
  if (is(node,"endEvent")) return Kind::end;
  if (is(node,"task")) return Kind::task;
  if (is(node,"userTask") || is(node,"manualTask") || is(node,"serviceTask")) return Kind::work;
+ if (is(node,"subProcess")) return Kind::subprocess;
  if (is(node,"intermediateCatchEvent")) return Kind::catch_event;
  if (is(node,"boundaryEvent")) return Kind::boundary;
  if (is(node,"receiveTask")) return Kind::receive;
@@ -260,6 +290,10 @@ bool decision(Kind kind) {
 
 bool external(Kind kind) {
  return kind == Kind::work || kind == Kind::catch_event || kind == Kind::boundary || kind == Kind::receive;
+}
+
+bool boundary_owner(Kind kind) {
+ return kind == Kind::work || kind == Kind::receive || kind == Kind::subprocess;
 }
 
 std::pair<std::string,std::string> qname(xmlNode* node, const std::string& value) {
@@ -355,6 +389,12 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
  }
  if (!attr(element,"operationRef").empty())
   reject(element,"bound services require an operation runtime");
+ if (node.kind == Kind::subprocess) {
+  const auto event = attr(element,"triggeredByEvent");
+  if (!event.empty() && event != "false" && event != "0")
+   reject(element,"event subprocesses require a separate execution profile");
+  return; // Its children are compiled in their lexical scope.
+ }
  if (node.kind == Kind::receive) {
   node.trigger = trigger_reference(element,process,Trigger::message);
   node.trigger_type = Trigger::message;
@@ -373,6 +413,9 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
  bool has_ports = false;
  for (auto* child : elements(element)) {
   if (is(child,"incoming") || is(child,"outgoing")) continue;
+  if (node.container != process_scope &&
+      (is(child,"ioSpecification") || is(child,"dataInputAssociation") || is(child,"dataOutputAssociation")))
+   reject(child,"subprocess task data mappings require a scoped data profile");
   if (node.kind == Kind::complex && is(child,"activationCondition") && node.activation_condition.empty()) {
    node.activation_condition = expression(child,language);
    continue;
@@ -493,6 +536,58 @@ void load_correlation(Process& model, xmlNode* subscription, xmlNode* collaborat
  }
 }
 
+void load_scope(Process& model, xmlNode* element, std::size_t container, std::size_t depth,
+                std::vector<xmlNode*>& nodes, std::vector<std::pair<xmlNode*,std::size_t>>& flows,
+                std::vector<xmlNode*>& aliases, xmlNode*& subscription) {
+ if (depth > max_scope_depth) reject(element,"embedded subprocess nesting limit exceeded");
+ auto& scope = model.scopes[container];
+ std::size_t starts = 0, ends = 0;
+ for (auto* child : elements(element)) {
+  if (container != process_scope && (is(child,"incoming") || is(child,"outgoing"))) continue;
+  if (is(child,"sequenceFlow")) {
+   if (flows.size() == max_flows) reject(child,"executable model exceeds its flow limit");
+   flows.emplace_back(child,container);
+   continue;
+  }
+  if (container == process_scope) {
+   if (is(child,"correlationSubscription") && !subscription) {
+    subscription = child;
+    continue;
+   }
+   if (is(child,"dataObjectReference")) {
+    aliases.push_back(child);
+    continue;
+   }
+   if (is(child,"dataObject")) {
+    const auto collection = attr(child,"isCollection");
+    if (!attr(child,"itemSubjectRef").empty() || (!collection.empty() && collection!="false" && collection!="0") ||
+        !elements(child).empty()) reject(child,"only untyped scalar data objects are supported");
+    const auto id = required_id(child);
+    model.aliases.emplace(id,id);
+    continue;
+   }
+  }
+  const auto id = required_id(child);
+  const auto kind = node_kind(child);
+  const auto index = nodes.size();
+  if (index == max_nodes) reject(child,"executable model exceeds its node limit");
+  if (kind == Kind::start) {
+   scope.initial = index;
+   ++starts;
+  }
+  if (kind == Kind::end) ++ends;
+  scope.nodes.push_back(index);
+  model.node_ids.emplace(id,index);
+  nodes.push_back(child);
+  auto& node = model.nodes.emplace_back();
+  node.id = id;
+  node.kind = kind;
+  node.container = container;
+  if (kind == Kind::subprocess) load_scope(model,child,index,depth+1,nodes,flows,aliases,subscription);
+ }
+ if (starts != 1 || ends == 0) reject(element,"one None start and at least one None end event per scope are required");
+}
+
 Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xml) {
  const auto inspection = bundle.inspect();
  if (!inspection.diagnostics.empty()) {
@@ -526,39 +621,13 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
  result.version = bundle.version();
  auto language = attr(definitions,"expressionLanguage");
  if (language.empty()) language = xpath_uri;
- std::vector<xmlNode*> nodes, flows;
+ std::vector<xmlNode*> nodes, aliases;
+ std::vector<std::pair<xmlNode*,std::size_t>> flows;
  auto& node_ids = result.node_ids;
  auto& flow_ids = result.flow_ids;
- std::vector<xmlNode*> aliases;
- std::size_t starts = 0, ends = 0;
- for (auto* child : elements(process)) {
-  if (is(child,"sequenceFlow")) flows.push_back(child);
-  else if (is(child,"correlationSubscription") && !subscription) subscription = child;
-  else if (is(child,"dataObjectReference")) aliases.push_back(child);
-  else if (is(child,"dataObject")) {
-   const auto collection = attr(child,"isCollection");
-   if (!attr(child,"itemSubjectRef").empty() || (!collection.empty() && collection!="false" && collection!="0") ||
-       !elements(child).empty()) reject(child,"only untyped scalar data objects are supported");
-   const auto id = required_id(child);
-   result.aliases.emplace(id,id);
-  } else {
-   const auto id = required_id(child);
-   const auto kind = node_kind(child);
-   if (kind == Kind::start) {
-    result.initial = nodes.size();
-    ++starts;
-   }
-   if (kind == Kind::end) ++ends;
-   node_ids.emplace(id,nodes.size());
-   nodes.push_back(child);
-   auto& node = result.nodes.emplace_back();
-   node.id = id;
-   node.kind = kind;
-  }
- }
- if (nodes.size() > max_nodes || flows.size() > max_flows || result.aliases.size()+aliases.size() > max_nodes)
-  reject(process,"executable model exceeds its node, flow or data-object limit");
- if (starts != 1 || ends == 0) reject(process,"one None start and at least one None end event are required");
+ load_scope(result,process,process_scope,0,nodes,flows,aliases,subscription);
+ if (result.aliases.size()+aliases.size() > max_nodes)
+  reject(process,"executable model exceeds its data-object limit");
  for (auto* alias : aliases) {
   const auto target = attr(alias,"dataObjectRef");
   const auto found = result.aliases.find(target);
@@ -572,19 +641,20 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
   node_details(nodes[i],result,node,language);
   if (node.kind != Kind::boundary) continue;
   const auto owner = node_ids.find(local_reference(nodes[i],attr(nodes[i],"attachedToRef")));
-  if (owner == node_ids.end() ||
-      (result.nodes[owner->second].kind != Kind::work && result.nodes[owner->second].kind != Kind::receive))
-   reject(nodes[i],"boundary event requires a supported waiting activity in this process");
+  if (owner == node_ids.end() || result.nodes[owner->second].container != node.container ||
+      !boundary_owner(result.nodes[owner->second].kind))
+   reject(nodes[i],"boundary event requires a supported activity in its own scope");
   node.attached_to = owner->second;
   result.nodes[owner->second].boundaries.push_back(i);
  }
  load_correlation(result,subscription,collaboration,properties,language);
- for (auto* flow : flows) {
+ for (const auto& [flow,container] : flows) {
   const auto id = required_id(flow);
   const auto source = node_ids.find(attr(flow,"sourceRef"));
   const auto target = node_ids.find(attr(flow,"targetRef"));
-  if (source == node_ids.end() || target == node_ids.end())
-   reject(flow,"sequence flow must connect two nodes in this process");
+  if (source == node_ids.end() || target == node_ids.end() ||
+      result.nodes[source->second].container != container || result.nodes[target->second].container != container)
+   reject(flow,"sequence flow must connect two nodes in its own scope");
   auto& from = result.nodes[source->second];
   auto& to = result.nodes[target->second];
   std::string condition;
@@ -689,8 +759,16 @@ struct Execution::Impl {
  State state;
 
  explicit Impl(std::shared_ptr<const Program::Data> pinned)
-  : program(std::move(pinned)), model(program->model) {
-  state.tokens.resize(model.flows.size());
+  : program(std::move(pinned)), model(program->model) {}
+
+ ScopeMarking save_marking(const Marking& marking) const {
+  ScopeMarking saved;
+  for (const auto& [flow,count] : marking.tokens) saved.tokens.emplace(model.flows[flow].id,count);
+  for (const auto& [gateway,consumed] : marking.resetting) {
+   auto& marked = saved.resetting[model.nodes[gateway].id];
+   for (auto flow : consumed) marked.push_back(model.flows[flow].id);
+  }
+  return saved;
  }
 
  Checkpoint checkpoint() const {
@@ -699,21 +777,51 @@ struct Execution::Impl {
   result.started = state.started;
   result.next_activation = state.next;
   result.data = state.data;
-  for (std::size_t flow = 0; flow < state.tokens.size(); ++flow)
-   if (state.tokens[flow]) result.tokens.emplace(model.flows[flow].id,state.tokens[flow]);
+  auto root = save_marking(state.scopes.at(0).marking);
+  result.tokens = std::move(root.tokens);
+  result.resetting = std::move(root.resetting);
+  for (const auto& [id,scope] : state.scopes)
+   if (id) result.scopes.emplace(id,SubprocessScope{model.nodes[scope.container].id,scope.parent,
+                                                    save_marking(scope.marking)});
   for (const auto& [activation,work] : state.work) {
-   CheckpointWork pending{model.nodes[work.node].id,work.inputs,work.race,work.due,work.attached_to,{}};
+   CheckpointWork pending{model.nodes[work.node].id,work.inputs,work.race,work.due,work.attached_to,{},work.scope};
    for (auto boundary : work.fired_boundary_timers)
     pending.fired_boundary_timers.push_back(model.nodes[boundary].id);
    result.work.emplace(activation,std::move(pending));
   }
-  for (const auto& [gateway,consumed] : state.resetting) {
-   auto& marked = result.resetting[model.nodes[gateway].id];
-   for (auto flow : consumed) marked.push_back(model.flows[flow].id);
-  }
-  for (const auto& [activation,node] : state.races)
-   result.races.emplace(activation,model.nodes[node].id);
+  for (const auto& [activation,race] : state.races)
+   result.races.emplace(activation,CheckpointRace{model.nodes[race.node].id,race.scope});
   return result;
+ }
+
+ void restore_marking(ActiveScope& scope, const std::map<std::string,std::size_t>& tokens,
+                      const std::map<std::string,std::vector<std::string>>& resetting, std::size_t& live) const {
+  for (const auto& [id,count] : tokens) {
+   const auto at = model.flow_ids.find(id);
+   if (at == model.flow_ids.end() || model.nodes[model.flows[at->second].source].container != scope.container ||
+       count == 0 || count > max_live-live)
+    throw std::invalid_argument("invalid sequence-flow tokens in BPMN checkpoint scope");
+   scope.marking.tokens.emplace(at->second,count);
+   live += count;
+  }
+  for (const auto& [id,flows] : resetting) {
+   const auto at = model.node_ids.find(id);
+   if (at == model.node_ids.end() || model.nodes[at->second].kind != Kind::complex ||
+       model.nodes[at->second].container != scope.container || flows.empty() || flows.size() > model.flows.size())
+    throw std::invalid_argument("invalid complex gateway in BPMN checkpoint scope");
+   auto& consumed = scope.marking.resetting[at->second];
+   for (const auto& flow : flows) {
+    const auto index = model.flow_ids.find(flow);
+    if (index == model.flow_ids.end() || model.flows[index->second].target != at->second ||
+        !consumed.insert(index->second).second)
+     throw std::invalid_argument("invalid complex gateway inputs in BPMN checkpoint");
+   }
+  }
+ }
+
+ bool in_scope(const State& current, std::uint64_t scope, std::uint64_t activation, const Node& node) const {
+  const auto found = current.scopes.find(scope);
+  return scope < activation && found != current.scopes.end() && found->second.container == node.container;
  }
 
  void restore(const Checkpoint& saved) {
@@ -721,25 +829,29 @@ struct Execution::Impl {
    throw std::invalid_argument("checkpoint belongs to a different BPMN program or format");
   if (!saved.started) {
    if (saved.next_activation != 1 || !saved.tokens.empty() || !saved.work.empty() ||
-       !saved.data.empty() || !saved.resetting.empty() || !saved.races.empty())
+       !saved.data.empty() || !saved.resetting.empty() || !saved.races.empty() || !saved.scopes.empty())
     throw std::invalid_argument("unstarted BPMN checkpoint contains execution state");
    return;
   }
   if (saved.next_activation < 2 || saved.tokens.size() > model.flows.size() ||
       saved.resetting.size() > model.nodes.size() || saved.races.size() > saved.work.size() ||
-      saved.work.size() > max_live || saved.data.size() > 2*max_nodes)
+      saved.scopes.size() > saved.work.size() || saved.work.size() > max_live || saved.data.size() > 2*max_nodes)
    throw std::invalid_argument("BPMN checkpoint exceeds execution bounds");
   State loaded;
   loaded.started = true;
   loaded.next = saved.next_activation;
-  loaded.tokens.resize(model.flows.size());
   auto live = saved.work.size();
-  for (const auto& [id,count] : saved.tokens) {
-   const auto at = model.flow_ids.find(id);
-   if (at == model.flow_ids.end() || count == 0 || count > max_live-live)
-    throw std::invalid_argument("invalid sequence-flow tokens in BPMN checkpoint");
-   loaded.tokens[at->second] = count;
-   live += count;
+  restore_marking(loaded.scopes.at(0),saved.tokens,saved.resetting,live);
+  for (const auto& [id,scope] : saved.scopes) {
+   const auto node = model.node_ids.find(scope.element);
+   const auto owner = saved.work.find(id);
+   if (id < 2 || id >= loaded.next || node == model.node_ids.end() ||
+       model.nodes[node->second].kind != Kind::subprocess ||
+       !in_scope(loaded,scope.parent,id,model.nodes[node->second]) ||
+       owner == saved.work.end() || owner->second.element != scope.element || owner->second.scope != scope.parent)
+    throw std::invalid_argument("invalid embedded subprocess in BPMN checkpoint");
+   auto& child = loaded.scopes.emplace(id,ActiveScope{node->second,scope.parent,{}}).first->second;
+   restore_marking(child,scope.marking.tokens,scope.marking.resetting,live);
   }
   for (const auto& [key,value] : saved.data) {
    const auto alias = model.aliases.find(key);
@@ -748,25 +860,13 @@ struct Execution::Impl {
    check_value(value);
    loaded.data.emplace(key,value);
   }
-  for (const auto& [id,flows] : saved.resetting) {
-   const auto at = model.node_ids.find(id);
-   if (at == model.node_ids.end() || model.nodes[at->second].kind != Kind::complex ||
-       flows.empty() || flows.size() > model.flows.size())
-    throw std::invalid_argument("invalid complex gateway in BPMN checkpoint");
-   auto& consumed = loaded.resetting[at->second];
-   for (const auto& flow : flows) {
-    const auto index = model.flow_ids.find(flow);
-    if (index == model.flow_ids.end() || model.flows[index->second].target != at->second ||
-        !consumed.insert(index->second).second)
-     throw std::invalid_argument("invalid complex gateway inputs in BPMN checkpoint");
-   }
-  }
-  for (const auto& [activation,id] : saved.races) {
-   const auto at = model.node_ids.find(id);
+  for (const auto& [activation,race] : saved.races) {
+   const auto at = model.node_ids.find(race.element);
    if (activation < 2 || activation >= loaded.next || at == model.node_ids.end() ||
-       model.nodes[at->second].kind != Kind::event_based || saved.work.count(activation))
+       model.nodes[at->second].kind != Kind::event_based || saved.work.count(activation) ||
+       !in_scope(loaded,race.scope,activation,model.nodes[at->second]))
     throw std::invalid_argument("invalid event race in BPMN checkpoint");
-   loaded.races.emplace(activation,at->second);
+   loaded.races.emplace(activation,Race{at->second,race.scope});
   }
   std::map<std::uint64_t,std::set<std::size_t>> alternatives, listeners;
   for (const auto& [activation,work] : saved.work) {
@@ -774,14 +874,17 @@ struct Execution::Impl {
    if (activation < 2 || activation >= loaded.next || at == model.node_ids.end())
     throw std::invalid_argument("invalid work activation in BPMN checkpoint");
    const auto& node = model.nodes[at->second];
-   if (!external(node.kind) || work.inputs.size() != node.input_map.size() ||
+   if (!in_scope(loaded,work.scope,activation,node) ||
+       (!external(node.kind) && node.kind != Kind::subprocess) ||
+       (node.kind == Kind::subprocess && !saved.scopes.count(activation)) ||
+       work.inputs.size() != node.input_map.size() ||
        work.due.has_value() != node.duration.has_value())
     throw std::invalid_argument("invalid work inputs in BPMN checkpoint");
    for (const auto& [key,value] : work.inputs) {
     if (!node.input_map.count(key)) throw std::invalid_argument("unknown work input in BPMN checkpoint");
     check_value(value);
    }
-   Pending pending{at->second,work.inputs,work.race,work.due,work.attached_to,{}};
+   Pending pending{at->second,work.inputs,work.race,work.due,work.attached_to,{},work.scope};
    for (const auto& id : work.fired_boundary_timers) {
     const auto timer = model.node_ids.find(id);
     if (timer == model.node_ids.end()) throw std::invalid_argument("unknown fired BPMN boundary timer");
@@ -793,6 +896,7 @@ struct Execution::Impl {
    if (node.attached_to) {
     const auto owner = loaded.work.find(work.attached_to);
     if (work.race || owner == loaded.work.end() || owner->second.node != *node.attached_to ||
+        owner->second.scope != work.scope ||
         owner->second.fired_boundary_timers.count(at->second) ||
         !listeners[work.attached_to].insert(at->second).second)
      throw std::invalid_argument("invalid BPMN boundary attachment in checkpoint");
@@ -800,14 +904,15 @@ struct Execution::Impl {
     const auto origin = model.flows[node.incoming.front()].source;
     const bool racing = model.nodes[origin].kind == Kind::event_based;
     if (work.attached_to || racing != (work.race != 0) || (racing &&
-        (work.race >= activation || !loaded.races.count(work.race) || loaded.races.at(work.race) != origin ||
+        (work.race >= activation || !loaded.races.count(work.race) || loaded.races.at(work.race).node != origin ||
+         loaded.races.at(work.race).scope != work.scope ||
          !alternatives[work.race].insert(at->second).second)))
      throw std::invalid_argument("invalid pending event alternative in BPMN checkpoint");
    }
    loaded.work.emplace(activation,std::move(pending));
   }
-  for (const auto& [activation,gateway] : loaded.races)
-   if (alternatives[activation].size() != model.nodes[gateway].outgoing.size())
+  for (const auto& [activation,race] : loaded.races)
+   if (alternatives[activation].size() != model.nodes[race.node].outgoing.size())
     throw std::invalid_argument("incomplete event race in BPMN checkpoint");
   for (const auto& [activation,work] : loaded.work) {
    const auto found = listeners.find(activation);
@@ -815,32 +920,32 @@ struct Execution::Impl {
    if (armed+work.fired_boundary_timers.size() != model.nodes[work.node].boundaries.size())
     throw std::invalid_argument("incomplete BPMN boundary activity in checkpoint");
   }
-  for (std::size_t i = 0; i < model.nodes.size(); ++i)
-   if (enabled(loaded,i)) throw std::invalid_argument("BPMN checkpoint has enabled internal work");
+  if (next_enabled(loaded) || completed_scope(loaded))
+   throw std::invalid_argument("BPMN checkpoint has enabled internal work");
   state = std::move(loaded);
  }
 
  ExecutionStep snapshot(const State& current, std::vector<TraceEvent> trace = {}) const {
-  ExecutionStep result{Status::ready, std::move(trace), {}, {}, current.data, {}};
-  for (std::size_t i = 0; i < current.tokens.size(); ++i)
-   if (current.tokens[i]) result.tokens.emplace(model.flows[i].id,current.tokens[i]);
+  auto root = save_marking(current.scopes.at(0).marking);
+  ExecutionStep result{Status::ready,std::move(trace),std::move(root.tokens),{},current.data,
+                       std::move(root.resetting),{}};
+  for (const auto& [id,scope] : current.scopes)
+   if (id) result.scopes.emplace(id,SubprocessScope{model.nodes[scope.container].id,scope.parent,
+                                                    save_marking(scope.marking)});
   for (const auto& [activation, work] : current.work) {
    const auto& node = model.nodes[work.node];
+   if (!external(node.kind)) continue;
    result.work.push_back({activation,node.id,work.inputs,node.trigger,work.due,
-                          model.message_keys.count(node.trigger)!=0,work.attached_to});
-  }
-  for (const auto& [index,consumed] : current.resetting) {
-   auto& marked = result.complex_waiting_for_reset[model.nodes[index].id];
-   for (auto flow : consumed) marked.push_back(model.flows[flow].id);
+                          model.message_keys.count(node.trigger)!=0,work.attached_to,work.scope});
   }
   if (current.started) result.status = !result.work.empty() ? Status::waiting
-     : result.tokens.empty() ? Status::completed : Status::blocked;
+     : result.tokens.empty() && result.scopes.empty() ? Status::completed : Status::blocked;
   return result;
  }
 
  // Tables 13.3 and 13.5 check paths that have yet to enter the join. Active
  // work can emit a token along any outgoing flow when it completes.
- bool delays_join(const State& current, std::size_t join, std::vector<std::size_t> path,
+ bool delays_join(const Marking& marking, std::size_t join, std::vector<std::size_t> path,
                   const std::set<std::size_t>* consumed) const {
   bool reaches_empty = false;
   std::vector<bool> visited(model.flows.size());
@@ -851,7 +956,7 @@ struct Execution::Impl {
    visited[flow] = true;
    const auto target = model.flows[flow].target;
    if (target == join) {
-    if (current.tokens[flow] || (consumed && consumed->count(flow))) return false;
+    if (marking.count(flow) || (consumed && consumed->count(flow))) return false;
     reaches_empty = true;
    } else {
     const auto& edges = model.nodes[target].outgoing;
@@ -861,46 +966,49 @@ struct Execution::Impl {
   return reaches_empty;
  }
 
- bool synchronized(const State& current, std::size_t index,
+ bool synchronized(const State& current, std::uint64_t scope, std::size_t index,
                    const std::set<std::size_t>* consumed = nullptr) const {
-  for (std::size_t i = 0; i < model.flows.size(); ++i)
-   if (current.tokens[i] && delays_join(current,index,{i},consumed)) return false;
+  const auto& marking = current.scopes.at(scope).marking;
+  for (const auto& token : marking.tokens)
+   if (delays_join(marking,index,{token.first},consumed)) return false;
   for (const auto& [activation,work] : current.work)
-   if (delays_join(current,index,model.nodes[work.node].outgoing,consumed)) return false;
+   if (work.scope == scope && delays_join(marking,index,model.nodes[work.node].outgoing,consumed)) return false;
   return true;
  }
 
- Values gateway_values(const State& current, const Node& node, bool resetting) const {
+ Values gateway_values(const Marking& marking, const Node& node, bool resetting) const {
   Values values{{"waitingForStart",!resetting}};
   for (auto flow : node.incoming)
-   values.emplace(model.flows[flow].id,static_cast<double>(current.tokens[flow]));
+   values.emplace(model.flows[flow].id,static_cast<double>(marking.count(flow)));
   return values;
  }
 
- bool enabled(const State& current, std::size_t index) const {
+ bool enabled(const State& current, std::uint64_t scope, std::size_t index) const {
   const auto& node = model.nodes[index];
   if (node.kind == Kind::start || node.kind == Kind::boundary) return false;
-  const auto has_token = [&](std::size_t edge) { return current.tokens[edge] != 0; };
+  const auto& marking = current.scopes.at(scope).marking;
+  const auto has_token = [&](std::size_t edge) { return marking.count(edge) != 0; };
   if (node.kind == Kind::parallel)
    return std::all_of(node.incoming.begin(),node.incoming.end(),has_token);
   if (node.kind == Kind::complex) {
-   const auto phase = current.resetting.find(index);
-   if (phase != current.resetting.end()) return synchronized(current,index,&phase->second);
+   const auto phase = marking.resetting.find(index);
+   if (phase != marking.resetting.end()) return synchronized(current,scope,index,&phase->second);
    if (std::none_of(node.incoming.begin(),node.incoming.end(),has_token)) return false;
-   const auto values = gateway_values(current,node,false);
+   const auto values = gateway_values(marking,node,false);
    return evaluate(model,current.data,node.activation_condition,node.id,&values);
   }
   if (std::none_of(node.incoming.begin(),node.incoming.end(),has_token)) return false;
   if (node.kind != Kind::inclusive || std::all_of(node.incoming.begin(),node.incoming.end(),has_token))
    return true;
-  return synchronized(current,index);
+  return synchronized(current,scope,index);
  }
 
  void leave(State& current, std::vector<TraceEvent>& trace, const Node& node,
-            std::uint64_t activation, bool resetting = false) const {
+            std::uint64_t activation, std::uint64_t scope, bool resetting = false) const {
   trace.push_back({"activity.leave",node.id,activation});
+  auto& marking = current.scopes.at(scope).marking;
   const bool choice = decision(node.kind);
-  const auto local = node.kind == Kind::complex ? gateway_values(current,node,resetting) : Values{};
+  const auto local = node.kind == Kind::complex ? gateway_values(marking,node,resetting) : Values{};
   std::vector<std::size_t> outgoing;
   for (auto edge : node.outgoing) {
    if (edge == node.fallback) continue;
@@ -914,7 +1022,7 @@ struct Execution::Impl {
    else if (!resetting) throw std::invalid_argument("no outgoing condition matched at " + node.id);
   }
   for (auto edge : outgoing) {
-   ++current.tokens[edge];
+   ++marking.tokens[edge];
    trace.push_back({"flow.take",model.flows[edge].id,activation});
   }
  }
@@ -929,9 +1037,9 @@ struct Execution::Impl {
  }
 
  void arm(State& current, std::vector<TraceEvent>& trace, std::size_t index, std::uint64_t activation,
-          Instant effective, std::uint64_t race, std::uint64_t attached_to = 0) const {
+          std::uint64_t scope, Instant effective, std::uint64_t race, std::uint64_t attached_to = 0) const {
   const auto& node = model.nodes[index];
-  Pending work{index,{},race,{},attached_to,{}};
+  Pending work{index,{},race,{},attached_to,{},scope};
   if (node.duration) {
    if (effective > std::numeric_limits<Instant>::max()-*node.duration)
     throw std::invalid_argument("BPMN timer due time is out of range");
@@ -950,7 +1058,7 @@ struct Execution::Impl {
  void arm_boundary(State& current, std::vector<TraceEvent>& trace, std::size_t index,
                    std::uint64_t owner, Instant effective) const {
   const auto activation = begin(current,trace,model.nodes[index]);
-  arm(current,trace,index,activation,effective,0,owner);
+  arm(current,trace,index,activation,current.work.at(owner).scope,effective,0,owner);
  }
 
  void discard(std::vector<TraceEvent>& trace, std::uint64_t activation, const Pending& pending) const {
@@ -970,15 +1078,43 @@ struct Execution::Impl {
   }
  }
 
+ void withdraw_subprocess(State& current, std::vector<TraceEvent>& trace, std::uint64_t owner) const {
+  std::set<std::uint64_t> descendants{owner};
+  // Parents have smaller activation IDs, so each child is visited after its parent.
+  for (const auto& [id,scope] : current.scopes)
+   if (descendants.count(scope.parent)) descendants.insert(id);
+  for (auto work = current.work.begin(); work != current.work.end();) {
+   if (!descendants.count(work->second.scope)) {
+    ++work;
+    continue;
+   }
+   discard(trace,work->first,work->second);
+   work = current.work.erase(work);
+  }
+  for (auto race = current.races.begin(); race != current.races.end();) {
+   if (!descendants.count(race->second.scope)) {
+    ++race;
+    continue;
+   }
+   const auto& id = model.nodes[race->second.node].id;
+   trace.push_back({"activity.discard",id,race->first});
+   trace.push_back({"activity.leave",id,race->first});
+   race = current.races.erase(race);
+  }
+  for (auto id : descendants) current.scopes.erase(id);
+ }
+
  void enter(State& current, std::vector<TraceEvent>& trace, std::size_t index, Instant effective,
-            std::uint64_t race = 0) const {
+            std::uint64_t scope, std::uint64_t race = 0) const {
   const auto& node = model.nodes[index];
-  const auto phase = current.resetting.find(index);
-  const bool resetting = phase != current.resetting.end();
+  auto& marking = current.scopes.at(scope).marking;
+  const auto phase = marking.resetting.find(index);
+  const bool resetting = phase != marking.resetting.end();
   std::set<std::size_t> consumed;
   for (const auto edge : node.incoming) {
-   if (!current.tokens[edge] || (resetting && phase->second.count(edge))) continue;
-   --current.tokens[edge];
+   const auto token = marking.tokens.find(edge);
+   if (token == marking.tokens.end() || (resetting && phase->second.count(edge))) continue;
+   if (!--token->second) marking.tokens.erase(token);
    if (node.kind == Kind::complex) {
     if (!resetting) consumed.insert(edge);
    } else if (node.kind != Kind::parallel && node.kind != Kind::inclusive) break;
@@ -986,42 +1122,82 @@ struct Execution::Impl {
   const auto activation = begin(current,trace,node);
   if (node.kind == Kind::event_based) {
    // Arm all alternatives together before the scheduler can advance another node.
-   current.races.emplace(activation,index);
+   current.races.emplace(activation,Race{index,scope});
    for (auto edge : node.outgoing) {
     const auto& flow = model.flows[edge];
-    ++current.tokens[edge];
+    ++marking.tokens[edge];
     trace.push_back({"flow.take",flow.id,activation});
-    enter(current,trace,flow.target,effective,activation);
+    enter(current,trace,flow.target,effective,scope,activation);
    }
    return;
   }
   if (external(node.kind)) {
-   arm(current,trace,index,activation,effective,race);
+   arm(current,trace,index,activation,scope,effective,race);
    for (const auto boundary : node.boundaries) arm_boundary(current,trace,boundary,activation,effective);
    return;
   }
+  if (node.kind == Kind::subprocess) {
+   current.work.emplace(activation,Pending{index,{},0,{},0,{},scope});
+   current.scopes.emplace(activation,ActiveScope{index,scope,{}});
+   for (const auto boundary : node.boundaries) arm_boundary(current,trace,boundary,activation,effective);
+   enter(current,trace,model.scopes.at(index).initial,effective,activation);
+   return;
+  }
   trace.push_back({"activity.end",node.id,activation});
-  leave(current,trace,node,activation,resetting);
+  leave(current,trace,node,activation,scope,resetting);
   if (node.kind == Kind::complex) {
    trace.push_back({resetting ? "gateway.reset" : "gateway.activate",node.id,activation});
-   if (resetting) current.resetting.erase(phase);
-   else current.resetting.emplace(index,std::move(consumed));
+   if (resetting) marking.resetting.erase(phase);
+   else marking.resetting.emplace(index,std::move(consumed));
   }
+ }
+
+ std::optional<std::pair<std::uint64_t,std::size_t>> next_enabled(const State& current) const {
+  for (const auto& [id,scope] : current.scopes)
+   for (auto node : model.scopes.at(scope.container).nodes)
+    if (enabled(current,id,node)) return std::pair{id,node};
+  return std::nullopt;
+ }
+
+ std::uint64_t completed_scope(const State& current) const {
+  if (current.scopes.size() == 1) return 0;
+  // A nested subprocess owner remains work in its containing scope until it finishes.
+  std::set<std::uint64_t> occupied;
+  for (const auto& entry : current.work) occupied.insert(entry.second.scope);
+  for (const auto& [id,scope] : current.scopes)
+   if (id && scope.marking.tokens.empty() && !occupied.count(id))
+    return id;
+  return 0;
+ }
+
+ void finish_subprocess(State& current, std::vector<TraceEvent>& trace, std::uint64_t id) const {
+  const auto owner = current.work.find(id);
+  const auto& node = model.nodes[owner->second.node];
+  const auto scope = owner->second.scope;
+  withdraw_boundaries(current,trace,id);
+  current.work.erase(owner);
+  current.scopes.erase(id);
+  trace.push_back({"activity.end",node.id,id});
+  leave(current,trace,node,id,scope);
  }
 
  ExecutionStep settle(State next, std::vector<TraceEvent> trace, Instant effective) {
   for (std::size_t operations = 0; operations < max_dispatches; ++operations) {
    auto live = next.work.size();
-   for (auto count : next.tokens) live += count;
+   for (const auto& [id,scope] : next.scopes)
+    for (const auto& token : scope.marking.tokens) live += token.second;
    if (live > max_live) throw std::invalid_argument("BPMN process exceeded its live token limit");
-   std::size_t i = 0;
-   while (i < model.nodes.size() && !enabled(next,i)) ++i;
-   if (i == model.nodes.size()) {
-    auto result = snapshot(next,std::move(trace));
-    state = std::move(next);
-    return result;
+   if (const auto available = next_enabled(next)) {
+    enter(next,trace,available->second,effective,available->first);
+    continue;
    }
-   enter(next,trace,i,effective);
+   if (const auto complete = completed_scope(next)) {
+    finish_subprocess(next,trace,complete);
+    continue;
+   }
+   auto result = snapshot(next,std::move(trace));
+   state = std::move(next);
+   return result;
   }
   throw std::invalid_argument("BPMN process did not settle within the immediate dispatch limit");
  }
@@ -1033,12 +1209,14 @@ struct Execution::Impl {
   const auto& node = model.nodes[index];
   const auto race = work->second.race;
   const auto owner = work->second.attached_to;
+  const auto scope = work->second.scope;
   const bool timed = work->second.due.has_value();
   next.work.erase(work);
   std::vector<TraceEvent> trace{{timed ? "activity.timeout" : "activity.catch",node.id,activation}};
   if (owner) {
    if (node.interrupting) {
     const auto activity = next.work.find(owner);
+    if (next.scopes.count(owner)) withdraw_subprocess(next,trace,owner);
     discard(trace,owner,activity->second);
     next.work.erase(activity);
     withdraw_boundaries(next,trace,owner);
@@ -1055,13 +1233,13 @@ struct Execution::Impl {
     other = next.work.erase(other);
    }
    const auto gateway = next.races.find(race);
-   const auto& id = model.nodes[gateway->second].id;
+   const auto& id = model.nodes[gateway->second.node].id;
    trace.push_back({"activity.end",id,race});
    trace.push_back({"activity.leave",id,race});
    next.races.erase(gateway);
   } else if (!node.boundaries.empty()) withdraw_boundaries(next,trace,activation);
   trace.push_back({"activity.end",node.id,activation});
-  leave(next,trace,node,activation);
+  leave(next,trace,node,activation,scope);
   if (owner && !node.interrupting && !timed) arm_boundary(next,trace,index,owner,effective);
   return settle(std::move(next),std::move(trace),effective);
  }
@@ -1102,7 +1280,7 @@ ExecutionStep Execution::start(const Values& input, Instant effective) {
  }
  std::vector<TraceEvent> trace;
  next.started = true;
- impl_->enter(next,trace,impl_->model.initial,effective);
+ impl_->enter(next,trace,impl_->model.scopes.at(process_scope).initial,effective,0);
  return impl_->settle(std::move(next),std::move(trace),effective);
 }
 
@@ -1111,6 +1289,7 @@ ExecutionStep Execution::complete(std::uint64_t activation, const Values& output
  const auto work = next.work.find(activation);
  if (work == next.work.end()) throw std::invalid_argument("unknown or completed BPMN activation");
  const auto& node = impl_->model.nodes[work->second.node];
+ if (!external(node.kind)) throw std::invalid_argument("BPMN subprocess completes through its internal flow");
  if (work->second.due) throw std::invalid_argument("timer activation requires fire");
  if (!node.trigger.empty()) throw std::invalid_argument("use the expected trigger for " + node.id);
  if (output.size() != node.output_map.size())
@@ -1122,10 +1301,11 @@ ExecutionStep Execution::complete(std::uint64_t activation, const Values& output
   next.data[key] = value->second;
  }
  std::vector<TraceEvent> trace;
+ const auto scope = work->second.scope;
  if (!node.boundaries.empty()) impl_->withdraw_boundaries(next,trace,activation);
  next.work.erase(work);
  trace.push_back({"activity.end",node.id,activation});
- impl_->leave(next,trace,node,activation);
+ impl_->leave(next,trace,node,activation,scope);
  return impl_->settle(std::move(next),std::move(trace),effective);
 }
 

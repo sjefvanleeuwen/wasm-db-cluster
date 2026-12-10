@@ -46,9 +46,21 @@ struct Work {
  std::optional<Instant> due;
  bool correlated = false;
  std::uint64_t attached_to = 0;
+ std::uint64_t scope = 0;
 };
 
 enum class Status { ready, waiting, blocked, completed };
+
+struct ScopeMarking {
+ std::map<std::string,std::size_t> tokens;
+ std::map<std::string,std::vector<std::string>> resetting;
+};
+
+struct SubprocessScope {
+ std::string element;
+ std::uint64_t parent;
+ ScopeMarking marking;
+};
 
 struct ExecutionStep {
  Status status;
@@ -57,6 +69,7 @@ struct ExecutionStep {
  std::vector<Work> work;
  Values data;
  std::map<std::string,std::vector<std::string>> complex_waiting_for_reset;
+ std::map<std::uint64_t,SubprocessScope> scopes;
 };
 
 struct CheckpointWork {
@@ -66,6 +79,12 @@ struct CheckpointWork {
  std::optional<Instant> due;
  std::uint64_t attached_to = 0;
  std::vector<std::string> fired_boundary_timers;
+ std::uint64_t scope = 0;
+};
+
+struct CheckpointRace {
+ std::string element;
+ std::uint64_t scope = 0;
 };
 
 struct Checkpoint {
@@ -77,7 +96,8 @@ struct Checkpoint {
  std::map<std::uint64_t,CheckpointWork> work;
  Values data;
  std::map<std::string,std::vector<std::string>> resetting;
- std::map<std::uint64_t,std::string> races;
+ std::map<std::uint64_t,CheckpointRace> races;
+ std::map<std::uint64_t,SubprocessScope> scopes;
 };
 
 // Actions advance a process to its next stable marking. An unsuccessful action

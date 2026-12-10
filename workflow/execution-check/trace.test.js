@@ -49,6 +49,12 @@ const scenarios = [
     actions: [{ node: 'inbox', trigger: 'shipmentResponse' }] },
   { name: 'interrupting timer withdraws a receive task', model: 'boundary-receive',
     actions: [{ node: 'deadline', fire: 2000 }] },
+  { name: 'embedded join waits for the nested event race', model: 'subprocess',
+    actions: [{ node: 'human' }, { node: 'reply', trigger: 'replySignal' }] },
+  { name: 'embedded join waits for the human task', model: 'subprocess',
+    actions: [{ node: 'reply', trigger: 'replySignal' }, { node: 'human' }] },
+  { name: 'interrupting embedded boundary preserves its started observation branch', model: 'subprocess',
+    actions: [{ node: 'observe', fire: 2000 }, { node: 'deadline', fire: 5000 }, { node: 'observer' }] },
 ];
 
 // bpmn-engine delegates formal expressions to callers. This resolver covers the four
@@ -116,7 +122,8 @@ async function* native(scenario) {
 
 async function* reference({ model, inputs, actions }) {
   const source = await readFile(join(fixtures, `${model}.bpmn`), 'utf8');
-  const engine = new Engine(['timer', 'boundary', 'boundary-receive'].includes(model) ? { source } : { source, expressions });
+  const engine = new Engine(['timer', 'boundary', 'boundary-receive', 'subprocess'].includes(model)
+    ? { source } : { source, expressions });
   const listener = new EventEmitter();
   const events = [];
   const waits = new Set();
@@ -126,9 +133,21 @@ async function* reference({ model, inputs, actions }) {
     listener.on(type, (api) => { events.push([type, api.id]); });
   }
   const execution = await engine.execute({ listener, variables: { data: { ...inputs } } });
+  function postponed() {
+    const seen = new Set();
+    function walk(items) {
+      return items.flatMap((pending) => {
+        const { executionId } = pending.content;
+        if (seen.has(executionId)) return [];
+        seen.add(executionId);
+        return pending.owner.isSubProcess ? [pending, ...walk(pending.getPostponed())] : [pending];
+      });
+    }
+    return walk(execution.getPostponed());
+  }
   const snapshot = () => ({
     events: events.splice(0).sort(),
-    work: execution.getPostponed().filter(({ id }) => waits.has(id)).map(({ id, content }) => ({
+    work: postponed().filter(({ id }) => waits.has(id)).map(({ id, content }) => ({
       element: id,
       inputs: Object.fromEntries((content.ioSpecification?.dataInputs ?? []).map(({ id, value }) => [id, value])),
     })).sort((a, b) => a.element.localeCompare(b.element)),
@@ -137,7 +156,7 @@ async function* reference({ model, inputs, actions }) {
   try {
     yield snapshot();
     for (const action of actions) {
-      const pending = execution.getPostponed().find(({ id }) => id === action.node);
+      const pending = postponed().find(({ id }) => id === action.node);
       assert(pending, `no reference pending work for ${action.node}`);
       const dataOutputs = Object.entries(action.output ?? {}).map(([id, value]) => ({ id, value }));
       if (model === 'timer') {

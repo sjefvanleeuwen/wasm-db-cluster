@@ -57,6 +57,7 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     boundary_definition, _ = deploy('boundary.bpmn', 'boundaryReview', 'boundary-package')
     boundary_correlation, _ = deploy('boundary-correlation.bpmn', 'correlatedBoundary', 'boundary-message-package')
     receive_definition, _ = deploy('boundary-receive.bpmn', 'boundaryReceive', 'boundary-receive-package')
+    embedded_definition, _ = deploy('subprocess.bpmn', 'embeddedReview', 'embedded-package')
     graph = {'id': 'parallel', 'version': 'v1', 'initial': 'done', 'steps': {'done': {}}}
     collision = {'op': 'workflowPublish', 'tenant': 'A', 'ik': 'token-compact-collision', 'graph': graph}
     assert request(collision, 409)['outcome'] == 'workflow-conflict'
@@ -147,6 +148,26 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     receive_armed = request(receive_query)['state']
     assert receive_work['deadline']['attachedTo'] == receive_work['inbox']['activation']
 
+    embedded_pin, embedded_query, embedded_work = boundary_case('embedded-case', embedded_definition)
+    embedded_armed = request(embedded_query)['state']
+    outer, inner = embedded_armed['scopes']
+    assert (outer['node'], outer['parent'], inner['node'], inner['parent']) == ('review', 0, 'supplier', outer['id'])
+    assert embedded_work['human']['scope'] == outer['id'] and embedded_work['reply']['scope'] == inner['id']
+    assert embedded_work['deadline']['attachedTo'] == outer['id']
+    finish_human = {'op': 'workflowTokenComplete', **embedded_pin, 'at': 200, 'ik': 'embedded-human',
+                    'expected': 1, 'activation': embedded_work['human']['activation'], 'values': {}}
+    assert request({**finish_human, 'activation': outer['id'], 'ik': 'embedded-direct'}, 409)['outcome'] == 'workflow-invalid'
+
+    abort_pin, abort_query, abort_work = boundary_case('embedded-abort-case', embedded_definition)
+    request({**finish_human, **abort_pin, 'ik': 'embedded-abort-human',
+             'activation': abort_work['human']['activation']})
+    request({'op': 'workflowTokenFire', **abort_pin, 'at': 2100, 'ik': 'embedded-observe',
+             'expected': 2, 'activation': abort_work['observe']['activation']})
+    abort_waiting = request(abort_query)['state']
+    observer, = (task for task in abort_waiting['work'] if task['element'] == 'observer')
+    assert len(abort_waiting['scopes']) == 2 and 'scope' not in observer
+    assert abort_waiting['scopes'][0]['tokens'] == {'humanFinished': 1}
+
     first, second = [task['activation'] for task in active['work']]
     finish_first = {'op': 'workflowTokenComplete', **pin, 'at': 200, 'ik': 'token-first',
                     'expected': 1, 'activation': first, 'values': {}}
@@ -158,11 +179,15 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     lagging = next(i for i in range(3) if i != original_leader)
     stop(lagging)
     partial_receipt = request(finish_first)
+    embedded_receipt = request(finish_human)
+    embedded_marked = request(embedded_query)['state']
+    assert embedded_marked['scopes'] == [{**outer, 'tokens': {'humanFinished': 1}}, inner]
+    assert not embedded_marked['tokens'] and not embedded_marked['terminal']
     marked = request(query)['state']
     assert marked['state'] == 'waiting' and marked['tokens'] == {'approved': 1}
     assert marked['work'] == [active['work'][1]]
     snapshot = call(original_leader, 'compact')['base']
-    assert snapshot >= partial_receipt['revision']
+    assert snapshot >= embedded_receipt['revision'] > partial_receipt['revision']
     start(lagging)
     until(lambda: True if call(lagging, 'status')['base'] >= snapshot else None)
     stop(original_leader)
@@ -174,6 +199,8 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     assert request(cancelled_query)['state'] == cancelled_armed
     assert request(boundary_query)['state'] == correlated_armed
     assert request(receive_query)['state'] == receive_armed
+    assert request(embedded_query)['state'] == embedded_marked and request(finish_human) == embedded_receipt
+    assert request(abort_query)['state'] == abort_waiting
     assert request(finish_first) == partial_receipt
     stale = {**finish_first, 'activation': second, 'ik': 'token-stale'}
     assert request(stale, 409)['outcome'] == 'workflow-conflict'
@@ -247,6 +274,36 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     assert received['terminal'] and not received['work']
     assert ('activity.discard', 'deadline') in {(event['type'], event['element']) for event in received['trace']}
 
+    reply = {'op': 'workflowTokenTrigger', **embedded_pin, 'at': 300, 'ik': 'embedded-reply',
+             'expected': 2, 'activation': embedded_work['reply']['activation'], 'ref': 'replySignal'}
+    replied = request(reply)
+    assert request(reply) == replied
+    closed = request(embedded_query)['state']
+    taken = [item['element'] for item in closed['trace'] if item['type'] == 'flow.take']
+    assert closed['terminal'] and not closed['work'] and not closed.get('scopes')
+    assert taken.count('accepted') == 1 and 'reviewFinished' in taken
+    assert request({**embedded_query, 'revision': embedded_receipt['revision']})['state'] == embedded_marked
+    request(embedded_query, 403, outside)
+
+    interrupt = {'op': 'workflowTokenFire', **abort_pin, 'at': 5100, 'ik': 'embedded-interrupt',
+                 'expected': 3, 'activation': abort_work['deadline']['activation']}
+    interrupted = request(interrupt)
+    assert request(interrupt) == interrupted
+    withdrawn = request(abort_query)['state']
+    discarded = {item['element'] for item in withdrawn['trace'] if item['type'] == 'activity.discard'}
+    assert withdrawn['work'] == [observer] and not withdrawn.get('scopes')
+    assert {'review', 'supplier', 'supplierRace', 'reply', 'late'} <= discarded
+    assert not any(item['type'] in ('flow.take', 'activity.end') and
+                   item['element'] in ('join', 'reviewFinished', 'accepted') for item in withdrawn['trace'])
+    assert request({**reply, **abort_pin, 'at': 5200, 'ik': 'embedded-withdrawn-reply',
+                    'expected': 4, 'activation': abort_work['reply']['activation']}, 409)['outcome'] == 'workflow-invalid'
+    assert request({**interrupt, 'at': 20100, 'ik': 'embedded-withdrawn-timer',
+                    'expected': 4, 'activation': abort_work['late']['activation']}, 409)['outcome'] == 'workflow-invalid'
+    assert request(abort_query)['state'] == withdrawn
+    request({**finish_human, **abort_pin, 'at': 5200, 'ik': 'embedded-observer',
+             'expected': 4, 'activation': observer['activation']})
+    assert request(abort_query)['state']['terminal']
+
     finish_second = {**finish_first, 'at': 300, 'ik': 'token-second', 'expected': 2, 'activation': second}
     last = request(finish_second)
     final = request(query)['state']
@@ -257,4 +314,4 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     assert request({**query, 'at': 150})['state'] == active
     request(query, 403, outside)
     start(original_leader)
-    print('PASS: durable BPMN markings, boundary and correlation waits, receipts and history across snapshot catch-up and failover')
+    print('PASS: durable BPMN scope markings, boundary and correlation waits, receipts and history across snapshot catch-up and failover')

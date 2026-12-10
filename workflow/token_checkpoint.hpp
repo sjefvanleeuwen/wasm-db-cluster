@@ -45,6 +45,21 @@ inline Json values(const Values& vars) {
  return result;
 }
 
+inline Json scopes(const std::map<std::uint64_t,SubprocessScope>& active) {
+ auto encoded = Json::array();
+ for (const auto& [id,scope] : active)
+  encoded.push_back({{"id",id},{"node",scope.element},{"parent",scope.parent},
+                     {"tokens",scope.marking.tokens},{"resetting",scope.marking.resetting}});
+ return encoded;
+}
+
+inline std::uint64_t scope_id(const Json& item) {
+ if (!item.contains("scope")) return 0;
+ const auto id = unsigned_number(item.at("scope"));
+ if (!id) throw std::invalid_argument("invalid embedded BPMN scope ID");
+ return id;
+}
+
 inline Json encode(const Checkpoint& saved) {
  auto work = Json::array(), races = Json::array();
  for (const auto& [id,task] : saved.work) {
@@ -52,40 +67,73 @@ inline Json encode(const Checkpoint& saved) {
   if (task.due) active["due"] = *task.due;
   if (task.attached_to) active["attachedTo"] = task.attached_to;
   if (!task.fired_boundary_timers.empty()) active["firedBoundaryTimers"] = task.fired_boundary_timers;
+  if (task.scope) active["scope"] = task.scope;
   work.push_back(std::move(active));
  }
- for (const auto& [id,gateway] : saved.races) races.push_back({{"id",id},{"node",gateway}});
- return {{"format",saved.format},{"program",saved.program},{"started",saved.started},
+ for (const auto& [id,race] : saved.races) {
+  Json active = {{"id",id},{"node",race.element}};
+  if (race.scope) active["scope"] = race.scope;
+  races.push_back(std::move(active));
+ }
+ Json result = {{"format",saved.format},{"program",saved.program},{"started",saved.started},
          {"next",saved.next_activation},{"tokens",saved.tokens},{"work",std::move(work)},
          {"data",values(saved.data)},{"resetting",saved.resetting},{"races",std::move(races)}};
+ if (!saved.scopes.empty()) result["scopes"] = scopes(saved.scopes);
+ return result;
 }
 
-inline Checkpoint decode(const Json& json) {
- if (!json.is_object() || json.size() != 9 || unsigned_number(json.at("format")) != 1)
-  throw std::invalid_argument("unsupported BPMN checkpoint encoding");
- Checkpoint saved;
- saved.program = json.at("program").get<std::string>();
- saved.started = json.at("started").get<bool>();
- saved.next_activation = unsigned_number(json.at("next"));
- const auto& tokens = json.at("tokens");
- const auto& work = json.at("work");
- const auto& races = json.at("races");
- const auto& resetting = json.at("resetting");
- if (!tokens.is_object() || tokens.size() > 512 || !work.is_array() || work.size() > 1024 ||
-     !races.is_array() || races.size() > work.size() || !resetting.is_object() || resetting.size() > 256)
-  throw std::invalid_argument("invalid BPMN checkpoint collections");
+inline ScopeMarking marking(const Json& tokens, const Json& resetting) {
+ if (!tokens.is_object() || tokens.size() > 512 || !resetting.is_object() || resetting.size() > 256)
+  throw std::invalid_argument("invalid BPMN checkpoint marking");
+ ScopeMarking saved;
  for (auto token = tokens.begin(); token != tokens.end(); ++token) {
   const auto count = unsigned_number(token.value());
   if (count < 1 || count > 1024) throw std::invalid_argument("invalid BPMN checkpoint token count");
   saved.tokens.emplace(token.key(),static_cast<std::size_t>(count));
  }
+ for (auto gateway = resetting.begin(); gateway != resetting.end(); ++gateway) {
+  if (!gateway.value().is_array() || gateway.value().size() > 512)
+   throw std::invalid_argument("invalid BPMN checkpoint reset inputs");
+  saved.resetting.emplace(gateway.key(),gateway.value().get<std::vector<std::string>>());
+ }
+ return saved;
+}
+
+inline Checkpoint decode(const Json& json) {
+ if (!json.is_object() || json.size() != 9u+json.contains("scopes") || unsigned_number(json.at("format")) != 1)
+  throw std::invalid_argument("unsupported BPMN checkpoint encoding");
+ Checkpoint saved;
+ saved.program = json.at("program").get<std::string>();
+ saved.started = json.at("started").get<bool>();
+ saved.next_activation = unsigned_number(json.at("next"));
+ const auto& work = json.at("work");
+ const auto& races = json.at("races");
+ if (!work.is_array() || work.size() > 1024 || !races.is_array() || races.size() > work.size())
+  throw std::invalid_argument("invalid BPMN checkpoint collections");
+ auto root = marking(json.at("tokens"),json.at("resetting"));
+ saved.tokens = std::move(root.tokens);
+ saved.resetting = std::move(root.resetting);
+ if (json.contains("scopes")) {
+  const auto& active = json.at("scopes");
+  if (!active.is_array() || active.empty() || active.size() > work.size())
+   throw std::invalid_argument("invalid BPMN checkpoint scopes");
+  for (const auto& scope : active) {
+   if (!scope.is_object() || scope.size() != 5)
+    throw std::invalid_argument("invalid BPMN checkpoint scope");
+   SubprocessScope nested{scope.at("node").get<std::string>(),unsigned_number(scope.at("parent")),
+                          marking(scope.at("tokens"),scope.at("resetting"))};
+   if (!saved.scopes.emplace(unsigned_number(scope.at("id")),std::move(nested)).second)
+    throw std::invalid_argument("duplicate BPMN scope");
+  }
+ }
  for (const auto& task : work) {
   if (!task.is_object() || task.size() != 4u+task.contains("due")+task.contains("attachedTo")+
-       task.contains("firedBoundaryTimers"))
+       task.contains("firedBoundaryTimers")+task.contains("scope"))
    throw std::invalid_argument("invalid BPMN checkpoint work");
   const auto id = unsigned_number(task.at("id"));
   const auto due = task.contains("due") ? std::optional<Instant>(instant(task.at("due"))) : std::nullopt;
-  CheckpointWork pending{task.at("node").get<std::string>(),values(task.at("inputs")),unsigned_number(task.at("race")),due,0,{}};
+  CheckpointWork pending{task.at("node").get<std::string>(),values(task.at("inputs")),unsigned_number(task.at("race")),
+                         due,0,{},scope_id(task)};
   if (task.contains("attachedTo")) {
    pending.attached_to = unsigned_number(task.at("attachedTo"));
    if (!pending.attached_to) throw std::invalid_argument("invalid BPMN boundary owner");
@@ -100,16 +148,11 @@ inline Checkpoint decode(const Json& json) {
    throw std::invalid_argument("duplicate BPMN activation");
  }
  for (const auto& race : races) {
-  if (!race.is_object() || race.size() != 2 || !saved.races.emplace(unsigned_number(race.at("id")),
-      race.at("node").get<std::string>()).second)
+  if (!race.is_object() || race.size() != 2u+race.contains("scope") || !saved.races.emplace(unsigned_number(race.at("id")),
+      CheckpointRace{race.at("node").get<std::string>(),scope_id(race)}).second)
    throw std::invalid_argument("invalid BPMN checkpoint event race");
  }
  saved.data = values(json.at("data"));
- for (auto gateway = resetting.begin(); gateway != resetting.end(); ++gateway) {
-  if (!gateway.value().is_array() || gateway.value().size() > 512)
-   throw std::invalid_argument("invalid BPMN checkpoint reset inputs");
-  saved.resetting.emplace(gateway.key(),gateway.value().get<std::vector<std::string>>());
- }
  return saved;
 }
 
@@ -131,12 +174,15 @@ inline Json projection(const ExecutionStep& result) {
   if (task.due) active["due"] = *task.due;
   if (task.correlated) active["correlated"] = true;
   if (task.attached_to) active["attachedTo"] = task.attached_to;
+  if (task.scope) active["scope"] = task.scope;
   work.push_back(std::move(active));
  }
  for (const auto& event : result.trace)
   trace.push_back({{"type",event.type},{"element",event.element},{"activation",event.activation}});
- return {{"work",std::move(work)},{"trace",std::move(trace)},{"tokens",result.tokens},
+ Json projection = {{"work",std::move(work)},{"trace",std::move(trace)},{"tokens",result.tokens},
          {"data",values(result.data)},{"complexWaitingForReset",result.complex_waiting_for_reset}};
+ if (!result.scopes.empty()) projection["scopes"] = scopes(result.scopes);
+ return projection;
 }
 
 }

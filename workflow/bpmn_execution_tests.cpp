@@ -432,6 +432,105 @@ void receive_boundary(const std::filesystem::path& fixtures) {
  }
  throw std::runtime_error("event-based receive with a boundary must be rejected");
 }
+
+void subprocesses(const std::filesystem::path& fixture) {
+ const auto program = Program::load(fixture,"v1");
+ auto execution = Execution(program);
+ const auto armed = execution.start({},100);
+ const auto human = pending(armed,"human"), reply = pending(armed,"reply"), late = pending(armed,"late");
+ const auto deadline = pending(armed,"deadline"), observe = pending(armed,"observe");
+ const auto outer = human.scope, inner = reply.scope;
+ check(armed.status==Status::waiting && armed.scopes.size()==2 && outer!=inner && late.scope==inner &&
+       armed.scopes.at(outer).element=="review" && armed.scopes.at(outer).parent==0 &&
+       armed.scopes.at(inner).element=="supplier" && armed.scopes.at(inner).parent==outer &&
+       deadline.scope==0 && deadline.attached_to==outer && deadline.due==5100,
+       "nested work and the outer boundary have distinct execution scopes");
+ rejects([&] { execution.complete(inner); });
+ const auto first = execution.complete(human.activation,{},200);
+ check(first.tokens.empty() && first.scopes.at(outer).marking.tokens==std::map<std::string,std::size_t>{{"humanFinished",1}} &&
+       !event(first,"flow.take","accepted"),"parent waits for the nested branch to join");
+ const auto partial = execution.checkpoint();
+ auto changed = partial;
+ changed.scopes.at(inner).parent = 0;
+ rejects([&] { Execution::restore(program,changed); });
+ changed = partial;
+ changed.scopes.at(outer).marking.tokens.emplace("accepted",1);
+ rejects([&] { Execution::restore(program,changed); });
+ changed = partial;
+ changed.races.begin()->second.scope = outer;
+ rejects([&] { Execution::restore(program,changed); });
+ changed = partial;
+ changed.scopes.erase(inner);
+ rejects([&] { Execution::restore(program,changed); });
+
+ auto reopened = Execution::restore(program,partial);
+ const auto completed = reopened.trigger(reply.activation,"replySignal",300);
+ check(completed.status==Status::completed && completed.scopes.empty() && completed.work.empty() &&
+       event(completed,"activity.discard","late") && event(completed,"activity.discard","deadline") &&
+       event(completed,"flow.take","supplierFinished") && event(completed,"flow.take","reviewFinished") &&
+       std::count_if(completed.trace.begin(),completed.trace.end(),[](const auto& entry) {
+        return entry.type=="flow.take" && entry.element=="accepted";
+       })==1,"nested completion joins once and withdraws the parent's boundaries");
+ rejects([&] { reopened.fire_timer(deadline.activation,5100,5100); });
+ rejects([&] { reopened.fire_timer(late.activation,20100,20100); });
+
+ auto recovered = Execution::restore(program,partial);
+ const auto noticed = recovered.fire_timer(observe.activation,2100,2100);
+ const auto observer = pending(noticed,"observer");
+ check(observer.scope==0 && noticed.scopes.size()==2 && pending(noticed,"reply").activation==reply.activation,
+       "a non-interrupting boundary starts independent work in the containing scope");
+ auto after_notice = Execution::restore(program,recovered.checkpoint());
+ const auto cancelled = after_notice.fire_timer(deadline.activation,5100,5100);
+ check(cancelled.status==Status::waiting && cancelled.scopes.empty() && cancelled.work.size()==1 &&
+       cancelled.work[0].activation==observer.activation && event(cancelled,"activity.discard","reply") &&
+       event(cancelled,"activity.discard","supplierRace") && event(cancelled,"activity.discard","supplier") &&
+       event(cancelled,"flow.take","expired") && !event(cancelled,"flow.take","accepted"),
+       "an interrupting boundary removes nested tokens and waits while retaining its separate observer");
+ rejects([&] { after_notice.trigger(reply.activation,"replySignal",5200); });
+ rejects([&] { after_notice.fire_timer(late.activation,20100,20100); });
+ check(after_notice.complete(observer.activation,{},5200).status==Status::completed,
+       "the independent branch can finish normally after withdrawal");
+
+ auto crossing = program.source();
+ const std::string destination = "targetRef=\"reviewEnd\"";
+ const auto target = crossing.find(destination);
+ check(target != std::string::npos,"expected scoped fixture flow");
+ crossing.replace(target,destination.size(),"targetRef=\"acceptedEnd\"");
+ rejects([&] { Program::compile(crossing,"crossing"); });
+}
+
+void concurrent_subprocesses(const std::filesystem::path& fixture) {
+ const auto program = Program::load(fixture,"v1");
+ auto execution = Execution(program);
+ const auto armed = execution.start({},100);
+ check(armed.scopes.size()==2 && armed.work.size()==8,"two live activations of the same embedded model");
+ const auto first = armed.scopes.begin()->first, second = armed.scopes.rbegin()->first;
+ const auto scoped = [&](std::uint64_t id, const std::string& element) {
+  const auto found = std::find_if(armed.work.begin(),armed.work.end(),[&](const Work& task) {
+   return task.element==element && (task.scope==id || task.attached_to==id);
+  });
+  check(found!=armed.work.end(),"scoped activation must be unique");
+  return found->activation;
+ };
+ execution.complete(scoped(first,"left"),{},200);
+ const auto split = execution.complete(scoped(second,"right"),{},300);
+ check(split.scopes.at(first).marking.tokens==std::map<std::string,std::size_t>{{"leftDone",1}} &&
+       split.scopes.at(second).marking.tokens==std::map<std::string,std::size_t>{{"rightDone",1}} &&
+       !event(split,"flow.take","joined"),"sibling subprocess activations cannot join each other's tokens");
+ auto restored = Execution::restore(program,execution.checkpoint());
+ const auto interrupted = restored.fire_timer(scoped(first,"deadline"),5100,5100);
+ check(interrupted.scopes.size()==1 && interrupted.scopes.count(second) &&
+       interrupted.work.size()==3 && event(interrupted,"flow.take","expired"),
+       "an interrupting boundary withdraws one exact subprocess activation");
+ rejects([&] { restored.complete(scoped(first,"right")); });
+ const auto joined = restored.complete(scoped(second,"left"),{},5200);
+ check(joined.status==Status::waiting && event(joined,"flow.take","joined") &&
+       !event(joined,"flow.take","accepted") && joined.scopes.at(second).marking.tokens.empty(),
+       "the surviving activation completes its own join and waits for its separate end");
+ const auto finished = restored.complete(scoped(second,"audit"),{},5300);
+ check(finished.status==Status::completed && event(finished,"flow.take","accepted"),
+       "the subprocess completes when its last branch reaches an end");
+}
 }
 
 int main(int argc, char** argv) {
@@ -451,6 +550,8 @@ int main(int argc, char** argv) {
   parallel_boundaries(fixtures/"boundary-parallel.bpmn");
   correlated_boundary(fixtures/"boundary-correlation.bpmn");
   receive_boundary(fixtures);
+  subprocesses(fixtures/"subprocess.bpmn");
+  concurrent_subprocesses(fixtures/"subprocess-concurrent.bpmn");
  } catch (const std::exception& failure) {
   std::cerr << failure.what() << '\n';
   return 1;

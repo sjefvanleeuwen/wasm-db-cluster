@@ -49,34 +49,21 @@ const char* status_name(Status status) {
  throw std::logic_error("unrecognized execution status");
 }
 
-void print(const Execution& engine, const ExecutionStep& step) {
- std::cout << "{\"process\":" << json(engine.process()) << ",\"version\":" << json(engine.version())
-           << ",\"state\":" << json(status_name(step.status)) << ",\"data\":";
- values(step.data);
- std::cout << ",\"tokens\":{";
+void tokens(const std::map<std::string,std::size_t>& marking) {
+ std::cout << '{';
  bool first = true;
- for (const auto& [flow,count] : step.tokens) {
+ for (const auto& [flow,count] : marking) {
   if (!first) std::cout << ',';
   first = false;
   std::cout << json(flow) << ':' << count;
  }
- std::cout << "},\"work\":[";
- first = true;
- for (const auto& task : step.work) {
-  if (!first) std::cout << ',';
-  first = false;
-  std::cout << "{\"activation\":" << task.activation << ",\"element\":" << json(task.element)
-            << ",\"inputs\":";
-  values(task.inputs);
-  if (!task.trigger.empty()) std::cout << ",\"trigger\":" << json(task.trigger);
-  if (task.due) std::cout << ",\"due\":" << *task.due;
-  if (task.correlated) std::cout << ",\"correlated\":true";
-  if (task.attached_to) std::cout << ",\"attachedTo\":" << task.attached_to;
-  std::cout << '}';
- }
- std::cout << "],\"complexWaitingForReset\":{";
- first = true;
- for (const auto& [id,flows] : step.complex_waiting_for_reset) {
+ std::cout << '}';
+}
+
+void resetting(const std::map<std::string,std::vector<std::string>>& marking) {
+ std::cout << '{';
+ bool first = true;
+ for (const auto& [id,flows] : marking) {
   if (!first) std::cout << ',';
   first = false;
   std::cout << json(id) << ":[";
@@ -88,7 +75,48 @@ void print(const Execution& engine, const ExecutionStep& step) {
   }
   std::cout << ']';
  }
- std::cout << "},\"trace\":[";
+ std::cout << '}';
+}
+
+void print(const Execution& engine, const ExecutionStep& step) {
+ std::cout << "{\"process\":" << json(engine.process()) << ",\"version\":" << json(engine.version())
+           << ",\"state\":" << json(status_name(step.status)) << ",\"data\":";
+ values(step.data);
+ std::cout << ",\"tokens\":";
+ tokens(step.tokens);
+ std::cout << ",\"work\":[";
+ bool first = true;
+ for (const auto& task : step.work) {
+  if (!first) std::cout << ',';
+  first = false;
+  std::cout << "{\"activation\":" << task.activation << ",\"element\":" << json(task.element)
+            << ",\"inputs\":";
+  values(task.inputs);
+  if (!task.trigger.empty()) std::cout << ",\"trigger\":" << json(task.trigger);
+  if (task.due) std::cout << ",\"due\":" << *task.due;
+  if (task.correlated) std::cout << ",\"correlated\":true";
+  if (task.attached_to) std::cout << ",\"attachedTo\":" << task.attached_to;
+  if (task.scope) std::cout << ",\"scope\":" << task.scope;
+  std::cout << '}';
+ }
+ std::cout << "],\"complexWaitingForReset\":";
+ resetting(step.complex_waiting_for_reset);
+ if (!step.scopes.empty()) {
+  std::cout << ",\"scopes\":[";
+  first = true;
+  for (const auto& [id,scope] : step.scopes) {
+   if (!first) std::cout << ',';
+   first = false;
+   std::cout << "{\"id\":" << id << ",\"node\":" << json(scope.element) << ",\"parent\":" << scope.parent
+             << ",\"tokens\":";
+   tokens(scope.marking.tokens);
+   std::cout << ",\"resetting\":";
+   resetting(scope.marking.resetting);
+   std::cout << '}';
+  }
+  std::cout << ']';
+ }
+ std::cout << ",\"trace\":[";
  first = true;
  for (const auto& event : step.trace) {
   if (!first) std::cout << ',';
