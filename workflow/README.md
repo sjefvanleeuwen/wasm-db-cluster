@@ -11,7 +11,7 @@ This module is independent of database migration track M. The portable execution
 | W5 | BPMN/DMN import and validation, human tasks, authorization and AI activities | Strict XML subset, decision tables and task-policy/worker interfaces implemented; native tests passed 48235042276; authenticated task enforcement and broader standard support outstanding |
 | W6 | Browser WASM and WASI/Wasmer host integration | Portable kernel passed Wasmer CI 48235215911; native, browser and Wasmer all verified in CI 48235422978; full distributed DB adapters outstanding |
 | W7 | Temporal process mining, historical simulation, benchmarks | Native metrics and historical simulation verified 48235215911; benchmark passed native CI 48235422978 |
-| W8 | Complete OMG BPMN 2.0.2 conformance across modeling, execution, BPEL execution and choreography | First native approval fixture added. All four conformance classes are open. [Implementation steps and acceptance checks](BPMN-CONFORMANCE.md) |
+| W8 | Complete OMG BPMN 2.0.2 conformance across modeling, execution, BPEL execution and choreography | W8.1 adds draft import, editing, export and deployment diagnostics. All four conformance classes are open. [Implementation steps and acceptance checks](BPMN-CONFORMANCE.md) |
 
 ## Build
 
@@ -79,7 +79,9 @@ composition.hpp compiles reachable product states for independent branches (defa
 
 ## W5 — process modeling and task governance
 
-workflow_model BPMN_FILE VERSION imports a bounded BPMN 2.0 XML subset (one process, start/end events, basic/user/service tasks, exclusive gateway, named sequence flows interpreted as explicit events). It emits the compact graph JSON for existing start commands. It rejects unsupported node semantics and DTDs, disables network resolution, and bounds input size. The graph must still fit the 511-byte native Raft envelope; large models require a future definition registry. It does not claim BPMN conformance, automatic gateway expression evaluation, or human task lifecycle. DMN import supports one decision table, exact quoted string matches or wildcard, one output, UNIQUE/FIRST hit policy; no general FEEL evaluator. Deny-by-default role/assignee checks and worker handler interfaces are portable helpers, not an authenticated gateway. AI and human handlers can be supplied by a trusted host; the native operator protocol is still not an authorization boundary.
+workflow_model BPMN_FILE VERSION imports a bounded BPMN 2.0 XML subset (one process, start/end events, basic/user/service tasks, exclusive gateway, sequence flow IDs interpreted as explicit events). It emits the compact graph JSON for existing start commands. It rejects unsupported node semantics and DTDs, disables network resolution, and bounds input size. The graph must still fit the 511-byte native Raft envelope; large models require a future definition registry. It does not claim BPMN conformance, automatic gateway expression evaluation, or human task lifecycle. Draft inspection and bundle editing use the same CLI. [Versioned BPMN document commands](BPMN-CONFORMANCE.md#w81-versioned-bpmn-documents)
+
+DMN import supports one decision table, exact quoted string matches or wildcard, one output, UNIQUE/FIRST hit policy; no general FEEL evaluator. Deny-by-default role/assignee checks and worker handler interfaces are portable helpers, not an authenticated gateway. AI and human handlers can be supplied by a trusted host; the native operator protocol is still not an authorization boundary.
 
 ## W6 — portable builds
 

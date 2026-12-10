@@ -4,7 +4,7 @@ The workflow branch targets **Complete BPMN Conformance** against OMG BPMN 2.0.2
 
 | OMG conformance class | Evidence on this branch today | Completion step |
 |---|---|---|
-| Process Modeling | The native importer reads a bounded set of process elements. Model editing, diagram interchange, collaborations and conversations are open. | W8.6 |
+| Process Modeling | The native document model can import, edit and export BPMN bundles and retain diagram XML. Visual interchange, the broader modeling palette, collaborations and conversations are open. | W8.6 |
 | Process Execution | The versioned kernel, timers, worker leases and replicated transitions support selected workflows. The BPMN activity lifecycle and token semantics still require coverage. | W8.8 |
 | BPEL Process Execution | The BPMN to WS-BPEL 2.0 mapping and execution comparison are open. This class also requires Process Execution. | W8.10 |
 | Choreography Modeling | Choreography tasks, participant interactions and their notation are open. | W8.9 |
@@ -29,6 +29,23 @@ The Descriptive, Analytic and Common Executable subclasses are checkpoints withi
 | W8.9 | W8.2 | Implement Choreography Modeling under clause 11, including global, call and sub-choreography, participant bands, messages and choreography inside a collaboration. | Author, render, export and reimport multi-participant interactions. Check initiating participants, sequence and message references, notation and the applicable constraints in an independent tool. |
 | W8.10 | W8.8 | Implement the basic and extended BPMN to WS-BPEL 2.0 mappings in clause 14 for the applicable process patterns. Execute the mapped definitions. | Validate the generated BPEL. Run mapped models with an independent BPEL runtime and compare observable messages, ordering, completion, faults and compensation with the BPMN process. Record mapping scope for each case. |
 | W8.11 | W8.6, W8.8, W8.9, W8.10 | Audit all four classes against one release. Publish the clause-by-clause results, target versions, interchange partners and reproducible test artifacts. | Every mandatory requirement has passing evidence on its claimed target. Rerun the release corpus and relevant BPMN Model Interchange Working Group examples. An unsupported, failed or unverified requirement keeps its class open. |
+
+## W8.1 versioned BPMN documents
+
+`workflow_model --inspect BPMN_FILE VERSION` loads a draft and reports known ID and QName references, draft diagnostics, and separate deployment diagnostics. Each issue includes the file, element type, element ID when available, and reason. A well-formed draft can be opened and exported with missing references. The two-argument `workflow_model BPMN_FILE VERSION` emits the compact graph only when the single entry process can be mapped to the existing execution profile.
+
+```sh
+workflow_model --inspect workflow/fixtures/document/order.bpmn orders-v1
+workflow_model --set-name workflow/fixtures/document/order.bpmn orders-v2 edited-order order.bpmn reviewOrder "Review order"
+workflow_model --set-reference workflow/fixtures/document/draft.bpmn draft-v2 repaired-draft draft.bpmn finish targetRef end
+workflow_model repaired-draft/draft.bpmn draft-v2
+```
+
+`--export BPMN_FILE VERSION OUTPUT_DIR` copies the bundle without an edit. Each export writes to a new directory. Edit commands address elements by bundle-relative file and XML ID. `VERSION` is the caller's workflow version and becomes the compiled graph version. Assign a new version when opening a changed draft for deployment. BPMN files keep their standard XML and carry no added RaftDB version attribute.
+
+The bundle follows local BPMN imports within the entry directory and retains their relative locations. IDREFs resolve within their file. Supported QName fields resolve through their namespace bindings against the entry or explicitly imported document visible from the reference. Export preserves the XML tree, including diagram and extension payloads, and writes UTF-8. Optional extension payloads survive edits. A declaration requiring an unsupported extension leaves the draft editable and blocks deployment. W8.2 covers diagram editing and interchange with a separate tool. W8.5 covers references to XML Schema and WSDL.
+
+The native `workflow_bpmn_documents` regression edits and reimports a two-file order review bundle, checks the call target and diagram links, preserves optional and required extension payloads, and repairs an incomplete draft into an executable graph. The original approval CLI regression still checks the exact graph. [Native regression](bpmn_document_tests.cpp) · [Document fixtures](fixtures/document)
 
 ## Evidence and integration
 

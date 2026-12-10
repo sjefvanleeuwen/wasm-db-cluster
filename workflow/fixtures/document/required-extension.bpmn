@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+             xmlns:notes="urn:raftdb:w8:notes"
+             id="requiredDefinitions" targetNamespace="urn:raftdb:w8:required">
+  <extension definition="notes:approvalPolicy" mustUnderstand="true"/>
+  <process id="required" isExecutable="true">
+    <startEvent id="start"/>
+    <userTask id="review">
+      <extensionElements><notes:approvalPolicy>Two reviewers</notes:approvalPolicy></extensionElements>
+    </userTask>
+    <endEvent id="end"/>
+    <sequenceFlow id="begin" sourceRef="start" targetRef="review"/>
+    <sequenceFlow id="finish" sourceRef="review" targetRef="end"/>
+  </process>
+</definitions>
