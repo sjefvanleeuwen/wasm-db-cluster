@@ -21,11 +21,12 @@ with tempfile.TemporaryDirectory() as d:
     openssl('req','-x509','-newkey','rsa:2048','-nodes','-days','2','-subj','/CN=Test CA','-keyout',p/'ca.key','-out',p/'ca.pem')
     graphql_test = '--ontology-graphql' in sys.argv[2:]
     memory_mcp = '--ontology-memory' in sys.argv[2:] and '--mcp' in sys.argv[2:]
+    impact_mcp = '--ontology-impact' in sys.argv[2:] and '--mcp' in sys.argv[2:]
     vault_fixture = '--vault-fixture' in sys.argv[2:]
     for i in range(3):
         openssl('req','-newkey','rsa:2048','-nodes','-subj',f'/CN=node{i}','-keyout',p/f'node{i}.key','-out',p/f'node{i}.csr')
         extra = []
-        if vault_fixture or graphql_test or memory_mcp:
+        if vault_fixture or graphql_test or memory_mcp or impact_mcp:
             extensions = p/'gateway.cnf'
             extensions.write_text('subjectAltName=IP:127.0.0.1\n')
             extra = ['-extfile', extensions]
@@ -131,7 +132,8 @@ with tempfile.TemporaryDirectory() as d:
             sys.exit(0)
         if '--ontology-impact' in sys.argv[2:]:
             from ontology_impact_tests import verify_impact
-            verify_impact(api,token,leader,until,call,start,stop)
+            verify_impact(api,token,leader,until,call,start,stop,mcp=impact_mcp,
+                          ca=p/'ca.pem',first_gateway_port=port+3)
             sys.exit(0)
         if '--profile-analytics' in sys.argv[2:]:
             from analytics_profile import profile, workload
