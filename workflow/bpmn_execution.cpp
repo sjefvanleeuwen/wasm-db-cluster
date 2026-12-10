@@ -1,4 +1,5 @@
 #include "bpmn_execution.hpp"
+#include "bpmn_message.hpp"
 #include "bpmn_document.hpp"
 #include <algorithm>
 #include <array>
@@ -22,7 +23,8 @@ constexpr std::size_t max_nested_values = 1024;
 constexpr std::size_t process_scope = max_nodes, max_scope_depth = 16;
 constexpr std::size_t max_dispatches = 4096;
 
-enum class Kind { start, end, task, work, subprocess, catch_event, boundary, receive, exclusive, parallel, inclusive, event_based, complex };
+enum class Kind { start, end, task, work, subprocess, catch_event, boundary, receive, choreography_task,
+                  exclusive, parallel, inclusive, event_based, complex };
 enum class Trigger { message, signal };
 enum class ScalarType { boolean, number, string };
 
@@ -38,7 +40,7 @@ struct Node {
  std::vector<std::size_t> incoming, outgoing;
  std::optional<std::size_t> fallback;
  std::map<std::string,std::string> input_map, output_map;
- std::string activation_condition, trigger;
+ std::string activation_condition, trigger, reply;
  std::optional<Trigger> trigger_type;
  std::optional<Instant> duration;
  std::optional<std::size_t> attached_to;
@@ -81,6 +83,7 @@ struct Pending {
  std::uint64_t attached_to = 0;
  std::set<std::size_t> fired_boundary_timers;
  std::uint64_t scope = 0;
+ bool awaiting_reply = false;
 };
 
 struct Race {
@@ -310,6 +313,7 @@ Kind node_kind(xmlNode* node) {
  if (is(node,"intermediateCatchEvent")) return Kind::catch_event;
  if (is(node,"boundaryEvent")) return Kind::boundary;
  if (is(node,"receiveTask")) return Kind::receive;
+ if (is(node,"choreographyTask")) return Kind::choreography_task;
  if (is(node,"exclusiveGateway")) return Kind::exclusive;
  if (is(node,"parallelGateway")) return Kind::parallel;
  if (is(node,"inclusiveGateway")) return Kind::inclusive;
@@ -323,11 +327,12 @@ bool decision(Kind kind) {
 }
 
 bool external(Kind kind) {
- return kind == Kind::work || kind == Kind::catch_event || kind == Kind::boundary || kind == Kind::receive;
+ return kind == Kind::work || kind == Kind::catch_event || kind == Kind::boundary || kind == Kind::receive ||
+        kind == Kind::choreography_task;
 }
 
 bool boundary_owner(Kind kind) {
- return kind == Kind::work || kind == Kind::receive || kind == Kind::subprocess;
+ return kind == Kind::work || kind == Kind::receive || kind == Kind::subprocess || kind == Kind::choreography_task;
 }
 
 std::pair<std::string,std::string> qname(xmlNode* node, const std::string& value) {
@@ -576,23 +581,25 @@ void load_scope(Process& model, xmlNode* element, std::size_t container, std::si
                 std::vector<std::pair<xmlNode*,std::size_t>>& aliases, xmlNode*& subscription) {
  if (depth > max_scope_depth) reject(element,"embedded subprocess nesting limit exceeded");
  auto& scope = model.scopes[container];
+ const bool choreography = is(element,"choreography");
  std::size_t starts = 0, ends = 0;
  for (auto* child : elements(element)) {
+  if (choreography && (is(child,"participant") || is(child,"messageFlow"))) continue;
   if (container != process_scope && (is(child,"incoming") || is(child,"outgoing"))) continue;
   if (is(child,"sequenceFlow")) {
    if (flows.size() == max_flows) reject(child,"executable model exceeds its flow limit");
    flows.emplace_back(child,container);
    continue;
   }
-  if (container == process_scope && is(child,"correlationSubscription") && !subscription) {
+  if (!choreography && container == process_scope && is(child,"correlationSubscription") && !subscription) {
    subscription = child;
    continue;
   }
-  if (is(child,"dataObjectReference")) {
+  if (!choreography && is(child,"dataObjectReference")) {
    aliases.emplace_back(child,container);
    continue;
   }
-  if (is(child,"dataObject")) {
+  if (!choreography && is(child,"dataObject")) {
    const auto collection = attr(child,"isCollection");
    if (!attr(child,"itemSubjectRef").empty() || (!collection.empty() && collection!="false" && collection!="0") ||
        !elements(child).empty()) reject(child,"only untyped scalar data objects are supported");
@@ -602,6 +609,9 @@ void load_scope(Process& model, xmlNode* element, std::size_t container, std::si
   }
   const auto id = required_id(child);
   const auto kind = node_kind(child);
+  if (choreography ? kind != Kind::start && kind != Kind::end && kind != Kind::boundary &&
+                     kind != Kind::choreography_task : kind == Kind::choreography_task)
+   reject(child,"element is outside the executable choreography profile");
   const auto index = nodes.size();
   if (index == max_nodes) reject(child,"executable model exceeds its node limit");
   if (kind == Kind::start) {
@@ -621,6 +631,24 @@ void load_scope(Process& model, xmlNode* element, std::size_t container, std::si
  if (starts != 1 || ends == 0) reject(element,"one None start and at least one None end event per scope are required");
 }
 
+void choreography_exchange(xmlNode* element, Node& node, const std::map<std::string,std::string>& senders) {
+ const auto loop = attr(element,"loopType");
+ if (!loop.empty() && loop != "None") reject(element,"choreography loop markers are unsupported");
+ const auto initiator = local_reference(element,attr(element,"initiatingParticipantRef"));
+ for (auto* child : elements(element)) {
+  if (is(child,"incoming") || is(child,"outgoing") || is(child,"participantRef")) continue;
+  if (!is(child,"messageFlowRef")) reject(child,"unsupported executable choreography task metadata");
+  const auto flow = local_reference(child,trim(xml::content(child)));
+  const auto sender = senders.find(flow);
+  if (sender == senders.end()) reject(child,"expected a local choreography message flow");
+  auto& reference = sender->second == initiator ? node.trigger : node.reply;
+  if (!reference.empty()) reject(child,"expected one message flow in each direction");
+  reference = flow;
+ }
+ if (node.trigger.empty() || node.reply.empty()) reject(element,"an initiating message and a reply are required");
+ node.trigger_type = Trigger::message;
+}
+
 Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xml) {
  const auto inspection = bundle.inspect();
  if (!inspection.diagnostics.empty()) {
@@ -633,7 +661,7 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
  std::map<std::string,xmlNode*> properties;
  Process result;
  for (auto* child : elements(definitions)) {
-  if (is(child,"process") && !process) process = child;
+  if ((is(child,"process") || is(child,"choreography")) && !process) process = child;
   else if (is(child,"collaboration") && !collaboration) collaboration = child;
   else if (is(child,"correlationProperty")) properties.emplace(required_id(child),child);
   else if (is(child,"extension")) {
@@ -646,9 +674,24 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
    result.triggers.emplace(required_id(child),is(child,"message") ? Trigger::message : Trigger::signal);
   } else if (!in_ns(child,diagram_ns)) reject(child,"unsupported execution definition");
  }
- if (!process) reject(definitions,"one executable process is required");
- const auto executable = attr(process,"isExecutable");
- if (executable != "true" && executable != "1") reject(process,"declare isExecutable=true");
+ if (!process) reject(definitions,"one executable process or choreography is required");
+ const bool choreography = is(process,"choreography");
+ std::map<std::string,std::string> senders;
+ if (choreography) {
+  if (collaboration || !properties.empty())
+   reject(process,"executable choreography requires standalone message flows");
+  for (auto* child : elements(process)) {
+   if (is(child,"participant") && (!attr(child,"processRef").empty() || !elements(child).empty()))
+    reject(child,"only plain choreography participants are supported");
+   if (!is(child,"messageFlow")) continue;
+   if (!elements(child).empty()) reject(child,"unsupported executable choreography message flow metadata");
+   if (!attr(child,"messageRef").empty()) trigger_reference(child,result,Trigger::message);
+   senders.emplace(required_id(child),local_reference(child,attr(child,"sourceRef")));
+  }
+ } else {
+  const auto executable = attr(process,"isExecutable");
+  if (executable != "true" && executable != "1") reject(process,"declare isExecutable=true");
+ }
 
  result.id = required_id(process);
  result.version = bundle.version();
@@ -672,9 +715,15 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
  }
  for (std::size_t i = 0; i < nodes.size(); ++i) {
   auto& node = result.nodes[i];
+  if (node.kind == Kind::choreography_task) {
+   choreography_exchange(nodes[i],node,senders);
+   continue;
+  }
   node_details(nodes[i],result,node,language);
   if (node.kind != Kind::boundary) continue;
   const auto owner = node_ids.find(local_reference(nodes[i],attr(nodes[i],"attachedToRef")));
+  if (choreography && (!node.duration || !node.interrupting))
+   reject(nodes[i],"executable choreography boundaries require an interrupting duration timer");
   if (owner == node_ids.end() || result.nodes[owner->second].container != node.container ||
       !boundary_owner(result.nodes[owner->second].kind))
    reject(nodes[i],"boundary event requires a supported activity in its own scope");
@@ -822,7 +871,8 @@ struct Execution::Impl {
   for (const auto& [id,scope] : state.scopes)
    if (id) result.scopes.emplace(id,save_scope(scope));
   for (const auto& [activation,work] : state.work) {
-   CheckpointWork pending{model.nodes[work.node].id,work.inputs,work.race,work.due,work.attached_to,{},work.scope};
+   CheckpointWork pending{model.nodes[work.node].id,work.inputs,work.race,work.due,work.attached_to,{},work.scope,
+                          work.awaiting_reply};
    for (auto boundary : work.fired_boundary_timers)
     pending.fired_boundary_timers.push_back(model.nodes[boundary].id);
    result.work.emplace(activation,std::move(pending));
@@ -928,6 +978,7 @@ struct Execution::Impl {
    if (!in_scope(loaded,work.scope,activation,node) ||
        (!external(node.kind) && node.kind != Kind::subprocess) ||
        (node.kind == Kind::subprocess && !saved.scopes.count(activation)) ||
+       (work.awaiting_reply && node.kind != Kind::choreography_task) ||
        work.inputs.size() != node.input_map.size() ||
        work.due.has_value() != node.duration.has_value())
     throw std::invalid_argument("invalid work inputs in BPMN checkpoint");
@@ -935,7 +986,7 @@ struct Execution::Impl {
     if (!node.input_map.count(key)) throw std::invalid_argument("unknown work input in BPMN checkpoint");
     check_value(value);
    }
-   Pending pending{at->second,work.inputs,work.race,work.due,work.attached_to,{},work.scope};
+   Pending pending{at->second,work.inputs,work.race,work.due,work.attached_to,{},work.scope,work.awaiting_reply};
    for (const auto& id : work.fired_boundary_timers) {
     const auto timer = model.node_ids.find(id);
     if (timer == model.node_ids.end()) throw std::invalid_argument("unknown fired BPMN boundary timer");
@@ -986,7 +1037,7 @@ struct Execution::Impl {
   for (const auto& [activation, work] : current.work) {
    const auto& node = model.nodes[work.node];
    if (!external(node.kind)) continue;
-   result.work.push_back({activation,node.id,work.inputs,node.trigger,work.due,
+   result.work.push_back({activation,node.id,work.inputs,work.awaiting_reply ? node.reply : node.trigger,work.due,
                           model.message_keys.count(node.trigger)!=0,work.attached_to,work.scope});
   }
   if (current.started) result.status = !result.work.empty() ? Status::waiting
@@ -1268,6 +1319,8 @@ struct Execution::Impl {
   const bool timed = work->second.due.has_value();
   next.work.erase(work);
   std::vector<TraceEvent> trace{{timed ? "activity.timeout" : "activity.catch",node.id,activation}};
+  if (node.kind == Kind::choreography_task)
+   trace.push_back({"choreography.reply",node.reply,activation});
   if (owner) {
    if (node.interrupting) {
     const auto activity = next.work.find(owner);
@@ -1369,13 +1422,19 @@ ExecutionStep Execution::complete(std::uint64_t activation, const Values& output
 }
 
 ExecutionStep Execution::trigger(std::uint64_t activation, const std::string& reference, Instant effective) {
- const auto work = impl_->state.work.find(activation);
- if (work == impl_->state.work.end()) throw std::invalid_argument("unknown or withdrawn BPMN activation");
+ const auto work = pending_trigger(impl_->state.work,activation,reference,[&](const Pending& active) {
+  const auto& node = impl_->model.nodes[active.node];
+  return PendingTrigger{node.id,expected_message(node.trigger,node.reply,active.awaiting_reply)};
+ });
  const auto& node = impl_->model.nodes[work->second.node];
- if (node.trigger.empty() || node.trigger != reference)
-  throw std::invalid_argument("unexpected trigger for " + node.id);
  if (impl_->model.message_keys.count(reference))
   throw std::invalid_argument("use a correlated message delivery for " + node.id);
+ if (node.kind == Kind::choreography_task && !work->second.awaiting_reply) {
+  auto next = impl_->state;
+  next.work.at(activation).awaiting_reply = true;
+  return impl_->settle(std::move(next),{{"choreography.request",reference,activation},
+                                       {"activity.wait",node.id,activation}},effective);
+ }
  return impl_->resolve_event(activation,effective);
 }
 

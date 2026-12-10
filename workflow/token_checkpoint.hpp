@@ -71,6 +71,7 @@ inline Json encode(const Checkpoint& saved) {
   if (task.attached_to) active["attachedTo"] = task.attached_to;
   if (!task.fired_boundary_timers.empty()) active["firedBoundaryTimers"] = task.fired_boundary_timers;
   if (task.scope) active["scope"] = task.scope;
+  if (task.awaiting_reply) active["awaitingReply"] = true;
   work.push_back(std::move(active));
  }
  for (const auto& [id,race] : saved.races) {
@@ -132,12 +133,16 @@ inline Checkpoint decode(const Json& json) {
  }
  for (const auto& task : work) {
   if (!task.is_object() || task.size() != 4u+task.contains("due")+task.contains("attachedTo")+
-       task.contains("firedBoundaryTimers")+task.contains("scope"))
+       task.contains("firedBoundaryTimers")+task.contains("scope")+task.contains("awaitingReply"))
    throw std::invalid_argument("invalid BPMN checkpoint work");
   const auto id = unsigned_number(task.at("id"));
   const auto due = task.contains("due") ? std::optional<Instant>(instant(task.at("due"))) : std::nullopt;
   CheckpointWork pending{task.at("node").get<std::string>(),values(task.at("inputs")),unsigned_number(task.at("race")),
                          due,0,{},scope_id(task)};
+  if (task.contains("awaitingReply")) {
+   if (task.at("awaitingReply") != true) throw std::invalid_argument("invalid BPMN choreography reply state");
+   pending.awaiting_reply = true;
+  }
   if (task.contains("attachedTo")) {
    pending.attached_to = unsigned_number(task.at("attachedTo"));
    if (!pending.attached_to) throw std::invalid_argument("invalid BPMN boundary owner");

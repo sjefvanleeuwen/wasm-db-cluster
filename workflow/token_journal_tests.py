@@ -59,6 +59,7 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     receive_definition, _ = deploy('boundary-receive.bpmn', 'boundaryReceive', 'boundary-receive-package')
     embedded_definition, _ = deploy('subprocess.bpmn', 'embeddedReview', 'embedded-package')
     scoped_data_definition, _ = deploy('subprocess-data.bpmn', 'scopedAssessment', 'scoped-data-package')
+    quote_definition, _ = deploy('choreography-reply-retry.bpmn', 'quoteRetry', 'quote-retry-package')
     graph = {'id': 'parallel', 'version': 'v1', 'initial': 'done', 'steps': {'done': {}}}
     collision = {'op': 'workflowPublish', 'tenant': 'A', 'ik': 'token-compact-collision', 'graph': graph}
     assert request(collision, 409)['outcome'] == 'workflow-conflict'
@@ -198,6 +199,21 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     assert request(wrong, 409)['outcome'] == 'workflow-invalid'
     assert request(query)['state'] == active
 
+    quote_pin = {**quote_definition, 'instance': 'quote-retry'}
+    quote_query = {'op': 'workflowState', 'tenant': 'A', 'instance': quote_pin['instance']}
+    request({'op': 'workflowTokenStart', **quote_pin, 'at': 100, 'ik': 'quote-start', 'values': {}})
+    prepare, = request(quote_query)['state']['work']
+
+    def quote_message(expected, work, ref, at, key):
+        return {'op': 'workflowTokenTrigger', **quote_pin, 'at': at, 'ik': key, 'expected': expected,
+                'activation': work['activation'], 'ref': ref}
+
+    request(quote_message(1, prepare, 'invite', 110, 'quote-invite'))
+    request(quote_message(2, prepare, 'ready', 120, 'quote-ready'))
+    expired_quote, quote_timeout = request(quote_query)['state']['work']
+    assert expired_quote['trigger'] == 'requestQuote' and quote_timeout['due'] == 1120
+    request(quote_message(3, expired_quote, 'requestQuote', 130, 'quote-first-request'))
+
     original_leader = until(leader)
     lagging = next(i for i in range(3) if i != original_leader)
     stop(lagging)
@@ -216,8 +232,17 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     marked = request(query)['state']
     assert marked['state'] == 'waiting' and marked['tokens'] == {'approved': 1}
     assert marked['work'] == [active['work'][1]]
+    request({'op': 'workflowTokenFire', **quote_pin, 'at': 1120, 'ik': 'quote-retry',
+             'expected': 4, 'activation': quote_timeout['activation']})
+    current_quote, _ = request(quote_query)['state']['work']
+    assert current_quote['activation'] > expired_quote['activation']
+    second_request = quote_message(5, current_quote, 'requestQuote', 1130, 'quote-second-request')
+    second_request_receipt = request(second_request)
+    quote_waiting = request(quote_query)['state']
+    assert quote_waiting['work'][0] == {**current_quote, 'trigger': 'returnQuote'}
     snapshot = call(original_leader, 'compact')['base']
-    assert snapshot >= score_receipt['revision'] > embedded_receipt['revision'] > partial_receipt['revision']
+    assert snapshot >= second_request_receipt['revision'] > score_receipt['revision']
+    assert score_receipt['revision'] > embedded_receipt['revision'] > partial_receipt['revision']
     start(lagging)
     until(lambda: True if call(lagging, 'status')['base'] >= snapshot else None)
     stop(original_leader)
@@ -234,6 +259,19 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     assert request(data_query)['state'] == scoped_waiting and request(check_score) == score_receipt
     assert request(discard_query)['state'] == discard_waiting
     assert request(finish_first) == partial_receipt
+    assert request(quote_query)['state'] == quote_waiting and request(second_request) == second_request_receipt
+    late_reply = quote_message(6, expired_quote, 'returnQuote', 1140, 'quote-late-reply')
+    assert request(late_reply, 409)['outcome'] == 'workflow-invalid'
+    assert request(quote_query)['state'] == quote_waiting
+    current_reply = quote_message(6, current_quote, 'returnQuote', 1150, 'quote-current-reply')
+    quote_receipt = request(current_reply)
+    assert request(current_reply) == quote_receipt
+    duplicate_reply = quote_message(7, current_quote, 'returnQuote', 1160, 'quote-duplicate-reply')
+    assert request(duplicate_reply, 409)['outcome'] == 'workflow-finished'
+    quote_completed = request(quote_query)['state']
+    assert quote_completed['terminal'] and not quote_completed['work'] and quote_completed['instanceRevision'] == 7
+    assert {'type': 'choreography.reply', 'element': 'returnQuote',
+            'activation': current_quote['activation']} in quote_completed['trace']
     stale = {**finish_first, 'activation': second, 'ik': 'token-stale'}
     assert request(stale, 409)['outcome'] == 'workflow-conflict'
 

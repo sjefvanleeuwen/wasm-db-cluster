@@ -80,10 +80,13 @@ jobs:
         run: |
           mkdir -p build/workflow-wasi
           /tmp/wasi-sdk-34.0-x86_64-linux/bin/clang++ workflow/extension_tests.cpp -std=c++17 -O2 -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false -lunwind -o build/workflow-wasi/extension_tests.wasm
+          /tmp/wasi-sdk-34.0-x86_64-linux/bin/clang++ workflow/choreography_message_tests.cpp -std=c++17 -O2 -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false -lunwind -o build/workflow-wasi/choreography_message_tests.wasm
       - name: Install the database's pinned Wasmer release
         uses: ./.github/actions/wasmer
       - name: Run WASI module in Wasmer
-        run: wasmer run build/workflow-wasi/extension_tests.wasm
+        run: |
+          wasmer run build/workflow-wasi/extension_tests.wasm
+          wasmer run build/workflow-wasi/choreography_message_tests.wasm
       - uses: actions/upload-artifact@v4
         with:
           name: workflow-wasi

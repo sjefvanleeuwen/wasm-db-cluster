@@ -81,6 +81,7 @@ struct CheckpointWork {
  std::uint64_t attached_to = 0;
  std::vector<std::string> fired_boundary_timers;
  std::uint64_t scope = 0;
+ bool awaiting_reply = false;
 };
 
 struct CheckpointRace {

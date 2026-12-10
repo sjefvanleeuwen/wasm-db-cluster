@@ -624,6 +624,38 @@ void scoped_data(const std::filesystem::path& fixture) {
   check(task.inputs==Values{{"candidateInput",own_draft}},"each child captures its own ancestor's object");
  }
 }
+
+void choreography_reply_retry(const std::filesystem::path& fixture) {
+ const auto program = Program::load(fixture,"v1");
+ auto execution = Execution(program);
+ const auto prepare = execution.start({},100).work.at(0).activation;
+ execution.trigger(prepare,"invite",110);
+ const auto first = execution.trigger(prepare,"ready",120);
+ check(first.work.size()==2 && first.work[0].element=="quote" && first.work[0].trigger=="requestQuote",
+       "choreography selects the initiating flow by direction even when the reply is listed first");
+ const auto initial = first.work[0].activation;
+ rejects([&] { execution.trigger(initial,"returnQuote",125); });
+ const auto first_sent = execution.trigger(initial,"requestQuote",130);
+ check(first_sent.work[0].activation==initial && first_sent.work[0].trigger=="returnQuote" &&
+       event(first_sent,"choreography.request","requestQuote"),"request and reply share one task activation");
+ execution = Execution::restore(program,execution.checkpoint());
+ const auto retried = execution.fire_timer(first.work[1].activation,1120,1120);
+ const auto current = retried.work.at(0).activation;
+ check(retried.work.size()==2 && current>initial && retried.work[0].trigger=="requestQuote" &&
+       event(retried,"flow.take","retryQuote"),"interrupting timeout creates a distinct retry activation");
+ execution.trigger(current,"requestQuote",1130);
+ execution = Execution::restore(program,execution.checkpoint());
+ rejects([&] { execution.trigger(initial,"returnQuote",1140); });
+ rejects([&] { execution.trigger(current,"requestQuote",1140); });
+ check(execution.snapshot().work.at(0).activation==current &&
+       execution.snapshot().work.at(0).trigger=="returnQuote","rejected deliveries do not advance the retry");
+ const auto completed = execution.trigger(current,"returnQuote",1150);
+ check(completed.status==Status::completed && completed.work.empty() &&
+       event(completed,"choreography.reply","returnQuote") && event(completed,"flow.take","acceptQuote"),
+       "the current reply completes its task and withdraws its timeout");
+ rejects([&] { execution.trigger(current,"returnQuote",1151); });
+ check(execution.snapshot().status==Status::completed,"a duplicate reply cannot reopen or advance the case");
+}
 }
 
 int main(int argc, char** argv) {
@@ -646,6 +678,7 @@ int main(int argc, char** argv) {
   subprocesses(fixtures/"subprocess.bpmn");
   concurrent_subprocesses(fixtures/"subprocess-concurrent.bpmn");
   scoped_data(fixtures/"subprocess-data.bpmn");
+  choreography_reply_retry(fixtures/"choreography-reply-retry.bpmn");
  } catch (const std::exception& failure) {
   std::cerr << failure.what() << '\n';
   return 1;
