@@ -144,6 +144,25 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
     require(++checks<=1000,"Ontology validation check limit");
     const auto row=entity_at(db,table,subject,tenant,revision,at);
     if(row.is_null()||!row.contains(field)||row.at(field).is_null())continue;
+    if(shape.at("propertyType")=="string"){
+     require(row.at(field).is_string(),"Stored value does not match SHACL string property type");
+     const auto length=native_ontology_interchange::string_codepoints(row.at(field).get_ref<const std::string&>());
+     const auto add_length_issue=[&](const char* component,const char* bound){
+      require(results.size()<4000,"Ontology validation result limit");
+      J issue={{"shape",shape.at("id")},{"shapeIri",shape.at("shapeIri")},{"focus",subject},
+               {"property",shape.at("property")},{"value",row.at(field)},{"length",length},
+               {"component",native_ontology_interchange::iri(native_ontology_interchange::shacl,component)},
+               {"severity",shape.value("severity",native_ontology_interchange::iri(native_ontology_interchange::shacl,"Violation"))}};
+      if(shape.contains("messages"))issue["messages"]=shape.at("messages");
+      issue[bound]=shape.at(bound);
+      results.push_back(std::move(issue));
+     };
+     if(shape.contains("minLength")&&length<shape.at("minLength").get<std::size_t>())
+      add_length_issue("MinLengthConstraintComponent","minLength");
+     if(shape.contains("maxLength")&&length>shape.at("maxLength").get<std::size_t>())
+      add_length_issue("MaxLengthConstraintComponent","maxLength");
+     continue;
+    }
     const auto scalar=typed_values::scalar(row.at(field));
     const auto expected_kind=shape.at("propertyType")=="decimal"?typed_values::Kind::decimal:typed_values::Kind::bigint;
     require(scalar&&scalar.kind==expected_kind,"Stored value does not match SHACL numeric property type");

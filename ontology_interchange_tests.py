@@ -245,6 +245,7 @@ def verify_interchange(api, token, leader, until, call, start, stop):
     verify_has_value(request, write, draft, publish)
     verify_disjoint(request, write, draft, publish)
     verify_numeric_bounds(request, write, draft, publish)
+    verify_string_lengths(request, write, draft, publish)
 
 
 def qualified_fixture():
@@ -1102,4 +1103,103 @@ def verify_numeric_bounds(request, write, draft, publish):
     assert not report(corrected, 20)["conforms"] and report(corrected, 30)["conforms"]
     assert not report(below, 10)["conforms"]
     print("PASS: exact SHACL numeric bounds, RDF roundtrip, pinned temporal snapshots, and atomic write rollback/correction")
+
+
+def string_length_fixture(*, shapes=True, minimum="2", maximum="4", min_type=XSD + "integer",
+                          max_type=XSD + "integer", property_range=XSD + "string", pattern=False):
+    model = {"@id": MODEL, "@graph": [
+        {"@id": BASE + "order", "@type": [OWL + "Class"]},
+        {"@id": BASE + "note", "@type": [OWL + "DatatypeProperty"],
+         RDFS + "domain": [ref(BASE + "order")], RDFS + "range": [ref(property_range)]},
+    ]}
+    if not shapes:
+        return [model]
+    shape = {"@id": "_:note-length", "@type": [SH + "PropertyShape"], SH + "path": [ref(BASE + "note")],
+             SH + "minLength": [literal(minimum, min_type)], SH + "maxLength": [literal(maximum, max_type)]}
+    if pattern:
+        shape[SH + "pattern"] = [literal(".+")]
+    return [model, {"@id": SHAPES, "@graph": [
+        {"@id": BASE + "order-shape", "@type": [SH + "NodeShape"],
+         SH + "targetClass": [ref(BASE + "order")], SH + "property": [ref("_:note-length")]}, shape,
+    ]}]
+
+
+def verify_string_lengths(request, write, draft, publish):
+    scope = {"tenant": "A", "catalog": "string-length", "version": "v1"}
+    invalid_cases = [
+        ("string-length-negative", string_length_fixture(minimum="-1"), "from 0 through 4096"),
+        ("string-length-too-large", string_length_fixture(maximum="4097"), "from 0 through 4096"),
+        ("string-length-wrong-datatype", string_length_fixture(min_type=XSD + "decimal"), "xsd:integer"),
+        ("string-length-wrong-range", string_length_fixture(property_range=XSD + "decimal"), "string length bounds"),
+        ("string-length-unsupported-pattern", string_length_fixture(pattern=True), SH + "pattern"),
+    ]
+    for name, document, diagnostic in invalid_cases:
+        preview = draft(name, "unused", document, catalog=scope["catalog"])
+        assert not preview["supported"] and diagnostic in preview["diagnostic"], (name, preview)
+        rejected = write("ontologyValidate", 409, tenant="A", draft=name)
+        assert rejected["outcome"] == "rejected: invalid ontology definition"
+
+    unshaped = draft("string-length-unconstrained", "v1", string_length_fixture(shapes=False),
+                     catalog=scope["catalog"])
+    assert unshaped["supported"]
+    publish("string-length-unconstrained")
+    schema_v1_key = {"tenant": "A", "draft": "string-length-schema-v1"}
+    write("ontologySchemaDraft", **{**scope, **schema_v1_key}, parts=0)
+    schema_v1 = request({"op": "ontologySchemaPreview", **schema_v1_key})
+    write("ontologySchemaApply", **schema_v1_key, base=schema_v1["base"])
+    table = schema_v1["classes"]["order"]["relation"]
+    note = next(prop["field"] for prop in schema_v1["classes"]["order"]["properties"]
+                if prop["id"] == "note")
+    seed = write("secWrite", changes=[{"op": "set", "table": table, "key": "order-1", "from": 0, "to": 30,
+                                       "value": {"tenant": "A", note: "é"}}])["revision"]
+
+    constrained = string_length_fixture()
+    preview = draft("string-length-constrained", "v2", constrained, catalog=scope["catalog"])
+    assert preview["supported"] and len(preview["shapes"]) == 1
+    shape = preview["shapes"][0]
+    assert shape["propertyType"] == "string" and shape["minLength"] == 2 and shape["maxLength"] == 4
+    publication = publish("string-length-constrained")
+    exported = request({"op": "ontologyExport", **{**scope, "version": "v2"}, "format": "nquads-v1"})["document"]
+    imported = draft("string-length-roundtrip", "v3", exported, "nquads-v1", catalog=scope["catalog"])
+    assert imported == preview
+    publish("string-length-roundtrip")
+
+    schema_v2_key = {"tenant": "A", "draft": "string-length-schema-v2"}
+    write("ontologySchemaDraft", **{**scope, **schema_v2_key, "version": "v2"}, parts=0)
+    schema_v2 = request({"op": "ontologySchemaPreview", **schema_v2_key})
+    schema_revision = write("ontologySchemaApply", **schema_v2_key, base=schema_v2["base"])["schemaRevision"]
+
+    def report(revision, at):
+        return request({"op": "ontologyValidateSnapshot", **{**scope, "version": "v2"},
+                        "revision": revision, "at": at, "facts": "asserted"})
+
+    below = report(schema_revision, 5)
+    assert not below["conforms"] and below["results"][0]["component"] == SH + "MinLengthConstraintComponent"
+    assert below["results"][0]["length"] == 1 and below["results"][0]["minLength"] == 2
+    valid = write("secWrite", changes=[{"op": "set", "table": table, "key": "order-1", "from": 10,
+                                         "to": 20, "value": {"tenant": "A", note: "é🙂"}}])["revision"]
+    assert report(valid, 10)["conforms"]
+    assert not report(valid, 5)["conforms"] and report(schema_revision, 10)["results"][0]["length"] == 1
+    assert not report(valid, 20)["conforms"]  # Half-open correction end exposes the older short value.
+
+    above = write("secWrite", changes=[{"op": "set", "table": table, "key": "order-1", "from": 20,
+                                         "to": 30, "value": {"tenant": "A", note: "éabc🙂"}}])["revision"]
+    high = report(above, 20)
+    assert not high["conforms"] and high["results"][0]["component"] == SH + "MaxLengthConstraintComponent"
+    assert high["results"][0]["length"] == 5 and high["results"][0]["maxLength"] == 4
+    assert report(above, 30)["checked"] == 0 and report(valid, 20)["results"][0]["length"] == 1
+
+    graph = {"tenant": "A", "catalog": scope["catalog"], "version": "v2", "schemaRevision": schema_revision,
+             "dataRevision": above, "from": 10, "to": 20}
+    rejected = write("ontologyGraphWrite", 409, **graph,
+                     edits=[["correct", "order", "order-1", {"note": "é"}]])
+    assert rejected["outcome"] == "rejected: ontology graph constraint"
+    assert report(rejected["revision"], 10)["conforms"]
+
+    corrected = write("ontologyGraphWrite", **graph,
+                       edits=[["correct", "order", "order-1", {"note": "abc🙂"}]])["revision"]
+    assert report(corrected, 10)["conforms"] and not report(corrected, 20)["conforms"]
+    assert report(above, 10)["conforms"] and not report(above, 20)["conforms"]
+    assert report(valid, 10)["conforms"] and report(valid, 20)["results"][0]["length"] == 1
+    print("PASS: SHACL string min/max code-point bounds, RDF roundtrip, pinned temporal snapshots and atomic correction")
 

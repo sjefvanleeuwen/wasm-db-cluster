@@ -410,16 +410,23 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     [iri('numeric-sequence'),type,'<'+owl+'DatatypeProperty>',numericModel],
     [iri('numeric-sequence'),'<'+rdfs+'domain>',iri('numeric-order'),numericModel],
     [iri('numeric-sequence'),'<'+rdfs+'range>','<'+xs+'integer>',numericModel],
+    [iri('numeric-note'),type,'<'+owl+'DatatypeProperty>',numericModel],
+    [iri('numeric-note'),'<'+rdfs+'domain>',iri('numeric-order'),numericModel],
+    [iri('numeric-note'),'<'+rdfs+'range>','<'+xs+'string>',numericModel],
     [iri('numeric-shape'),type,'<'+sh+'NodeShape>',numericShapes],
     [iri('numeric-shape'),'<'+sh+'targetClass>',iri('numeric-order'),numericShapes],
     [iri('numeric-shape'),'<'+sh+'property>','_:numeric-total-bounds',numericShapes],
     [iri('numeric-shape'),'<'+sh+'property>','_:numeric-sequence-bounds',numericShapes],
+    [iri('numeric-shape'),'<'+sh+'property>','_:numeric-note-length',numericShapes],
     ['_:numeric-total-bounds','<'+sh+'path>',iri('numeric-total'),numericShapes],
     ['_:numeric-total-bounds','<'+sh+'minInclusive>','"0.10"^^<'+xs+'decimal>',numericShapes],
     ['_:numeric-total-bounds','<'+sh+'maxInclusive>','"10.00"^^<'+xs+'decimal>',numericShapes],
     ['_:numeric-sequence-bounds','<'+sh+'path>',iri('numeric-sequence'),numericShapes],
     ['_:numeric-sequence-bounds','<'+sh+'minInclusive>','"9007199254740993"^^<'+xs+'integer>',numericShapes],
-    ['_:numeric-sequence-bounds','<'+sh+'maxInclusive>','"9007199254740995"^^<'+xs+'integer>',numericShapes]
+    ['_:numeric-sequence-bounds','<'+sh+'maxInclusive>','"9007199254740995"^^<'+xs+'integer>',numericShapes],
+    ['_:numeric-note-length','<'+sh+'path>',iri('numeric-note'),numericShapes],
+    ['_:numeric-note-length','<'+sh+'minLength>','"2"^^<'+xs+'integer>',numericShapes],
+    ['_:numeric-note-length','<'+sh+'maxLength>','"4"^^<'+xs+'integer>',numericShapes]
    ].map(line=>line.join(' ')+' .').join('\n');
    const numericScope={tenant:'A',catalog:'numeric-bounds',version:'v1'};
    const numericDraft={tenant:'A',draft:'numeric-interchange'};
@@ -469,7 +476,34 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    ]});
    if(!numericReport(numericCorrected.revision,10).conforms||numericReport(numericBad.revision,10).conforms)
     throw Error('Chromium exact numeric correction or historical revision preservation failed');
-   console.log('PASS: Chromium exact decimal and wide-integer SHACL bounds, bitemporal reads and atomic rollback');
+   const noteField=numericProperties['numeric-note'];
+   const setNote=(value)=>({op:'set',table:numericTable,key:'numeric-order-1',from:40,to:50,
+    value:{tenant:'A',[numericProperties['numeric-total']]:scalar('decimal','1.00'),
+      [numericProperties['numeric-sequence']]:scalar('bigint','9007199254740994'),[noteField]:value}});
+   const shortNote=write('secWrite',{changes:[setNote('é')]});
+   const shortReport=numericReport(shortNote.revision,45);
+   if(shortReport.conforms||shortReport.results.length!==1||
+      shortReport.results[0].component!==sh+'MinLengthConstraintComponent'||shortReport.results[0].length!==1)
+    throw Error('Chromium SHACL minLength must count Unicode code points');
+   const longNote=write('secWrite',{changes:[setNote('éabc🙂')]});
+   const longReport=numericReport(longNote.revision,45);
+   if(longReport.conforms||longReport.results.length!==1||
+      longReport.results[0].component!==sh+'MaxLengthConstraintComponent'||longReport.results[0].length!==5||
+      !numericReport(shortNote.revision,45).results.some(issue=>issue.component===sh+'MinLengthConstraintComponent'))
+    throw Error('Chromium SHACL maxLength or recording-revision result mismatch');
+   const lengthGraph={...numericScope,schemaRevision:numericAdoption.schemaRevision,dataRevision:longNote.revision,
+    from:40,to:50};
+   const badLengthCorrection=write('ontologyGraphWrite',{...lengthGraph,edits:[
+    ['correct','numeric-order','numeric-order-1',{'numeric-note':'é'}]
+   ]},409);
+   if(badLengthCorrection.outcome!=='rejected: ontology graph constraint'||numericReport(badLengthCorrection.revision,45).conforms)
+    throw Error('Chromium atomic SHACL length correction rollback failed');
+   const lengthCorrected=write('ontologyGraphWrite',{...lengthGraph,edits:[
+    ['correct','numeric-order','numeric-order-1',{'numeric-note':'abc🙂'}]
+   ]});
+   if(!numericReport(lengthCorrected.revision,45).conforms||numericReport(longNote.revision,45).conforms)
+    throw Error('Chromium SHACL length correction or historical revision preservation failed');
+   console.log('PASS: Chromium exact numeric bounds and Unicode SHACL string lengths, bitemporal reads and atomic rollback');
   }finally{c.close();}
  });
  console.log('PASS: Chromium named assertions, bitemporal provenance, cardinality and checkpoint');

@@ -481,6 +481,43 @@ static J numeric_bound(const Quad& bound,const std::string& property_type){
  require(static_cast<bool>(typed_values::scalar(value)),"Invalid SHACL numeric bound lexical form");
  return value;
 }
+static std::size_t string_length_bound(const Quad& bound){
+ require(bound.literal&&bound.datatype==iri(xsd,"integer"),
+         "SHACL string length bounds require xsd:integer literals");
+ std::string_view text=bound.object;
+ if(!text.empty()&&text.front()=='+')text.remove_prefix(1);
+ require(!text.empty(),"Invalid SHACL string length bound");
+ std::size_t value=0;
+ const auto parsed=std::from_chars(text.data(),text.data()+text.size(),value);
+ require(parsed.ec==std::errc()&&parsed.ptr==text.data()+text.size()&&value<=4096,
+         "SHACL string length bound must be from 0 through 4096");
+ return value;
+}
+static std::size_t string_codepoints(std::string_view text){
+ std::size_t count=0;
+ for(std::size_t i=0;i<text.size();){
+  const auto lead=static_cast<unsigned char>(text[i]);
+  std::size_t width=0;
+  if(lead<=0x7f)width=1;
+  else if(lead>=0xc2&&lead<=0xdf)width=2;
+  else if(lead>=0xe0&&lead<=0xef)width=3;
+  else if(lead>=0xf0&&lead<=0xf4)width=4;
+  else require(false,"Invalid UTF-8 string value");
+  require(i+width<=text.size(),"Invalid UTF-8 string value");
+  for(std::size_t j=1;j<width;++j)
+   require((static_cast<unsigned char>(text[i+j])&0xc0)==0x80,"Invalid UTF-8 string value");
+  if(width==3){
+   const auto second=static_cast<unsigned char>(text[i+1]);
+   require((lead!=0xe0||second>=0xa0)&&(lead!=0xed||second<=0x9f),"Invalid UTF-8 string value");
+  }else if(width==4){
+   const auto second=static_cast<unsigned char>(text[i+1]);
+   require((lead!=0xf0||second>=0x90)&&(lead!=0xf4||second<=0x8f),"Invalid UTF-8 string value");
+  }
+  i+=width;
+  ++count;
+ }
+ return count;
+}
 static J messages(ModelGraph& graph,const std::string& shape,const std::string& shape_graph){
  const auto entries=graph.values(shape,iri(shacl,"message"));
  require(entries.size()<=8,"SHACL message limit exceeded");
@@ -648,7 +685,7 @@ static Model compile(const Dataset& data){
    const bool numeric_property=properties.count(path->object)!=0;
    if(numeric_property){
     require(target_class&&property_classes.at(properties.at(path->object))==focus_class,
-            "SHACL numeric datatype property requires a matching sh:targetClass");
+            "SHACL datatype property requires a matching sh:targetClass");
    }else{
     require(relationships.count(path->object)!=0,"SHACL path must name a declared relationship or datatype property");
     require(endpoint_types.at(relationships.at(path->object)).first==focus_class,
@@ -665,8 +702,15 @@ static Model compile(const Dataset& data){
     const auto& property_type=property_types.at(property_id);
     const auto* minimum=shape_parameter(graph,property_shape,iri(shacl,"minInclusive"),field->graph);
     const auto* maximum=shape_parameter(graph,property_shape,iri(shacl,"maxInclusive"),field->graph);
-    require((property_type=="decimal"||property_type=="bigint")&&(minimum||maximum),
-            "SHACL numeric bounds require an xsd:decimal or xsd:integer datatype property");
+    const auto* min_length=shape_parameter(graph,property_shape,iri(shacl,"minLength"),field->graph);
+    const auto* max_length=shape_parameter(graph,property_shape,iri(shacl,"maxLength"),field->graph);
+    const bool numeric_bounds=(property_type=="decimal"||property_type=="bigint")&&(minimum||maximum)&&
+                              !min_length&&!max_length;
+    const bool string_bounds=property_type=="string"&&(min_length||max_length)&&!minimum&&!maximum;
+    if(min_length||max_length)
+     require(string_bounds,"SHACL string length bounds require an xsd:string property and only length facets");
+    else
+     require(numeric_bounds,"SHACL numeric bounds require an xsd:decimal or xsd:integer datatype property");
     require(graph.values(property_shape,iri(shacl,"class")).empty()&&
             graph.values(property_shape,iri(shacl,"minCount")).empty()&&
             graph.values(property_shape,iri(shacl,"maxCount")).empty()&&
@@ -678,12 +722,19 @@ static Model compile(const Dataset& data){
             "SHACL datatype property profile supports only inclusive numeric bounds");
     shape["property"]=property_id;
     shape["propertyType"]=property_type;
-    if(minimum)shape["minInclusive"]=numeric_bound(*minimum,property_type);
-    if(maximum)shape["maxInclusive"]=numeric_bound(*maximum,property_type);
-    if(minimum&&maximum){
-     const auto low=typed_values::scalar(shape.at("minInclusive"));
-     const auto high=typed_values::scalar(shape.at("maxInclusive"));
-     require(typed_values::compare(low,high)<=0,"Invalid SHACL inclusive numeric bounds");
+    if(numeric_bounds){
+     if(minimum)shape["minInclusive"]=numeric_bound(*minimum,property_type);
+     if(maximum)shape["maxInclusive"]=numeric_bound(*maximum,property_type);
+     if(minimum&&maximum){
+      const auto low=typed_values::scalar(shape.at("minInclusive"));
+      const auto high=typed_values::scalar(shape.at("maxInclusive"));
+      require(typed_values::compare(low,high)<=0,"Invalid SHACL inclusive numeric bounds");
+     }
+    }else{
+     if(min_length)shape["minLength"]=string_length_bound(*min_length);
+     if(max_length)shape["maxLength"]=string_length_bound(*max_length);
+     require(shape.value("minLength",std::size_t(0))<=shape.value("maxLength",std::size_t(4096)),
+             "Invalid SHACL string length bounds");
     }
    }else{
     shape["predicate"]=relationships.at(path->object);
@@ -741,7 +792,8 @@ static Model compile(const Dataset& data){
    }
    require((shape.contains("valueClass")||shape.contains("minCount")||shape.contains("maxCount")||
             shape.contains("qualifiedClass")||shape.contains("hasValue")||shape.contains("disjoint")||
-            shape.contains("minInclusive")||shape.contains("maxInclusive"))&&shape.value("minCount",0)<=shape.value("maxCount",64),
+            shape.contains("minInclusive")||shape.contains("maxInclusive")||
+            shape.contains("minLength")||shape.contains("maxLength"))&&shape.value("minCount",0)<=shape.value("maxCount",64),
            "Invalid SHACL relationship constraints");
    metadata(graph,property_shape);
    (void)display_label(graph,property_shape,"");
