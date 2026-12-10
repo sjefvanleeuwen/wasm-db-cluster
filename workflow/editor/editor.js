@@ -435,6 +435,11 @@
       const oriented = ['participant', 'lane'].includes(entry.model.localName);
       control('orientation').hidden = !oriented;
       field('orientation').value = String(horizontalPool(entry));
+      const lanes = authoring.laneChoices(entries, entry);
+      const selectedLanes = authoring.selectedLanes(lanes, entry);
+      control('lane-membership').hidden = !lanes.length;
+      field('lane-membership').replaceChildren(...lanes.map(lane =>
+        new Option(labelOf(lane) || lane.id, lane.id, false, selectedLanes.includes(lane.id))));
       if (pool) {
         const processes = authoring.availableProcesses(current, entry.model);
         const previous = authoring.participantProcess(current, entry.model);
@@ -1019,11 +1024,17 @@
       if (direction) authoring.verifyGatewayDirection(current, entry.model, direction);
       if (entry.kind === 'shape') {
         const previous = documentModel.bounds(entry.geometry);
-        const next = readBounds('shape');
+        const lanes = authoring.laneChoices(entries, entry);
+        const membership = lanes.length ? Array.from(field('lane-membership').selectedOptions, choice => choice.value) : undefined;
+        const requested = readBounds('shape');
+        const next = membership ? authoring.laneBoundsFor(entry, lanes, membership, requested, previous) : requested;
         const initialLabel = documentModel.bounds(entry.labelBounds);
         if (label && initialLabel && boundsKeys.every(key => label[key] === initialLabel[key]))
           label = { ...label, x: label.x + next.x - previous.x, y: label.y + next.y - previous.y };
-        authoring.moveShape(current, entry, next, entries);
+        authoring.moveShape(current, entry, next, entries, membership);
+        const oldMembership = authoring.selectedLanes(lanes, entry);
+        if (membership && (membership.length !== oldMembership.length || membership.some(id => !oldMembership.includes(id))))
+          authoring.setLaneMembership(current, entries, entry, lanes, membership);
       } else {
         const points = readWaypoints();
         if (!points.every(point => Number.isFinite(point.x) && Number.isFinite(point.y)))

@@ -321,6 +321,46 @@ const BpmnEditorAuthoring = (() => {
     lane.insertBefore(reference, child(lane, MODEL, 'childLaneSet') || null);
   }
 
+  function laneChoices(entries, entry) {
+    if ((!flowNodes.has(entry.model.localName) && !BpmnEditorEvents.isEvent(entry.model)) ||
+        local(entry.model, 'boundaryEvent')) return [];
+    return entries.filter(candidate => local(candidate.model, 'lane') && flowScope(candidate.model) === entry.model.parentElement);
+  }
+
+  function selectedLanes(choices, entry) {
+    return choices.filter(lane => directLaneIds(lane.model).includes(entry.id)).map(lane => lane.id);
+  }
+
+  function laneBoundsFor(entry, lanes, selected, next, previous) {
+    if (selected.length !== 1 || selectedLanes(lanes, entry).includes(selected[0]) ||
+        ['x', 'y', 'width', 'height'].some(key => next[key] !== previous[key])) return next;
+    const lane = lanes.find(lane => lane.id === selected[0]);
+    if (!lane) return next;
+    const box = bounds(lane.geometry);
+    const insetX = isHorizontal(lane) ? 32 : 4;
+    const insetY = isHorizontal(lane) ? 4 : 32;
+    const maxX = box.x + box.width - next.width - 4;
+    const maxY = box.y + box.height - next.height - 4;
+    if (maxX < box.x + insetX || maxY < box.y + insetY)
+      throw new Error('Resize the element or lane to fit the selected lane.');
+    return { ...next, x: Math.max(box.x + insetX, Math.min(next.x, maxX)),
+      y: Math.max(box.y + insetY, Math.min(next.y, maxY)) };
+  }
+
+  function setLaneMembership(document, entries, entry, lanes, selected) {
+    const choices = new Set(selected);
+    const affected = [entry.model, ...entries.filter(candidate => local(candidate.model, 'boundaryEvent') &&
+      readRef(document, candidate.model, 'attachedToRef') === entry.model).map(candidate => candidate.model)];
+    for (const lane of lanes) {
+      for (const node of affected) {
+        const refs = children(lane.model, MODEL, 'flowNodeRef').filter(reference => reference.textContent.trim() === indexId(node));
+        if (choices.has(lane.id) && !refs.length) addLaneMember(lane.model, node);
+        else if (!choices.has(lane.id)) for (const ref of refs) ref.remove();
+      }
+    }
+    document.changed = true;
+  }
+
   function addBoundary(document, plane, parent, entries, [label, width, height], [,, trigger, nonInterrupting]) {
     const host = entries.find(entry => entry.model === parent);
     if (!host) throw new Error('Choose an activity for the boundary event.');
@@ -457,7 +497,7 @@ const BpmnEditorAuthoring = (() => {
     return [endpoint(from.model.localName, source, targetCenter), endpoint(to.model.localName, target, sourceCenter)];
   }
 
-  function moveShape(document, entry, value, entries) {
+  function moveShape(document, entry, value, entries, selected) {
     const previous = bounds(entry.geometry);
     const attachment = readRef(document, entry.model, 'attachedToRef');
     const anchor = attachment && entries.find(candidate => candidate.model === attachment);
@@ -475,7 +515,13 @@ const BpmnEditorAuthoring = (() => {
       return box.x - previous.x + box.width > value.width || box.y - previous.y + box.height > value.height;
     })) throw new Error('Pool bounds must contain its visible process elements.');
     const owner = processOf(entry.model);
-    const lane = entries.find(candidate => local(candidate.model, 'lane') && directLaneIds(candidate.model).includes(entry.id));
+    const lanes = selected === undefined ? entries.filter(candidate => local(candidate.model, 'lane') &&
+      directLaneIds(candidate.model).includes(entry.id)) : laneChoices(entries, entry).filter(candidate => selected.includes(candidate.id));
+    const area = ({ geometry }) => {
+      const { width, height } = bounds(geometry);
+      return width * height;
+    };
+    const lane = lanes.reduce((smallest, candidate) => !smallest || area(candidate) < area(smallest) ? candidate : smallest, null);
     const containingShape = lane ?? entries.find(candidate => isSubProcess(candidate.model) &&
       candidate.model === entry.model.parentElement) ?? (owner && entries.find(candidate => local(candidate.model, 'participant') &&
       participantProcess(document, candidate.model) === owner));
@@ -551,19 +597,39 @@ const BpmnEditorAuthoring = (() => {
     const set = output ? outputSet : inputSet;
     const ref = `${kind}Refs`;
     insertBeforeKinds(set, semanticChild(set, ref, indexId(port)), ['documentation', 'extensionElements', ref]);
-    return { port, flowNodeChildren };
+    return { port };
+  }
+
+  function eventDataPort(document, event, output, data) {
+    const portKind = output ? 'dataOutput' : 'dataInput';
+    const associationKind = output ? 'dataOutputAssociation' : 'dataInputAssociation';
+    const setKind = output ? 'outputSet' : 'inputSet';
+    const prior = [...flowNodeChildren, 'property', portKind];
+    const port = insertBeforeKinds(event, create(event, MODEL, 'bpmn', portKind), prior);
+    port.setAttribute('id', makeId(document, portKind));
+    port.setAttribute('name', output ? 'Output' : 'Input');
+    const backing = readRef(document, data, 'dataObjectRef');
+    const subject = readRef(document, data, 'itemSubjectRef') ?? (backing && readRef(document, backing, 'itemSubjectRef'));
+    if (subject?.localName === 'itemDefinition') port.setAttribute('itemSubjectRef', indexId(subject));
+    prior.push(associationKind);
+    const set = child(event, MODEL, setKind) ?? insertBeforeKinds(event, create(event, MODEL, 'bpmn', setKind), prior);
+    const refKind = `${portKind}Refs`;
+    insertBeforeKinds(set, semanticChild(set, refKind, indexId(port)), ['documentation', 'extensionElements', refKind]);
+    return { port, prior };
   }
 
   function addDataAssociation(document, source, target, type) {
     const output = type === 'dataOutputAssociation';
-    const activity = output ? source.model : target.model;
+    const endpoint = output ? source : target;
+    const node = endpoint.model;
     const data = output ? target.model : source.model;
-    if (!activities.has(activity.localName) || !dataShapes.has(data.localName) || activity.parentElement !== data.parentElement)
-      throw new Error('A data association joins an activity and a data object or store in the same scope.');
-    const { port, flowNodeChildren } = dataPort(document, activity, output);
-    const permitted = [...flowNodeChildren, 'ioSpecification', 'property', 'dataInputAssociation'];
-    if (output) permitted.push('dataOutputAssociation');
-    const association = insertBeforeKinds(activity, create(activity, MODEL, 'bpmn', type), permitted);
+    const activity = activities.has(node.localName);
+    const event = endpoint.event?.trigger === 'message' && endpoint.event.throwing !== output;
+    if ((!activity && !event) || !dataShapes.has(data.localName) || node.parentElement !== data.parentElement)
+      throw new Error('A data association joins an activity and a data object or store, or a compatible message event and data object or store, in the same scope.');
+    const { port, prior } = activity ? dataPort(document, node, output) : eventDataPort(document, node, output, data);
+    const permitted = prior ?? [...flowNodeChildren, 'ioSpecification', 'property', 'dataInputAssociation', ...(output ? ['dataOutputAssociation'] : [])];
+    const association = insertBeforeKinds(node, create(node, MODEL, 'bpmn', type), permitted);
     association.setAttribute('id', makeId(document, type));
     association.append(semanticChild(association, 'sourceRef', indexId(output ? port : data)),
       semanticChild(association, 'targetRef', indexId(output ? data : port)));
@@ -922,5 +988,5 @@ const BpmnEditorAuthoring = (() => {
     availableConversationMessages, selectedConversationMessages: (document, node) => conversationMembers(document, node, 'messageFlowRef'),
     setConversationMessages, addActivityPort: (document, activity, output) => dataPort(document, activity, output).port,
     conversationMembers, addRootDeclaration: (document, type, attributes) => addModel(document, document.xml.documentElement, type, attributes),
-    makeId, isSubProcess, isEventSubProcess };
+    makeId, isSubProcess, isEventSubProcess, laneChoices, selectedLanes, laneBoundsFor, setLaneMembership };
 })();

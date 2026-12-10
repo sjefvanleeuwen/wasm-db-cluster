@@ -453,6 +453,18 @@ test('exchange nested lane membership and sequence flows crossing lanes', async 
   await page.getByText('Connect elements', { exact: true }).click();
   await connect(page, 'sequenceFlow', 'startEvent_1', 'userTask_1');
   await connect(page, 'sequenceFlow', 'userTask_1', 'endEvent_1');
+  await page.locator('[data-bpmn-id="userTask_1"]').press('Enter');
+  const membership = page.locator('[name="lane-membership"]');
+  assert.equal(await membership.inputValue(), 'lane_3');
+  await membership.selectOption(['lane_2']);
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  assert.equal(await membership.inputValue(), 'lane_2');
+  const laneShape = page.locator('[data-bpmn-id="lane_2"] .shape');
+  const taskShape = page.locator('[data-bpmn-id="userTask_1"] .shape');
+  const laneTop = Number(await laneShape.getAttribute('y'));
+  const laneBottom = laneTop + Number(await laneShape.getAttribute('height'));
+  const taskTop = Number(await taskShape.getAttribute('y'));
+  assert.ok(taskTop >= laneTop && taskTop + Number(await taskShape.getAttribute('height')) <= laneBottom);
   assert.equal(await page.locator('.lane').count(), 3);
   const xml = await download(page);
   const independent = await page.context().newPage();
@@ -479,7 +491,7 @@ test('exchange nested lane membership and sequence flows crossing lanes', async 
   }, xml);
   assert.deepEqual(evidence.warnings, []);
   assert.deepEqual(evidence.lane, ['laneSet_1', 'Operations', 'childLaneSet_1']);
-  assert.deepEqual(evidence.children, [['Intake', ['startEvent_1']], ['Review', ['userTask_1', 'endEvent_1']]]);
+  assert.deepEqual(evidence.children, [['Intake', ['startEvent_1', 'userTask_1']], ['Review', ['endEvent_1']]]);
   assert.deepEqual(evidence.orientations, [true, true, true]);
   assert.deepEqual(evidence.flows, [['startEvent_1', 'userTask_1'], ['userTask_1', 'endEvent_1']]);
   await page.locator('#open-file').setInputFiles({
@@ -755,6 +767,13 @@ test('exchange group categories and named messages connecting analytic event end
     await page.locator('[name="trigger-reference"]').fill('message_1');
     await apply();
   }
+  await addElement(page, 'dataObjectReference', 'Process_1');
+  await addElement(page, 'dataObjectReference', 'Process_2');
+  await connect(page, 'dataInputAssociation', 'dataObjectReference_2', 'startEvent_1');
+  await page.getByRole('status').filter({ hasText: 'compatible message event' }).waitFor();
+  await connect(page, 'dataInputAssociation', 'dataObjectReference_1', 'endEvent_1');
+  await connect(page, 'dataOutputAssociation', 'startEvent_1', 'dataObjectReference_2');
+  assert.equal(await page.locator('.data-association').count(), 2);
   assert.equal(await page.locator('.group-shape').count(), 1);
   assert.equal(await page.locator('.message-flow').count(), 1);
   const xml = await download(page);
@@ -768,11 +787,15 @@ test('exchange group categories and named messages connecting analytic event end
       const collaboration = root.find(element => element.$type === 'bpmn:Collaboration');
       const group = collaboration.artifacts.find(element => element.$type === 'bpmn:Group');
       const flow = collaboration.messageFlows[0];
+      const input = flow.sourceRef.dataInputAssociations[0];
+      const output = flow.targetRef.dataOutputAssociations[0];
       return {
         warnings: warnings.map(warning => warning.message),
         category: [group.categoryValueRef.id, group.categoryValueRef.value],
         flow: [flow.sourceRef.id, flow.targetRef.id, flow.messageRef.id, flow.messageRef.name],
         triggers: [flow.sourceRef, flow.targetRef].map(event => event.eventDefinitions[0].messageRef.id),
+        input: [input.sourceRef[0].id, input.targetRef.id, flow.sourceRef.inputSet.dataInputRefs[0].id],
+        output: [output.sourceRef[0].id, output.targetRef.id, flow.targetRef.outputSet.dataOutputRefs[0].id],
         rendered: !!viewer.get('elementRegistry').getGraphics(group.id).querySelector('rect'),
         exported: (await viewer.saveXML()).xml
       };
@@ -782,6 +805,8 @@ test('exchange group categories and named messages connecting analytic event end
   assert.deepEqual(evidence.category, ['categoryValue_1', 'Order exchange']);
   assert.deepEqual(evidence.flow, ['endEvent_1', 'startEvent_1', 'message_1', 'Purchase order']);
   assert.deepEqual(evidence.triggers, ['message_1', 'message_1']);
+  assert.deepEqual(evidence.input, ['dataObjectReference_1', 'dataInput_1', 'dataInput_1']);
+  assert.deepEqual(evidence.output, ['dataOutput_1', 'dataObjectReference_2', 'dataOutput_1']);
   assert.ok(evidence.rendered);
   await page.locator('#open-file').setInputFiles({
     name: 'messages-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(evidence.exported)
@@ -789,6 +814,7 @@ test('exchange group categories and named messages connecting analytic event end
   await page.locator('#document option:checked').filter({ hasText: 'messages-export.bpmn' }).waitFor({ state: 'attached' });
   assert.equal(await page.locator('[data-bpmn-id="group_1"] .label').textContent(), 'Order exchange');
   assert.equal(await page.locator('.message-flow').count(), 1);
+  assert.equal(await page.locator('.data-association').count(), 2);
 });
 
 test('edit and exchange the MIWG A.3.0 boundary exception-flow reference', async t => {
