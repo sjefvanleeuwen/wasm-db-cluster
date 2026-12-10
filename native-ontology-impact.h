@@ -1,4 +1,7 @@
 #pragma once
+#if defined(RAFTDB_NATIVE_CLUSTER)
+#include "workflow/native_impact.inc"
+#endif
 // A draft preview reads one historical catalog/data coordinate while the
 // request's fresh Raft fence supplies the current authorization policy.
 namespace native_ontology_impact {
@@ -9,8 +12,16 @@ using native_domain::Policy;
 using native_domain::sec_name;
 using native_ontology_dependencies::Node;
 
-static bool lookup(const std::string& op){return op=="ontologyImpactPreview";}
+static bool lookup(const std::string& op){
+#if defined(RAFTDB_NATIVE_CLUSTER)
+ if(workflow_impact::lookup(op))return true;
+#endif
+ return op=="ontologyImpactPreview";
+}
 static J lookup_body(const J& input){
+#if defined(RAFTDB_NATIVE_CLUSTER)
+ if(workflow_impact::lookup(input.at("op").get<std::string>()))return workflow_impact::lookup_body(input);
+#endif
  const bool has_mapping=input.contains("mapping"),has_limit=input.contains("limit");
  require(input.size()==5+has_mapping+has_limit,"Invalid ontology impact fields");
  const auto at=native_query::instant(input.at("at"));
@@ -33,6 +44,9 @@ static J lookup_body(const J& input){
  return body;
 }
 static bool allowed(const Policy& policy,const J& query){
+#if defined(RAFTDB_NATIVE_CLUSTER)
+ if(workflow_impact::lookup(query.at("op").get<std::string>()))return workflow_impact::allowed(policy,query);
+#endif
  J draft={{"tenant",query.at("tenant")},{"op","ontologyDraftStatus"}};
  return native_ontology::allowed(policy,draft);
 }
@@ -189,6 +203,10 @@ static void predicate_facts(Evidence& out,const std::string& predicate){
 }
 
 static J read(Db& db,const J& body,const std::string& actor,const Policy& policy,I fence){
+#if defined(RAFTDB_NATIVE_CLUSTER)
+ if(workflow_impact::lookup(body.at("op").get<std::string>()))
+  return workflow_impact::read(db,body,actor,policy,fence,native_domain::policy_time(db));
+#endif
  const auto key=native_ontology::key(body,"draft");
  auto draft=native_ontology::record(db,native_ontology::drafts,key,fence);
  if(draft.is_null())return nullptr;
