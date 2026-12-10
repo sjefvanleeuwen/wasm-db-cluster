@@ -139,6 +139,73 @@ void standard_loop(const std::filesystem::path& fixture) {
  rejects([&] { Program::compile(invalid,"bad-loop"); });
 }
 
+void standard_loop_subprocess(const std::filesystem::path& fixture) {
+ const auto program=Program::load(fixture,"subprocess-loop-v1");
+ auto process=Execution(program);
+ const auto first=process.start();
+ check(first.work.size()==1 && first.work[0].element=="review" && first.scopes.size()==1,
+       "standard loop starts one embedded subprocess activation");
+ auto checkpoint=process.checkpoint();
+ const auto owner=std::find_if(checkpoint.work.begin(),checkpoint.work.end(),[](const auto& item) {
+  return item.second.element=="repeat";
+ });
+ check(owner!=checkpoint.work.end() && owner->second.loop_counter==1 &&
+       checkpoint.scopes.count(owner->first),"subprocess loop counter and live scope are checkpointed");
+ auto corrupt=checkpoint;
+ corrupt.work.at(owner->first).loop_counter=0;
+ rejects([&] { Execution::restore(program,corrupt); });
+ const auto first_review=first.work[0].activation;
+ auto recovered=Execution::restore(program,checkpoint);
+ const auto second=recovered.complete(first_review);
+ check(second.status==Status::waiting && second.work.size()==1 && second.work[0].element=="review" &&
+       second.work[0].activation!=first_review && event(second,"activity.end","repeat") &&
+       event(second,"activity.start","repeat"),"post-test subprocess loop opens a fresh scope and child activation");
+ checkpoint=recovered.checkpoint();
+ const auto next_owner=std::find_if(checkpoint.work.begin(),checkpoint.work.end(),[](const auto& item) {
+  return item.second.element=="repeat";
+ });
+ check(next_owner!=checkpoint.work.end() && next_owner->second.loop_counter==2 &&
+       checkpoint.scopes.count(next_owner->first),"restarted subprocess checkpoint advances loopCounter");
+ auto second_recovery=Execution::restore(program,checkpoint);
+ const auto third=second_recovery.complete(second.work[0].activation);
+ check(third.status==Status::waiting && third.work.size()==1 && third.work[0].element=="review" &&
+       third.work[0].activation!=second.work[0].activation && event(third,"activity.start","repeat"),
+       "XPath loopCounter condition starts the third subprocess iteration");
+ const auto third_checkpoint=second_recovery.checkpoint();
+ const auto third_owner=std::find_if(third_checkpoint.work.begin(),third_checkpoint.work.end(),[](const auto& item) {
+  return item.second.element=="repeat";
+ });
+ check(third_owner!=third_checkpoint.work.end() && third_owner->second.loop_counter==3,
+       "third subprocess iteration persists its counter");
+ auto final_recovery=Execution::restore(program,third_checkpoint);
+ const auto done=final_recovery.complete(third.work[0].activation);
+ check(done.status==Status::completed && done.work.empty() && done.scopes.empty() &&
+       event(done,"activity.end","repeat") && event(done,"flow.take","repeatToDone"),
+       "false post-test subprocess condition exits through its parent flow");
+
+ auto pretest_source=program.source();
+ const auto condition=pretest_source.find("$loopCounter &lt; 3");
+ check(condition!=std::string::npos,"subprocess fixture carries a loopCounter expression");
+ pretest_source.replace(condition,std::string("$loopCounter &lt; 3").size(),"false()");
+ const auto characteristics=pretest_source.find("standardLoopCharacteristics");
+ check(characteristics!=std::string::npos,"subprocess fixture carries loop characteristics");
+ pretest_source.insert(characteristics+std::string("standardLoopCharacteristics").size()," testBefore=\"true\"");
+ auto skipped=Execution(Program::compile(pretest_source,"subprocess-loop-pretest-v1")).start();
+ check(skipped.status==Status::completed && skipped.work.empty() && skipped.scopes.empty() &&
+       event(skipped,"activity.loop.skip","repeat") && !event(skipped,"activity.start","repeat"),
+       "false pre-test condition bypasses the embedded subprocess");
+
+ auto bounded_source=program.source();
+ const auto maximum=bounded_source.find("standardLoopCharacteristics");
+ bounded_source.insert(maximum+std::string("standardLoopCharacteristics").size()," loopMaximum=\"2\"");
+ auto bounded=Execution(Program::compile(bounded_source,"subprocess-loop-maximum-v1"));
+ const auto bounded_first=bounded.start();
+ const auto bounded_second=bounded.complete(bounded_first.work[0].activation);
+ const auto bounded_done=bounded.complete(bounded_second.work[0].activation);
+ check(bounded_done.status==Status::completed && event(bounded_done,"flow.take","repeatToDone"),
+       "loopMaximum caps embedded subprocess iterations");
+}
+
 void parallel(const std::filesystem::path& fixture) {
  for (const auto first : {0,1}) {
   auto process = Execution::load(fixture,"v1");
@@ -806,6 +873,7 @@ int main(int argc, char** argv) {
   declared_xml_encoding();
   routing(fixtures/"routing.bpmn");
   standard_loop(fixtures/"standard-loop.bpmn");
+  standard_loop_subprocess(fixtures/"standard-loop-subprocess.bpmn");
   parallel(fixtures/"parallel.bpmn");
   inclusive(fixtures/"inclusive.bpmn");
   event_based(fixtures/"event-based.bpmn");

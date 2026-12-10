@@ -32,11 +32,16 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y libxml2-dev nlohmann-json3-dev
+      - run: sudo apt-get update && sudo apt-get install -y libxml2-dev libxml2-utils nlohmann-json3-dev
       - run: cmake -S workflow -B build/workflow -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build/workflow --parallel
       - run: ctest --test-dir build/workflow --output-on-failure
       - run: npm --prefix workflow/execution-check ci --ignore-scripts --no-audit --no-fund
+      - name: Validate subprocess loop fixtures against the BPMN schemas
+        run: |
+          schema=workflow/execution-check/node_modules/bpmn-moddle/resources/bpmn/xsd/BPMN20.xsd
+          xmllint --noout --schema "$schema" workflow/fixtures/execution/standard-loop-subprocess.bpmn
+          xmllint --noout --schema "$schema" workflow/fixtures/execution/standard-loop-subprocess-unrolled.bpmn
       - name: Compare BPMN token traces with an independent engine
         env:
           WORKFLOW_EXECUTE_COMMAND: '["../../build/workflow/workflow_bpmn_execute"]'

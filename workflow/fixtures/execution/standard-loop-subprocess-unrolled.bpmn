@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  id="loopSubprocessReferenceDefinitions" targetNamespace="urn:raftdb:loop-subprocess-reference">
+  <bpmn:process id="standardLoopSubprocessReference" isExecutable="true">
+    <bpmn:startEvent id="begin"/>
+    <bpmn:subProcess id="repeatFirst">
+      <bpmn:startEvent id="loopStartFirst"/>
+      <bpmn:userTask id="reviewFirst"/>
+      <bpmn:endEvent id="loopEndFirst"/>
+      <bpmn:sequenceFlow id="loopToReviewFirst" sourceRef="loopStartFirst" targetRef="reviewFirst"/>
+      <bpmn:sequenceFlow id="reviewToEndFirst" sourceRef="reviewFirst" targetRef="loopEndFirst"/>
+    </bpmn:subProcess>
+    <bpmn:subProcess id="repeatSecond">
+      <bpmn:startEvent id="loopStartSecond"/>
+      <bpmn:userTask id="reviewSecond"/>
+      <bpmn:endEvent id="loopEndSecond"/>
+      <bpmn:sequenceFlow id="loopToReviewSecond" sourceRef="loopStartSecond" targetRef="reviewSecond"/>
+      <bpmn:sequenceFlow id="reviewToEndSecond" sourceRef="reviewSecond" targetRef="loopEndSecond"/>
+    </bpmn:subProcess>
+    <bpmn:subProcess id="repeatThird">
+      <bpmn:startEvent id="loopStartThird"/>
+      <bpmn:userTask id="reviewThird"/>
+      <bpmn:endEvent id="loopEndThird"/>
+      <bpmn:sequenceFlow id="loopToReviewThird" sourceRef="loopStartThird" targetRef="reviewThird"/>
+      <bpmn:sequenceFlow id="reviewToEndThird" sourceRef="reviewThird" targetRef="loopEndThird"/>
+    </bpmn:subProcess>
+    <bpmn:endEvent id="done"/>
+    <bpmn:sequenceFlow id="beginToFirst" sourceRef="begin" targetRef="repeatFirst"/>
+    <bpmn:sequenceFlow id="firstToSecond" sourceRef="repeatFirst" targetRef="repeatSecond"/>
+    <bpmn:sequenceFlow id="secondToThird" sourceRef="repeatSecond" targetRef="repeatThird"/>
+    <bpmn:sequenceFlow id="thirdToDone" sourceRef="repeatThird" targetRef="done"/>
+  </bpmn:process>
+</bpmn:definitions>

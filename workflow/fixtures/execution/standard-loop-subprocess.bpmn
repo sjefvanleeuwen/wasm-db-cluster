@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  id="loopSubprocessDefinitions" targetNamespace="urn:raftdb:loop-subprocess">
+  <bpmn:process id="standardLoopSubprocess" isExecutable="true">
+    <bpmn:startEvent id="begin"/>
+    <bpmn:subProcess id="repeat">
+      <bpmn:standardLoopCharacteristics>
+        <bpmn:loopCondition xsi:type="bpmn:tFormalExpression">$loopCounter &lt; 3</bpmn:loopCondition>
+      </bpmn:standardLoopCharacteristics>
+      <bpmn:startEvent id="loopStart"/>
+      <bpmn:userTask id="review"/>
+      <bpmn:endEvent id="loopEnd"/>
+      <bpmn:sequenceFlow id="loopToReview" sourceRef="loopStart" targetRef="review"/>
+      <bpmn:sequenceFlow id="reviewToEnd" sourceRef="review" targetRef="loopEnd"/>
+    </bpmn:subProcess>
+    <bpmn:endEvent id="done"/>
+    <bpmn:sequenceFlow id="beginToRepeat" sourceRef="begin" targetRef="repeat"/>
+    <bpmn:sequenceFlow id="repeatToDone" sourceRef="repeat" targetRef="done"/>
+  </bpmn:process>
+</bpmn:definitions>
