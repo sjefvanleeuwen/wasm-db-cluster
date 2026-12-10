@@ -10,6 +10,7 @@
   <script defer src="events.js"></script>
   <script defer src="executable.js"></script>
   <script defer src="authoring.js"></script>
+  <script defer src="conversations.js"></script>
   <script defer src="editor.js"></script>
 </head>
 <body>
@@ -85,6 +86,20 @@
         <label id="call-link" hidden>Called element <input name="called-element"></label>
         <label id="call-conversation" hidden>Called collaboration <input name="called-collaboration"></label>
         <label id="conversation-messages" hidden>Grouped message flows <select multiple name="conversation-messages"></select></label>
+        <fieldset id="conversation-participants" hidden>
+          <legend>Participant mappings</legend>
+          <ul id="participant-mappings"></ul>
+          <label>Called participant <select name="inner-participant"></select></label>
+          <label>Local participant <select name="outer-participant"></select></label>
+          <button type="button" id="add-participant-mapping">Add participant mapping</button>
+        </fieldset>
+        <fieldset id="conversation-correlation" hidden>
+          <legend>Correlation keys</legend>
+          <ul id="correlation-keys"></ul>
+          <label>Key name <input name="correlation-name"></label>
+          <label>XPath for grouped messages <textarea name="correlation-xpath" rows="2"></textarea></label>
+          <button type="button" id="add-correlation">Add correlation key</button>
+        </fieldset>
         <label id="object-name" hidden>Data object name <input name="object-name"></label>
         <label id="schema-type" hidden>XML Schema type or element QName <input name="schema-type"></label>
         <label id="service-operation" hidden>Service operation <input name="service-operation"></label>

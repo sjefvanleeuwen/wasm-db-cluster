@@ -5,6 +5,7 @@
   const authoring = BpmnEditorAuthoring;
   const events = BpmnEditorEvents;
   const executable = BpmnEditorExecutable;
+  const conversations = BpmnEditorConversations;
   const svgNS = 'http://www.w3.org/2000/svg';
   const control = id => document.getElementById(id);
   const canvas = control('canvas');
@@ -48,6 +49,8 @@
       const value = documentModel.resolve(entry.document, entry.model, documentModel.attribute(entry.model, 'categoryValueRef'));
       return documentModel.attribute(value, 'value');
     }
+    if (entry.model.localName === 'conversationLink')
+      return documentModel.attribute(entry.model, 'name') || conversations.linkLabel(entry.document, documents, entry.model);
     return documentModel.attribute(entry.model, 'name');
   }
 
@@ -166,7 +169,8 @@
       ].map(point => point.join(',')).join(' ');
       group.append(svg('polygon', { points,
         class: entry.model.localName === 'callConversation' ? 'shape conversation call-conversation' : 'shape conversation' }));
-      if (entry.model.localName !== 'conversation') group.append(svg('path', {
+      if (entry.model.localName === 'subConversation' || entry.model.localName === 'callConversation' &&
+          conversations.called(entry.document, documents, entry.model)?.localName === 'collaboration') group.append(svg('path', {
         class: 'symbol conversation-marker', transform: `translate(${cx - 6},${y + height - 15})`,
         d: 'M 0,0 h 12 v 12 h -12 z M 2.5,6 h 7 M 6,2.5 v 7'
       }));
@@ -403,7 +407,7 @@
       useLabelBounds.checked = !!documentModel.bounds(entry.labelBounds);
       control('label-fields').hidden = !useLabelBounds.checked;
       fillBounds('label', textBounds(entry));
-      const pool = entry.model.localName === 'participant';
+      const pool = entry.model.localName === 'participant' && entry.model.parentElement.localName !== 'globalConversation';
       control('process-link').hidden = !pool;
       if (pool) {
         const processes = authoring.availableProcesses(current, entry.model);
@@ -427,6 +431,7 @@
           return new Option(documentModel.attribute(flow, 'name') || id, id, false, selected.includes(flow));
         }));
       }
+      refreshConversationFields(entry, callConversation, conversation);
       const object = documentModel.resolve(current, entry.model, documentModel.attribute(entry.model, 'dataObjectRef'));
       control('object-name').hidden = object?.localName !== 'dataObject';
       field('object-name').value = documentModel.attribute(object, 'name');
@@ -535,6 +540,50 @@
     const source = current.index.get(id);
     field('message-name').value = id === '?new' ? 'Message' : documentModel.attribute(source, 'name');
     control('message-name').hidden = id !== '?new' && !source;
+  }
+
+  function propertyList(container, data) {
+    container.replaceChildren(...data.map(([label, remove]) => {
+      const row = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = 'Remove';
+      button.setAttribute('aria-label', `Remove ${label}`);
+      button.addEventListener('click', () => {
+        try {
+          remove();
+          openDiagram(entries[selection].id);
+        } catch (error) {
+          status(error.message);
+        }
+      });
+      row.append(label, ' ', button);
+      return row;
+    }));
+    container.hidden = !data.length;
+  }
+
+  function refreshConversationFields(entry, call, conversation) {
+    control('conversation-participants').hidden = !call;
+    control('conversation-correlation').hidden = !conversation;
+    if (call) {
+      const participants = conversations.participantChoices(current, documents, entry.model);
+      for (const [key, choices] of [['inner', participants.inner], ['outer', participants.outer]]) {
+        field(`${key}-participant`).replaceChildren(option('', 'Select a participant'),
+          ...choices.map(party => option(documentModel.attribute(party, 'id'), conversations.label(party))));
+      }
+      const pairs = conversations.participantPairs(current, documents, entry.model);
+      propertyList(control('participant-mappings'), pairs.map(pair => [
+        `${conversations.label(pair.inner) || 'Unresolved'} → ${conversations.label(pair.outer) || 'Unresolved'}`,
+        () => conversations.removeParticipantPair(current, pair.association)
+      ]));
+    }
+    if (conversation) {
+      field('correlation-name').value = '';
+      field('correlation-xpath').value = '';
+      propertyList(control('correlation-keys'), conversations.correlationKeys(entry.model).map(key =>
+        [conversations.label(key), () => conversations.removeCorrelation(current, key)]));
+    }
   }
 
   function refreshServiceBinding() {
@@ -806,6 +855,24 @@
   });
   field('message').addEventListener('change', refreshMessageName);
   field('service-operation').addEventListener('input', refreshServiceBinding);
+  control('add-participant-mapping').addEventListener('click', () => {
+    const entry = entries[selection];
+    try {
+      conversations.addParticipantPair(current, documents, entry.model, field('inner-participant').value, field('outer-participant').value);
+      openDiagram(entry.id);
+    } catch (error) {
+      status(error.message);
+    }
+  });
+  control('add-correlation').addEventListener('click', () => {
+    const entry = entries[selection];
+    try {
+      conversations.addCorrelation(current, documents, entry.model, field('correlation-name').value, field('correlation-xpath').value);
+      openDiagram(entry.id);
+    } catch (error) {
+      status(error.message);
+    }
+  });
   control('add-waypoint').addEventListener('click', () => {
     const points = readWaypoints();
     const before = points.at(-2);
@@ -819,7 +886,7 @@
     const entry = entries[selection];
     try {
       let label = useLabelBounds.checked ? readBounds('label') : null;
-      const pool = entry.model.localName === 'participant';
+      const pool = entry.model.localName === 'participant' && entry.model.parentElement.localName !== 'globalConversation';
       const call = entry.model.localName === 'callActivity';
       const callConversation = entry.model.localName === 'callConversation';
       const conversation = authoring.isConversation(entry.model) && !callConversation;
