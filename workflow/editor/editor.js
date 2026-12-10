@@ -1305,6 +1305,7 @@
       if (eventGateway) authoring.verifyEventGateway(current, entry.model, gatewayType, instantiate);
       if (eventProperties.definition) events.verifyProperties(current, documents, eventProperties, eventChanges);
       choreography.verifyTimerEdit(entry, eventProperties, eventChanges);
+      choreography.verifyLinkEdit(entry, eventProperties, eventChanges);
       const typeChanged = typed && executable.validateType(current, documents, typed, structure);
       const service = entry.model.localName === 'serviceTask';
       const newBinding = service && wsdl ? executable.verifyNewService(documents, wsdl) : null;
@@ -1409,6 +1410,8 @@
       }
       if (eventGateway) authoring.setEventGateway(entry.model, gatewayType, instantiate);
       if (eventProperties.definition) events.setProperties(eventProperties, eventChanges);
+      if (eventProperties.trigger === 'link' && choreography.isScope(entry.model.parentElement))
+        authoring.applyChoreographyLinks(entry, eventProperties.linkName, eventChanges.linkName.trim());
       if (typeChanged) executable.setType(current, typed, structure);
       if (serviceChanged) executable.setService(entry.model, operation);
       if (newBinding) executable.createServiceBinding(current, documents, entry.model, newBinding);

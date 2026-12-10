@@ -48,7 +48,7 @@ const BpmnEditorAuthoring = (() => {
     'inclusiveGateway', 'eventBasedGateway', 'complexGateway', 'choreographyTask', 'subChoreography', 'callChoreography']);
   const choreographyTypes = new Set(['choreographyTask', 'expandedSubChoreography', 'collapsedSubChoreography', 'callChoreography']);
   const choreographyPalette = new Set(['startEvent', 'endEvent', 'timerStartEvent', 'signalStartEvent', 'conditionalStartEvent',
-    'timerCatch', 'signalCatch', 'conditionalCatch', 'terminateEndEvent', ...choreographyTypes, 'exclusiveGateway', 'parallelGateway',
+    'timerCatch', 'signalCatch', 'conditionalCatch', 'linkCatch', 'linkThrow', 'terminateEndEvent', ...choreographyTypes, 'exclusiveGateway', 'parallelGateway',
     'eventBasedGateway', 'textAnnotation']);
   const artifacts = new Set(['association', 'textAnnotation', 'group']);
   const conversations = new Set(['conversation', 'subConversation', 'callConversation']);
@@ -674,6 +674,7 @@ const BpmnEditorAuthoring = (() => {
     }
     const model = addModel(document, modelParent, modelType, attributes);
     if (eventType) BpmnEditorEvents.createDefinition(model, eventType[2]);
+    if (eventType?.[2] === 'link' && choreography.isScope(modelParent)) choreography.addLink(document, model, makeId);
     if (isLane) addLaneMember(parent, model);
     if (type === 'textAnnotation') model.appendChild(create(model, MODEL, 'bpmn', 'text')).textContent = label;
     const shape = addDi(document, plane, model, 'BPMNShape');
@@ -1058,11 +1059,15 @@ const BpmnEditorAuthoring = (() => {
       }
     }
     if (choreography.isCall(entry.model)) clearCallProjection(entry, readRef(document, entry.model, 'calledChoreographyRef'));
+    const linkScope = entry.model.parentElement;
+    const link = choreography.linkDefinition(entry.model);
+    const linkName = attribute(link, 'name');
     for (const node of cleanup) {
       if (node.nodeType === Node.ATTRIBUTE_NODE) node.ownerElement.removeAttributeNode(node);
       else node.remove();
     }
     for (const node of removed) node.remove();
+    if (linkName && choreography.isScope(linkScope)) choreography.syncLinks(document, linkScope, [linkName], makeId);
     for (const reference of membership) reference.remove();
     changed(document);
   }
@@ -1280,6 +1285,8 @@ const BpmnEditorAuthoring = (() => {
     applyChoreography: (entry, values, validated) => choreography.apply(entry, values, { addModel, addDi }, validated),
     applySubChoreography: (entry, values) => choreography.applySub(entry, values, { addModel, addDi }),
     verifyCallExpansion,
+    applyChoreographyLinks: (entry, oldName, newName) =>
+      choreography.syncLinks(entry.document, entry.model.parentElement, [oldName, newName], makeId),
     applyCallChoreography: (entry, roster, values, target, diagramIndex, entries) => {
       const oldTarget = readRef(entry.document, entry.model, 'calledChoreographyRef');
       const oldReference = attribute(entry.model, 'calledChoreographyRef');

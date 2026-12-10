@@ -407,6 +407,57 @@ test('model choreography event-based gateway branches with shared roles', async 
   assert.match(profile.exported, /<bpmn:eventBasedGateway id="eventBasedGateway_1"/);
 });
 
+test('model named choreography links and verify the equivalent activity sequence', async t => {
+  const page = await openEditor(t);
+  await page.locator('#new-type').selectOption('choreography');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  for (const kind of ['choreographyTask', 'linkThrow', 'linkCatch', 'choreographyTask', 'linkThrow', 'linkCatch']) await addElement(page, kind);
+  const after = page.locator('[data-bpmn-id="choreographyTask_2"] .shape');
+  await after.click();
+  await page.locator('[name="choreography-top"]').selectOption('@new');
+  await page.locator('[name="choreography-top-name"]').fill('Independent reviewer');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'choreographyTask_1', 'intermediateThrowEvent_1');
+  await connect(page, 'sequenceFlow', 'intermediateThrowEvent_1', 'choreographyTask_2');
+  await page.getByRole('status').filter({ hasText: 'flows enter a throw link' }).waitFor();
+  await connect(page, 'sequenceFlow', 'choreographyTask_1', 'intermediateCatchEvent_1');
+  await page.getByRole('status').filter({ hasText: 'flows enter a throw link' }).waitFor();
+  await connect(page, 'sequenceFlow', 'intermediateCatchEvent_1', 'choreographyTask_2');
+  await page.getByRole('status').filter({ hasText: 'before the throw link' }).waitFor();
+  await after.click();
+  await page.locator('[name="choreography-top"]').selectOption('participant_1');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await connect(page, 'sequenceFlow', 'intermediateCatchEvent_1', 'choreographyTask_2');
+  assert.ok(await page.locator('[data-bpmn-id="sequenceFlow_2"]').count());
+  await page.locator('[data-bpmn-id="intermediateCatchEvent_2"] .shape').click();
+  assert.equal(await page.getByLabel('Link name').inputValue(), 'Link 2');
+  await page.getByLabel('Link name').fill('Link');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('status').filter({ hasText: 'Use one catch link with this name' }).waitFor();
+  const { BpmnModdle } = await import('bpmn-moddle');
+  const moddle = new BpmnModdle();
+  const parse = async () => {
+    const { rootElement, warnings } = await moddle.fromXML(await download(page));
+    assert.deepEqual(warnings, []);
+    const model = rootElement.rootElements.find(node => node.$type === 'bpmn:Choreography');
+    return { rootElement, definitions: new Map(model.flowElements.flatMap(node => node.eventDefinitions ? [[node.id, node.eventDefinitions[0]]] : [])) };
+  };
+  const { rootElement, definitions: pair } = await parse();
+  const catcher = pair.get('intermediateCatchEvent_1');
+  assert.deepEqual(catcher.source.map(node => node.id), ['linkEventDefinition_1', 'linkEventDefinition_3']);
+  assert.equal(pair.get('intermediateThrowEvent_2').target, catcher);
+  catcher.name = 'Resume shipment';
+  for (const definition of catcher.source) definition.name = catcher.name;
+  const { xml: independent } = await moddle.toXML(rootElement, { format: true });
+  await page.locator('#open-file').setInputFiles({ name: 'links-roundtrip.bpmn', mimeType: 'application/xml', buffer: Buffer.from(independent) });
+  await page.locator('[data-bpmn-id="intermediateThrowEvent_2"] .shape').click();
+  assert.equal(await page.getByLabel('Link name').inputValue(), 'Resume shipment');
+  await page.getByRole('button', { name: 'Delete element' }).click();
+  const { definitions: retained } = await parse();
+  assert.deepEqual(retained.get('intermediateCatchEvent_1').source.map(node => node.id), ['linkEventDefinition_1']);
+});
+
 test('create reusable choreography tasks and exchange linked calls with chor-js', async t => {
   const page = await openEditor(t);
   await page.locator('#new-type').selectOption('choreography');

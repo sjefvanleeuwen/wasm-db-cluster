@@ -90,6 +90,7 @@ ReferenceKind attribute_reference(xmlNode* node, const std::string& field) {
 
 ReferenceKind text_reference(xmlNode* node) {
  if (!in_namespace(node,model_namespace)) return ReferenceKind::none;
+ if ((is(node,"source") || is(node,"target")) && semantic(node->parent,"linkEventDefinition")) return ReferenceKind::qualified;
  if (is(node,"flowNodeRef") || is(node,"sourceRef") || is(node,"targetRef"))
   return ReferenceKind::local_id;
  if (is(node,"incoming") || is(node,"outgoing") || is(node,"choreographyRef") || is(node,"eventDefinitionRef") ||
@@ -523,6 +524,50 @@ BpmnInspection BpmnBundle::inspect() const {
       issue("invalid-choreography-event-gateway-timer","When the gateway has a timer, its branch participants must take part in the preceding activity");
       break;
      }
+    }
+   }
+   if (semantic(node,"choreography") || semantic(node,"subChoreography")) {
+    struct LinkGroup { std::vector<xmlNode*> catches, throws; };
+    std::map<std::string,LinkGroup> groups;
+    for (auto* event=node->children; event; event=event->next) {
+     const bool catching=semantic(event,"intermediateCatchEvent");
+     if (!catching && !semantic(event,"intermediateThrowEvent")) continue;
+     auto* definition=event_definition(event,"linkEventDefinition");
+     if (!definition) continue;
+     const auto name=property(definition,"name");
+     if (name.empty()) continue;
+     auto& group=groups[name];
+     (catching ? group.catches : group.throws).push_back(event);
+    }
+    for (const auto& named:groups) {
+     const auto& group=named.second;
+     if (group.catches.size()>1) {
+      issue("invalid-choreography-link-name","Use a single catch link for each name at this choreography level");
+      continue;
+     }
+     if (group.catches.empty()) continue;
+     auto* catcher=group.catches.front();
+     std::vector<xmlNode*> predecessors, successors;
+     bool direction=true;
+     for (auto* flow=node->children; flow; flow=flow->next) {
+      if (!semantic(flow,"sequenceFlow")) continue;
+      auto* source=target_of(flow,property(flow,"sourceRef"));
+      auto* target=target_of(flow,property(flow,"targetRef"));
+      if (target==catcher || std::find(group.throws.begin(),group.throws.end(),source)!=group.throws.end()) direction=false;
+      if (source==catcher && choreography_activity(target)) successors.push_back(target);
+      if (choreography_activity(source) && std::find(group.throws.begin(),group.throws.end(),target)!=group.throws.end())
+       predecessors.push_back(source);
+     }
+     if (!direction) issue("invalid-choreography-link-direction","Sequence flows enter a throw link and leave its catch link");
+     bool eligible=true;
+     for (auto* before:predecessors) {
+      const auto participants=activity_participants(before);
+      for (auto* after:successors) {
+       auto* initiating=target_of(after,property(after,"initiatingParticipantRef"));
+       if (initiating && !participants.count(initiating)) eligible=false;
+      }
+     }
+     if (!eligible) issue("invalid-choreography-link-sequence","The next initiator must participate in the choreography activity before the throw link");
     }
    }
    if (semantic(node,"sequenceFlow")) {

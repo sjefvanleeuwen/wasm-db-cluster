@@ -130,6 +130,7 @@ const BpmnEditorChoreography = (() => {
     }
     verifyRelativeTimers(document, source.parentElement, { connection: [source, target] });
     verifyEventGateways(document, source.parentElement, { connection: [source, target] });
+    verifyLinks(document, source.parentElement, { connection: [source, target] });
   }
 
   function sequenceConnections(document, scope, extra) {
@@ -137,6 +138,90 @@ const BpmnEditorChoreography = (() => {
       .map(flow => [member(document, flow, 'sourceRef'), member(document, flow, 'targetRef')]);
     if (extra) connections.push(extra);
     return connections;
+  }
+
+  function linkDefinition(node) {
+    return child(node, MODEL, 'linkEventDefinition');
+  }
+
+  function scopedLinks(scope, edit) {
+    const groups = new Map();
+    for (const event of scope.children) {
+      if (!local(event, 'intermediateCatchEvent') && !local(event, 'intermediateThrowEvent')) continue;
+      const definition = linkDefinition(event);
+      if (!definition) continue;
+      const name = event === edit?.link ? edit.name : attribute(definition, 'name');
+      if (!name) continue;
+      if (!groups.has(name)) groups.set(name, { catches: [], throws: [] });
+      const group = groups.get(name);
+      (local(event, 'intermediateCatchEvent') ? group.catches : group.throws).push({ event, definition });
+    }
+    return groups;
+  }
+
+  function addLink(document, event, makeId) {
+    const scope = event.parentElement;
+    const definition = linkDefinition(event);
+    definition.setAttribute('id', makeId(document, 'linkEventDefinition'));
+    let name = attribute(definition, 'name');
+    if (local(event, 'intermediateCatchEvent')) {
+      const groups = scopedLinks(scope);
+      if (groups.get(name)?.catches.length > 1) {
+        for (let suffix = 2; ; suffix += 1) {
+          const candidate = `${name} ${suffix}`;
+          if (groups.get(candidate)?.catches.length) continue;
+          name = candidate;
+          break;
+        }
+        definition.setAttribute('name', name);
+      }
+    }
+    syncLinks(document, scope, [name], makeId);
+  }
+
+  function syncLinks(document, scope, names, makeId) {
+    const groups = scopedLinks(scope);
+    for (const name of new Set(names)) {
+      const group = groups.get(name);
+      if (!group || group.catches.length > 1) continue;
+      for (const member of [...group.catches, ...group.throws])
+        if (!id(member.definition)) member.definition.setAttribute('id', makeId(document, 'linkEventDefinition'));
+      reindex(document);
+      const catcher = group.catches[0]?.definition;
+      if (catcher) setRefs(document, catcher, 'source', group.throws.map(item => item.definition));
+      for (const { definition } of group.throws) setRefs(document, definition, 'target', catcher ? [catcher] : []);
+    }
+  }
+
+  function verifyLinks(document, scope, edit) {
+    const [source, target] = edit.connection ?? [];
+    if (linkDefinition(source) && local(source, 'intermediateThrowEvent') ||
+        linkDefinition(target) && local(target, 'intermediateCatchEvent'))
+      throw new Error('Sequence flows enter a throw link and leave its catch link.');
+    const connections = sequenceConnections(document, scope, edit.connection);
+    for (const [name, group] of scopedLinks(scope, edit)) {
+      if (edit.link && edit.name === name && group.catches.length > 1)
+        throw new Error('Use one catch link with this name at this choreography level.');
+      const catcher = group.catches[0]?.event;
+      if (!catcher || group.catches.length !== 1) continue;
+      const sources = new Set(group.throws.map(item => item.event));
+      const before = connections.filter(([from, to]) => isActivity(from) && sources.has(to));
+      const after = connections.filter(([from, to]) => from === catcher && isActivity(to));
+      for (const incoming of before) for (const outgoing of after) {
+        const predecessor = incoming[0], successor = outgoing[1];
+        if (incoming !== edit.connection && outgoing !== edit.connection && predecessor !== edit.activity &&
+            successor !== edit.activity && !sources.has(edit.link) && catcher !== edit.link) continue;
+        const participants = predecessor === edit.activity ? edit.participants : refs(document, predecessor, 'participantRef').map(id);
+        const initiator = successor === edit.activity ? edit.initiator : id(member(document, successor, 'initiatingParticipantRef'));
+        if (initiator && !participants.includes(initiator))
+          throw new Error('The next initiator must participate in the choreography activity before the throw link.');
+      }
+    }
+  }
+
+  function verifyLinkEdit(entry, properties, value) {
+    if (isScope(entry.model.parentElement) && properties.trigger === 'link')
+      verifyLinks(entry.document, entry.model.parentElement, { link: entry.model, name: value.linkName.trim() });
   }
 
   function verifyEventGateways(document, scope, edit) {
@@ -222,6 +307,7 @@ const BpmnEditorChoreography = (() => {
     }
     verifyRelativeTimers(document, activity.parentElement, { activity, participants, initiator });
     verifyEventGateways(document, activity.parentElement, { activity, participants, initiator });
+    verifyLinks(document, activity.parentElement, { activity, participants, initiator });
   }
 
   function setReference(document, node, key, target) {
@@ -623,5 +709,6 @@ const BpmnEditorChoreography = (() => {
   }
 
   return { isTask, isSub, isScope, isActivity, isCall, isGlobal, expanded, membersFor, multiplicity, initialize, verify, verifySub, apply, applySub,
-    subFields, fields, callTargetChoices, callFields, verifyCall, applyCall, verifySequence, verifyTimerEdit, contentBounds, draw, decorations };
+    subFields, fields, callTargetChoices, callFields, verifyCall, applyCall, verifySequence, verifyTimerEdit, linkDefinition, addLink,
+    syncLinks, verifyLinkEdit, contentBounds, draw, decorations };
 })();

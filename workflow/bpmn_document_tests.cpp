@@ -232,6 +232,31 @@ int main(int argc,char** argv) {
   check(has_issue(unshared.inspect().diagnostics,"QuoteOutcome","invalid-choreography-event-gateway-timer"),
         "An event gateway with a timer must diagnose branch participants absent from the preceding activity");
 
+  const std::string links_file="choreography-links.bpmn";
+  auto linked=BpmnBundle::read(choreography_path.parent_path()/links_file,"choreography-links");
+  const auto linked_model=linked.inspect();
+  check(linked_model.diagnostics.empty() &&
+        resolves(linked_model,links_file,"ReleaseSource","target",links_file,"ReleaseTarget") &&
+        resolves(linked_model,links_file,"ReleaseTarget","source",links_file,"ReleaseSource"),
+        "A choreography link must resolve its pair's named definition references");
+  linked.set_reference(links_file,"AfterJump","sourceRef","JumpToRelease");
+  check(has_issue(linked.inspect().diagnostics,"LinkedExchange","invalid-choreography-link-direction"),
+        "A throw link with a direct outgoing sequence flow must be diagnosed");
+  linked.set_reference(links_file,"AfterJump","sourceRef","AtRelease");
+  linked.set_reference(links_file,"ReleaseShipment","initiatingParticipantRef","Broker");
+  linked.set_reference(links_file,"Release","sourceRef","Broker");
+  auto linked_actors=linked.xml_documents().at(links_file);
+  const auto release_task=linked_actors.find("id=\"ReleaseShipment\"");
+  const std::string sender="<bpmn:participantRef>Sender</bpmn:participantRef>";
+  const auto release_sender=linked_actors.find(sender,release_task);
+  check(release_sender!=std::string::npos,"Expected the linked release initiator in the choreography fixture");
+  linked_actors.replace(release_sender,sender.size(),"<bpmn:participantRef>Broker</bpmn:participantRef>");
+  const auto different_sender=scratch.directory/"choreography-link-different-sender.bpmn";
+  std::ofstream(different_sender,std::ios::binary)<<linked_actors;
+  const auto invalid_link=BpmnBundle::read(different_sender,"choreography-linked-different-sender");
+  check(has_issue(invalid_link.inspect().diagnostics,"LinkedExchange","invalid-choreography-link-sequence"),
+        "The equivalent activity sequence through a pair of links must retain the next initiator's participation");
+
   std::cout<<"PASS: native BPMN document export, local imports, ID and QName resolution, DI and extensions, and draft versus deployment\n";
  } catch (const std::exception& e) {
   std::cerr<<e.what()<<'\n';

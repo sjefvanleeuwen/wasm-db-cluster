@@ -31,6 +31,8 @@ Use **Participant multiplicity** on a choreography activity to set how many part
 
 A choreography can include timer, signal and conditional start or catch events. Set **Timer kind** and **Trigger expression**. With a duration or cycle between two activities, the next initiator must have taken part in the preceding activity. A date represents an absolute time.
 
+A **Throw link event** and **Catch link event** with the same **Link name** connect two points in the same choreography or sub-choreography. Connect the incoming sequence flow to a throw link and continue from its catch. Multiple throw links can lead to the same catch.
+
 Use an **Event-based gateway** for alternative exchanges. Its directly connected tasks must share a sender or a receiver. A timer or signal catch can provide another branch. With a timer branch, the participants on the outgoing branches must also have taken part in the preceding activity.
 
 Add a sub-choreography to group interactions. Use **Expand in this diagram** to show its contents, then choose the sub-choreography in **In** when adding a child. **Add participant band** extends the group's roster. Nested activities choose participants from that roster. Collapsing the group hides its children and preserves their diagram geometry.
