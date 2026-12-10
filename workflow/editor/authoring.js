@@ -22,7 +22,9 @@ const BpmnEditorAuthoring = (() => {
     lane: ['Lane', 650, 124],
     dataObjectReference: ['Data object', 43, 58],
     dataStoreReference: ['Data store', 62, 54],
-    textAnnotation: ['Text annotation', 150, 68]
+    group: ['Group', 260, 145],
+    textAnnotation: ['Text annotation', 150, 68],
+    ...Object.fromEntries(Object.entries(BpmnEditorEvents.types).map(([id, [label, element]]) => [id, [label, 36, 36, element]]))
   };
   const activities = new Set(['task', 'userTask', 'serviceTask', 'sendTask', 'receiveTask', 'callActivity', 'subProcess']);
   const flowNodes = new Set([...activities, 'startEvent', 'endEvent', 'exclusiveGateway', 'parallelGateway',
@@ -149,6 +151,8 @@ const BpmnEditorAuthoring = (() => {
   }
 
   function scopes(document, diagramIndex, entries, shapeKind = '') {
+    if (BpmnEditorEvents.types[shapeKind]?.[1] === 'boundaryEvent')
+      return entries.filter(entry => activities.has(entry.model.localName)).map(entry => [entry.id, semanticName(entry.model)]);
     const { scope } = diagramScope(document, diagramIndex);
     const choices = [];
     if (local(scope, 'process') || local(scope, 'subProcess') || (local(scope, 'collaboration') && artifacts.has(shapeKind)))
@@ -159,7 +163,8 @@ const BpmnEditorAuthoring = (() => {
         if (process) choices.push([indexId(process), semanticName(entry.model)]);
       } else if (local(entry.model, 'subProcess') && ['true', '1'].includes(attribute(entry.element, 'isExpanded'))) {
         choices.push([entry.id, semanticName(entry.model)]);
-      } else if (local(entry.model, 'lane') && (shapeKind === 'lane' || flowNodes.has(types[shapeKind]?.[3] ?? shapeKind))) {
+      } else if (local(entry.model, 'lane') && (shapeKind === 'lane' || flowNodes.has(types[shapeKind]?.[3] ?? shapeKind) ||
+          Boolean(BpmnEditorEvents.types[shapeKind]))) {
         choices.push([entry.id, semanticName(entry.model)]);
       }
     }
@@ -198,6 +203,18 @@ const BpmnEditorAuthoring = (() => {
         return { x, y, width, height };
       }
     }
+  }
+
+  function groupPosition(entries, container) {
+    const candidates = entries.filter(entry => entry.kind === 'shape' && !['participant', 'lane', 'group'].includes(entry.model.localName)
+      && (!container || (local(container.model, 'participant') ? participantProcess(container.document, container.model) : container.model)
+        ?.contains(entry.model)));
+    if (!candidates.length) return positionFor(container, entries, 260, 145);
+    const [first, second] = candidates.map(entry => bounds(entry.geometry));
+    const x = Math.min(first.x, second?.x ?? first.x) - 13;
+    const y = Math.min(first.y, second?.y ?? first.y) - 18;
+    return { x, y, width: Math.max(first.x + first.width, (second?.x ?? first.x) + (second?.width ?? first.width)) - x + 13,
+      height: Math.max(first.y + first.height, (second?.y ?? first.y) + (second?.height ?? first.height)) - y + 13 };
   }
 
   function addSubDiagram(document, model) {
@@ -263,6 +280,27 @@ const BpmnEditorAuthoring = (() => {
     lane.insertBefore(reference, child(lane, MODEL, 'childLaneSet') || null);
   }
 
+  function addBoundary(document, plane, parent, entries, [label, width, height], [,, trigger, nonInterrupting]) {
+    const host = entries.find(entry => entry.model === parent);
+    if (!host) throw new Error('Choose an activity for the boundary event.');
+    if (local(parent, 'receiveTask') && incomingSequenceFlows(document, host.id).some(flow =>
+      local(readRef(document, flow, 'sourceRef'), 'eventBasedGateway')))
+      throw new Error('An event-based gateway receive task cannot have an attached boundary event.');
+    const box = bounds(host.geometry);
+    const attached = entries.filter(entry => readRef(document, entry.model, 'attachedToRef') === parent);
+    const offset = (attached.length + 1) * width;
+    const model = addModel(document, parent.parentElement, 'boundaryEvent', { name: label, attachedToRef: host.id });
+    if (nonInterrupting) model.setAttribute('cancelActivity', 'false');
+    BpmnEditorEvents.createDefinition(model, trigger);
+    for (const lane of entries.filter(entry => local(entry.model, 'lane') && directLaneIds(entry.model).includes(host.id)))
+      addLaneMember(lane.model, model);
+    const shape = addDi(document, plane, model, 'BPMNShape');
+    const x = box.x + Math.max(width / 2, box.width - offset);
+    setNumbers(shape.appendChild(create(shape, DC, 'dc', 'Bounds')), { x, y: box.y + box.height - height / 2, width, height });
+    changed(document);
+    return indexId(model);
+  }
+
   function addShape(document, diagramIndex, entries, type, scopeId) {
     const { plane, scope } = diagramScope(document, diagramIndex);
     if (!plane || !palette(document, diagramIndex).some(([kind]) => kind === type)) throw new Error('Choose a supported element type.');
@@ -283,16 +321,23 @@ const BpmnEditorAuthoring = (() => {
     const parent = document.index.get(scopeId);
     if (!parent || !scopes(document, diagramIndex, entries, type).some(([id]) => id === scopeId))
       throw new Error('Choose a process or link a pool to a process first.');
+    const eventType = BpmnEditorEvents.types[type];
+    if (modelType === 'boundaryEvent') return addBoundary(document, plane, parent, entries, types[type], eventType);
     const container = entries.find(entry => entry.model === parent ||
       local(entry.model, 'participant') && participantProcess(document, entry.model) === parent);
     if (type === 'lane') return addLane(document, plane, parent, container, entries);
     const isLane = local(parent, 'lane');
     const modelParent = isLane ? flowScope(parent) : parent;
-    const attributes = type === 'textAnnotation' ? {} : { name: label };
+    const attributes = artifacts.has(type) ? {} : { name: label };
     if (type === 'dataObjectReference') attributes.dataObjectRef = indexId(addModel(document, modelParent, 'dataObject', { name: label }));
     if (type === 'dataStoreReference') attributes.dataStoreRef =
       indexId(addModel(document, document.xml.documentElement, 'dataStore', { name: label }));
+    if (type === 'group') {
+      const category = addModel(document, document.xml.documentElement, 'category', {});
+      attributes.categoryValueRef = indexId(addModel(document, category, 'categoryValue', { value: label }));
+    }
     const model = addModel(document, modelParent, modelType, attributes);
+    if (eventType) BpmnEditorEvents.createDefinition(model, eventType[2]);
     if (isLane) addLaneMember(parent, model);
     if (type === 'textAnnotation') model.appendChild(create(model, MODEL, 'bpmn', 'text')).textContent = label;
     const shape = addDi(document, plane, model, 'BPMNShape');
@@ -300,7 +345,8 @@ const BpmnEditorAuthoring = (() => {
       shape.setAttribute('isExpanded', type === 'expandedSubProcess' ? 'true' : 'false');
       if (type === 'collapsedSubProcess') addSubDiagram(document, model);
     }
-    setNumbers(shape.appendChild(create(shape, DC, 'dc', 'Bounds')), positionFor(container, entries, width, height));
+    const box = type === 'group' ? groupPosition(entries, container) : positionFor(container, entries, width, height);
+    setNumbers(shape.appendChild(create(shape, DC, 'dc', 'Bounds')), box);
     changed(document);
     return indexId(model);
   }
@@ -365,6 +411,9 @@ const BpmnEditorAuthoring = (() => {
 
   function moveShape(document, entry, value, entries) {
     const previous = bounds(entry.geometry);
+    const attachment = readRef(document, entry.model, 'attachedToRef');
+    const anchor = attachment && entries.find(candidate => candidate.model === attachment);
+    if (anchor) value = snapBoundary(value, bounds(anchor.geometry));
     const dx = value.x - previous.x;
     const dy = value.y - previous.y;
     const container = local(entry.model, 'participant') ? participantProcess(document, entry.model)
@@ -403,7 +452,27 @@ const BpmnEditorAuthoring = (() => {
         if (label) setNumbers(edge.labelBounds, { x: label.x + dx, y: label.y + dy });
       }
     }
+    if (activities.has(entry.model.localName)) {
+      for (const candidate of entries) {
+        if (readRef(document, candidate.model, 'attachedToRef') !== entry.model) continue;
+        const box = bounds(candidate.geometry);
+        const x = value.x + (box.x + box.width / 2 - previous.x) * value.width / previous.width - box.width / 2;
+        const y = value.y + (box.y + box.height / 2 - previous.y) * value.height / previous.height - box.height / 2;
+        BpmnEditorDocument.moveShape(candidate, snapBoundary({ ...box, x, y }, value), entries);
+      }
+    }
     BpmnEditorDocument.moveShape(entry, value, entries);
+  }
+
+  function snapBoundary(box, host) {
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    const clampX = Math.max(host.x, Math.min(x, host.x + host.width));
+    const clampY = Math.max(host.y, Math.min(y, host.y + host.height));
+    const candidates = [[clampX, host.y], [clampX, host.y + host.height], [host.x, clampY], [host.x + host.width, clampY]];
+    candidates.sort(([ax, ay], [bx, by]) => Math.hypot(ax - x, ay - y) - Math.hypot(bx - x, by - y));
+    const [[cx, cy]] = candidates;
+    return { ...box, x: cx - box.width / 2, y: cy - box.height / 2 };
   }
 
   function insertBeforeKinds(parent, node, permittedBefore) {
@@ -460,11 +529,15 @@ const BpmnEditorAuthoring = (() => {
     let parent;
     let model;
     if (type === 'sequenceFlow') {
-      if (![source, target].every(entry => flowNodes.has(entry.model.localName)) ||
-          local(source.model, 'endEvent') || local(target.model, 'startEvent'))
-        throw new Error('Sequence flows join flow nodes and cannot leave an end event or enter a start event.');
-      if (local(source.model, 'eventBasedGateway') && !local(target.model, 'receiveTask'))
-        throw new Error('Connect this event-based gateway to a receive task.');
+      if (![source, target].every(entry => flowNodes.has(entry.model.localName) || BpmnEditorEvents.isEvent(entry.model)) ||
+          local(source.model, 'endEvent') || local(target.model, 'startEvent') || local(target.model, 'boundaryEvent'))
+        throw new Error('Sequence flows join flow nodes and cannot leave an end event or enter a start or boundary event.');
+      if (local(source.model, 'eventBasedGateway')) {
+        const siblings = Array.from(document.index.values()).filter(node => local(node, 'sequenceFlow') &&
+          readRef(document, node, 'sourceRef') === source.model).map(node => readRef(document, node, 'targetRef'));
+        if (!BpmnEditorEvents.isEventGatewayTarget(document, target.model, siblings))
+          throw new Error('Connect the event-based gateway to a receive task or compatible intermediate catch event.');
+      }
       if (local(target.model, 'eventBasedGateway') && ['true', '1'].includes(attribute(target.model, 'instantiate')))
         throw new Error('An instantiating event-based gateway cannot have an incoming sequence flow.');
       const incoming = incomingSequenceFlows(document, target.id);
@@ -475,10 +548,10 @@ const BpmnEditorAuthoring = (() => {
       if (parent !== target.model.parentElement || (!local(parent, 'process') && !local(parent, 'subProcess')))
         throw new Error('Sequence flows must stay within one process or subprocess.');
     } else if (type === 'messageFlow') {
-      const poolsOrActivities = [source, target].every(entry =>
-        local(entry.model, 'participant') || activities.has(entry.model.localName));
-      if (!poolsOrActivities || !local(scope, 'collaboration'))
-        throw new Error('Choose pools or activities in a collaboration for message flow.');
+      const supported = (entry, throwing) => local(entry.model, 'participant') || activities.has(entry.model.localName) ||
+        (entry.event?.trigger === 'message' && entry.event.throwing === throwing);
+      if (!supported(source, true) || !supported(target, false) || !local(scope, 'collaboration'))
+        throw new Error('Choose pools, activities or compatible message events in a collaboration for message flow.');
       const first = participantFor(document, scope, source.model);
       const last = participantFor(document, scope, target.model);
       if (!first || !last || first === last) throw new Error('Message flows must join separate pools.');
@@ -509,6 +582,9 @@ const BpmnEditorAuthoring = (() => {
     if (local(entry.model, 'participant')) verifyPoolChange(document, entry.model, '', entries);
     const removed = new Set([entry.model]);
     for (const node of entry.model.querySelectorAll('[id]')) if (node.namespaceURI === MODEL) removed.add(node);
+    for (const node of document.index.values()) {
+      if (local(node, 'boundaryEvent') && removed.has(readRef(document, node, 'attachedToRef'))) removed.add(node);
+    }
     for (const node of document.index.values()) {
       if (isFlow(node) && (isDataAssociation(node)
         ? routeEndpoints(node).some(ref => removed.has(document.index.get(ref)))
@@ -555,6 +631,21 @@ const BpmnEditorAuthoring = (() => {
     if (value === '?new') value = indexId(addModel(document, document.xml.documentElement, 'dataStore', { name }));
     if (value) reference.setAttribute('dataStoreRef', value);
     else reference.removeAttribute('dataStoreRef');
+    changed(document);
+  }
+
+  function messages(document) {
+    return rootNodes(document, 'message');
+  }
+
+  function setMessage(document, flow, id, name) {
+    if (id === '?new') id = indexId(addModel(document, document.xml.documentElement, 'message', { name }));
+    else {
+      const named = document.index.get(id);
+      if (local(named, 'message') && semanticName(named) !== name) named.setAttribute('name', name);
+    }
+    if (id) flow.setAttribute('messageRef', id);
+    else flow.removeAttribute('messageRef');
     changed(document);
   }
 
@@ -636,6 +727,6 @@ const BpmnEditorAuthoring = (() => {
 
   return { newDocument, palette, scopes, addShape, moveShape, addConnection, availableProcesses, participantProcess,
     verifyPoolChange, setPool, deletion, verifyCalledElement, dataStores, setDataStore, sequenceProperties, verifySequenceProperties,
-    setSequenceProperties, verifyEventGateway, setEventGateway, isActivity: model => activities.has(model?.localName),
+    setSequenceProperties, verifyEventGateway, setEventGateway, messages, setMessage, isActivity: model => activities.has(model?.localName),
     loopType, setLoop, setDocumentation };
 })();

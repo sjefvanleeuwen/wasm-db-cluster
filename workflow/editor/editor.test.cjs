@@ -12,6 +12,7 @@ const routes = new Map([
   ['/editor.js', ['editor.js', 'text/javascript']],
   ['/authoring.js', ['authoring.js', 'text/javascript']],
   ['/document.js', ['document.js', 'text/javascript']],
+  ['/events.js', ['events.js', 'text/javascript']],
   ['/editor.css', ['editor.css', 'text/css']],
   ['/viewer.js', [require.resolve('bpmn-js/dist/bpmn-viewer.development.js'), 'text/javascript']]
 ]);
@@ -577,6 +578,8 @@ test('exchange analytic flow conditions, loop markers and event-based gateway se
   await page.getByRole('status').filter({ hasText: 'to a receive task' }).waitFor();
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'receiveTask_2');
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'receiveTask_3');
+  await addElement(page, 'boundaryTimer', 'receiveTask_2');
+  await page.getByRole('status').filter({ hasText: 'cannot have an attached boundary event' }).waitFor();
   await connect(page, 'sequenceFlow', 'inclusiveGateway_1', 'receiveTask_2');
   await page.getByRole('status').filter({ hasText: 'cannot have other incoming' }).waitFor();
   await connect(page, 'sequenceFlow', 'inclusiveGateway_1', 'eventBasedGateway_1');
@@ -623,4 +626,191 @@ test('exchange analytic flow conditions, loop markers and event-based gateway se
   await page.locator('#document option:checked').filter({ hasText: 'analytic-export.bpmn' }).waitFor({ state: 'attached' });
   assert.equal(await page.locator('.flow-marker.default').count(), 1);
   assert.equal(await page.locator('.loop-marker').count(), 2);
+});
+
+test('exchange analytic event definitions and non-interrupting boundary attachments', async t => {
+  const page = await openEditor(t);
+  const apply = () => page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await addElement(page, 'messageStartEvent', 'Process_1');
+  await addElement(page, 'userTask', 'Process_1');
+  await addElement(page, 'boundaryTimerNonInterrupting', 'userTask_1');
+  await page.locator('[name="trigger-timer-kind"]').selectOption('timeDuration');
+  await page.locator('[name="trigger-expression"]').fill('PT15M');
+  await apply();
+  const boundary = page.locator('[data-bpmn-id="boundaryEvent_1"] .shape');
+  assert.match(await boundary.getAttribute('class'), /non-interrupting/);
+  const originalX = Number(await boundary.getAttribute('cx'));
+  await page.locator('[data-bpmn-id="userTask_1"]').press('Enter');
+  const hostX = page.locator('[name="shape-x"]');
+  await hostX.fill(String(Number(await hostX.inputValue()) + 27));
+  await apply();
+  assert.equal(Number(await boundary.getAttribute('cx')), originalX + 27);
+  await addElement(page, 'signalCatch', 'Process_1');
+  await addElement(page, 'conditionalCatch', 'Process_1');
+  const condition = '$reviewed = true()';
+  await page.locator('[name="trigger-expression"]').fill(condition);
+  await apply();
+  await addElement(page, 'linkThrow', 'Process_1');
+  await page.locator('[name="trigger-link"]').fill('Retry section');
+  await apply();
+  await addElement(page, 'linkCatch', 'Process_1');
+  await page.locator('[name="trigger-link"]').fill('Retry section');
+  await apply();
+  await addElement(page, 'terminateEndEvent', 'Process_1');
+
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'startEvent_1', 'userTask_1');
+  await connect(page, 'sequenceFlow', 'startEvent_1', 'boundaryEvent_1');
+  await page.getByRole('status').filter({ hasText: 'cannot leave an end event or enter a start or boundary event' }).waitFor();
+  await connect(page, 'sequenceFlow', 'boundaryEvent_1', 'intermediateCatchEvent_1');
+  await connect(page, 'sequenceFlow', 'intermediateCatchEvent_1', 'endEvent_1');
+  assert.ok(await page.locator('.event-trigger').count() >= 7);
+
+  const xml = await download(page);
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent`);
+  const evidence = await independent.evaluate(async xml => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      const { warnings } = await viewer.importXML(xml);
+      const registry = viewer.get('elementRegistry');
+      const event = id => registry.get(id).businessObject;
+      const definition = id => event(id).eventDefinitions[0];
+      return {
+        warnings: warnings.map(warning => warning.message),
+        boundary: [event('boundaryEvent_1').attachedToRef.id, event('boundaryEvent_1').cancelActivity,
+          definition('boundaryEvent_1').$type, definition('boundaryEvent_1').timeDuration.body],
+        flow: [event('sequenceFlow_2').sourceRef.id, event('sequenceFlow_2').targetRef.id],
+        links: [definition('intermediateThrowEvent_1').name, definition('intermediateCatchEvent_3').name],
+        condition: definition('intermediateCatchEvent_2').condition.body,
+        definitions: ['startEvent_1', 'intermediateCatchEvent_1', 'endEvent_1'].map(id => definition(id).$type),
+        outlines: registry.getGraphics('boundaryEvent_1').querySelectorAll('circle').length,
+        exported: (await viewer.saveXML()).xml
+      };
+    } finally { viewer.destroy(); }
+  }, xml);
+  assert.deepEqual(evidence.warnings, []);
+  assert.deepEqual(evidence.boundary, ['userTask_1', false, 'bpmn:TimerEventDefinition', 'PT15M']);
+  assert.deepEqual(evidence.flow, ['boundaryEvent_1', 'intermediateCatchEvent_1']);
+  assert.deepEqual(evidence.links, ['Retry section', 'Retry section']);
+  assert.equal(evidence.condition, condition);
+  assert.deepEqual(evidence.definitions, ['bpmn:MessageEventDefinition', 'bpmn:SignalEventDefinition', 'bpmn:TerminateEventDefinition']);
+  assert.ok(evidence.outlines >= 2);
+  await page.locator('#open-file').setInputFiles({
+    name: 'event-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(evidence.exported)
+  });
+  await page.locator('#document option:checked').filter({ hasText: 'event-export.bpmn' }).waitFor({ state: 'attached' });
+  assert.equal(await boundary.count(), 1);
+  await page.locator('[data-bpmn-id="userTask_1"]').press('Enter');
+  await page.getByRole('button', { name: 'Delete element' }).click();
+  assert.equal(await boundary.count(), 0);
+  assert.equal(await page.locator('[data-bpmn-id="sequenceFlow_2"]').count(), 0);
+});
+
+test('exchange group categories and named messages connecting analytic event endpoints', async t => {
+  const page = await openEditor(t);
+  const apply = () => page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.locator('#new-type').selectOption('collaboration');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  for (const name of ['Sender', 'Receiver']) {
+    await addElement(page, 'participant');
+    await page.locator('[name="label"]').fill(name);
+    await page.locator('[name="process"]').selectOption('?new');
+    await apply();
+  }
+  await addElement(page, 'messageEndEvent', 'Process_1');
+  await addElement(page, 'messageStartEvent', 'Process_2');
+  await addElement(page, 'group', 'Collaboration_1');
+  await page.locator('[name="label"]').fill('Order exchange');
+  await apply();
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'messageFlow', 'startEvent_1', 'endEvent_1');
+  await page.getByRole('status').filter({ hasText: 'compatible message events' }).waitFor();
+  await connect(page, 'messageFlow', 'endEvent_1', 'startEvent_1');
+  await page.locator('[name="message"]').selectOption('?new');
+  await page.locator('[name="message-name"]').fill('Purchase order');
+  await apply();
+  for (const id of ['startEvent_1', 'endEvent_1']) {
+    await page.locator(`[data-bpmn-id="${id}"]`).press('Enter');
+    await page.locator('[name="trigger-reference"]').fill('message_1');
+    await apply();
+  }
+  assert.equal(await page.locator('.group-shape').count(), 1);
+  assert.equal(await page.locator('.message-flow').count(), 1);
+  const xml = await download(page);
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent`);
+  const evidence = await independent.evaluate(async xml => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      const { warnings } = await viewer.importXML(xml);
+      const root = viewer.getDefinitions().rootElements;
+      const collaboration = root.find(element => element.$type === 'bpmn:Collaboration');
+      const group = collaboration.artifacts.find(element => element.$type === 'bpmn:Group');
+      const flow = collaboration.messageFlows[0];
+      return {
+        warnings: warnings.map(warning => warning.message),
+        category: [group.categoryValueRef.id, group.categoryValueRef.value],
+        flow: [flow.sourceRef.id, flow.targetRef.id, flow.messageRef.id, flow.messageRef.name],
+        triggers: [flow.sourceRef, flow.targetRef].map(event => event.eventDefinitions[0].messageRef.id),
+        rendered: !!viewer.get('elementRegistry').getGraphics(group.id).querySelector('rect'),
+        exported: (await viewer.saveXML()).xml
+      };
+    } finally { viewer.destroy(); }
+  }, xml);
+  assert.deepEqual(evidence.warnings, []);
+  assert.deepEqual(evidence.category, ['categoryValue_1', 'Order exchange']);
+  assert.deepEqual(evidence.flow, ['endEvent_1', 'startEvent_1', 'message_1', 'Purchase order']);
+  assert.deepEqual(evidence.triggers, ['message_1', 'message_1']);
+  assert.ok(evidence.rendered);
+  await page.locator('#open-file').setInputFiles({
+    name: 'messages-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(evidence.exported)
+  });
+  await page.locator('#document option:checked').filter({ hasText: 'messages-export.bpmn' }).waitFor({ state: 'attached' });
+  assert.equal(await page.locator('[data-bpmn-id="group_1"] .label').textContent(), 'Order exchange');
+  assert.equal(await page.locator('.message-flow').count(), 1);
+});
+
+test('edit and exchange the MIWG A.3.0 boundary exception-flow reference', async t => {
+  const page = await openEditor(t);
+  const file = path.join(__dirname, 'fixtures', 'A.3.0.bpmn');
+  await page.locator('#open-file').setInputFiles(file);
+  const id = '_428dcbf5-8e5e-48e0-9c0c-d93003fa8c82';
+  const boundary = page.locator(`[data-bpmn-id="${id}"]`);
+  await boundary.press('Enter');
+  assert.equal(await boundary.locator('.shape.non-interrupting').count(), 1);
+  await page.locator('[name="label"]').fill('Review new instructions');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await addElement(page, 'parallelGateway', 'WFP-6-');
+  assert.equal(await page.locator('[data-bpmn-id="parallelGateway_1"] .symbol').count(), 1);
+  const xml = await download(page);
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent`);
+  const result = await independent.evaluate(async ({ xml, id }) => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      const { warnings } = await viewer.importXML(xml);
+      const registry = viewer.get('elementRegistry');
+      const boundary = registry.get(id).businessObject;
+      const path = registry.get('_fe023d13-58bc-4f08-b60a-ebe4489f4190');
+      return {
+        warnings: warnings.map(warning => warning.message),
+        boundary: [boundary.name, boundary.attachedToRef.id, boundary.cancelActivity, boundary.eventDefinitions[0].$type],
+        route: [path.source.id, path.target.id],
+        gatewayMarker: !!registry.getGraphics('parallelGateway_1').querySelector('polygon'),
+        exported: (await viewer.saveXML()).xml
+      };
+    } finally { viewer.destroy(); }
+  }, { xml, id });
+  assert.deepEqual(result.warnings, []);
+  assert.deepEqual(result.boundary, ['Review new instructions', '_1ae31d1b-2559-4f78-a3ec-47986a49db48', false, 'bpmn:MessageEventDefinition']);
+  assert.deepEqual(result.route, [id, '_72204cd7-709c-4656-9554-3ae29b3844ce']);
+  assert.ok(result.gatewayMarker);
+  await page.locator('#open-file').setInputFiles({
+    name: 'boundary-reference-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(result.exported)
+  });
+  await page.locator('#document option:checked').filter({ hasText: 'boundary-reference-export.bpmn' }).waitFor({ state: 'attached' });
+  assert.equal(await boundary.locator('.label').textContent(), 'Review new instructions');
+  assert.equal(await boundary.locator('.shape.non-interrupting').count(), 1);
 });
