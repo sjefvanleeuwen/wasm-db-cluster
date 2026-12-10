@@ -361,6 +361,8 @@ test('exchange nested subprocess diagrams, call targets and text associations', 
   await addElement(page, 'endEvent', 'subProcess_1');
   await addElement(page, 'collapsedSubProcess', 'Process_1');
   await addElement(page, 'exclusiveGateway', 'Process_1');
+  await page.locator('[name="exclusive-marker"]').check();
+  await page.getByRole('button', { name: 'Apply changes' }).click();
   await addElement(page, 'callActivity', 'Process_1');
   await page.locator('[name="called-element"]').fill('missing');
   await page.getByRole('button', { name: 'Apply changes' }).click();
@@ -405,6 +407,7 @@ test('exchange nested subprocess diagrams, call targets and text associations', 
         warnings: warnings.map(warning => warning.message),
         children: [expanded.flowElements.map(element => element.id), collapsed.flowElements.map(element => element.id)],
         expandedValues: [expanded, collapsed].map(element => shapes.find(shape => shape.bpmnElement === element).isExpanded ?? false),
+        gatewayMarker: shapes.find(shape => shape.bpmnElement.id === 'exclusiveGateway_1').isMarkerVisible,
         calledElement: activity.calledElement,
         annotation: annotation.text,
         association: [association.sourceRef.id, association.targetRef.id, association.associationDirection],
@@ -415,6 +418,7 @@ test('exchange nested subprocess diagrams, call targets and text associations', 
   }, xml);
   assert.deepEqual(evidence.warnings, []);
   assert.deepEqual(evidence.expandedValues, [true, false]);
+  assert.equal(evidence.gatewayMarker, true);
   assert.deepEqual(evidence.children, [
     ['startEvent_1', 'serviceTask_1', 'endEvent_1', 'sequenceFlow_1', 'sequenceFlow_2'], ['task_1']
   ]);
@@ -1191,4 +1195,145 @@ test('exchange additional process tasks, complex branching and specialized subpr
   assert.equal(await page.locator('.transaction-outline').count(), 1);
   assert.equal(await page.locator('.event-subprocess').count(), 1);
   assert.equal(await page.locator('.ad-hoc-marker').count(), 1);
+});
+
+test('author and exchange every Analytic event palette variant', async t => {
+  const page = await openEditor(t);
+  const variants = [
+    ['messageStartEvent', 'StartEvent', 'Message'],
+    ['timerStartEvent', 'StartEvent', 'Timer'],
+    ['signalStartEvent', 'StartEvent', 'Signal'],
+    ['conditionalStartEvent', 'StartEvent', 'Conditional'],
+    ['messageEndEvent', 'EndEvent', 'Message'],
+    ['signalEndEvent', 'EndEvent', 'Signal'],
+    ['terminateEndEvent', 'EndEvent', 'Terminate'],
+    ['errorEndEvent', 'EndEvent', 'Error'],
+    ['escalationEndEvent', 'EndEvent', 'Escalation'],
+    ['messageCatch', 'IntermediateCatchEvent', 'Message'],
+    ['messageThrow', 'IntermediateThrowEvent', 'Message'],
+    ['timerCatch', 'IntermediateCatchEvent', 'Timer'],
+    ['signalCatch', 'IntermediateCatchEvent', 'Signal'],
+    ['signalThrow', 'IntermediateThrowEvent', 'Signal'],
+    ['escalationThrow', 'IntermediateThrowEvent', 'Escalation'],
+    ['conditionalCatch', 'IntermediateCatchEvent', 'Conditional'],
+    ['linkCatch', 'IntermediateCatchEvent', 'Link'],
+    ['linkThrow', 'IntermediateThrowEvent', 'Link'],
+    ['boundaryMessage', 'BoundaryEvent', 'Message', true],
+    ['boundaryMessageNonInterrupting', 'BoundaryEvent', 'Message', false],
+    ['boundaryTimer', 'BoundaryEvent', 'Timer', true],
+    ['boundaryTimerNonInterrupting', 'BoundaryEvent', 'Timer', false],
+    ['boundarySignal', 'BoundaryEvent', 'Signal', true],
+    ['boundarySignalNonInterrupting', 'BoundaryEvent', 'Signal', false],
+    ['boundaryConditional', 'BoundaryEvent', 'Conditional', true],
+    ['boundaryConditionalNonInterrupting', 'BoundaryEvent', 'Conditional', false],
+    ['boundaryError', 'BoundaryEvent', 'Error', true],
+    ['boundaryEscalationNonInterrupting', 'BoundaryEvent', 'Escalation', false]
+  ];
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await page.locator('#document option:checked').filter({ hasText: 'process.bpmn' }).waitFor({ state: 'attached' });
+  const authored = await page.evaluate(cases => {
+    const palette = document.getElementById('shape-kind');
+    const scope = document.getElementById('shape-scope');
+    const form = document.getElementById('shape-maker');
+    const props = document.getElementById('properties');
+    function add(type, context) {
+      palette.value = type;
+      palette.dispatchEvent(new Event('change'));
+      scope.value = context;
+      form.requestSubmit();
+      const selected = document.querySelector('#drawing .selected');
+      if (!selected) throw new Error(`Could not add ${type}: ${document.getElementById('status').textContent}`);
+      return selected.dataset.bpmnId;
+    }
+
+    return cases.map(([variant, kind, trigger]) => {
+      const attached = kind === 'BoundaryEvent' ? add('task', 'Process_1') : null;
+      const id = add(variant, attached ?? 'Process_1');
+      if (trigger === 'Timer') {
+        props.elements.namedItem('trigger-timer-kind').value = 'timeDuration';
+        props.elements.namedItem('trigger-expression').value = 'PT5M';
+        props.requestSubmit();
+      } else if (trigger === 'Conditional') {
+        props.elements.namedItem('trigger-expression').value = 'true()';
+        props.requestSubmit();
+      }
+      const element = document.querySelector(`#drawing [data-bpmn-id="${id}"]`);
+      return { id, attached, marker: element.querySelector('.event-trigger') !== null };
+    });
+  }, variants);
+  assert.equal(new Set(authored.map(element => element.id)).size, variants.length);
+  assert.ok(authored.every(element => element.marker));
+  const xml = await download(page);
+  const { BpmnModdle } = await import('bpmn-moddle');
+  const independent = new BpmnModdle();
+  const { rootElement: model, elementsById, warnings } = await independent.fromXML(xml);
+  assert.deepEqual(warnings, []);
+  for (const [index, [variant, kind, trigger, interrupting]] of variants.entries()) {
+    const { id, attached } = authored[index];
+    const event = elementsById[id];
+    const definition = event.eventDefinitions[0];
+    assert.equal(event.$type, `bpmn:${kind}`, variant);
+    assert.equal(definition.$type, `bpmn:${trigger}EventDefinition`, variant);
+    if (attached) {
+      assert.equal(event.attachedToRef.id, attached, variant);
+      assert.equal(event.cancelActivity ?? true, interrupting, variant);
+    }
+    if (trigger === 'Timer') assert.equal(definition.timeDuration.body, 'PT5M', variant);
+    if (trigger === 'Conditional') assert.equal(definition.condition.body, 'true()', variant);
+  }
+  const { xml: returned } = await independent.toXML(model);
+  await page.locator('#open-file').setInputFiles({
+    name: 'analytic-palette-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(returned)
+  });
+  await page.locator('#document option:checked').filter({ hasText: 'analytic-palette-export.bpmn' }).waitFor({ state: 'attached' });
+  for (const { id } of authored) assert.ok(await page.locator(`[data-bpmn-id="${id}"] .event-trigger`).count());
+});
+
+test('exchange edited and authored vertical lanes with independent modeling evidence', async t => {
+  const page = await openEditor(t);
+  const fixture = path.join(__dirname, 'fixtures', 'A.4.1.bpmn');
+  const laneId = 'sid-4F568BD0-1CB0-4F1C-8729-9DD775B5B37D';
+  await page.locator('#open-file').setInputFiles(fixture);
+  await page.locator(`[data-bpmn-id="${laneId}"]`).press('Enter');
+  const orientation = page.locator('[name="orientation"]');
+  assert.equal(await orientation.inputValue(), 'false');
+  await page.locator('[name="label"]').fill('Vertical intake lane');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  const edited = await download(page);
+  const { BpmnModdle } = await import('bpmn-moddle');
+  const independent = new BpmnModdle();
+  const original = await independent.fromXML(await fs.readFile(fixture, 'utf8'));
+  const exchanged = await independent.fromXML(edited);
+  assert.deepEqual(exchanged.warnings.map(warning => warning.message), original.warnings.map(warning => warning.message));
+  const lanePerspective = parsed => {
+    const lane = parsed.elementsById[laneId];
+    const drawing = parsed.rootElement.diagrams[0].plane.planeElement.find(shape => shape.bpmnElement === lane);
+    const { x, y, width, height } = drawing.bounds;
+    return { name: lane.name, horizontal: drawing.isHorizontal, bounds: [x, y, width, height],
+      members: lane.flowNodeRef.map(node => node.id) };
+  };
+  assert.deepEqual(lanePerspective(exchanged), { ...lanePerspective(original), name: 'Vertical intake lane' });
+  const { xml: returned } = await independent.toXML(exchanged.rootElement);
+  await page.locator('#open-file').setInputFiles({
+    name: 'vertical-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(returned)
+  });
+  await page.locator('#document option:checked').filter({ hasText: 'vertical-export.bpmn' }).waitFor({ state: 'attached' });
+  await page.locator(`[data-bpmn-id="${laneId}"]`).press('Enter');
+  assert.equal(await orientation.inputValue(), 'false');
+  assert.equal(await page.locator('[name="label"]').inputValue(), 'Vertical intake lane');
+
+  await page.locator('#new-type').selectOption('collaboration');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await page.locator('#document option:checked').filter({ hasText: 'collaboration.bpmn' }).waitFor({ state: 'attached' });
+  await addElement(page, 'participant');
+  await orientation.selectOption('false');
+  await page.locator('[name="process"]').selectOption('?new');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await addElement(page, 'lane', 'Process_1');
+  assert.equal(await orientation.inputValue(), 'false');
+  const authored = await independent.fromXML(await download(page));
+  assert.deepEqual(authored.warnings, []);
+  const shapes = authored.rootElement.diagrams[0].plane.planeElement;
+  assert.deepEqual(shapes.map(drawing => [drawing.bpmnElement.id, drawing.isHorizontal]),
+    [['participant_1', false], ['lane_1', false]]);
 });
