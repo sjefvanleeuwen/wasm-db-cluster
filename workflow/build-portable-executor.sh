@@ -28,22 +28,20 @@ if [[ "$mode" == wasi ]]; then
     https://ftp.gnu.org/gnu/libiconv/libiconv-1.18.tar.gz -o "$iconv_archive"
   printf '%s  %s\n' '3b08f5f4f9b4eb82f151a7040bfd6fe6c6fb922efe4b1659c66ea933276965e8' "$iconv_archive" | sha256sum --check
   tar -xzf "$iconv_archive" -C "$build_root"
-  (
-    cd "$iconv_source"
-    # libiconv's gnulib fallback uses getrlimit(), which WASI intentionally
-    # does not expose. The executor does not need this host descriptor query;
-    # provide a bounded shim and configure gnulib to use it.
-    cat > wasi_getdtablesize.c <<'EOF'
+  # libiconv always compiles this gnulib fallback, even when configure's
+  # function cache says the host has getdtablesize(). WASI has no getrlimit;
+  # the fixed return value is sufficient for this descriptor-limit query.
+  cat > "$iconv_source/srclib/getdtablesize.c" <<'EOF'
 int getdtablesize(void) { return 256; }
 EOF
+  (
+    cd "$iconv_source"
     CC="$WASI_SDK_PATH/bin/clang" AR="$WASI_SDK_PATH/bin/llvm-ar" \
       RANLIB="$WASI_SDK_PATH/bin/llvm-ranlib" \
       ac_cv_func_getdtablesize=yes ./configure \
       --host=wasm32-wasi --prefix="$iconv_prefix" --enable-static --disable-shared --disable-nls
     make -j2
     make install
-    "$WASI_SDK_PATH/bin/clang" -c wasi_getdtablesize.c -o wasi_getdtablesize.o
-    "$WASI_SDK_PATH/bin/llvm-ar" rcs "$iconv_prefix/lib/libiconv.a" wasi_getdtablesize.o
   )
 elif [[ "$mode" == emscripten ]]; then
   cpp_flags=''
@@ -85,7 +83,8 @@ fi
   -DLIBXML2_WITH_READER=OFF \
   -DLIBXML2_WITH_WRITER=OFF \
   -DLIBXML2_WITH_ZLIB=OFF \
-  -DLIBXML2_WITH_ICU=OFF
+  -DLIBXML2_WITH_ICU=OFF \
+  -DLIBXML2_WITH_PYTHON=OFF
 cmake --build "$build_root/libxml-build" --parallel --target install
 if [[ "$mode" == emscripten ]]; then
   "$EMSDK/upstream/bin/llvm-readobj" --file-headers "$prefix/lib/libxml2.a" \
