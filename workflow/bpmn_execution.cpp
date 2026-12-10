@@ -636,6 +636,7 @@ void load_scope(Process& model, xmlNode* element, std::size_t container, std::si
  for (auto* child : elements(element)) {
   if (choreography && (is(child,"participant") || is(child,"messageFlow"))) continue;
   if (container != process_scope && (is(child,"incoming") || is(child,"outgoing"))) continue;
+  if (is(child,"standardLoopCharacteristics") || is(child,"multiInstanceLoopCharacteristics")) continue;
   if (is(child,"sequenceFlow")) {
    if (flows.size() == max_flows) reject(child,"executable model exceeds its flow limit");
    flows.emplace_back(child,container);
