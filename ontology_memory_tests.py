@@ -1,4 +1,5 @@
 """Verify authenticated memory append, historical correction and review on a real Raft cluster."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -51,11 +52,13 @@ def verify_memory(api, token, leader, until, call, start, stop, ca, first_gatewa
         write('ontologyPart', tenant='A', draft='memory-v1', index=index, hex=chunk)
     for op in ('ontologyValidate', 'ontologyReview', 'ontologyPublish'):
         write(op, tenant='A', draft='memory-v1')
-    verify_fenced_recall(api, leader, until, call, request, write, grant, root, writer, scope)
+    evidence = verify_fenced_recall(api, leader, until, call, request, write, grant, root, writer, scope)
+    write('secIdentity', subject='alice', value={'tenant': 'A', 'roles': ['writer', 'ontology-reader']})
     if mcp:
         def verify_mcp(node, mode):
             env = {**os.environ, 'RAFTDB_HTTPS_ORIGIN': f'https://127.0.0.1:{first_gateway_port+node}',
-                   'RAFTDB_HTTPS_CA': str(ca), 'RAFTDB_ACCESS_TOKEN': writer}
+                   'RAFTDB_HTTPS_CA': str(ca), 'RAFTDB_ACCESS_TOKEN': writer,
+                   'RAFTDB_TEST_NOTE_EVIDENCE': json.dumps(evidence)}
             test = Path(__file__).parent / 'interfaces/mcp/memory-raft-test.mjs'
             subprocess.run(['node', test, mode], env=env, check=True, timeout=30)
 
@@ -69,6 +72,7 @@ def verify_memory(api, token, leader, until, call, start, stop, ca, first_gatewa
         verify_mcp(until(leader), 'quorum')
         print('PASS: MCP note appends and proposals distinguish minority uncertainty, pending and rejected operations')
 
+    check_linked_failover = verify_linked_notes(request, write, grant, writer, reviewer, scope, evidence)
     append = {**scope, 'op': 'ontologyNoteAppend', 'note': 'decision7', 'text': 'Original',
               'source': 'urn:decision:first', 'from': 0, 'ik': 'memory-original'}
     note = {**scope, 'op': 'ontologyNoteGet', 'note': 'decision7', 'at': 50}
@@ -116,6 +120,7 @@ def verify_memory(api, token, leader, until, call, start, stop, ca, first_gatewa
     until(leader)
     assert request(review, reviewer) == accepted
     assert request(note, reviewer) == now
+    check_linked_failover()
     start(live)
     print('PASS: committed note receipts, pending corrections, policy review, valid and recording history, live revocation and leader failover')
 
@@ -186,3 +191,96 @@ def verify_fenced_recall(api, leader, until, call, request, write, grant, root, 
     assert request(underlying, writer)['rows'][0]['values'] == row
     request(recall, writer, 403)
     print('PASS: one-fence ontology recall, adopted-time class binding, pinned source references and live policy redaction')
+    return {'assertion': 'approval-receipt', 'at': 25, 'revision': assertion['revision']}
+
+
+def verify_linked_notes(request, write, grant, writer, reviewer, scope, evidence):
+    append = {**scope, 'op': 'ontologyNoteAppend', 'note': 'linked-decision', 'text': 'Review complete',
+              'source': 'urn:note:review', 'from': 0, 'evidence': evidence, 'ik': 'linked-note-0001'}
+    note = {**scope, 'op': 'ontologyNoteGet', 'note': append['note'], 'at': 25}
+    for label, rejected in [('missing', {**evidence, 'assertion': 'unavailable-assertion'}),
+                            ('expired', {**evidence, 'at': 30}),
+                            ('future', {**evidence, 'revision': 9_000_000_000_000_000})]:
+        denial = request({**append, 'evidence': rejected, 'ik': f'linked-rejected-{label}'}, writer, 403)
+        assert denial['outcome'] == 'rejected: authorization denied'
+    request(note, writer, 404)
+    first = request(append, writer)
+    assert first['state'] == 'committed' and request(append, writer) == first
+    original = request(note, writer)
+    assert original['recordedBy'] == 'alice' and original['recordingRevision'] == first['revision']
+    cited = original['evidence']
+    assert (cited['at'], cited['revision'], cited['assertion']['assertion']) == (
+        evidence['at'], evidence['revision'], evidence['assertion'])
+    assert cited['assertion']['source'] == 'urn:evidence:signed-receipt'
+    assert cited['assertion']['recordedBy'] == 'root'
+
+    corrected = write('ontologyAssert', **scope, assertion=evidence['assertion'], predicate='basis',
+                      subject='approve-7', object='receipt-7', source='urn:evidence:revised',
+                      **{'from': 20, 'to': 30})['revision']
+    newer = {**evidence, 'revision': corrected}
+    assert request(note, writer) == original
+    proposal = {**append, 'op': 'ontologyNotePropose', 'proposal': 'linked-correction', 'text': 'Reviewed again',
+                'source': 'urn:note:reviewed', 'expected': first['revision'], 'from': 20, 'to': 30,
+                'evidence': newer, 'ik': 'linked-note-0002'}
+    pending = request(proposal, writer)
+    assert pending['state'] == 'pending' and request(proposal, writer) == pending
+    get_proposal = {**scope, 'op': 'ontologyNoteProposalGet', 'proposal': proposal['proposal']}
+    staged = request(get_proposal, writer)
+    assert staged['evidence']['assertion']['source'] == 'urn:evidence:revised'
+    assert request(note, writer) == original
+    assert 'evidence' not in request(get_proposal, reviewer)
+    review = {**get_proposal, 'op': 'ontologyNoteReview', 'decision': 'approve', 'ik': 'linked-note-review'}
+    request({**review, 'ik': 'linked-review-no-evidence-access'}, reviewer, 403)
+    write('secIdentity', subject='reviewer', value={'tenant': 'A', 'roles': ['reviewer', 'ontology-reader']})
+    for action in ('read', 'history'):
+        grant(f'linked-reviewer-{action}', 'reviewer', action, '*')
+    write('secPolicy', key='link-review-column-mask', value={
+        'effect': 'deny', 'action': 'read', 'subject': 'reviewer', 'table': 'OntologyMemoryProposal',
+        'columns': ['evidence']})
+    assert 'evidence' not in request(get_proposal, reviewer)
+    request({**review, 'ik': 'linked-review-no-proposal-evidence'}, reviewer, 403)
+    write('secPolicy', key='link-review-column-mask', value=None)
+    accepted = request(review, reviewer)
+    assert accepted['state'] == 'committed' and request(review, reviewer) == accepted
+    current = request(note, reviewer)
+    assert (current['recordedBy'], current['proposedBy']) == ('reviewer', 'alice')
+    assert current['evidence']['assertion']['source'] == 'urn:evidence:revised'
+    historical = {**note, 'revision': first['revision']}
+    assert request(historical, reviewer) == original
+
+    inherited = {key: value for key, value in proposal.items() if key != 'evidence'}
+    inherited.update({'proposal': 'linked-retained', 'expected': accepted['revision'], 'ik': 'linked-keep-pointer'})
+    assert request(inherited, writer)['state'] == 'pending'
+    stored = request({**get_proposal, 'proposal': inherited['proposal']}, reviewer)
+    assert stored['evidence'] == current['evidence']
+
+    write('secPolicy', key='link-paper-mask', value={
+        'effect': 'deny', 'action': 'read', 'subject': 'alice', 'table': 'OntologyAssertions',
+        'columns': ['source', 'recordingRevision']})
+    masked = request(note, writer)['evidence']['assertion']
+    assert 'source' not in masked and 'recordingRevision' not in masked and masked['object'] == 'receipt-7'
+    write('secPolicy', key='link-endpoint-mask', value={
+        'effect': 'deny', 'action': 'history', 'subject': 'alice', 'table': 'OntologyEndpointKeys',
+        'columns': ['entityKey'], 'where': {'field': 'entityKey', 'equals': 'receipt-7'}})
+    for selected in (note, historical, get_proposal):
+        redacted = request(selected, writer)
+        assert 'evidence' not in redacted and 'approval-receipt' not in json.dumps(redacted)
+    for key in ('link-paper-mask', 'link-endpoint-mask'):
+        write('secPolicy', key=key, value=None)
+    write('secIdentity', subject='alice', value={'tenant': 'A', 'roles': ['writer']})
+    assert 'evidence' not in request(note, writer)
+    write('secIdentity', subject='alice', value={'tenant': 'A', 'roles': ['writer', 'ontology-reader']})
+    assert request(note, writer)['evidence'] == current['evidence']
+
+    unlink = {**inherited, 'proposal': 'linked-unlink', 'evidence': None, 'ik': 'linked-remove-pointer'}
+    assert request(unlink, writer)['state'] == 'pending'
+    removal = request({**review, 'proposal': 'linked-unlink', 'ik': 'linked-remove-review'}, reviewer)
+    assert removal['state'] == 'committed' and 'evidence' not in request(note, reviewer)
+    assert request(historical, reviewer) == original
+
+    def after_failover():
+        assert request(historical, reviewer) == original
+        assert 'evidence' not in request(note, reviewer)
+        print('PASS: saved MCP note citations, authorized review, bitemporal evidence, live redaction and failover')
+
+    return after_failover

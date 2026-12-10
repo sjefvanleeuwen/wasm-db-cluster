@@ -31,6 +31,7 @@ const boundedText = limit => z.string().min(1).refine(value => Buffer.byteLength
 const noteShape = {
   ...scopeShape, note: stableId, text: boundedText(160), source: boundedText(96),
   from: validTime, to: validTime.optional(), ik: idempotencyKey,
+  evidence: z.object({ assertion: stableId, revision: revisionType.positive(), at: validTime }).nullable().optional(),
 };
 
 function scopeOf({ tenant, catalog, version }) {

@@ -15,7 +15,9 @@ await client.connect(new StdioClientTransport({
 }));
 try {
   const scope = { tenant: 'A', catalog: 'memory', version: 'v1' };
-  const note = { ...scope, note: 'mcp-note', text: 'Saved from MCP', source: 'urn:note:mcp', from: 0, ik: 'mcp-note-0001' };
+  const evidence = JSON.parse(process.env.RAFTDB_TEST_NOTE_EVIDENCE);
+  const note = { ...scope, note: 'mcp-note', text: 'Saved from MCP', source: 'urn:note:mcp', from: 0, ik: 'mcp-note-0001',
+    evidence };
   async function tool(name, args) {
     const result = await client.callTool({ name, arguments: args });
     assert.ok(result.structuredContent, JSON.stringify(result.content));
@@ -31,12 +33,17 @@ try {
     assert.equal(result.note.recordingRevision, receipt.revision);
     assert.equal(result.note.recordedBy, 'alice');
     assert.equal(result.note.source, note.source);
+    assert.equal(result.note.evidence.at, evidence.at);
+    assert.equal(result.note.evidence.revision, evidence.revision);
+    assert.equal(result.note.evidence.assertion.assertion, evidence.assertion);
+    assert.equal(result.note.evidence.assertion.source, 'urn:evidence:signed-receipt');
     const correction = { ...note, proposal: 'mcp-proposal', source: 'urn:note:correction', text: 'Corrected from MCP',
       expected: receipt.revision, ik: 'mcp-note-0002' };
     const proposed = await tool('propose_note_correction', correction);
     assert.equal(proposed.state, 'pending');
     const status = await tool('read_note_proposal', { ...scope, proposal: correction.proposal });
     assert.equal(status.proposal.state, 'pending');
+    assert.deepEqual(status.proposal.evidence, result.note.evidence);
     const denied = await tool('review_note_correction', {
       ...scope, proposal: correction.proposal, decision: 'approve', ik: 'mcp-note-0003',
     });
