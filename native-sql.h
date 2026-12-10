@@ -8,40 +8,64 @@ static constexpr const char* SCHEMAS="SqlSchema";
 static std::string lower(std::string s){for(char& c:s)if(c>='A'&&c<='Z')c=char(c+32);return s;}
 static std::string upper(std::string s){for(char& c:s)if(c>='a'&&c<='z')c=char(c-32);return s;}
 static std::string ident(const std::string& s){name(J(s));return "\""+s+"\"";}
-struct Sql {std::string text;std::vector<std::string> tokens;};
+static bool plan_value_function(const std::string& function){
+ static const std::set<std::string> names={
+  "random","randomblob","date","time","datetime","julianday","strftime","unixepoch","timediff",
+  "current_date","current_time","current_timestamp"
+ };
+ return names.count(function)!=0;
+}
+struct Sql {std::string text;std::vector<std::string> tokens;std::vector<std::size_t> planValueCalls;};
 static Sql statement(const std::string& input){
  require(!input.empty()&&input.size()<=8192&&input.find('\0')==std::string::npos,"Invalid SQL statement");
- Sql result{input,{}};char quote=0;std::string word;bool ended=false;
- auto flush=[&]{if(!word.empty()){result.tokens.push_back(upper(word));word.clear();}};
+ Sql result{input,{},{}};char quote=0;std::size_t quoteStart=0;std::string word;bool ended=false;
+ auto recordCall=[&](const std::string& identifier,std::size_t next){
+  if(!plan_value_function(lower(identifier)))return;
+  while(next<input.size()&&std::isspace(static_cast<unsigned char>(input[next])))++next;
+  if(next<input.size()&&input[next]=='(')result.planValueCalls.push_back(next);
+ };
+ auto flush=[&](std::size_t next){if(!word.empty()){recordCall(word,next);result.tokens.push_back(upper(word));word.clear();}};
  for(std::size_t i=0;i<input.size();++i){char c=input[i],n=i+1<input.size()?input[i+1]:0;
-  if(quote){if(c==quote){if(n==quote&&quote!=']'){++i;continue;}quote=0;}continue;}
+  if(quote){
+   if(c==quote){
+    if(n==quote&&quote!=']'){++i;continue;}
+    if(quote!='\'')recordCall(input.substr(quoteStart,i-quoteStart),i+1);
+    quote=0;
+   }
+   continue;
+  }
   if(ended){require(std::isspace(static_cast<unsigned char>(c)),"Multiple SQL statements not supported");continue;}
   require(!(c=='-'&&n=='-')&&!(c=='/'&&n=='*'),"SQL comments not supported");
-  if(c==';'){flush();ended=true;result.text=input.substr(0,i);continue;}
-  if(c=='\''||c=='"'||c=='['||c==96){flush();quote=c=='['?']':c;continue;}
-  if(letter(c)||(c>='0'&&c<='9')||c=='_')word+=c;else flush();
+  if(c==';'){flush(i);ended=true;result.text=input.substr(0,i);continue;}
+  if(c=='\''||c=='"'||c=='['||c==96){flush(i);quote=c=='['?']':c;quoteStart=i+1;continue;}
+  if(letter(c)||(c>='0'&&c<='9')||c=='_')word+=c;else flush(i);
  }
- flush();require(!quote&&!result.tokens.empty(),"Invalid SQL syntax");
+ flush(input.size());require(!quote&&!result.tokens.empty(),"Invalid SQL syntax");
  const std::set<std::string> banned={"ATTACH","DETACH","PRAGMA","VACUUM","LOAD_EXTENSION","WRITEFILE","READFILE"};
  for(auto& t:result.tokens)require(!banned.count(t),"Unsupported SQL operation");
  return result;
 }
-static std::string create_name(const std::string& ddl){
+static std::string create_name(const std::string& ddl,bool planning=false){
  auto s=statement(ddl);require(s.tokens.size()>=3&&s.tokens[0]=="CREATE"&&s.tokens[1]=="TABLE","Use CREATE TABLE with explicit primary key");
  std::size_t i=0;auto ws=[&]{while(i<s.text.size()&&std::isspace(static_cast<unsigned char>(s.text[i])))++i;};
  auto token=[&]{ws();auto start=i;while(i<s.text.size()&&(letter(s.text[i])||(s.text[i]>='0'&&s.text[i]<='9')||s.text[i]=='_'))++i;return s.text.substr(start,i-start);};
  require(upper(token())=="CREATE"&&upper(token())=="TABLE","Invalid CREATE TABLE syntax");auto table=lower(token());ws();require(i<s.text.size()&&s.text[i]=='(',"Expected table column list");validate_names(table,"_");require(table.rfind("sqlite_",0)!=0,"Reserved table name");
  const std::set<std::string> banned={"AUTOINCREMENT","REFERENCES","GENERATED","RANDOM","RANDOMBLOB","CURRENT_TIMESTAMP","CURRENT_DATE","CURRENT_TIME","DATETIME","DATE","TIME","JULIANDAY","STRFTIME","UNIXEPOCH","VIRTUAL","TRIGGER","SELECT"};
  for(auto& t:s.tokens)require(!banned.count(t),"Unsupported or nondeterministic DDL feature");
+ // SQLite does not run the function authorizer for stored DEFAULT expressions.
+ // Check new plans without changing how saved schemas are reopened or replayed.
+ if(planning)for(auto call:s.planValueCalls)require(call<=i,"Unsupported or nondeterministic DDL feature");
  return table;
 }
-// Only deterministic scalar functions are allowed in managed schema checks.
-// No extensions or attached databases may enter the scratch connection.
-static int authorize(void*,int action,const char*,const char* b,const char*,const char*){
+// Managed schema checks and reads use the existing function allowlist.
+// Clock and random values are permitted only in the isolated DML step.
+static int authorize(void* context,int action,const char*,const char* b,const char*,const char*){
  if(action==SQLITE_ATTACH||action==SQLITE_DETACH||action==SQLITE_CREATE_VTABLE||action==SQLITE_CREATE_TRIGGER||action==SQLITE_CREATE_TEMP_TRIGGER)return SQLITE_DENY;
  if(action==SQLITE_FUNCTION){
   static const std::set<std::string> allowed={"abs","coalesce","ifnull","nullif","length","lower","upper","trim","ltrim","rtrim","round","substr","substring","replace","typeof","hex","unhex","unicode","char","instr","like","glob","min","max","sum","total","avg","count","cast","quote","printf","format","iif","concat","concat_ws","json","json_valid","json_type","json_extract","json_array","json_object","json_group_array","json_group_object","json_array_length"};
-  if(!b||!allowed.count(lower(b)))return SQLITE_DENY;
+  if(!b)return SQLITE_DENY;
+  auto function=lower(b);
+  if(!allowed.count(function)&&!(*static_cast<const bool*>(context)&&plan_value_function(function)))return SQLITE_DENY;
  }return SQLITE_OK;
 }
 struct Info {std::string table;std::vector<std::string> fields,pk;};
@@ -106,10 +130,11 @@ static void insert_fact(Db& db,const Info& info,const J& row){
  Statement s(db.db,("INSERT INTO "+ident(info.table)+"("+cols+") VALUES("+marks+")").c_str());
  for(int i=0;i<int(info.fields.size());++i)bind(s,i+1,row[info.fields[i]]);s.done();
 }
-struct Scratch {Db db{":memory:"};std::vector<Info> infos;};
+struct Scratch {bool planningDml=false;Db db{":memory:"};std::vector<Info> infos;};
 static std::unique_ptr<Scratch> materialize(Db& source,I revision,I at){
  auto out=std::make_unique<Scratch>();auto& db=out->db;db.exec("PRAGMA trusted_schema=OFF");
- sqlite3_db_config(db.db,SQLITE_DBCONFIG_DEFENSIVE,1,nullptr);sqlite3_set_authorizer(db.db,authorize,nullptr);
+ sqlite3_db_config(db.db,SQLITE_DBCONFIG_DEFENSIVE,1,nullptr);
+ require(sqlite3_set_authorizer(db.db,authorize,&out->planningDml)==SQLITE_OK,"Unable to authorize managed SQLite");
  db.exec("CREATE TABLE inventory(sku TEXT PRIMARY KEY,label TEXT NOT NULL,quantity INTEGER NOT NULL)");
  auto inventory=info(db,"inventory");for(auto& r:facts(source,"inventory",revision,at,double(at)+1))insert_fact(db,inventory,r.value);out->infos.push_back(std::move(inventory));
  for(const auto& p:schemas(source,revision,at)){
@@ -139,13 +164,16 @@ static J plan(Db& db,I revision,I at,double to,I recorded,const std::string& tex
  require(revision>=0&&revision<=latest(db)&&at<to,"Invalid SQL write context");
  auto sql=statement(text);auto scratch=materialize(db,revision,at);auto verb=sql.tokens[0];
  if(verb=="CREATE"){
-  require(params.is_array()&&params.empty()&&to==INF,"Invalid schema creation options");auto table=create_name(text);
+  require(params.is_array()&&params.empty()&&to==INF,"Invalid schema creation options");auto table=create_name(text,true);
   scratch->db.exec(sql.text.c_str());info(scratch->db,table);
   return {{"op","sqlSchema"},{"ts",recorded},{"base",revision},{"schema",{{"name",table},{"ddl",sql.text}}}};
  }
  require(verb=="INSERT"||verb=="UPDATE"||verb=="DELETE"||verb=="REPLACE","Unsupported SQL write");
  std::vector<RowMap> before;for(auto& i:scratch->infos)before.push_back(rows(scratch->db,i));
- execute(scratch->db,sql,params,false);J changes=J::array();
+ scratch->planningDml=true;
+ execute(scratch->db,sql,params,false);
+ scratch->planningDml=false;
+ J changes=J::array();
  for(int i=0;i<int(scratch->infos.size());++i){
   auto& info=scratch->infos[i];auto after=rows(scratch->db,info);std::set<std::string> keys;
   for(auto& p:before[i])keys.insert(p.first);for(auto& p:after)keys.insert(p.first);
