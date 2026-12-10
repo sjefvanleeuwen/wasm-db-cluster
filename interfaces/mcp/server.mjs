@@ -120,6 +120,10 @@ export function createMcpServer(createExecutor) {
       return { tenant: args.tenant, instance: args.instance,
         state: result.state, asOfRevision: result.asOfRevision };
     });
+  readTool('read_task', 'Read the active task and signal actions available to this caller at the current workflow checkpoint. Historical reads never offer actions.',
+    argsWorkflowState, async (args, run) => run({
+      op: 'workflowTask', tenant: args.tenant, instance: args.instance, ...coordinatesOf(args),
+    }));
   readTool('read_fact', 'Read visible properties of one named record at a valid time and recording revision.',
     argsAt, async (args, run) => readFacts(args, run, await getSchema(args, run)));
   readTool('read_history', 'Read visible effective intervals at one recording revision.',
