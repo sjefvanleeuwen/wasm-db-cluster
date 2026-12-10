@@ -34,7 +34,7 @@
           <marker id="arrow" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse">
             <path d="M 0 0 L 8 4 L 0 8 Z"></path>
           </marker>
-          <marker id="open-arrow" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+          <marker id="open-arrow" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto-start-reverse" markerUnits="userSpaceOnUse">
             <path d="M 1 1 L 9 5 L 1 9 Z"></path>
           </marker>
           <marker id="open-circle" markerWidth="9" markerHeight="9" refX="1" refY="4.5" orient="auto" markerUnits="userSpaceOnUse">
@@ -61,6 +61,7 @@
             <label>Connection <select id="edge-kind">
               <option value="sequenceFlow">Sequence flow</option>
               <option value="messageFlow">Message flow</option>
+              <option value="association">Association</option>
             </select></label>
             <label>Source <select id="edge-source"></select></label>
             <label>Target <select id="edge-target"></select></label>
@@ -72,8 +73,13 @@
       <label>Element <select id="element" disabled></select></label>
       <p id="empty">Select a shape or sequence flow.</p>
       <form id="properties" hidden>
-        <label>Label <input name="label" maxlength="1024"></label>
+        <label id="name-field">Label <input name="label" maxlength="1024"></label>
+        <label id="annotation-field" hidden>Annotation text <textarea name="annotation" rows="3" maxlength="1024"></textarea></label>
         <label id="process-link" hidden>Pool process <select name="process"></select></label>
+        <label id="call-link" hidden>Called element <input name="called-element"></label>
+        <label id="association-direction" hidden>Direction <select name="association-direction">
+          <option value="None">None</option><option value="One">One-way</option><option value="Both">Two-way</option>
+        </select></label>
         <fieldset id="shape-fields" hidden>
           <legend>Shape bounds</legend>
           <div class="coordinates">

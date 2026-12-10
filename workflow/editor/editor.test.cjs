@@ -257,9 +257,10 @@ async function connect(page, type, source, target) {
   await page.locator('#edge-kind').selectOption(type);
   for (const [side, id] of [['source', source], ['target', target]]) {
     const select = page.locator(`#edge-${side}`);
-    const label = (await select.locator('option').allTextContents()).find(text => text.endsWith(`(${id})`));
-    assert.ok(label, `Diagram shape ${id} is missing`);
-    await select.selectOption({ label });
+    const value = await select.locator('option').evaluateAll((choices, key) =>
+      choices.find(option => option.textContent.endsWith(`(${key})`))?.value, id);
+    assert.ok(value, `Diagram shape ${id} is missing`);
+    await select.selectOption(value);
   }
   await page.getByRole('button', { name: 'Add connection', exact: true }).click();
 }
@@ -346,4 +347,85 @@ test('author a collaboration, enforce flow constraints and exchange it with an i
   assert.equal(await page.locator('.pool').count(), 3);
   assert.equal(await page.locator('.message-flow').count(), 2);
   assert.equal(await page.locator('[data-bpmn-id="messageFlow_1"] .label').textContent(), 'Purchase order');
+});
+
+test('exchange nested subprocess diagrams, call targets and text associations', async t => {
+  const page = await openEditor(t);
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await addElement(page, 'expandedSubProcess', 'Process_1');
+  await addElement(page, 'startEvent', 'subProcess_1');
+  await addElement(page, 'serviceTask', 'subProcess_1');
+  await addElement(page, 'endEvent', 'subProcess_1');
+  await addElement(page, 'collapsedSubProcess', 'Process_1');
+  await addElement(page, 'exclusiveGateway', 'Process_1');
+  await addElement(page, 'callActivity', 'Process_1');
+  await page.locator('[name="called-element"]').fill('missing');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('status').filter({ hasText: 'ID or QName from the bundle' }).waitFor();
+  await page.locator('[name="called-element"]').fill('Process_1');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await addElement(page, 'textAnnotation', 'Process_1');
+  await page.locator('[name="annotation"]').fill('Verify the order\nKeep the review record');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'startEvent_1', 'serviceTask_1');
+  await connect(page, 'sequenceFlow', 'serviceTask_1', 'endEvent_1');
+  await connect(page, 'sequenceFlow', 'serviceTask_1', 'callActivity_1');
+  await page.getByRole('status').filter({ hasText: 'within one process or subprocess' }).waitFor();
+  await connect(page, 'association', 'textAnnotation_1', 'callActivity_1');
+  await page.locator('[name="association-direction"]').selectOption('Both');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  assert.equal(await page.locator('.association.two-way').count(), 1);
+  await page.locator('#diagram').selectOption({ label: 'Collapsed subprocess' });
+  await addElement(page, 'task', 'subProcess_2');
+  assert.equal(await page.locator('[data-bpmn-id="task_1"]').count(), 1);
+  await page.locator('#diagram').selectOption('0');
+  assert.equal(await page.locator('[data-bpmn-id="task_1"]').count(), 0);
+
+  const xml = await download(page);
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent`);
+  const evidence = await independent.evaluate(async xml => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      const { warnings } = await viewer.importXML(xml);
+      const definitions = viewer.getDefinitions();
+      const process = definitions.rootElements[0];
+      const expanded = process.flowElements.find(element => element.id === 'subProcess_1');
+      const collapsed = process.flowElements.find(element => element.id === 'subProcess_2');
+      const activity = process.flowElements.find(element => element.$type === 'bpmn:CallActivity');
+      const annotation = process.artifacts.find(element => element.$type === 'bpmn:TextAnnotation');
+      const association = process.artifacts.find(element => element.$type === 'bpmn:Association');
+      const shapes = definitions.diagrams[0].plane.planeElement;
+      return {
+        warnings: warnings.map(warning => warning.message),
+        children: [expanded.flowElements.map(element => element.id), collapsed.flowElements.map(element => element.id)],
+        expandedValues: [expanded, collapsed].map(element => shapes.find(shape => shape.bpmnElement === element).isExpanded ?? false),
+        calledElement: activity.calledElement,
+        annotation: annotation.text,
+        association: [association.sourceRef.id, association.targetRef.id, association.associationDirection],
+        collapsedPlane: definitions.diagrams[1].plane.bpmnElement.id,
+        exported: (await viewer.saveXML()).xml
+      };
+    } finally { viewer.destroy(); }
+  }, xml);
+  assert.deepEqual(evidence.warnings, []);
+  assert.deepEqual(evidence.expandedValues, [true, false]);
+  assert.deepEqual(evidence.children, [
+    ['startEvent_1', 'serviceTask_1', 'endEvent_1', 'sequenceFlow_1', 'sequenceFlow_2'], ['task_1']
+  ]);
+  assert.equal(evidence.calledElement, 'Process_1');
+  assert.equal(evidence.annotation, 'Verify the order\nKeep the review record');
+  assert.deepEqual(evidence.association, ['textAnnotation_1', 'callActivity_1', 'Both']);
+  assert.equal(evidence.collapsedPlane, 'subProcess_2');
+
+  await page.locator('#open-file').setInputFiles({
+    name: 'compound-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(evidence.exported)
+  });
+  await page.waitForFunction(() => document.getElementById('document').value === 'compound-export.bpmn');
+  assert.equal(await page.locator('.subprocess').count(), 1);
+  assert.equal(await page.locator('.association.two-way').count(), 1);
+  await page.locator('#diagram').selectOption('1');
+  assert.equal(await page.locator('[data-bpmn-id="task_1"] .label').textContent(), 'Task');
 });

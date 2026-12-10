@@ -9,12 +9,18 @@ const BpmnEditorAuthoring = (() => {
     userTask: ['User task', 108, 72],
     serviceTask: ['Service task', 108, 72],
     callActivity: ['Call activity', 128, 80],
+    expandedSubProcess: ['Expanded subprocess', 440, 184, 'subProcess'],
+    collapsedSubProcess: ['Collapsed subprocess', 140, 80, 'subProcess'],
     exclusiveGateway: ['Exclusive gateway', 48, 48],
     parallelGateway: ['Parallel gateway', 48, 48],
     endEvent: ['End event', 36, 36],
-    participant: ['Pool', 680, 180]
+    participant: ['Pool', 680, 180],
+    textAnnotation: ['Text annotation', 150, 68]
   };
   const activities = new Set(['task', 'userTask', 'serviceTask', 'callActivity', 'subProcess']);
+  const flowNodes = new Set([...activities, 'startEvent', 'endEvent', 'exclusiveGateway', 'parallelGateway']);
+  const artifacts = new Set(['association', 'textAnnotation', 'group']);
+  const afterFlow = new Set(['resourceRole', 'performer', 'humanPerformer', 'potentialOwner', 'correlationSubscription', 'supports']);
   const removableReferences = new Set(['incoming', 'outgoing', 'flowNodeRef']);
   const dependentReferences = new Set(['attachedToRef', 'calledElement', 'dataObjectRef', 'dataStoreRef',
     'default', 'eventDefinitionRef', 'messageRef', 'participantRef', 'processRef', 'sourceRef', 'targetRef']);
@@ -67,8 +73,18 @@ const BpmnEditorAuthoring = (() => {
     const model = create(parent, MODEL, 'bpmn', type);
     model.setAttribute('id', makeId(document, type));
     for (const [key, value] of Object.entries(attributes)) model.setAttribute(key, value);
-    const before = local(parent, 'collaboration') && type === 'participant'
-      ? children(parent, MODEL, 'messageFlow')[0] : undefined;
+    const before = Array.from(parent.children).find(child => {
+      if (child.namespaceURI !== MODEL) return false;
+      if (local(parent, 'collaboration')) {
+        if (type === 'participant') return !['documentation', 'extensionElements', 'participant'].includes(child.localName);
+        if (type === 'messageFlow') return !['documentation', 'extensionElements', 'participant', 'messageFlow'].includes(child.localName);
+        if (artifacts.has(type)) return !['documentation', 'extensionElements', 'participant', 'messageFlow'].includes(child.localName)
+          && !artifacts.has(child.localName);
+      }
+      if (local(parent, 'process') || local(parent, 'subProcess'))
+        return afterFlow.has(child.localName) || (!artifacts.has(type) && artifacts.has(child.localName));
+      return false;
+    });
     parent.insertBefore(model, before ?? null);
     return model;
   }
@@ -104,15 +120,20 @@ const BpmnEditorAuthoring = (() => {
     return null;
   }
 
-  function scopes(document, diagramIndex, entries) {
+  function scopes(document, diagramIndex, entries, shapeKind = '') {
     const { scope } = diagramScope(document, diagramIndex);
-    if (local(scope, 'process') || local(scope, 'subProcess')) return [[indexId(scope), semanticName(scope)]];
-    if (!local(scope, 'collaboration')) return [];
-    return entries.flatMap(entry => {
-      if (!local(entry.model, 'participant')) return [];
-      const process = participantProcess(document, entry.model);
-      return process ? [[indexId(process), semanticName(entry.model)]] : [];
-    });
+    const choices = [];
+    if (local(scope, 'process') || local(scope, 'subProcess') || (local(scope, 'collaboration') && artifacts.has(shapeKind)))
+      choices.push([indexId(scope), semanticName(scope)]);
+    for (const entry of entries) {
+      if (local(entry.model, 'participant')) {
+        const process = participantProcess(document, entry.model);
+        if (process) choices.push([indexId(process), semanticName(entry.model)]);
+      } else if (local(entry.model, 'subProcess') && ['true', '1'].includes(attribute(entry.element, 'isExpanded'))) {
+        choices.push([entry.id, semanticName(entry.model)]);
+      }
+    }
+    return choices;
   }
 
   function palette(document, diagramIndex) {
@@ -148,10 +169,20 @@ const BpmnEditorAuthoring = (() => {
     }
   }
 
+  function addSubDiagram(document, model) {
+    const definitions = document.xml.documentElement;
+    const diagram = definitions.appendChild(create(definitions, BPMNDI, 'bpmndi', 'BPMNDiagram'));
+    diagram.setAttribute('id', makeId(document, 'Diagram'));
+    diagram.setAttribute('name', semanticName(model));
+    const plane = diagram.appendChild(create(diagram, BPMNDI, 'bpmndi', 'BPMNPlane'));
+    plane.setAttribute('id', makeId(document, 'Plane'));
+    plane.setAttribute('bpmnElement', indexId(model));
+  }
+
   function addShape(document, diagramIndex, entries, type, scopeId) {
     const { plane, scope } = diagramScope(document, diagramIndex);
     if (!plane || !palette(document, diagramIndex).some(([kind]) => kind === type)) throw new Error('Choose a supported element type.');
-    const [label, width, height] = types[type];
+    const [label, width, height, modelType = type] = types[type];
     if (type === 'participant') {
       const model = addModel(document, scope, type, { name: label });
       const shape = addDi(document, plane, model, 'BPMNShape', plane.firstElementChild);
@@ -166,12 +197,17 @@ const BpmnEditorAuthoring = (() => {
       return indexId(model);
     }
     const parent = document.index.get(scopeId);
-    if (!parent || !scopes(document, diagramIndex, entries).some(([id]) => id === scopeId))
+    if (!parent || !scopes(document, diagramIndex, entries, type).some(([id]) => id === scopeId))
       throw new Error('Choose a process or link a pool to a process first.');
-    const container = entries.find(entry =>
+    const container = entries.find(entry => entry.model === parent ||
       local(entry.model, 'participant') && participantProcess(document, entry.model) === parent);
-    const model = addModel(document, parent, type, { name: label });
+    const model = addModel(document, parent, modelType, type === 'textAnnotation' ? {} : { name: label });
+    if (type === 'textAnnotation') model.appendChild(create(model, MODEL, 'bpmn', 'text')).textContent = label;
     const shape = addDi(document, plane, model, 'BPMNShape');
+    if (modelType === 'subProcess') {
+      shape.setAttribute('isExpanded', type === 'expandedSubProcess' ? 'true' : 'false');
+      if (type === 'collapsedSubProcess') addSubDiagram(document, model);
+    }
     setNumbers(shape.appendChild(create(shape, DC, 'dc', 'Bounds')), positionFor(container, entries, width, height));
     changed(document);
     return indexId(model);
@@ -239,19 +275,22 @@ const BpmnEditorAuthoring = (() => {
     const previous = bounds(entry.geometry);
     const dx = value.x - previous.x;
     const dy = value.y - previous.y;
-    const process = local(entry.model, 'participant') ? participantProcess(document, entry.model) : null;
-    const members = process ? entries.filter(candidate => candidate.kind === 'shape' && processOf(candidate.model) === process) : [];
+    const container = local(entry.model, 'participant') ? participantProcess(document, entry.model)
+      : local(entry.model, 'subProcess') ? entry.model : null;
+    const members = container ? entries.filter(candidate => candidate !== entry && candidate.kind === 'shape' &&
+      container.contains(candidate.model)) : [];
     if ((value.width < previous.width || value.height < previous.height) && members.some(member => {
       const box = bounds(member.geometry);
       return box.x - previous.x + box.width > value.width || box.y - previous.y + box.height > value.height;
     })) throw new Error('Pool bounds must contain its visible process elements.');
     const owner = processOf(entry.model);
-    const containingPool = owner && entries.find(candidate => local(candidate.model, 'participant') &&
-      participantProcess(document, candidate.model) === owner);
-    if (containingPool && (dx || dy || value.width !== previous.width || value.height !== previous.height)) {
-      const box = bounds(containingPool.geometry);
+    const containingShape = entries.find(candidate => local(candidate.model, 'subProcess') &&
+      candidate.model === entry.model.parentElement) ?? (owner && entries.find(candidate => local(candidate.model, 'participant') &&
+      participantProcess(document, candidate.model) === owner));
+    if (containingShape && (dx || dy || value.width !== previous.width || value.height !== previous.height)) {
+      const box = bounds(containingShape.geometry);
       if (value.x < box.x || value.y < box.y || value.x + value.width > box.x + box.width ||
-          value.y + value.height > box.y + box.height) throw new Error('Keep the shape inside its pool.');
+          value.y + value.height > box.y + box.height) throw new Error('Keep the shape inside its container.');
     }
     if (members.length && (dx || dy)) {
       const memberIds = new Set(members.map(member => member.id));
@@ -279,8 +318,8 @@ const BpmnEditorAuthoring = (() => {
       throw new Error('Select two diagram shapes.');
     let parent;
     if (type === 'sequenceFlow') {
-      const flowNodes = [source, target].every(entry => entry.model.localName in types && !local(entry.model, 'participant'));
-      if (!flowNodes || local(source.model, 'endEvent') || local(target.model, 'startEvent'))
+      if (![source, target].every(entry => flowNodes.has(entry.model.localName)) ||
+          local(source.model, 'endEvent') || local(target.model, 'startEvent'))
         throw new Error('Sequence flows join flow nodes and cannot leave an end event or enter a start event.');
       parent = source.model.parentElement;
       if (parent !== target.model.parentElement || (!local(parent, 'process') && !local(parent, 'subProcess')))
@@ -294,6 +333,11 @@ const BpmnEditorAuthoring = (() => {
       const last = participantFor(document, scope, target.model);
       if (!first || !last || first === last) throw new Error('Message flows must join separate pools.');
       parent = scope;
+    } else if (type === 'association') {
+      if (source === target) throw new Error('Choose distinct endpoints for an association.');
+      parent = source.model.parentElement === target.model.parentElement ? source.model.parentElement : scope;
+      if (!['process', 'subProcess', 'collaboration'].includes(parent?.localName))
+        throw new Error('Add the association to a process, subprocess or collaboration.');
     } else {
       throw new Error('Choose a supported connection type.');
     }
@@ -305,7 +349,7 @@ const BpmnEditorAuthoring = (() => {
   }
 
   function isFlow(node) {
-    return local(node, 'sequenceFlow') || local(node, 'messageFlow');
+    return ['sequenceFlow', 'messageFlow', 'association'].includes(node?.localName) && node.namespaceURI === MODEL;
   }
 
   function deletion(document, entry, entries) {
@@ -320,7 +364,7 @@ const BpmnEditorAuthoring = (() => {
     for (const node of document.xml.documentElement.querySelectorAll('*')) {
       if (removed.has(node) || [...removed].some(removedNode => removedNode.contains(node))) continue;
       if (node.namespaceURI === BPMNDI && removed.has(readRef(document, node, 'bpmnElement'))) {
-        cleanup.push(node);
+        cleanup.push(node.localName === 'BPMNPlane' ? node.parentElement : node);
       } else if (node.namespaceURI === MODEL) {
         const target = removableReferences.has(node.localName) && resolve(document, node, node.textContent);
         if (removed.has(target)) cleanup.push(node);
@@ -339,6 +383,15 @@ const BpmnEditorAuthoring = (() => {
     changed(document);
   }
 
+  function verifyCalledElement(document, documents, activity, value) {
+    const normalized = value.trim();
+    if (!normalized || normalized === attribute(activity, 'calledElement')) return normalized;
+    const target = BpmnEditorDocument.resolveImported(document, documents, activity, normalized);
+    if (!target || !['process', 'globalTask', 'globalUserTask', 'globalManualTask', 'globalScriptTask',
+      'globalBusinessRuleTask'].includes(target.localName)) throw new Error('Enter a process or global task ID or QName from the bundle.');
+    return normalized;
+  }
+
   return { newDocument, palette, scopes, addShape, moveShape, addConnection, availableProcesses, participantProcess,
-    verifyPoolChange, setPool, deletion };
+    verifyPoolChange, setPool, deletion, verifyCalledElement };
 })();

@@ -6,7 +6,7 @@ const BpmnEditorDocument = (() => {
   const DI = 'http://www.omg.org/spec/DD/20100524/DI';
   const DC = 'http://www.omg.org/spec/DD/20100524/DC';
   const SHAPES = new Set(['startEvent', 'endEvent', 'task', 'userTask', 'serviceTask', 'callActivity',
-    'exclusiveGateway', 'parallelGateway', 'participant']);
+    'exclusiveGateway', 'parallelGateway', 'participant', 'subProcess', 'textAnnotation']);
   const BOUNDS = ['x', 'y', 'width', 'height'];
 
   function children(node, ns, name) {
@@ -87,6 +87,28 @@ const BpmnEditorDocument = (() => {
     if (ns && ns === attribute(document.xml.documentElement, 'targetNamespace')) return document.index.get(name[1]);
   }
 
+  function resolveImported(document, documents, scope, value) {
+    const local = resolve(document, scope, value);
+    if (local) return local;
+    const [prefix, id, extra] = value.trim().split(':');
+    if (!prefix || !id || extra !== undefined) return null;
+    const ns = scope.lookupNamespaceURI(prefix);
+    let target = null;
+    for (const item of children(document.xml.documentElement, MODEL, 'import')) {
+      if (!ns || attribute(item, 'namespace') !== ns || attribute(item, 'importType') !== MODEL) continue;
+      try {
+        const foreign = documents.get(importPath(document.path, attribute(item, 'location')));
+        if (foreign && attribute(foreign.xml.documentElement, 'targetNamespace') === ns && foreign.index.has(id)) {
+          if (target) return null;
+          target = foreign.index.get(id);
+        }
+      } catch (error) {
+        if (!(error instanceof URIError)) throw error;
+      }
+    }
+    return target;
+  }
+
   function diagram(document, index) {
     const node = document.diagrams[index];
     const plane = child(node, BPMNDI, 'BPMNPlane');
@@ -112,7 +134,7 @@ const BpmnEditorDocument = (() => {
         const source = document.index.get(attribute(model, 'sourceRef').trim());
         const plainFlow = model?.localName === 'sequenceFlow' && !child(model, MODEL, 'conditionExpression') &&
           attribute(source, 'default') !== id;
-        if ((plainFlow || model?.localName === 'messageFlow') && geometry.length >= 2 && geometry.every(point)) {
+        if ((plainFlow || ['messageFlow', 'association'].includes(model?.localName)) && geometry.length >= 2 && geometry.every(point)) {
           entries.push({ ...base, geometry, kind: 'edge' });
           continue;
         }
@@ -166,7 +188,10 @@ const BpmnEditorDocument = (() => {
   }
 
   function setLabel(entry, name, geometry) {
-    if (attribute(entry.model, 'name') !== name) entry.model.setAttribute('name', name);
+    if (entry.model.localName === 'textAnnotation') {
+      const text = child(entry.model, MODEL, 'text') ?? entry.model.appendChild(create(entry.model, MODEL, 'bpmn', 'text'));
+      if (text.textContent !== name) text.textContent = name;
+    } else if (attribute(entry.model, 'name') !== name) entry.model.setAttribute('name', name);
     if (geometry) {
       entry.label ??= entry.element.appendChild(create(entry.element, BPMNDI, 'bpmndi', 'BPMNLabel'));
       entry.labelBounds ??= entry.label.appendChild(create(entry.label, DC, 'dc', 'Bounds'));
@@ -219,6 +244,6 @@ const BpmnEditorDocument = (() => {
   }
 
   return { MODEL, BPMNDI, DI, DC, children, child, attribute, bounds, point, create, setNumbers,
-    parse, resolve, reindex, diagram, moveShape, moveWaypoint, insertWaypoint, removeWaypoint,
+    parse, resolve, resolveImported, reindex, diagram, moveShape, moveWaypoint, insertWaypoint, removeWaypoint,
     setLabel, missingImports, exportFile };
 })();

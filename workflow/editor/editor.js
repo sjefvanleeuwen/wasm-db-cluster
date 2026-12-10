@@ -40,7 +40,14 @@
   }
 
   function labelOf(entry) {
+    if (entry.model.localName === 'textAnnotation')
+      return documentModel.child(entry.model, documentModel.MODEL, 'text')?.textContent ?? '';
     return documentModel.attribute(entry.model, 'name');
+  }
+
+  function expanded(entry) {
+    return entry.model.localName === 'subProcess' &&
+      ['true', '1'].includes(documentModel.attribute(entry.element, 'isExpanded'));
   }
 
   function textBounds(entry) {
@@ -58,6 +65,7 @@
         ? { x: box.x, y: box.y, width: 30, height: box.height }
         : { x: box.x, y: box.y, width: box.width, height: 30 };
     }
+    if (expanded(entry)) return { x: box.x + 5, y: box.y + 3, width: box.width - 10, height: 20 };
     return ['startEvent', 'endEvent', 'exclusiveGateway', 'parallelGateway'].includes(entry.model.localName)
       ? { x: box.x + box.width / 2 - 60, y: box.y + box.height + 5, width: 120, height: 18 }
       : { x: box.x + 5, y: box.y + 5, width: box.width - 10, height: box.height - 10 };
@@ -115,8 +123,15 @@
         }
         return;
       }
+      case 'textAnnotation':
+        group.append(svg('path', { class: 'shape annotation',
+          d: `M ${x + 12},${y} h -12 v ${height} h 12` }), svg('rect', {
+          ...box, fill: 'transparent', class: 'annotation-hit'
+        }));
+        return;
       default:
-        group.append(svg('rect', { ...box, rx: 9, class: entry.model.localName === 'callActivity' ? 'shape call-activity' : 'shape' }));
+        group.append(svg('rect', { ...box, rx: 9,
+          class: expanded(entry) ? 'shape subprocess' : entry.model.localName === 'callActivity' ? 'shape call-activity' : 'shape' }));
     }
     if (entry.model.localName === 'userTask') {
       group.append(svg('path', { class: 'symbol', transform: `translate(${x + 8},${y + 6})`,
@@ -124,7 +139,7 @@
     } else if (entry.model.localName === 'serviceTask') {
       group.append(svg('path', { class: 'symbol', transform: `translate(${x + 8},${y + 7})`,
         d: 'M 6,0 l 2,0 l .6,2 l 1.5,.9 l 2,-.4 l 1,1.8 l -1.4,1.5 v 1.8 l 1.4,1.5 l -1,1.8 l -2,-.4 l -1.5,.9 l -.6,2 h -2 l -.6,-2 l -1.5,-.9 l -2,.4 l -1,-1.8 l 1.4,-1.5 v -1.8 l -1.4,-1.5 l 1,-1.8 l 2,.4 l 1.5,-.9 z M 7,4 a 2.5,2.5 0 1 0 0,5 a 2.5,2.5 0 1 0 0,-5' }));
-    } else if (entry.model.localName === 'callActivity') {
+    } else if (entry.model.localName === 'callActivity' || (entry.model.localName === 'subProcess' && !expanded(entry))) {
       group.append(svg('path', { class: 'symbol', transform: `translate(${cx - 6},${y + height - 14})`,
         d: 'M 0,0 h 12 v 12 h -12 z M 2.5,6 h 7 M 6,2.5 v 7' }));
     }
@@ -140,13 +155,19 @@
       'text-anchor': 'middle', 'dominant-baseline': 'central', class: 'label' });
     if (entry.model.localName === 'participant' && horizontalPool(entry) && !documentModel.bounds(entry.labelBounds))
       label.setAttribute('transform', `rotate(-90 ${cx} ${cy})`);
-    label.textContent = text;
+    const lines = text.split(/\r?\n/);
+    if (lines.length === 1) label.textContent = text;
+    else for (let i = 0; i < lines.length; i += 1) {
+      const line = svg('tspan', { x: cx, y: cy + (i - (lines.length - 1) / 2) * 15 });
+      line.textContent = lines[i];
+      label.append(line);
+    }
     group.append(label);
   }
 
   function render() {
     const order = entries.map((entry, index) => ({ entry, index }));
-    const layer = entry => entry.model.localName === 'participant' ? 0 : entry.kind === 'edge' ? 1 : 2;
+    const layer = entry => entry.model.localName === 'participant' ? 0 : expanded(entry) ? 1 : entry.kind === 'edge' ? 2 : 3;
     order.sort((a, b) => layer(a.entry) - layer(b.entry));
     const groups = order.map(({ entry, index }) => {
       const active = index === selection;
@@ -160,7 +181,12 @@
         const points = geometryFor(entry);
         if (drag?.index === index && drag.waypoint !== undefined) points[drag.waypoint] = drag.position;
         const line = points.map(p => `${p.x},${p.y}`).join(' ');
-        const style = entry.model.localName === 'messageFlow' ? 'edge message-flow' : 'edge';
+        let style = 'edge';
+        if (entry.model.localName === 'messageFlow') style += ' message-flow';
+        else if (entry.model.localName === 'association') {
+          const direction = documentModel.attribute(entry.model, 'associationDirection');
+          style += direction === 'One' ? ' association one-way' : direction === 'Both' ? ' association two-way' : ' association';
+        }
         group.append(svg('polyline', { points: line, class: style }), svg('polyline', { points: line, class: 'edge-hit' }));
         if (active) {
           for (let i = 1; i < points.length - 1; i += 1)
@@ -231,6 +257,10 @@
     form.hidden = !entry;
     control('empty').hidden = !!entry;
     if (entry) {
+      const annotation = entry.model.localName === 'textAnnotation';
+      control('name-field').hidden = annotation;
+      control('annotation-field').hidden = !annotation;
+      field('annotation').value = annotation ? labelOf(entry) : '';
       field('label').value = labelOf(entry);
       control('shape-fields').hidden = entry.kind !== 'shape';
       control('route-fields').hidden = entry.kind !== 'edge';
@@ -249,6 +279,10 @@
             documentModel.attribute(process, 'name') || documentModel.attribute(process, 'id'))));
         field('process').value = documentModel.attribute(previous, 'id');
       }
+      control('call-link').hidden = entry.model.localName !== 'callActivity';
+      field('called-element').value = documentModel.attribute(entry.model, 'calledElement');
+      control('association-direction').hidden = entry.model.localName !== 'association';
+      field('association-direction').value = documentModel.attribute(entry.model, 'associationDirection') || 'None';
     }
     if (draw) render();
   }
@@ -263,13 +297,9 @@
     const diagramIndex = Number(diagramPicker.value);
     const palette = authoring.palette(current, diagramIndex);
     const previousKind = shapeKind.value;
-    const previousScope = shapeScope.value;
     shapeKind.replaceChildren(...palette.map(([kind, [name]]) => option(kind, name)));
     if (palette.some(([kind]) => kind === previousKind)) shapeKind.value = previousKind;
-    const scopes = authoring.scopes(current, diagramIndex, entries);
-    shapeScope.replaceChildren(...scopes.map(([id, name]) => option(id, name)));
-    if (scopes.some(([id]) => id === previousScope)) shapeScope.value = previousScope;
-    control('scope-field').hidden = shapeKind.value === 'participant';
+    refreshScopes();
     const shapes = entries.flatMap((entry, index) => entry.kind === 'shape'
       ? [[index, `${labelOf(entry) || entry.id} (${entry.id})`]] : []);
     for (const picker of [edgeSource, edgeTarget])
@@ -277,7 +307,23 @@
     control('authoring').hidden = !palette.length;
   }
 
+  function refreshScopes() {
+    const previousScope = shapeScope.value;
+    const scopes = authoring.scopes(current, Number(diagramPicker.value), entries, shapeKind.value);
+    shapeScope.replaceChildren(...scopes.map(([id, name]) => option(id, name)));
+    if (scopes.some(([id]) => id === previousScope)) shapeScope.value = previousScope;
+    control('scope-field').hidden = shapeKind.value === 'participant';
+  }
+
+  function listDiagrams(selected = '0') {
+    diagramPicker.replaceChildren(...current.diagrams.map((diagram, index) =>
+      option(index, documentModel.attribute(diagram, 'name') || documentModel.attribute(diagram, 'id') || `Diagram ${index + 1}`)));
+    if (current.diagrams[Number(selected)]) diagramPicker.value = selected;
+    diagramPicker.disabled = !current.diagrams.length;
+  }
+
   function openDiagram(keepId = null) {
+    listDiagrams(diagramPicker.value || '0');
     const snapshot = documentModel.diagram(current, Number(diagramPicker.value));
     entries = snapshot.entries;
     const missing = documentModel.missingImports(documents);
@@ -294,9 +340,7 @@
 
   function openDocument() {
     current = documents.get(documentPicker.value);
-    diagramPicker.replaceChildren(...current.diagrams.map((diagram, index) =>
-      option(index, documentModel.attribute(diagram, 'name') || documentModel.attribute(diagram, 'id') || `Diagram ${index + 1}`)));
-    diagramPicker.disabled = !current.diagrams.length;
+    listDiagrams();
     control('save-file').disabled = false;
     control('save-folder').disabled = typeof window.showDirectoryPicker !== 'function';
     openDiagram();
@@ -486,9 +530,7 @@
   documentPicker.addEventListener('change', openDocument);
   diagramPicker.addEventListener('change', () => openDiagram());
   elementPicker.addEventListener('change', () => select(Number(elementPicker.value)));
-  shapeKind.addEventListener('change', () => {
-    control('scope-field').hidden = shapeKind.value === 'participant';
-  });
+  shapeKind.addEventListener('change', refreshScopes);
   control('shape-maker').addEventListener('submit', event => {
     event.preventDefault();
     try {
@@ -534,7 +576,9 @@
     try {
       let label = useLabelBounds.checked ? readBounds('label') : null;
       const pool = entry.model.localName === 'participant';
+      const call = entry.model.localName === 'callActivity';
       if (pool) authoring.verifyPoolChange(current, entry.model, field('process').value, entries);
+      const calledElement = call ? authoring.verifyCalledElement(current, documents, entry.model, field('called-element').value) : null;
       if (entry.kind === 'shape') {
         const previous = documentModel.bounds(entry.geometry);
         const next = readBounds('shape');
@@ -555,7 +599,17 @@
           else documentModel.moveWaypoint(entry, index, { x, y });
         });
       }
-      documentModel.setLabel(entry, field('label').value, label);
+      documentModel.setLabel(entry, entry.model.localName === 'textAnnotation' ? field('annotation').value : field('label').value, label);
+      if (call) {
+        if (calledElement) entry.model.setAttribute('calledElement', calledElement);
+        else entry.model.removeAttribute('calledElement');
+      }
+      if (entry.model.localName === 'association') {
+        const direction = field('association-direction').value;
+        if (direction === 'None') entry.model.removeAttribute('associationDirection');
+        else entry.model.setAttribute('associationDirection', direction);
+        render();
+      }
       if (pool) {
         authoring.setPool(current, entry.model, field('process').value, entries);
         openDiagram(entry.id);
