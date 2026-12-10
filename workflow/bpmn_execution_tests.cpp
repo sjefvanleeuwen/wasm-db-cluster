@@ -23,8 +23,10 @@ bool event(const ExecutionStep& result, const std::string& type, const std::stri
 }
 
 void routing(const std::filesystem::path& fixture) {
- for (const auto& [score,route] : std::map<double,std::string>{
+ for (const auto& expected : std::map<double,std::string>{
       {91,"automaticFlow"},{50,"manualFlow"},{49,"rejectFlow"}}) {
+  const auto score=expected.first;
+  const auto& route=expected.second;
   auto process = Execution::load(fixture,"v7");
   check(process.process()=="routing" && process.version()=="v7","versioned BPMN process identity");
   check(process.snapshot().status==Status::ready,"new session ready");
