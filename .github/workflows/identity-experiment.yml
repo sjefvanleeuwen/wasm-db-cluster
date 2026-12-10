@@ -127,8 +127,8 @@ jobs:
           unzip -q sqlite.zip
           echo "WASI_SDK_PATH=$PWD/wasi-sdk-34.0-x86_64-linux" >> "$GITHUB_ENV"
           echo "SQLITE_SOURCE=$PWD/sqlite-src-3540100" >> "$GITHUB_ENV"
-      - name: Build C++ and SQLite together for WASI
-        run: bash build-wasi.sh
+      - name: Build the experimental identity WASI guest
+        run: bash build-wasi.sh --identity
       - name: Install pinned Wasmer release
         run: |
           curl -fsSL --retry 3 https://get.wasmer.io -o "$RUNNER_TEMP/install-wasmer.sh"
@@ -138,15 +138,10 @@ jobs:
         run: chmod +x wasmer-dynamic-guest.sh
       - name: Verify experimental identity proof and staging in actual Wasmer guests
         run: |
-          "$WASI_SDK_PATH/bin/clang++" --target=wasm32-wasip1 -O2 -std=c++17 \
-            -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false -DRAFTDB_LINKED_HOST -DRAFTDB_WASI_PIPE \
-            -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT \
-            -I"$SQLITE_SOURCE" -I"$PWD/wasi-dist/include" native-raft-runtime.cpp raft-node.cpp query-kernel.cpp \
-            "$SQLITE_SOURCE/libsqlite3.a" -lunwind -Wl,-z,stack-size=4194304 -o "$RUNNER_TEMP/identity-experiment.wasm"
           c++ -O2 -std=c++17 -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT native-wasi-sidecar.cpp -pthread -lssl -lcrypto -o "$RUNNER_TEMP/identity-sidecar"
           c++ -O1 -std=c++17 -DRAFTDB_LINKED_HOST -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT -DRAFTDB_RECOVERY_FAULT_TEST native-raft-runtime.cpp raft-node.cpp query-kernel.cpp -pthread -lsqlite3 -lssl -lcrypto -o "$RUNNER_TEMP/identity-importer"
           export RAFTDB_RECOVERY_IMPORTER="$RUNNER_TEMP/identity-importer" RAFTDB_RECOVERY_RUNTIME=wasmer
-          export RAFTDB_WASI_RAFT_MODULE="$RUNNER_TEMP/identity-experiment.wasm" RAFTDB_WASI_GUEST="$PWD/wasmer-dynamic-guest.sh"
+          export RAFTDB_WASI_RAFT_MODULE="$PWD/wasi-dist/raftdb-raft-identity.wasm" RAFTDB_WASI_GUEST="$PWD/wasmer-dynamic-guest.sh"
           python3 native-membership-tests.py "$RUNNER_TEMP/identity-sidecar" --identity-experiment --rotation-experiment
           python3 native-membership-tests.py "$RUNNER_TEMP/identity-sidecar" --identity-experiment --rotation-experiment --enrollment
   identity-network:
