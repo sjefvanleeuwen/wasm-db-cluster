@@ -105,7 +105,7 @@ The catalog maps named classes, object and datatype properties with explicit dom
 
 `ontologyValidateSnapshot` takes `tenant`, `catalog`, `version`, an effective UTC millisecond `at` and `facts` equal to `asserted` or `entailed`. Optionally pin a committed `revision`. The report identifies the publication and schema revisions, fact scope, number of checked focus entities and any constraint components violated. This profile accepts named relationship paths whose target class is the relationship's source class. Focus and value classes include instances of named subclasses. Within that class closure, matching entity keys identify the same focus or value. The report counts distinct relationship values at the selected point for bounds from 0 to 64. A report needs unconditional current read and history access to its scoped relations, rules and endpoint keys. When a caller has partial access, the request returns 403 so a missing value cannot appear as a conformance result. [SHACL](https://www.w3.org/TR/shacl/)
 
-Imported SHACL bounds are staged with the published model and evaluated by the snapshot operation. A profile can therefore diagnose zero or two values for an exactly-one shape. The separate assertion write path enforces the upper bound when the catalog declares `maxTargets`. Write-time lower bounds require an atomic entity-and-edges ingestion operation.
+Imported SHACL bounds are published with the model and evaluated by the snapshot operation. It reports zero or two values for an exactly-one shape. `ontologyGraphWrite` also evaluates imported bounds on the staged entity and edge changes before committing. Standalone assertion writes use the relationship's declared `maxTargets` upper bound.
 
 ## Atomic typed graph writes
 

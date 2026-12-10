@@ -1,5 +1,5 @@
 # Authenticated native HTTPS client integration, real Raft processes.
-import base64,http.client,json,select,socket,sqlite3,ssl,subprocess,sys,tempfile,time
+import base64,http.client,json,os,select,signal,socket,sqlite3,ssl,subprocess,sys,tempfile,time
 from pathlib import Path
 exe=str(Path(sys.argv[1]).resolve())
 def b64(b):return base64.urlsafe_b64encode(b).rstrip(b'=').decode()
@@ -43,12 +43,20 @@ with tempfile.TemporaryDirectory() as d:
         return json.loads(line)
     def start(i):
         a=[exe,str(p/f'node{i}.sqlite'),str(i),'3',str(port),'--tls',str(p/'ca.pem'),str(p/f'node{i}.pem'),str(p/f'node{i}.key'),str(p),'--api',str(port+3+i),str(p/f'node{i}.pem'),str(p/f'node{i}.key'),str(p/'jwt.pem'),'test-issuer','raftdb','test']
-        q=subprocess.Popen(a,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1);nodes[i]=q
+        q=subprocess.Popen(a,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                           text=True,bufsize=1,start_new_session=True);nodes[i]=q
         assert read(q)=={'ready':i}
     def call(i,line):
         q=nodes[i];q.stdin.write(line+'\n');q.stdin.flush();return read(q)
     def stop(i):
-        q=nodes.pop(i);q.kill();q.wait(timeout=5);q.stdin.close();q.stdout.close();q.stderr.close()
+        q=nodes.pop(i)
+        # A Wasmer sidecar also owns the guest process. Stop both before
+        # restarting the voter or removing its SQLite storage.
+        try:
+            os.killpg(q.pid,signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        q.wait(timeout=5);q.stdin.close();q.stdout.close();q.stderr.close()
     def until(f,seconds=12):
         end=time.monotonic()+seconds
         while time.monotonic()<end:
