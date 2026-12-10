@@ -583,13 +583,15 @@ with tempfile.TemporaryDirectory() as d:
                         return True
                     assert actual==staged,(actual,staged)
                     if proposal is not None:
-                        index,earliest_term,latest_term=proposal
+                        index,earliest_term,latest_term,proposer=proposal
                         if applied<index:return None
                         assert not (earliest_term==latest_term==term),(
                             'Same-term activation did not apply at acknowledged index',proposal,actual,membership)
-                        # Reissue the exact staged credential only after a
-                        # newer term has applied through the previous index.
-                        if term<=latest_term:return None
+                        # The post-acknowledgement sample can already see a
+                        # successor term. A different leader in that term
+                        # proves the original proposer accepted earlier.
+                        successor=earliest_term<latest_term==term and current!=proposer
+                        if term<=latest_term and not successor:return None
                     if membership['last']!=membership['commit'] or applied!=membership['commit']:return None
                     proposal=None
                     code,reply=api(current,operation,root_token)
@@ -601,7 +603,7 @@ with tempfile.TemporaryDirectory() as d:
                     assert index==reply['authorizationRevision']+1,(index,reply)
                     # Bracket the term because a leader can change between
                     # the status sample and the acknowledged proposal.
-                    proposal=(index,term,call(current,'status')['term'])
+                    proposal=(index,term,call(current,'status')['term'],current)
                     return None
                 until(attempt)
 
