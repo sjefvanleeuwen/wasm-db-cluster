@@ -178,6 +178,27 @@ def verify_interchange(api, token, leader, until, call, start, stop):
     supply = {**scope, "predicate": "supplied-by", "subject": "order-1", "source": "urn:delivery:asserted"}
     one = write("ontologyAssert", **supply, assertion="first-supplier", object="supplier-a", **{"from": 0})["revision"]
     assert validate(revision=one)["conforms"] is True
+    assertion_export = {"op": "ontologyAssertions", **scope, "predicate": "supplied-by",
+                        "entity": "order-1", "direction": "outgoing", "at": 15, "revision": one,
+                        "format": "jsonld-expanded-v1"}
+    write("secPolicy", key="interchange-assertion-export", value={
+        "effect": "allow", "action": "export", "role": "security-admin", "table": "*", "columns": "*",
+    })
+    document = request(assertion_export)["document"]
+    vocabulary = "urn:raftdb:vocab:"
+    slice_ = next(node for node in document[0]["@graph"] if node["@id"] != "_:export")
+    slice_[vocabulary + "assertion"][0]["@value"] = "violates-shape"
+    slice_[vocabulary + "object"][0]["@value"] = "supplier-b"
+    raw = json.dumps(document, separators=(",", ":")).encode("utf-8")
+    chunks = [raw[offset:offset+96].hex() for offset in range(0, len(raw), 96)]
+    import_draft = {"tenant": "A", "draft": "assertion-shape-check"}
+    write("ontologyAssertionImportDraft", **{**scope, **import_draft}, format="jsonld-expanded-v1",
+          base=one, parts=len(chunks))
+    for index, chunk in enumerate(chunks):
+        write("ontologyAssertionImportPart", **import_draft, index=index, hex=chunk)
+    rejected = write("ontologyAssertionImportApply", 409, **import_draft)
+    assert rejected["outcome"] == "rejected: ontology graph constraint"
+    assert validate()["conforms"] is True
     inverse = request({"op": "ontologyInferences", **scope, "predicate": "supplies", "entity": "supplier-a",
                        "direction": "outgoing", "at": 15, "revision": one})
     assert inverse["rows"][0]["values"]["object"] == "order-1"

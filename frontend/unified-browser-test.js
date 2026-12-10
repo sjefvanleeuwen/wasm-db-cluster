@@ -206,6 +206,17 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
   const query=(cluster,entity,revision,at,direction='outgoing')=>client(cluster,{
    op:'ontologyAssertions',...scope,entity,predicate:assertion.predicate,direction,revision,at
   }).rows.map(row=>row.values);
+  const transfer=(cluster,revision,format='jsonld-expanded-v1')=>client(cluster,{
+   op:'ontologyAssertions',...scope,entity:'order-1',predicate:assertion.predicate,direction:'outgoing',revision,at:15,format
+  });
+  const vocabulary='urn:raftdb:vocab:',xsd='http://www.w3.org/2001/XMLSchema#';
+  const rdfRows=result=>{
+   const [graph]=result.document;
+   if(result.profile!=='raftdb-assertion-rows-v1'||graph['@id']!==`urn:raftdb:assertions:${scope.tenant}:${scope.catalog}:${scope.version}`)
+    throw Error('Wrong RDF assertion export profile or graph');
+   const nodes=new Map(graph['@graph'].map(node=>[node['@id'],node]));
+   return (nodes.get('_:export')[vocabulary+'slice']||[]).map(ref=>nodes.get(ref['@id']));
+  };
   try{
    const boot=c.commit({op:'secBootstrap',subject:'root',tenant:'A',ts:time});
    if(boot.outcome!=='applied')throw Error('Named assertion bootstrap failed');
@@ -235,11 +246,88 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
       after.object!=='supplier-b'||after.source!=='urn:order:corrected'||after.recordingRevision!==second.revision||
       after.recordedBy!=='root'||query(c,'order-1',second.revision,20)[0].object!=='supplier-a')
     throw Error('Named assertion revision or provenance mismatch');
+   if(rdfRows(transfer(c,second.revision)).length!==0)throw Error('Assertion export ignored separate export access');
+   write('secPolicy',{key:'assertions-export',value:{effect:'allow',action:'export',role:'security-admin',table:'*',columns:'*'}});
+   const oldRdf=rdfRows(transfer(c,first.revision))[0];
+   const correctedRdf=transfer(c,second.revision);
+   const currentRdf=rdfRows(correctedRdf)[0];
+   const literal=(row,field)=>row[vocabulary+field]?.[0]['@value'];
+   if(literal(oldRdf,'object')!=='supplier-a'||literal(oldRdf,'source')!=='urn:order:original'||
+      literal(currentRdf,'object')!=='supplier-b'||literal(currentRdf,'recordingRevision')!==String(second.revision)||
+      literal(currentRdf,'source')!=='urn:order:corrected'||literal(currentRdf,'recordedBy')!=='root'||
+      currentRdf[vocabulary+'validFromMillis'][0]['@type']!==xsd+'integer'||literal(currentRdf,'validToMillis')!=='16')
+    throw Error('RDF assertion provenance or clipped validity differs from the native temporal rows');
+   const nquads=transfer(c,second.revision,'nquads-v1').document;
+   if(!nquads.includes(`<${vocabulary}source> "urn:order:corrected" <urn:raftdb:assertions:${scope.tenant}:${scope.catalog}:${scope.version}> .`))
+    throw Error('Browser N-Quads export lost the RDF graph or source');
+   const deny={effect:'deny',action:'export',role:'security-admin'};
+   write('secPolicy',{key:'assertions-export-source',value:{...deny,table:'OntologyAssertions',columns:['source','recordedBy']}});
+   const maskedRdf=rdfRows(transfer(c,second.revision))[0];
+   if(literal(maskedRdf,'source')!==undefined||literal(maskedRdf,'recordedBy')!==undefined||literal(maskedRdf,'object')!=='supplier-b')
+    throw Error('RDF export leaked protected provenance');
+   write('secPolicy',{key:'assertions-export-endpoint',value:{...deny,table:'OntologyEndpointKeys',columns:['entityKey'],
+    where:{field:'entityKey',equals:'supplier-b'}}});
+   if(rdfRows(transfer(c,second.revision)).length!==0||query(c,'order-1',second.revision,15)[0].object!=='supplier-b')
+    throw Error('RDF export did not distinguish export-denied endpoints from ordinary reads');
+   for(const key of ['assertions-export-source','assertions-export-endpoint'])write('secPolicy',{key,value:null});
+   const stageRdf=(draft,document,format='jsonld-expanded-v1')=>{
+    const raw=new TextEncoder().encode(typeof document==='string'?document:JSON.stringify(document));
+    const staged={tenant:scope.tenant,draft};
+    write('ontologyAssertionImportDraft',{...scope,...staged,format,parts:Math.ceil(raw.length/96),
+     base:c.statuses()[c.leader()].revision});
+    for(let index=0;index*96<raw.length;index++){
+     const hex=Array.from(raw.slice(index*96,(index+1)*96),byte=>byte.toString(16).padStart(2,'0')).join('');
+     write('ontologyAssertionImportPart',{...staged,index,hex});
+    }
+    return {op:'ontologyAssertionImportApply',...staged,ik:'apply-'+draft};
+   };
+   const unsupported=structuredClone(correctedRdf.document);
+   unsupported[0]['@context']='urn:unsupported:context';
+   const malformed=structuredClone(correctedRdf.document);
+   malformed[0]['@graph'].find(node=>node['@id']!=='_:export')[vocabulary+'recordingRevision'][0]['@type']=xsd+'decimal';
+   for(const [name,document] of [['rdf-unsupported',unsupported],['rdf-malformed',malformed]]){
+    if(client(c,stageRdf(name,document),409).outcome!=='rejected: invalid RDF assertion dataset')
+     throw Error('Browser accepted invalid RDF assertion profile');
+   }
+   const apply=stageRdf('rdf-round-trip',correctedRdf.document);
+   write('secPolicy',{key:'assertions-no-import',value:{effect:'deny',action:'write',role:'security-admin',
+    table:'OntologyAssertionImport',columns:'*'}});
+   client(c,{...apply,ik:'rejected-rdf-import'},403);
+   write('secPolicy',{key:'assertions-no-import',value:null});
+   const survivor=c.leader(),followers=c.nodes.map((_,id)=>id).filter(id=>id!==survivor);
+   for(const follower of followers)c.crash(follower);
+   const commitBefore=c.statuses()[survivor].revision;
+   client(c,apply,503);
+   if(c.statuses()[survivor].revision!==commitBefore)throw Error('Minority committed the import');
+   for(const follower of followers)await c.restart(follower);
+   c.step(1800);
+   const importedJsonLd=client(c,apply),retry=client(c,apply);
+   const importedQuads=client(c,stageRdf('rdf-round-quads',nquads,'nquads-v1'));
+   const [meaning]=query(c,'order-1',importedQuads.importRevision,15);
+   if(JSON.stringify(importedJsonLd)!==JSON.stringify(retry)||importedJsonLd.importRevision<=commitBefore||
+      importedJsonLd.sourceRevision!==second.revision||importedJsonLd.slices!==1||
+      importedQuads.importRevision<=importedJsonLd.importRevision||meaning.assertion!==after.assertion||
+      meaning.subject!==after.subject||meaning.object!==after.object||meaning.source!==after.source||
+      meaning.recordingRevision!==importedQuads.importRevision||meaning.importedProvenance.recordedBy!=='root'||
+      meaning.importedProvenance.graph!==importedJsonLd.sourceGraph||meaning.importedProvenance.recordingRevision!==second.revision||
+      query(c,'order-1',importedQuads.importRevision,16)[0].recordingRevision!==second.revision)
+    throw Error('Browser RDF round trip lost meaning, interval, provenance or retry outcome');
+   const alias=write('ontologyAssert',{...assertion,assertion:'supplier-alias',object:'supplier-b',
+    source:'urn:order:alias',from:15,to:16});
+   const swap=transfer(c,alias.revision);
+   for(const node of rdfRows(swap))node[vocabulary+'object'][0]['@value']='supplier-a';
+   const moved=client(c,stageRdf('rdf-move-aliases',swap.document));
+   const movedRows=query(c,'order-1',moved.importRevision,15);
+   if(moved.slices!==2||movedRows.length!==2||movedRows.some(row=>row.object!=='supplier-a'||row.recordingRevision!==moved.importRevision))
+    throw Error('A valid final assertion graph failed staged cardinality');
    c.step(800);
    const restored=await UnifiedCluster.open(c.checkpoint());
    try{
     const replay=query(restored,'order-1',second.revision,15);
     if(replay.length!==1||JSON.stringify(replay[0])!==JSON.stringify(after))throw Error('Named assertion checkpoint mismatch');
+    if(JSON.stringify(transfer(restored,second.revision))!==JSON.stringify(correctedRdf))throw Error('RDF assertion export changed after checkpoint');
+    if(JSON.stringify(query(restored,'order-1',importedQuads.importRevision,15)[0])!==JSON.stringify(meaning))
+     throw Error('Imported assertion provenance changed after checkpoint');
    }finally{restored.close();}
 
    const type='<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>';
@@ -296,6 +384,8 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
   }finally{c.close();}
  });
  console.log('PASS: Chromium named assertions, bitemporal provenance, cardinality and checkpoint');
+ console.log('PASS: Chromium typed RDF assertion history, export policy and checkpoint replay');
+ console.log('PASS: Chromium trusted RDF assertion round trip, profile and policy denial, idempotency and quorum retry');
  console.log('PASS: Chromium N-Quads import, named JSON-LD export and pinned SHACL counts');
  console.log('PASS: Chromium atomic graph changes and staged constraint rollback');
  if(process.env.RAFTDB_PROFILE_ANALYTICS==='1'){

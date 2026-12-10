@@ -58,13 +58,15 @@ static J lookup_body(const J& input){
  require(direction=="outgoing"||direction=="incoming","Invalid assertion traversal direction");
  const bool revision=input.contains("revision"),at=input.contains("at");
  const bool from=input.contains("from"),to=input.contains("to"),retracted=input.contains("includeRetracted");
- require(input.size()==7+revision+at+from+to+retracted&&!(at&&from)&&(!to||from),
+ const bool exporting=input.at("op")=="ontologyAssertions"&&input.contains("format");
+ require(input.size()==7+revision+at+from+to+retracted+exporting&&!(at&&from)&&(!to||from),
          "Invalid assertion lookup fields");
  auto body=version_key_body(input);
  body["op"]=input.at("op");
  body["predicate"]=native_domain::sec_name(input.at("predicate"));
  body["entity"]=endpoint_key(input.at("entity"));
  body["direction"]=direction;
+ if(exporting)body["format"]=native_ontology::interchange_format(input.at("format"));
  if(at)body["at"]=native_query::instant(input.at("at"));
  if(from)body["from"]=native_query::instant(input.at("from"));
  if(to){
@@ -120,12 +122,13 @@ static Spans intersect(const Spans& a,const Spans& b){
  return out;
 }
 static Spans endpoint_spans(Db& db,const J& value,const std::string& table,const char* endpoint,
-                            I rev,double from,double to,const Policy* policy,bool historical,std::size_t& work){
+                            I rev,double from,double to,const Policy* policy,bool historical,std::size_t& work,
+                            bool exporting=false){
  const auto& key=value.at(endpoint).get_ref<const std::string&>();
  const auto& tenant=value.at("tenant").get_ref<const std::string&>();
  if(policy){
   const J metadata={{"tenant",tenant},{"table",table},{"entityKey",key}};
-  const auto visible=policy->read(endpoint_policy,metadata,historical);
+  const auto visible=policy->read(endpoint_policy,metadata,historical,exporting);
   if(!visible.contains("entityKey"))return {};
  }
  Statement s(db.db,"SELECT value_json,valid_from,valid_to FROM temporal_versions "
@@ -137,7 +140,7 @@ static Spans endpoint_spans(Db& db,const J& value,const std::string& table,const
  Spans result;
  while(s.row()){
   if(++work>scan_limit)throw IntegrityReject("Assertion endpoint scan limit");
-  if(policy&&policy->read(table,J::parse(s.str(0)),historical).is_null())continue;
+  if(policy&&policy->read(table,J::parse(s.str(0)),historical,exporting).is_null())continue;
   const double start=double(s.number(1)),end=s.null(2)?INF:double(s.number(2));
   result.emplace_back(std::max(from,start),std::min(to,end));
  }
@@ -208,7 +211,7 @@ static bool within_cardinality(const J& value,const Assertions& rows,double from
  }
  return true;
 }
-static int execute(Host& host,const J& body,const Policy& policy,I data_revision){
+static int execute(Host& host,const J& body,const Policy& policy,I data_revision,const J* imported=nullptr){
  const auto value=values(body,host.revision);
  if(!allowed(policy,value))return native_ontology::reject(host,"rejected: authorization denied");
  const I from=body.value("from",host.at);
@@ -237,7 +240,8 @@ static int execute(Host& host,const J& body,const Policy& policy,I data_revision
    const auto subjects=endpoint_spans(host.db,value,rel.subject_relation,"subject",data_revision,from,to,&policy,false,work);
    const auto objects=endpoint_spans(host.db,value,rel.object_relation,"object",data_revision,from,to,&policy,false,work);
    if(!covers(subjects,from,to)||!covers(objects,from,to))throw IntegrityReject("Assertion endpoint is unavailable");
-   if(rel.max_targets>0){
+   // The import applies several slices before checking the final graph.
+   if(rel.max_targets>0&&!imported){
     const auto rows=predicate_rows(host.db,data_revision,body,"subject",value.at("subject").get<std::string>(),from,to,true);
     if(!within_cardinality(value,rows,from,to,rel.max_targets))throw IntegrityReject("Temporal assertion cardinality");
    }
@@ -247,6 +251,7 @@ static int execute(Host& host,const J& body,const Policy& policy,I data_revision
  }
  if(new_binding)native_ontology::store(host,identities,id,binding);
  J stored={{"value",value},{"subjectRelation",rel.subject_relation},{"objectRelation",rel.object_relation}};
+ if(imported)stored["importedProvenance"]=*imported;
  host.change={assertions,id,stored.dump(),from,to,true};
  return state_replace(host.revision,from,to,1);
 }
@@ -279,8 +284,8 @@ static void validate_references(Host& host){
   }
  }
 }
-static J visible_assertion(const Policy& policy,const J& value,bool historical){
- auto visible=policy.read(assertion_policy,value,historical);
+static J visible_assertion(const Policy& policy,const J& value,bool historical,bool exporting=false){
+ auto visible=policy.read(assertion_policy,value,historical,exporting);
  for(const char* field:{"assertion","subject","predicate","object","direction","asserted"})
   if(!visible.contains(field))return nullptr;
  return visible;
@@ -289,6 +294,7 @@ static J read(Db& db,const J& body,const Policy& policy,I rev,double from,double
  require(from<to,"Invalid assertion lookup interval");
  require(policy.tenant_is(body.at("tenant").get<std::string>()),"Assertion lookup denied");
  const bool include_retracted=body.value("includeRetracted",false);
+ const bool exporting=body.contains("format");
  historical=historical||include_retracted;
  const auto rel=relationship(db,rev,body);
  const char* endpoint=body.at("direction")=="outgoing"?"subject":"object";
@@ -298,18 +304,27 @@ static J read(Db& db,const J& body,const Policy& policy,I rev,double from,double
  for(const auto& row:data){
   const auto& value=row.stored.at("value");
   if(value.at("asserted")==false&&!include_retracted)continue;
-  auto visible=visible_assertion(policy,value,historical);
+  J visible;
+  const auto provenance=row.stored.find("importedProvenance");
+  if(!exporting&&provenance!=row.stored.end()){
+   auto projected=value;
+   projected["importedProvenance"]=*provenance;
+   visible=visible_assertion(policy,projected,historical);
+   if(!visible.is_null())for(const char* field:{"source","recordedBy","recordingRevision"})
+    if(!visible.contains(field))visible.erase("importedProvenance");
+  }else visible=visible_assertion(policy,value,historical,exporting);
   if(visible.is_null())continue;
   const double start=std::max(row.from,from),end=std::min(row.to,to);
   const auto endpoint_revision=value.at("asserted")==true?rev:value.at("recordingRevision").get<I>();
-  const auto subjects=endpoint_spans(db,value,rel.subject_relation,"subject",endpoint_revision,start,end,&policy,historical,work);
-  const auto objects=endpoint_spans(db,value,rel.object_relation,"object",endpoint_revision,start,end,&policy,historical,work);
+  const auto subjects=endpoint_spans(db,value,rel.subject_relation,"subject",endpoint_revision,start,end,&policy,historical,work,exporting);
+  const auto objects=endpoint_spans(db,value,rel.object_relation,"object",endpoint_revision,start,end,&policy,historical,work,exporting);
   for(const auto& [a,b]:intersect(subjects,objects)){
    require(result.size()<result_limit,"Assertion result limit");
    result.push_back({{"validFrom",static_cast<I>(a)},{"validTo",b==INF?J(nullptr):J(static_cast<I>(b))},
                      {"values",visible}});
   }
  }
+ if(exporting)return native_ontology_interchange::assertion_export(body,rev,from,to,result);
  return {{"revision",rev},{"rows",std::move(result)}};
 }
 }

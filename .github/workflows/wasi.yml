@@ -12,6 +12,7 @@ on:
       - 'native-ontology-catalog.h'
       - 'native-ontology-schema.h'
       - 'native-ontology-assertions.h'
+      - 'native-ontology-assertion-import.h'
       - 'native-ontology-dependencies.h'
       - 'native-ontology-impact.h'
       - 'native-ontology-impact-inferences.h'

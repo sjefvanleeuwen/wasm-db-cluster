@@ -1,7 +1,7 @@
 """Exercise published ontology schemas through the normal HTTPS Raft pipeline."""
 
 from ontology_catalog_tests import encoded_parts
-from ontology_assertions_tests import verify_assertions
+from ontology_assertions_tests import verify_assertions, verify_assertion_import
 
 
 def verify_schema(api, token, leader, until, call, start, stop):
@@ -165,6 +165,7 @@ def verify_schema(api, token, leader, until, call, start, stop):
     assert rows(relation) == [good]
     verify_after_snapshot()
     start(elected)
+    verify_assertion_import(request, write, token, api, leader, until, call, start, stop, relation, field)
     write("secIdentity", subject="schema-admin", value={"tenant": "B", "roles": ["ontology-publisher"]})
     request(commit, schema_admin, 403)
     print("PASS: ontology schema preview, atomic adoption, typed first ingestion, legacy history and quorum/snapshot recovery")

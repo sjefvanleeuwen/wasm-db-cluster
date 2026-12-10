@@ -169,12 +169,12 @@ static bool active(const Spans& spans,double at,std::size_t& work){
  }
  return false;
 }
-static void check_shape(Host& host,const J& shape,const J& classes,const Classes& types,
+static void check_shape(Host& host,const J& scope_body,const J& shape,const J& classes,const Classes& types,
                         const std::string& range,const std::string& subject,I from,double to,std::size_t& work){
  const auto focus_class=shape.at("class").get<std::string>();
  const auto focused=membership_spans(host,classes,types,focus_class,subject,from,to,work);
  if(focused.empty())return;
- J scope=host.body;
+ J scope=scope_body;
  scope["predicate"]=shape.at("predicate");
  const auto rows=native_ontology_assertions::predicate_rows(host.db,host.revision,scope,"subject",subject,from,to,false);
  const auto value_class=shape.value("valueClass","");
@@ -227,7 +227,7 @@ static void check_imported_shapes(Host& host,const J& publication,const J& class
    }else if(edit.at(1)==predicate)affected.insert(edit.at(3).get<std::string>());
   }
   const auto range=relationships.at(predicate).at("target").get<std::string>();
-  for(const auto& subject:affected)check_shape(host,shape,classes,types,range,subject,from,to,work);
+  for(const auto& subject:affected)check_shape(host,host.body,shape,classes,types,range,subject,from,to,work);
  }
 }
 
