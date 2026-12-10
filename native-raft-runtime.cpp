@@ -270,6 +270,7 @@ static void install_application(Db& db,const Snapshot& snap){
     db.scalar("SELECT COUNT(*) FROM temporal_transactions WHERE tx<1 OR request_id<1 OR recorded_at NOT BETWEEN -8640000000000000 AND 8640000000000000 OR logical>9007199254740991")||
     db.scalar("SELECT COUNT(*) FROM local_receipts r LEFT JOIN temporal_transactions t ON t.tx=r.log_index AND t.request_id=r.request_id WHERE t.tx IS NULL OR r.outcome NOT IN ('applied','rejected: authorization denied','rejected: security already initialized','rejected: temporal referential integrity','rejected: mixed managed and generic writes','rejected: idempotency key conflict','rejected: stale SQL snapshot','rejected: temporal SQL schema or constraint violation','rejected: use temporal SQL for managed relations','rejected: missing item or quantity out of range','rejected: invalid transfer',"
       "'rejected: ontology catalog conflict','rejected: ontology draft not validated','rejected: ontology draft not reviewed','rejected: incomplete ontology draft','rejected: invalid ontology definition','rejected: minimum relationship cardinality unsupported',"
+      "'rejected: stale ontology graph revision','rejected: ontology graph constraint',"
       "'rejected: ontology schema conflict','rejected: invalid ontology schema','rejected: ontology schema constraint',"
       "'rejected: ontology dependency conflict','rejected: ontology dependency limit','rejected: ontology migration conflict',"
       "'rejected: invalid ontology migration','rejected: ontology migration not reviewed','rejected: ontology memory conflict')")||
@@ -1111,7 +1112,8 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
   }else{
    if(op!="secWrite"&&op!="secIdentity"&&op!="secPolicy"&&op!="secConstraint"&&
       !native_ontology::mutation(op)&&!native_ontology_schema::mutation(op)&&!native_ontology_assertions::mutation(op)&&
-      !native_ontology_dependencies::mutation(op)&&!native_ontology_migration::mutation(op)&&!native_ontology_memory::mutation(op))
+      !native_ontology_dependencies::mutation(op)&&!native_ontology_migration::mutation(op)&&!native_ontology_memory::mutation(op)&&
+      !native_ontology_graph_write::mutation(op))
     throw std::runtime_error("Unsupported operation");
    cmd=b;cmd["actor"]=actor;cmd["ts"]=ts;if(!cmd.contains("ik"))throw std::runtime_error("Idempotency key required");
    if(native_ontology_dependencies::mutation(op))cmd=native_ontology_dependencies::wire_command(cmd);
@@ -1189,6 +1191,10 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
  }
 #endif
  auto p=std::move(*it);pending.erase(it);
+ if(native_ontology_graph_write::mutation(p.body.at("op").get<std::string>())){
+  const int status=outcome=="applied"?200:outcome=="rejected: authorization denied"?403:409;
+  return client_result(status,native_ontology_graph_write::receipt(node->db,p.body,p.actor,id,rev,outcome));
+ }
  if(outcome!="applied")return client_result(outcome=="rejected: authorization denied"?403:409,J{{"requestId",id},{"revision",rev},{"outcome",outcome}});
  if(!p.reading){
   J receipt={{"requestId",id},{"revision",rev},{"outcome",outcome}};

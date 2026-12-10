@@ -208,10 +208,8 @@ static bool within_cardinality(const J& value,const Assertions& rows,double from
  }
  return true;
 }
-static int execute(Host& host){
- const auto& body=host.body;
+static int execute(Host& host,const J& body,const Policy& policy,I data_revision){
  const auto value=values(body,host.revision);
- Policy policy(host.db,host.previous,host.at,body.at("actor").get<std::string>());
  if(!allowed(policy,value))return native_ontology::reject(host,"rejected: authorization denied");
  const I from=body.value("from",host.at);
  const double to=body.contains("to")?double(body.at("to").get<I>()):INF;
@@ -220,11 +218,11 @@ static int execute(Host& host){
  bool new_binding=false;
  Relationship rel;
  try{
-  rel=relationship(host.db,host.previous,body);
-  const auto prior_binding=native_ontology::record(host.db,identities,id,host.previous);
+  rel=relationship(host.db,data_revision,body);
+  const auto prior_binding=native_ontology::record(host.db,identities,id,data_revision);
   new_binding=prior_binding.is_null();
   if(!new_binding&&prior_binding!=binding)throw IntegrityReject("Assertion identity cannot be rebound");
-  const auto old=native_domain::facts(host.db,assertions,host.previous,from,to,id);
+  const auto old=native_domain::facts(host.db,assertions,data_revision,from,to,id);
   Spans retractable;
   for(const auto& fact:old){
    const auto& previous=fact.value.at("value");
@@ -236,11 +234,11 @@ static int execute(Host& host){
    if(!covers(retractable,from,to))throw IntegrityReject("Retraction lacks a matching assertion");
   }else{
    std::size_t work=0;
-   const auto subjects=endpoint_spans(host.db,value,rel.subject_relation,"subject",host.previous,from,to,&policy,false,work);
-   const auto objects=endpoint_spans(host.db,value,rel.object_relation,"object",host.previous,from,to,&policy,false,work);
+   const auto subjects=endpoint_spans(host.db,value,rel.subject_relation,"subject",data_revision,from,to,&policy,false,work);
+   const auto objects=endpoint_spans(host.db,value,rel.object_relation,"object",data_revision,from,to,&policy,false,work);
    if(!covers(subjects,from,to)||!covers(objects,from,to))throw IntegrityReject("Assertion endpoint is unavailable");
    if(rel.max_targets>0){
-    const auto rows=predicate_rows(host.db,host.previous,body,"subject",value.at("subject").get<std::string>(),from,to,true);
+    const auto rows=predicate_rows(host.db,data_revision,body,"subject",value.at("subject").get<std::string>(),from,to,true);
     if(!within_cardinality(value,rows,from,to,rel.max_targets))throw IntegrityReject("Temporal assertion cardinality");
    }
   }
@@ -251,6 +249,10 @@ static int execute(Host& host){
  J stored={{"value",value},{"subjectRelation",rel.subject_relation},{"objectRelation",rel.object_relation}};
  host.change={assertions,id,stored.dump(),from,to,true};
  return state_replace(host.revision,from,to,1);
+}
+static int execute(Host& host){
+ const Policy policy(host.db,host.previous,host.at,host.body.at("actor").get<std::string>());
+ return execute(host,host.body,policy,host.previous);
 }
 
 static void validate_references(Host& host){

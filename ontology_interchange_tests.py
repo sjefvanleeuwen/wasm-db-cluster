@@ -38,6 +38,8 @@ def fixture():
              RDFS + "domain": [ref(BASE + "supplier")], RDFS + "range": [ref(BASE + "order")]},
             {"@id": BASE + "order-total", "@type": [OWL + "DatatypeProperty"],
              RDFS + "domain": [ref(BASE + "order")], RDFS + "range": [ref(XSD + "decimal")]},
+            {"@id": BASE + "note", "@type": [OWL + "DatatypeProperty"],
+             RDFS + "domain": [ref(BASE + "order")], RDFS + "range": [ref(XSD + "string")]},
             {"@id": BASE + "ontology", "@type": [OWL + "Ontology"],
              "http://purl.org/dc/terms/created": [literal("2026-02-13T10:01:02.123456789Z", XSD + "dateTimeStamp")],
              "http://www.w3.org/ns/prov#wasDerivedFrom": [ref("urn:input:business-model")]},
@@ -52,7 +54,7 @@ def fixture():
     ]
 
 
-def verify_interchange(api, token, leader, until):
+def verify_interchange(api, token, leader, until, call, start, stop):
     root = token("root")
     counter = 0
     scope = {"tenant": "A", "catalog": "market", "version": "v1"}
@@ -105,7 +107,7 @@ def verify_interchange(api, token, leader, until):
             shape["valueClass"], shape["minCount"], shape["maxCount"]) == (
         SHAPES, BASE + "order-shape", "_:supplier-count", "order", "supplied-by", "provider", 1, 1
     )
-    assert [prop["type"] for prop in preview["definition"]["properties"]] == ["decimal"]
+    assert {prop["id"]: prop["type"] for prop in preview["definition"]["properties"]} == {"note": "string", "order-total": "decimal"}
     assert [rule["kind"] for rule in preview["definition"]["rules"]].count("inverse") == 1
     assert {(rule["child"], rule["parent"]) for rule in preview["definition"]["rules"]
             if rule["kind"] == "subclass"} == {
@@ -141,7 +143,8 @@ def verify_interchange(api, token, leader, until):
     adoption = write("ontologySchemaApply", **schema, base=normal["base"])["schemaRevision"]
     table_order = normal["classes"]["order"]["relation"]
     table_supplier = normal["classes"]["supplier"]["relation"]
-    amount = normal["classes"]["order"]["properties"][0]["field"]
+    order_properties = {prop["id"]: prop["field"] for prop in normal["classes"]["order"]["properties"]}
+    amount = order_properties["order-total"]
     write("secIdentity", subject="market-reviewer", value={"tenant": "A", "roles": ["market-reviewer"]})
     reviewer = token("market-reviewer")
     for action in ("read", "history", "write"):
@@ -209,3 +212,7 @@ def verify_interchange(api, token, leader, until):
     assert validate(revision=both, actor=reviewer, status=403)
     print("PASS: named RDF graphs, JSON-LD and N-Quads round trip, OWL inverse and equivalence, "
           "authorized exactly-one SHACL checks at pinned bitemporal snapshots")
+
+    from ontology_graph_write_tests import verify_graph_write
+    verify_graph_write(request, write, scope, adoption, inherited, table_order, table_supplier, amount,
+                       order_properties["note"], reviewer, api, token, leader, until, call, start, stop)

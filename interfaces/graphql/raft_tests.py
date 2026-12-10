@@ -159,6 +159,8 @@ def verify_graphql(api, token, leader, until, ca, first_gateway_port, *, test_mc
         assert live_order['supplier_hlink']['_revision'] == current['data']['supplier']['_revision'] == live_order['_revision']
         no_history = request(query, auth=live_reader)
         assert no_history['data']['order'] is None, no_history
+        from interfaces.graphql.graph_write_tests import verify_graphql_mutations
+        verify_graphql_mutations(request, root, revision, edge["revision"])
         verify_mcp('visible')
         if test_mcp:
             write('secPolicy', key='hide-contract-assertion', value={

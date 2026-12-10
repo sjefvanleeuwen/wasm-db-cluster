@@ -4,6 +4,7 @@ import {
 } from 'graphql';
 import { decodeScalar, Revision, scalarByType, ValidTime } from './scalars.mjs';
 import { entityKey, entityPaths, loadEntities, pageCursor } from './selection.mjs';
+import { graphMutation } from './mutations.mjs';
 
 const required = type => new GraphQLNonNull(type);
 const list = type => new GraphQLList(required(type));
@@ -249,6 +250,7 @@ export async function publishedSchema(scope, execute) {
   }
   return new GraphQLSchema({
     query: new GraphQLObjectType({ name: 'Query', fields }),
+    mutation: graphMutation(scope, definition, identifier, propertyType),
     types: [Revision, ValidTime, ...Object.values(scalarByType)],
   });
 }

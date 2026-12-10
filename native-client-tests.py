@@ -105,7 +105,7 @@ with tempfile.TemporaryDirectory() as d:
             sys.exit(0)
         if '--ontology-interchange' in sys.argv[2:]:
             from ontology_interchange_tests import verify_interchange
-            verify_interchange(api,token,leader,until)
+            verify_interchange(api,token,leader,until,call,start,stop)
             sys.exit(0)
         if '--ontology-dependencies' in sys.argv[2:]:
             from ontology_dependency_tests import verify_dependencies

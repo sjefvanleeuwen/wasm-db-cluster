@@ -229,8 +229,7 @@ static std::set<std::string> reduce_to_outputs(ProofInput& input,const std::set<
  }),input.rules.end());
  return needed;
 }
-static void refresh(Host& host){
- const auto& body=host.body;
+static void refresh(Host& host,const J& body,const std::set<std::string>& changed){
  const auto scope=native_ontology::version_key(body);
  const auto publication=native_ontology::record(host.db,native_ontology::versions,scope,host.revision);
  if(publication.at("definition").at("rules").empty())return;
@@ -249,8 +248,7 @@ static void refresh(Host& host){
   if(old.is_null()||old.at("complete")==false){
    for(const auto& rule:input.rules)affected.insert(rule.result);
   }else{
-   const auto changed=body.at("predicate").get<std::string>();
-   affected=connected_predicates(input.rules,{changed},false);
+   affected=connected_predicates(input.rules,changed,false);
   }
   for(const auto& rule:input.rules)if(affected.count(rule.result))records.try_emplace(rule.result,J::array());
   if(records.empty())return;
@@ -285,6 +283,9 @@ static void refresh(Host& host){
   if(latest!=replacement)native_ontology::store(host,derived_index,id,replacement);
  }
  state(true);
+}
+static void refresh(Host& host){
+ refresh(host,host.body,{host.body.at("predicate").get<std::string>()});
 }
 static bool has_candidate(Db& db,const J& body,I revision,double from,double to){
  const auto scope=native_ontology::version_key(body);

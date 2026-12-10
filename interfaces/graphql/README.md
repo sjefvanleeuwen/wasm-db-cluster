@@ -44,3 +44,8 @@ query OrderHistory($key: ID!, $from: ValidTime!, $to: ValidTime, $after: String)
 Use `_page_supplier_hlink` inside a point result to page its authorized targets. A connection returns at most 64 items. Pass its `nextCursor` as the connection's `after` in the same selection, with the same principal, coordinates and page size. Each continuation keeps the original recording revision and reapplies current permissions at the parent, relationship and target. One operation accepts one continuation. An opaque cursor belongs to the gateway process that issued it. After a restart or if the gateway has evicted it, start from the first page.
 
 Run `npm test` for scalar and schema tests. Run `python3 native-client-tests.py core-dist/raftdb-raft-local --ontology-graphql` from the repository root for the three-voter HTTPS test.
+## Typed graph mutations
+
+The generated `ontologyGraphWrite` mutation uses the published class and relationship IDs to define its inputs. Supply the active `schemaRevision`, the `dataRevision` you read, one effective interval, an idempotency key and up to eight edits. Each edit selects one generated field such as `create_order`, `correct_order`, `connect_supplier_hlink` or `disconnect_supplier_hlink`. Provide a source for edge edits.
+
+Creation inputs enforce required properties and reuse the exact scalar codecs. Correction fields are optional, with explicit null clearing an optional property. The resolver submits one Raft command for the whole graph. The returned receipt identifies the committed revision and retains the same request ID and revision on retry. Inspect the ontology catalog documentation for the wire contract and effective-interval checks.

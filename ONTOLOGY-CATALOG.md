@@ -106,3 +106,30 @@ The catalog maps named classes, object and datatype properties with explicit dom
 `ontologyValidateSnapshot` takes `tenant`, `catalog`, `version`, an effective UTC millisecond `at` and `facts` equal to `asserted` or `entailed`. Optionally pin a committed `revision`. The report identifies the publication and schema revisions, fact scope, number of checked focus entities and any constraint components violated. This profile accepts named relationship paths whose target class is the relationship's source class. Focus and value classes include instances of named subclasses. Within that class closure, matching entity keys identify the same focus or value. The report counts distinct relationship values at the selected point for bounds from 0 to 64. A report needs unconditional current read and history access to its scoped relations, rules and endpoint keys. When a caller has partial access, the request returns 403 so a missing value cannot appear as a conformance result. [SHACL](https://www.w3.org/TR/shacl/)
 
 Imported SHACL bounds are staged with the published model and evaluated by the snapshot operation. A profile can therefore diagnose zero or two values for an exactly-one shape. The separate assertion write path enforces the upper bound when the catalog declares `maxTargets`. Write-time lower bounds require an atomic entity-and-edges ingestion operation.
+
+## Atomic typed graph writes
+
+`ontologyGraphWrite` commits one to eight entity and relationship edits in a single Raft command. Supply the catalog scope, the active `schemaRevision`, your `dataRevision`, an idempotency key `ik`, and the edits. The optional UTC millisecond coordinates `from` and `to` form one half-open effective interval shared by the edits. `from` defaults to recording time. A shared `source` is required for edge edits. The existing Raft command size limit applies after authentication and timestamping.
+
+```json
+{
+  "op": "ontologyGraphWrite",
+  "tenant": "A",
+  "catalog": "purchasing",
+  "version": "v1",
+  "schemaRevision": 30,
+  "dataRevision": 41,
+  "ik": "purchase-001",
+  "from": 0,
+  "source": "urn:order:001",
+  "edits": [
+    ["create", "order", "order-1", {}],
+    ["create", "supplier", "supplier-1", {}],
+    ["connect", "supplied-by", "order-1-supplier", "order-1", "supplier-1"]
+  ]
+}
+```
+
+Entity edits name the class, original entity key and a map from property IDs to values. Use `correct` to update fields on an existing interval. Omitted properties retain their existing values and explicit `null` clears an optional field. Edge edits name the predicate, assertion ID, subject key and object key. Use `disconnect` to retract that assertion for the requested interval.
+
+The active schema and the affected entities and assertion sets are checked against the supplied revisions. Unrelated commits can advance while a writer prepares a request. The state machine stages entities, then disconnections, then connections. It reuses the ordinary schema, reference and authorization checks and evaluates imported SHACL bounds on the affected asserted graph at every effective boundary in the staged interval. A failed edit or bound rolls back the full command. Repeating the same request and idempotency key returns its original receipt.

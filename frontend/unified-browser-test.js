@@ -273,17 +273,31 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    const importedSchema={tenant:'A',draft:'interchange-schema'};
    write('ontologySchemaDraft',{...market,...importedSchema,parts:0});
    const plan=client(c,{op:'ontologySchemaPreview',...importedSchema});
-   write('ontologySchemaApply',{...importedSchema,base:plan.base});
+   const adopted=write('ontologySchemaApply',{...importedSchema,base:plan.base});
    const empty=write('secWrite',{changes:[set(plan.classes.order.relation,'po'),set(plan.classes.supplier.relation,'vendor')]});
    const filled=write('ontologyAssert',{...market,assertion:'po-vendor',predicate:'link',subject:'po',object:'vendor',
     from:10,source:'urn:source:browser'});
    const validate=revision=>client(c,{op:'ontologyValidateSnapshot',...market,at:15,revision,facts:'asserted'});
    if(validate(empty.revision).results[0]?.component!==sh+'MinCountConstraintComponent'||
       !validate(filled.revision).conforms)throw Error('Browser SHACL effective-time count mismatch');
+   const graphWrite={...market,schemaRevision:adopted.schemaRevision,dataRevision:filled.revision,
+    from:10,source:'urn:source:browser:atomic'};
+   const committed=write('ontologyGraphWrite',{...graphWrite,edits:[
+    ['create','order','atomic-order',{}],['create','supplier','atomic-supplier',{}],
+    ['connect','link','atomic-link','atomic-order','atomic-supplier']
+   ]});
+   const report=validate(committed.revision);
+   if(report.checked!==2||!report.conforms)throw Error('Browser staged graph write failed');
+   const rejected=write('ontologyGraphWrite',{...graphWrite,dataRevision:committed.revision,edits:[
+    ['create','order','rolled-back',{}],['connect','link','rollback-edge','rolled-back','missing']
+   ]},409);
+   const afterRollback=validate(rejected.revision);
+   if(afterRollback.checked!==2||!afterRollback.conforms)throw Error('Browser graph savepoint left a partial row');
   }finally{c.close();}
  });
  console.log('PASS: Chromium named assertions, bitemporal provenance, cardinality and checkpoint');
  console.log('PASS: Chromium N-Quads import, named JSON-LD export and pinned SHACL counts');
+ console.log('PASS: Chromium atomic graph changes and staged constraint rollback');
  if(process.env.RAFTDB_PROFILE_ANALYTICS==='1'){
   const {execFileSync}=require('node:child_process');
   const workload=JSON.parse(execFileSync('python3',[require.resolve('../analytics_profile.py'),'--fixture'],{encoding:'utf8'}));
