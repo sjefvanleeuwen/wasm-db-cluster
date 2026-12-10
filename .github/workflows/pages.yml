@@ -4,12 +4,24 @@ on:
     branches: [main]
     paths:
       - 'frontend/**'
+      - 'workflow/engine.hpp'
+      - 'workflow/activity.hpp'
+      - 'workflow/analytics.hpp'
+      - 'workflow/replicated_*.hpp'
+      - 'workflow/replicated_*.inc'
+      - 'workflow/native_*.inc'
       - 'analytics_profile.py'
       - '.github/workflows/pages.yml'
   pull_request:
     branches: [main]
     paths:
       - 'frontend/**'
+      - 'workflow/engine.hpp'
+      - 'workflow/activity.hpp'
+      - 'workflow/analytics.hpp'
+      - 'workflow/replicated_*.hpp'
+      - 'workflow/replicated_*.inc'
+      - 'workflow/native_*.inc'
       - 'raft-node.cpp'
       - 'analytics_profile.py'
       - '.github/workflows/pages.yml'

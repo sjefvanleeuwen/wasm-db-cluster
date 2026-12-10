@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:xs="http://www.w3.org/2001/XMLSchema"
+  xmlns:tns="urn:raftdb:bpel:process" xmlns:service="urn:raftdb:bpel:contract" targetNamespace="urn:raftdb:bpel:process">
+  <bpmn:import importType="http://schemas.xmlsoap.org/wsdl/" namespace="urn:raftdb:bpel:contract" location="contract.wsdl"/>
+  <bpmn:itemDefinition id="OrderItem" structureRef="service:Order"/>
+  <bpmn:itemDefinition id="NoticeItem" structureRef="service:Notice"/>
+  <bpmn:message id="Order" itemRef="tns:OrderItem"/>
+  <bpmn:message id="Notice" itemRef="tns:NoticeItem"/>
+  <bpmn:correlationProperty id="account" type="xs:string">
+    <bpmn:correlationPropertyRetrievalExpression messageRef="tns:Order"><bpmn:messagePath>service:account</bpmn:messagePath></bpmn:correlationPropertyRetrievalExpression>
+    <bpmn:correlationPropertyRetrievalExpression messageRef="tns:Notice"><bpmn:messagePath>service:customer</bpmn:messagePath></bpmn:correlationPropertyRetrievalExpression>
+  </bpmn:correlationProperty>
+  <bpmn:correlationProperty id="orderId" type="xs:string">
+    <bpmn:correlationPropertyRetrievalExpression messageRef="tns:Order"><bpmn:messagePath>service:orderId</bpmn:messagePath></bpmn:correlationPropertyRetrievalExpression>
+    <bpmn:correlationPropertyRetrievalExpression messageRef="tns:Notice"><bpmn:messagePath>service:reference</bpmn:messagePath></bpmn:correlationPropertyRetrievalExpression>
+  </bpmn:correlationProperty>
+  <bpmn:interface id="IntakeInterface" name="Intake" implementationRef="service:IntakePortType">
+    <bpmn:operation id="submitOperation" name="submit"><bpmn:inMessageRef>tns:Order</bpmn:inMessageRef></bpmn:operation>
+    <bpmn:operation id="followUpOperation" name="followUp"><bpmn:inMessageRef>tns:Notice</bpmn:inMessageRef></bpmn:operation>
+  </bpmn:interface>
+  <bpmn:interface id="AuditInterface" name="Audit" implementationRef="service:AuditPortType">
+    <bpmn:operation id="observeOriginalOperation" name="observeOriginal"><bpmn:inMessageRef>tns:Order</bpmn:inMessageRef></bpmn:operation>
+    <bpmn:operation id="finishOperation" name="finish"><bpmn:inMessageRef>tns:Notice</bpmn:inMessageRef></bpmn:operation>
+  </bpmn:interface>
+  <bpmn:collaboration id="IntakeCollaboration">
+    <bpmn:participant id="Intake" processRef="tns:IntakeProcess"><bpmn:interfaceRef>tns:IntakeInterface</bpmn:interfaceRef></bpmn:participant>
+    <bpmn:participant id="Audit"><bpmn:interfaceRef>tns:AuditInterface</bpmn:interfaceRef></bpmn:participant>
+    <bpmn:participant id="Customer"/>
+    <bpmn:messageFlow id="requestFlow" sourceRef="tns:Customer" targetRef="tns:start" messageRef="tns:Order"/>
+    <bpmn:messageFlow id="noticeFlow" sourceRef="tns:Customer" targetRef="tns:catchNotice" messageRef="tns:Notice"/>
+    <bpmn:messageFlow id="observeFlow" sourceRef="tns:observeOriginal" targetRef="tns:Audit" messageRef="tns:Order"/>
+    <bpmn:messageFlow id="finishFlow" sourceRef="tns:complete" targetRef="tns:Audit" messageRef="tns:Notice"/>
+    <bpmn:conversation id="intakeConversation">
+      <bpmn:participantRef>tns:Customer</bpmn:participantRef>
+      <bpmn:participantRef>tns:Intake</bpmn:participantRef>
+      <bpmn:messageFlowRef>tns:requestFlow</bpmn:messageFlowRef>
+      <bpmn:messageFlowRef>tns:noticeFlow</bpmn:messageFlowRef>
+      <bpmn:correlationKey id="intakeKey">
+        <bpmn:correlationPropertyRef>tns:account</bpmn:correlationPropertyRef>
+        <bpmn:correlationPropertyRef>tns:orderId</bpmn:correlationPropertyRef>
+      </bpmn:correlationKey>
+    </bpmn:conversation>
+    <bpmn:conversationLink id="customerConversation" sourceRef="tns:Customer" targetRef="tns:intakeConversation"/>
+    <bpmn:conversationLink id="intakeConversationLink" sourceRef="tns:Intake" targetRef="tns:intakeConversation"/>
+  </bpmn:collaboration>
+  <bpmn:process id="IntakeProcess" name="Mapped Intake" isExecutable="true">
+    <bpmn:startEvent id="start">
+      <bpmn:dataOutput id="orderOut" itemSubjectRef="tns:OrderItem"/>
+      <bpmn:dataOutputAssociation><bpmn:sourceRef>orderOut</bpmn:sourceRef><bpmn:targetRef>orderData</bpmn:targetRef></bpmn:dataOutputAssociation>
+      <bpmn:outputSet><bpmn:dataOutputRefs>orderOut</bpmn:dataOutputRefs></bpmn:outputSet>
+      <bpmn:messageEventDefinition id="messageStart" messageRef="tns:Order"><bpmn:operationRef>tns:submitOperation</bpmn:operationRef></bpmn:messageEventDefinition>
+    </bpmn:startEvent>
+    <bpmn:dataObject id="orderData" itemSubjectRef="tns:OrderItem"/>
+    <bpmn:dataObject id="noticeData" itemSubjectRef="tns:NoticeItem"/>
+    <bpmn:intermediateCatchEvent id="catchNotice">
+      <bpmn:dataOutput id="noticeOut" itemSubjectRef="tns:NoticeItem"/>
+      <bpmn:dataOutputAssociation><bpmn:sourceRef>noticeOut</bpmn:sourceRef><bpmn:targetRef>noticeData</bpmn:targetRef></bpmn:dataOutputAssociation>
+      <bpmn:outputSet><bpmn:dataOutputRefs>noticeOut</bpmn:dataOutputRefs></bpmn:outputSet>
+      <bpmn:messageEventDefinition id="messageCatch" messageRef="tns:Notice"><bpmn:operationRef>tns:followUpOperation</bpmn:operationRef></bpmn:messageEventDefinition>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:sendTask id="observeOriginal" operationRef="tns:observeOriginalOperation" messageRef="tns:Order">
+      <bpmn:ioSpecification>
+        <bpmn:dataInput id="observeIn" itemSubjectRef="tns:OrderItem"/>
+        <bpmn:inputSet><bpmn:dataInputRefs>observeIn</bpmn:dataInputRefs></bpmn:inputSet><bpmn:outputSet/>
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation><bpmn:sourceRef>orderData</bpmn:sourceRef><bpmn:targetRef>observeIn</bpmn:targetRef></bpmn:dataInputAssociation>
+    </bpmn:sendTask>
+    <bpmn:sendTask id="complete" operationRef="tns:finishOperation" messageRef="tns:Notice">
+      <bpmn:ioSpecification>
+        <bpmn:dataInput id="finishIn" itemSubjectRef="tns:NoticeItem"/>
+        <bpmn:inputSet><bpmn:dataInputRefs>finishIn</bpmn:dataInputRefs></bpmn:inputSet><bpmn:outputSet/>
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation><bpmn:sourceRef>noticeData</bpmn:sourceRef><bpmn:targetRef>finishIn</bpmn:targetRef></bpmn:dataInputAssociation>
+    </bpmn:sendTask>
+    <bpmn:endEvent id="end"/>
+    <bpmn:sequenceFlow id="startToCatch" sourceRef="start" targetRef="catchNotice"/>
+    <bpmn:sequenceFlow id="catchToObserve" sourceRef="catchNotice" targetRef="observeOriginal"/>
+    <bpmn:sequenceFlow id="observeToFinish" sourceRef="observeOriginal" targetRef="complete"/>
+    <bpmn:sequenceFlow id="finishToEnd" sourceRef="complete" targetRef="end"/>
+  </bpmn:process>
+</bpmn:definitions>

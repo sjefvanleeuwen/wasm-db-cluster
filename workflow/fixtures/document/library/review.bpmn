@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+             id="reviewDefinitions" targetNamespace="urn:raftdb:w8:review">
+  <process id="reviewRequest" name="Imported approval review" isExecutable="true">
+    <startEvent id="start"/>
+    <userTask id="review" name="Review"/>
+    <endEvent id="end"/>
+    <sequenceFlow id="begin" sourceRef="start" targetRef="review"/>
+    <sequenceFlow id="finish" sourceRef="review" targetRef="end"/>
+  </process>
+</definitions>

@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  id="boundaryDefinitions" targetNamespace="urn:raftdb:boundary-review">
+  <bpmn:message id="cancellation"/>
+  <bpmn:signal id="statusUpdate"/>
+  <bpmn:process id="boundaryReview" isExecutable="true">
+    <bpmn:startEvent id="start"/>
+    <bpmn:userTask id="review"/>
+    <bpmn:boundaryEvent id="reminder" attachedToRef="review" cancelActivity="false">
+      <bpmn:timerEventDefinition><bpmn:timeDuration>PT2S</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:boundaryEvent id="status" attachedToRef="review" cancelActivity="false">
+      <bpmn:signalEventDefinition signalRef="statusUpdate"/>
+    </bpmn:boundaryEvent>
+    <bpmn:boundaryEvent id="cancel" attachedToRef="review" cancelActivity="true">
+      <bpmn:messageEventDefinition messageRef="cancellation"/>
+    </bpmn:boundaryEvent>
+    <bpmn:boundaryEvent id="deadline" attachedToRef="review">
+      <bpmn:timerEventDefinition><bpmn:timeDuration>PT5S</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:userTask id="reminderTask"/>
+    <bpmn:userTask id="noticeTask"/>
+    <bpmn:endEvent id="reviewed"/>
+    <bpmn:endEvent id="reminded"/>
+    <bpmn:endEvent id="notified"/>
+    <bpmn:endEvent id="cancelled"/>
+    <bpmn:endEvent id="expired"/>
+    <bpmn:sequenceFlow id="entry" sourceRef="start" targetRef="review"/>
+    <bpmn:sequenceFlow id="finish" sourceRef="review" targetRef="reviewed"/>
+    <bpmn:sequenceFlow id="remind" sourceRef="reminder" targetRef="reminderTask"/>
+    <bpmn:sequenceFlow id="remindDone" sourceRef="reminderTask" targetRef="reminded"/>
+    <bpmn:sequenceFlow id="notify" sourceRef="status" targetRef="noticeTask"/>
+    <bpmn:sequenceFlow id="notifyDone" sourceRef="noticeTask" targetRef="notified"/>
+    <bpmn:sequenceFlow id="abort" sourceRef="cancel" targetRef="cancelled"/>
+    <bpmn:sequenceFlow id="expire" sourceRef="deadline" targetRef="expired"/>
+  </bpmn:process>
+</bpmn:definitions>

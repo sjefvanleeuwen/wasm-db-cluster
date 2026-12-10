@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:ord="urn:raftdb:parallel-boundaries"
+                  id="parallelBoundaryDefinitions" targetNamespace="urn:raftdb:parallel-boundaries">
+  <bpmn:process id="parallelBoundaries" isExecutable="true">
+    <bpmn:startEvent id="start"/>
+    <bpmn:parallelGateway id="fork"/>
+    <bpmn:userTask id="review"/>
+    <bpmn:boundaryEvent id="deadline" attachedToRef="ord:review">
+      <bpmn:timerEventDefinition><bpmn:timeDuration>PT5S</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:endEvent id="done"/>
+    <bpmn:endEvent id="expired"/>
+    <bpmn:sequenceFlow id="entry" sourceRef="start" targetRef="fork"/>
+    <bpmn:sequenceFlow id="left" sourceRef="fork" targetRef="review"/>
+    <bpmn:sequenceFlow id="right" sourceRef="fork" targetRef="review"/>
+    <bpmn:sequenceFlow id="finish" sourceRef="review" targetRef="done"/>
+    <bpmn:sequenceFlow id="expire" sourceRef="deadline" targetRef="expired"/>
+  </bpmn:process>
+</bpmn:definitions>

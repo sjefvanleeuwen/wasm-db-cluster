@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" id="concurrentDefinitions"
+             targetNamespace="urn:raftdb:concurrent-execution">
+  <process id="concurrentReviews" isExecutable="true">
+    <startEvent id="begin"><outgoing>launch</outgoing></startEvent>
+    <parallelGateway id="launchBoth">
+      <incoming>launch</incoming><outgoing>reviewFirst</outgoing><outgoing>reviewSecond</outgoing>
+    </parallelGateway>
+    <subProcess id="review">
+      <incoming>reviewFirst</incoming><incoming>reviewSecond</incoming><outgoing>accepted</outgoing>
+      <startEvent id="reviewStart"><outgoing>split</outgoing></startEvent>
+      <parallelGateway id="fork">
+        <incoming>split</incoming><outgoing>assignLeft</outgoing><outgoing>assignRight</outgoing><outgoing>assignAudit</outgoing>
+      </parallelGateway>
+      <userTask id="left"><incoming>assignLeft</incoming><outgoing>leftDone</outgoing></userTask>
+      <userTask id="right"><incoming>assignRight</incoming><outgoing>rightDone</outgoing></userTask>
+      <userTask id="audit"><incoming>assignAudit</incoming><outgoing>auditDone</outgoing></userTask>
+      <parallelGateway id="join">
+        <incoming>leftDone</incoming><incoming>rightDone</incoming><outgoing>joined</outgoing>
+      </parallelGateway>
+      <endEvent id="reviewEnd"><incoming>joined</incoming></endEvent>
+      <endEvent id="auditEnd"><incoming>auditDone</incoming></endEvent>
+      <sequenceFlow id="split" sourceRef="reviewStart" targetRef="fork"/>
+      <sequenceFlow id="assignLeft" sourceRef="fork" targetRef="left"/>
+      <sequenceFlow id="assignRight" sourceRef="fork" targetRef="right"/>
+      <sequenceFlow id="assignAudit" sourceRef="fork" targetRef="audit"/>
+      <sequenceFlow id="leftDone" sourceRef="left" targetRef="join"/>
+      <sequenceFlow id="rightDone" sourceRef="right" targetRef="join"/>
+      <sequenceFlow id="joined" sourceRef="join" targetRef="reviewEnd"/>
+      <sequenceFlow id="auditDone" sourceRef="audit" targetRef="auditEnd"/>
+    </subProcess>
+    <boundaryEvent id="deadline" attachedToRef="review">
+      <outgoing>expired</outgoing><timerEventDefinition><timeDuration>PT5S</timeDuration></timerEventDefinition>
+    </boundaryEvent>
+    <endEvent id="acceptedEnd"><incoming>accepted</incoming></endEvent>
+    <endEvent id="expiredEnd"><incoming>expired</incoming></endEvent>
+    <sequenceFlow id="launch" sourceRef="begin" targetRef="launchBoth"/>
+    <sequenceFlow id="reviewFirst" sourceRef="launchBoth" targetRef="review"/>
+    <sequenceFlow id="reviewSecond" sourceRef="launchBoth" targetRef="review"/>
+    <sequenceFlow id="accepted" sourceRef="review" targetRef="acceptedEnd"/>
+    <sequenceFlow id="expired" sourceRef="deadline" targetRef="expiredEnd"/>
+  </process>
+</definitions>

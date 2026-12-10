@@ -19,6 +19,7 @@ python3 native-sql-tests.py core-dist/raftdb-local
 python3 native-raft-tests.py core-dist/raftdb-raft-local core-dist/raftdb-local
 python3 native-raft-tests.py core-dist/raftdb-raft-local core-dist/raftdb-local --tls
 python3 native-client-tests.py core-dist/raftdb-raft-local
+python3 native-client-tests.py core-dist/raftdb-raft-local --workflow-publication
 python3 native-client-tests.py core-dist/raftdb-raft-local --ontology-catalog
 python3 native-client-tests.py core-dist/raftdb-raft-local --ontology-schema
 python3 native-client-tests.py core-dist/raftdb-raft-local --ontology-interchange

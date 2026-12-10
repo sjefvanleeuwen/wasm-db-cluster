@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  id="TenderDefinitions" targetNamespace="urn:raftdb:choreography:tender">
+  <bpmn:choreography id="Tender" name="Collect and assess quotes">
+    <bpmn:participant id="Buyer" name="Buyer"/>
+    <bpmn:participant id="SupplierOne" name="Supplier one"/>
+    <bpmn:participant id="SupplierTwo" name="Supplier two"/>
+    <bpmn:participant id="SupplierThree" name="Supplier three"/>
+    <bpmn:participant id="Reviewer" name="Reviewer"/>
+    <bpmn:messageFlow id="FirstQuote" sourceRef="SupplierOne" targetRef="Buyer"/>
+    <bpmn:messageFlow id="SecondQuote" sourceRef="SupplierTwo" targetRef="Buyer"/>
+    <bpmn:messageFlow id="ThirdQuote" sourceRef="SupplierThree" targetRef="Buyer"/>
+    <bpmn:messageFlow id="ReviewRequest" sourceRef="Buyer" targetRef="Reviewer"/>
+    <bpmn:startEvent id="Start"/>
+    <bpmn:parallelGateway id="CollectQuotes" gatewayDirection="Diverging"/>
+    <bpmn:choreographyTask id="GetQuoteOne" name="Receive first supplier quote" initiatingParticipantRef="SupplierOne">
+      <bpmn:participantRef>SupplierOne</bpmn:participantRef>
+      <bpmn:participantRef>Buyer</bpmn:participantRef>
+      <bpmn:messageFlowRef>FirstQuote</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:choreographyTask id="GetQuoteTwo" name="Receive second supplier quote" initiatingParticipantRef="SupplierTwo">
+      <bpmn:participantRef>SupplierTwo</bpmn:participantRef>
+      <bpmn:participantRef>Buyer</bpmn:participantRef>
+      <bpmn:messageFlowRef>SecondQuote</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:choreographyTask id="GetQuoteThree" name="Receive third supplier quote" initiatingParticipantRef="SupplierThree">
+      <bpmn:participantRef>SupplierThree</bpmn:participantRef>
+      <bpmn:participantRef>Buyer</bpmn:participantRef>
+      <bpmn:messageFlowRef>ThirdQuote</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:complexGateway id="AssessThreshold" name="Two quotes received" gatewayDirection="Mixed" default="LateArrival">
+      <bpmn:activationCondition xsi:type="bpmn:tFormalExpression">$QuoteOne + $QuoteTwo + $QuoteThree &gt;= 2</bpmn:activationCondition>
+    </bpmn:complexGateway>
+    <bpmn:choreographyTask id="ReviewQuotes" name="Assess collected quotes" initiatingParticipantRef="Buyer">
+      <bpmn:participantRef>Buyer</bpmn:participantRef>
+      <bpmn:participantRef>Reviewer</bpmn:participantRef>
+      <bpmn:messageFlowRef>ReviewRequest</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:endEvent id="Reviewed"/>
+    <bpmn:endEvent id="ReceivedLate"/>
+    <bpmn:sequenceFlow id="BeginCollection" sourceRef="Start" targetRef="CollectQuotes"/>
+    <bpmn:sequenceFlow id="CollectOne" sourceRef="CollectQuotes" targetRef="GetQuoteOne"/>
+    <bpmn:sequenceFlow id="CollectTwo" sourceRef="CollectQuotes" targetRef="GetQuoteTwo"/>
+    <bpmn:sequenceFlow id="CollectThree" sourceRef="CollectQuotes" targetRef="GetQuoteThree"/>
+    <bpmn:sequenceFlow id="QuoteOne" sourceRef="GetQuoteOne" targetRef="AssessThreshold"/>
+    <bpmn:sequenceFlow id="QuoteTwo" sourceRef="GetQuoteTwo" targetRef="AssessThreshold"/>
+    <bpmn:sequenceFlow id="QuoteThree" sourceRef="GetQuoteThree" targetRef="AssessThreshold"/>
+    <bpmn:sequenceFlow id="Assess" sourceRef="AssessThreshold" targetRef="ReviewQuotes">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">$waitingForStart = true()</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="LateArrival" sourceRef="AssessThreshold" targetRef="ReceivedLate"/>
+    <bpmn:sequenceFlow id="CompleteAssessment" sourceRef="ReviewQuotes" targetRef="Reviewed"/>
+  </bpmn:choreography>
+</bpmn:definitions>

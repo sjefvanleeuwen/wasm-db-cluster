@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  id="receiveBoundaryDefinitions" targetNamespace="urn:raftdb:receive-boundary">
+  <bpmn:message id="shipmentResponse"/>
+  <bpmn:process id="boundaryReceive" isExecutable="true">
+    <bpmn:startEvent id="start"/>
+    <bpmn:receiveTask id="inbox" messageRef="shipmentResponse"/>
+    <bpmn:boundaryEvent id="deadline" attachedToRef="inbox">
+      <bpmn:timerEventDefinition><bpmn:timeDuration>PT2S</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:endEvent id="received"/>
+    <bpmn:endEvent id="expired"/>
+    <bpmn:sequenceFlow id="entry" sourceRef="start" targetRef="inbox"/>
+    <bpmn:sequenceFlow id="receive" sourceRef="inbox" targetRef="received"/>
+    <bpmn:sequenceFlow id="expire" sourceRef="deadline" targetRef="expired"/>
+  </bpmn:process>
+</bpmn:definitions>

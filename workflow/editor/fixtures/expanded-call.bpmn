@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  id="ExpandedCallDefinitions" targetNamespace="urn:raftdb:choreography:expanded-call">
+  <bpmn:choreography id="Order" name="Order handling">
+    <bpmn:participant id="Customer" name="Customer"/>
+    <bpmn:participant id="Supplier" name="Supplier"/>
+    <bpmn:callChoreography id="Reserve" name="Reserve stock" calledChoreographyRef="Stock" initiatingParticipantRef="Customer">
+      <bpmn:participantRef>Customer</bpmn:participantRef><bpmn:participantRef>Supplier</bpmn:participantRef>
+    </bpmn:callChoreography>
+    <bpmn:callChoreography id="ReserveAgain" name="Reserve stock again" calledChoreographyRef="Stock" initiatingParticipantRef="Customer">
+      <bpmn:participantRef>Customer</bpmn:participantRef><bpmn:participantRef>Supplier</bpmn:participantRef>
+    </bpmn:callChoreography>
+  </bpmn:choreography>
+  <bpmn:choreography id="Stock" name="Stock reservation">
+    <bpmn:participant id="Buyer" name="Buyer"/>
+    <bpmn:participant id="Warehouse" name="Warehouse"/>
+    <bpmn:messageFlow id="Check" sourceRef="Buyer" targetRef="Warehouse"/>
+    <bpmn:startEvent id="Begin"/>
+    <bpmn:choreographyTask id="CheckStock" name="Check stock" initiatingParticipantRef="Buyer">
+      <bpmn:participantRef>Buyer</bpmn:participantRef><bpmn:participantRef>Warehouse</bpmn:participantRef>
+      <bpmn:messageFlowRef>Check</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:sequenceFlow id="CheckFirst" sourceRef="Begin" targetRef="CheckStock"/>
+  </bpmn:choreography>
+  <bpmndi:BPMNDiagram id="OrderDiagram" name="Order handling">
+    <bpmndi:BPMNPlane id="OrderPlane" bpmnElement="Order">
+      <bpmndi:BPMNShape id="ReserveShape" bpmnElement="Reserve" isExpanded="false"><dc:Bounds x="60" y="60" width="145" height="100"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ReserveCustomer" bpmnElement="Customer" choreographyActivityShape="ReserveShape" participantBandKind="top_initiating"><dc:Bounds x="60" y="60" width="145" height="20"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ReserveSupplier" bpmnElement="Supplier" choreographyActivityShape="ReserveShape" participantBandKind="bottom_non_initiating"><dc:Bounds x="60" y="140" width="145" height="20"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ReserveAgainShape" bpmnElement="ReserveAgain" isExpanded="false"><dc:Bounds x="540" y="60" width="145" height="100"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ReserveAgainCustomer" bpmnElement="Customer" choreographyActivityShape="ReserveAgainShape" participantBandKind="top_initiating"><dc:Bounds x="540" y="60" width="145" height="20"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ReserveAgainSupplier" bpmnElement="Supplier" choreographyActivityShape="ReserveAgainShape" participantBandKind="bottom_non_initiating"><dc:Bounds x="540" y="140" width="145" height="20"/></bpmndi:BPMNShape>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+  <bpmndi:BPMNDiagram id="StockDiagram" name="Stock reservation">
+    <bpmndi:BPMNPlane id="StockPlane" bpmnElement="Stock">
+      <bpmndi:BPMNShape id="BeginShape" bpmnElement="Begin"><dc:Bounds x="45" y="92" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="CheckStockShape" bpmnElement="CheckStock"><dc:Bounds x="160" y="60" width="155" height="100"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="StockBuyer" bpmnElement="Buyer" choreographyActivityShape="CheckStockShape" participantBandKind="top_initiating">
+        <dc:Bounds x="160" y="60" width="155" height="20"/>
+        <bpmndi:BPMNLabel id="StockBuyerLabel"><dc:Bounds x="200" y="62" width="70" height="16"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="StockWarehouse" bpmnElement="Warehouse" choreographyActivityShape="CheckStockShape" participantBandKind="bottom_non_initiating"><dc:Bounds x="160" y="140" width="155" height="20"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="CheckFirstEdge" bpmnElement="CheckFirst"><di:waypoint x="81" y="110"/><di:waypoint x="160" y="110"/></bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

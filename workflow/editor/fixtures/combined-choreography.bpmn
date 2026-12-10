@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  id="DeliveryDefinitions" targetNamespace="urn:raftdb:choreography:combined">
+  <bpmn:message id="Request" name="Delivery request"/>
+  <bpmn:choreography id="Delivery" name="Delivery choreography">
+    <bpmn:participant id="SenderRole" name="Sender">
+      <bpmn:participantMultiplicity id="Senders" minimum="2" maximum="5"/>
+    </bpmn:participant>
+    <bpmn:participant id="CarrierRole" name="Carrier"/>
+    <bpmn:messageFlow id="InnerRequest" sourceRef="SenderRole" targetRef="CarrierRole" messageRef="Request"/>
+    <bpmn:choreographyTask id="AskDelivery" name="Ask for delivery" initiatingParticipantRef="SenderRole">
+      <bpmn:participantRef>SenderRole</bpmn:participantRef>
+      <bpmn:participantRef>CarrierRole</bpmn:participantRef>
+      <bpmn:messageFlowRef>InnerRequest</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+  </bpmn:choreography>
+  <bpmn:collaboration id="DeliveryCollaboration" name="Delivery collaboration">
+    <bpmn:participant id="SenderPool" name="Sender company"/>
+    <bpmn:participant id="CarrierPool" name="Carrier company"/>
+    <bpmn:messageFlow id="OuterRequest" sourceRef="SenderPool" targetRef="CarrierPool" messageRef="Request"/>
+    <bpmn:participantAssociation id="SenderMapping">
+      <bpmn:innerParticipantRef>SenderRole</bpmn:innerParticipantRef>
+      <bpmn:outerParticipantRef>SenderPool</bpmn:outerParticipantRef>
+    </bpmn:participantAssociation>
+    <bpmn:participantAssociation id="CarrierMapping">
+      <bpmn:innerParticipantRef>CarrierRole</bpmn:innerParticipantRef>
+      <bpmn:outerParticipantRef>CarrierPool</bpmn:outerParticipantRef>
+    </bpmn:participantAssociation>
+    <bpmn:messageFlowAssociation id="RequestMapping" innerMessageFlowRef="InnerRequest" outerMessageFlowRef="OuterRequest"/>
+    <bpmn:choreographyRef>Delivery</bpmn:choreographyRef>
+  </bpmn:collaboration>
+  <bpmn:collaboration id="OtherCollaboration" name="Another collaboration"/>
+  <bpmndi:BPMNDiagram id="CombinedDiagram" name="Delivery collaboration">
+    <bpmndi:BPMNPlane id="CombinedPlane" bpmnElement="DeliveryCollaboration">
+      <bpmndi:BPMNShape id="SenderPoolShape" bpmnElement="SenderPool" isHorizontal="true"><dc:Bounds x="60" y="60" width="440" height="70"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="CarrierPoolShape" bpmnElement="CarrierPool" isHorizontal="true"><dc:Bounds x="60" y="290" width="440" height="70"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="CombinedTaskShape" bpmnElement="AskDelivery"><dc:Bounds x="190" y="160" width="180" height="100"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="CombinedSenderBand" bpmnElement="SenderRole" choreographyActivityShape="CombinedTaskShape" participantBandKind="top_initiating" isMessageVisible="true">
+        <dc:Bounds x="190" y="160" width="180" height="22"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="CombinedCarrierBand" bpmnElement="CarrierRole" choreographyActivityShape="CombinedTaskShape" participantBandKind="bottom_non_initiating">
+        <dc:Bounds x="190" y="238" width="180" height="22"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="RequestEdge" bpmnElement="OuterRequest">
+        <di:waypoint x="280" y="130"/><di:waypoint x="280" y="160"/><di:waypoint x="280" y="260"/><di:waypoint x="280" y="290"/>
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+  <bpmndi:BPMNDiagram id="StandaloneDiagram" name="Standalone delivery">
+    <bpmndi:BPMNPlane id="StandalonePlane" bpmnElement="Delivery">
+      <bpmndi:BPMNShape id="StandaloneTaskShape" bpmnElement="AskDelivery"><dc:Bounds x="200" y="120" width="180" height="100"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="StandaloneSenderBand" bpmnElement="SenderRole" choreographyActivityShape="StandaloneTaskShape" participantBandKind="top_initiating" isMessageVisible="true">
+        <dc:Bounds x="200" y="120" width="180" height="22"/>
+        <bpmndi:BPMNLabel id="StandaloneBandLabel"><dc:Bounds x="229" y="122" width="122" height="18"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="StandaloneCarrierBand" bpmnElement="CarrierRole" choreographyActivityShape="StandaloneTaskShape" participantBandKind="bottom_non_initiating">
+        <dc:Bounds x="200" y="198" width="180" height="22"/>
+      </bpmndi:BPMNShape>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+  <bpmndi:BPMNDiagram id="OtherDiagram" name="Another collaboration">
+    <bpmndi:BPMNPlane id="OtherPlane" bpmnElement="OtherCollaboration"/>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

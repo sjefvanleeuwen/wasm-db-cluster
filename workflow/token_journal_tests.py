@@ -1,0 +1,437 @@
+"""Verify committed BPMN markings, immutable publication and Raft recovery."""
+
+import json
+from pathlib import Path
+import subprocess
+import time
+
+
+def verify_token_journal(executor, api, submit, token, leader, until, call, start, stop):
+    fixtures = Path(__file__).parent / 'fixtures' / 'execution'
+    alice = token('alice')
+    submit('secIdentity', actor='root', subject='outside', value={'tenant': 'B', 'roles': ['writer']})
+    outside = token('outside')
+    for action in ('read', 'write', 'history'):
+        for table in ('WorkflowDefinition', 'WorkflowCase'):
+            submit('secPolicy', actor='root', key=f'token-{table}-{action}', value={
+                'effect': 'allow', 'action': action, 'role': 'writer', 'table': table, 'columns': '*'})
+
+    def request(body, status=200, actor=alice):
+        def once():
+            elected = leader()
+            if elected is None:
+                return None
+            actual, result = api(elected, body, actor)
+            if actual == 503 and result.get('error') in (
+                'Leader/quorum unavailable', 'Quorum unavailable; retry with same idempotency key'
+            ):
+                return None
+            assert actual == status, (body, actual, result)
+            return result
+        return until(once)
+
+    def deploy(file, definition, draft):
+        raw = subprocess.check_output([executor, '--package', str(fixtures / file), 'v1']).strip()
+        package = json.loads(raw)
+        assert package['format'] == 'raftdb-bpmn-token-bundle-v1'
+        fragments = [raw[i:i+96].hex() for i in range(0, len(raw), 96)]
+        scope = {'tenant': 'A', 'definition': definition, 'version': 'v1'}
+        upload = {'tenant': 'A', 'draft': draft}
+        request({'op': 'workflowDraft', **scope, **upload, 'ik': f'{draft}-draft', 'parts': len(fragments)})
+        for index, chunk in enumerate(fragments):
+            request({'op': 'workflowPart', **upload, 'ik': f'{draft}-{index}', 'index': index, 'hex': chunk})
+        command = {'op': 'workflowDeploy', **upload, 'ik': f'{draft}-deploy'}
+        receipt = request(command)
+        assert request(command) == receipt
+        publication = request({'op': 'workflowDefinition', **scope})
+        assert publication['format'] == package['format']
+        assert publication['bundle'] == package['source']
+        assert publication['revision'] == receipt['publicationRevision']
+        assert len(publication['program']['fingerprint']) == 64
+        return scope, publication
+
+    definition, publication = deploy('parallel.bpmn', 'parallel', 'parallel-package')
+    race_definition, _ = deploy('event-based.bpmn', 'eventRace', 'event-package')
+    timer_definition, _ = deploy('timer.bpmn', 'timerRace', 'timer-package')
+    correlation_definition, _ = deploy('correlation.bpmn', 'correlatedOrder', 'correlation-package')
+    boundary_definition, _ = deploy('boundary.bpmn', 'boundaryReview', 'boundary-package')
+    boundary_correlation, _ = deploy('boundary-correlation.bpmn', 'correlatedBoundary', 'boundary-message-package')
+    receive_definition, _ = deploy('boundary-receive.bpmn', 'boundaryReceive', 'boundary-receive-package')
+    embedded_definition, _ = deploy('subprocess.bpmn', 'embeddedReview', 'embedded-package')
+    scoped_data_definition, _ = deploy('subprocess-data.bpmn', 'scopedAssessment', 'scoped-data-package')
+    quote_definition, _ = deploy('choreography-reply-retry.bpmn', 'quoteRetry', 'quote-retry-package')
+    graph = {'id': 'parallel', 'version': 'v1', 'initial': 'done', 'steps': {'done': {}}}
+    collision = {'op': 'workflowPublish', 'tenant': 'A', 'ik': 'token-compact-collision', 'graph': graph}
+    assert request(collision, 409)['outcome'] == 'workflow-conflict'
+    assert request({'op': 'workflowDefinition', **definition}) == publication
+
+    pin = {**definition, 'instance': 'parallel-case'}
+    query = {'op': 'workflowState', 'tenant': 'A', 'instance': pin['instance']}
+    original_data = {'quantity': 125.5, 'verified': True, 'reference': 'order-42'}
+    begun = {'op': 'workflowTokenStart', **pin, 'at': 100, 'ik': 'token-start', 'values': original_data}
+    request(begun, 403, outside)
+    started = request(begun)
+    assert request(begun) == started
+    active = request(query)['state']
+    assert active['programFingerprint'] == publication['program']['fingerprint']
+    assert active['state'] == 'waiting' and active['dataRevision'] == started['revision']
+    assert active['data'] == original_data
+    assert [task['element'] for task in active['work']] == ['approve', 'check']
+
+    race_pin = {**race_definition, 'instance': 'event-case'}
+    race_query = {'op': 'workflowState', 'tenant': 'A', 'instance': race_pin['instance']}
+    request({'op': 'workflowTokenStart', **race_pin, 'at': 100, 'ik': 'event-start', 'values': {}})
+    armed = request(race_query)['state']
+    assert [task['trigger'] for task in armed['work']] == ['readySignal', 'cancelRequest']
+    timer_pin = {**timer_definition, 'instance': 'timer-case'}
+    timer_query = {'op': 'workflowState', 'tenant': 'A', 'instance': timer_pin['instance']}
+    timer_start = {'op': 'workflowTokenStart', **timer_pin, 'at': 100, 'ik': 'timer-start', 'values': {}}
+    request(timer_start)
+    timer_armed = request(timer_query)['state']
+    deadline = timer_armed['work'][1]
+    assert deadline['element'] == 'deadline' and deadline['due'] == 5350
+    fire = {'op': 'workflowTokenFire', **timer_pin, 'at': 5350, 'ik': 'timer-fire',
+            'expected': 1, 'activation': deadline['activation']}
+    assert request({**fire, 'at': 5349, 'ik': 'timer-too-early'}, 409)['outcome'] == 'workflow-invalid'
+    assert request(timer_query)['state'] == timer_armed
+    future = int(time.time() * 1000) + 60_000
+    request({**timer_start, 'instance': 'future-timer', 'at': future, 'ik': 'future-timer-start'})
+    future_query = {**timer_query, 'instance': 'future-timer', 'at': future}
+    future_work = request(future_query)['state']['work'][1]
+    assert request({**fire, 'instance': 'future-timer', 'activation': future_work['activation'],
+                    'at': future_work['due'], 'ik': 'future-timer-fire'}, 409)['outcome'] == 'workflow-invalid'
+    correlation_pin = {**correlation_definition, 'instance': 'correlated-case'}
+    correlation_query = {'op': 'workflowState', 'tenant': 'A', 'instance': correlation_pin['instance']}
+    request({'op': 'workflowTokenStart', **correlation_pin, 'at': 100, 'ik': 'correlation-start',
+             'values': {'order': 'supplier-42', 'attempt': 1}})
+    amendment, listening = request(correlation_query)['state']['work']
+    request({'op': 'workflowTokenComplete', **correlation_pin, 'at': 200, 'ik': 'correlation-amendment',
+             'expected': 1, 'activation': amendment['activation'], 'values': {'newAttempt': 2}})
+    subscription = request(correlation_query)['state']
+    ack = {'op': 'workflowTokenDeliver', **correlation_pin, 'at': 300, 'ik': 'correlation-deliver',
+           'expected': 2, 'ref': 'acknowledgement',
+           'values': {'incomingOrder': 'supplier-42', 'incomingAttempt': 2}}
+    assert listening['correlated'] and subscription['work'] == [listening] and subscription['data']['attempt'] == 2
+    unbound = {key: value for key, value in ack.items() if key != 'values'}
+    unbound.update(op='workflowTokenTrigger', activation=subscription['work'][0]['activation'],
+                   ik='correlation-unbound')
+    assert request(unbound, 409)['outcome'] == 'workflow-invalid'
+    for reason, order, attempt in (('stale', 'supplier-42', 1), ('typed', 'supplier-42', '2'),
+                                   ('other', 'supplier-43', 2)):
+        incoming = {'incomingOrder': order, 'incomingAttempt': attempt}
+        assert request({**ack, 'values': incoming, 'ik': f'correlation-{reason}'}, 409)['outcome'] == 'workflow-invalid'
+    assert request(correlation_query)['state'] == subscription
+
+    def boundary_case(instance, definition, values=None):
+        body = {**definition, 'instance': instance}
+        lookup = {'op': 'workflowState', 'tenant': 'A', 'instance': instance}
+        request({'op': 'workflowTokenStart', **body, 'at': 100, 'ik': f'{instance}-start', 'values': values or {}})
+        state = request(lookup)['state']
+        return body, lookup, {task['element']: task for task in state['work']}
+
+    kept_pin, kept_query, kept_work = boundary_case('boundary-continues', boundary_definition)
+    owner = kept_work['review']['activation']
+    reminder = kept_work['reminder']
+    assert reminder['attachedTo'] == owner and reminder['due'] == 2100
+    remind = {'op': 'workflowTokenFire', **kept_pin, 'at': 2100, 'ik': 'boundary-reminder-fired',
+              'expected': 1, 'activation': reminder['activation']}
+    reminded = request(remind)
+    kept = request(kept_query)['state']
+    assert {task['element'] for task in kept['work']} == {'review', 'status', 'deadline', 'cancel', 'reminderTask'}
+
+    cancelled_pin, cancelled_query, cancelled_work = boundary_case('boundary-interrupts', boundary_definition)
+    cancelled_armed = request(cancelled_query)['state']
+    boundary_pin, boundary_query, boundary_work = boundary_case(
+        'boundary-correlates', boundary_correlation, {'order': 'supplier-42'})
+    correlated_armed = request(boundary_query)['state']
+    assert boundary_work['cancel']['correlated']
+    assert boundary_work['cancel']['attachedTo'] == boundary_work['review']['activation']
+    receive_pin, receive_query, receive_work = boundary_case('boundary-receive-case', receive_definition)
+    receive_armed = request(receive_query)['state']
+    assert receive_work['deadline']['attachedTo'] == receive_work['inbox']['activation']
+
+    embedded_pin, embedded_query, embedded_work = boundary_case('embedded-case', embedded_definition)
+    embedded_armed = request(embedded_query)['state']
+    outer, inner = embedded_armed['scopes']
+    assert (outer['node'], outer['parent'], inner['node'], inner['parent']) == ('review', 0, 'supplier', outer['id'])
+    assert embedded_work['human']['scope'] == outer['id'] and embedded_work['reply']['scope'] == inner['id']
+    assert embedded_work['deadline']['attachedTo'] == outer['id']
+    finish_human = {'op': 'workflowTokenComplete', **embedded_pin, 'at': 200, 'ik': 'embedded-human',
+                    'expected': 1, 'activation': embedded_work['human']['activation'], 'values': {}}
+    assert request({**finish_human, 'activation': outer['id'], 'ik': 'embedded-direct'}, 409)['outcome'] == 'workflow-invalid'
+
+    abort_pin, abort_query, abort_work = boundary_case('embedded-abort-case', embedded_definition)
+    request({**finish_human, **abort_pin, 'ik': 'embedded-abort-human',
+             'activation': abort_work['human']['activation']})
+    request({'op': 'workflowTokenFire', **abort_pin, 'at': 2100, 'ik': 'embedded-observe',
+             'expected': 2, 'activation': abort_work['observe']['activation']})
+    abort_waiting = request(abort_query)['state']
+    observer, = (task for task in abort_waiting['work'] if task['element'] == 'observer')
+    assert len(abort_waiting['scopes']) == 2 and 'scope' not in observer
+    assert abort_waiting['scopes'][0]['tokens'] == {'humanFinished': 1}
+
+    scoped_input = {'orderAmount': 125.5, 'decision': 'pending'}
+
+    def scoped_data_case(instance):
+        body, lookup, waiting = boundary_case(instance, scoped_data_definition, scoped_input)
+        assert waiting['stage']['inputs'] == {'amountInput': 125.5}
+        request({'op': 'workflowTokenComplete', **body, 'at': 200, 'ik': f'{instance}-stage',
+                 'expected': 1, 'activation': waiting['stage']['activation'], 'values': {'stagedOutput': 84}})
+        inspecting = request(lookup)['state']
+        inspector, = (task for task in inspecting['work'] if task['element'] == 'inspect')
+        outer, inner = inspecting['scopes']
+        assert inspecting['data'] == scoped_input and outer['data'] == {'draftScore': 84}
+        assert 'data' not in inner and inspector['inputs'] == {'candidateInput': 84}
+        check_score = {'op': 'workflowTokenComplete', **body, 'at': 300, 'ik': f'{instance}-inspect',
+                       'expected': 2, 'activation': inspector['activation'], 'values': {'checkedOutput': 92}}
+        return body, lookup, waiting['deadline'], check_score
+
+    data_pin, data_query, _, check_score = scoped_data_case('scoped-data-normal')
+    discard_pin, discard_query, discard_deadline, check_discard = scoped_data_case('scoped-data-cancel')
+    request(check_discard)
+    discard_waiting = request(discard_query)['state']
+    assert discard_waiting['scopes'][1]['data'] == {'checkedScore': 92}
+
+    first, second = [task['activation'] for task in active['work']]
+    finish_first = {'op': 'workflowTokenComplete', **pin, 'at': 200, 'ik': 'token-first',
+                    'expected': 1, 'activation': first, 'values': {}}
+    wrong = {**finish_first, 'ik': 'token-wrong', 'activation': 100}
+    assert request(wrong, 409)['outcome'] == 'workflow-invalid'
+    assert request(query)['state'] == active
+
+    quote_pin = {**quote_definition, 'instance': 'quote-retry'}
+    quote_query = {'op': 'workflowState', 'tenant': 'A', 'instance': quote_pin['instance']}
+    request({'op': 'workflowTokenStart', **quote_pin, 'at': 100, 'ik': 'quote-start', 'values': {}})
+    prepare, = request(quote_query)['state']['work']
+
+    def quote_message(expected, work, ref, at, key):
+        return {'op': 'workflowTokenTrigger', **quote_pin, 'at': at, 'ik': key, 'expected': expected,
+                'activation': work['activation'], 'ref': ref}
+
+    request(quote_message(1, prepare, 'invite', 110, 'quote-invite'))
+    request(quote_message(2, prepare, 'ready', 120, 'quote-ready'))
+    expired_quote, quote_timeout = request(quote_query)['state']['work']
+    assert expired_quote['trigger'] == 'requestQuote' and quote_timeout['due'] == 1120
+    request(quote_message(3, expired_quote, 'requestQuote', 130, 'quote-first-request'))
+
+    terminate_definition, _ = deploy('terminate-process.bpmn', 'terminateProcess', 'terminate-package')
+    terminate_pin, terminate_query, terminate_work = boundary_case('terminate-case', terminate_definition)
+    stage_termination = {'op': 'workflowTokenComplete', **terminate_pin, 'at': 200, 'ik': 'terminate-stage',
+                         'expected': 1, 'activation': terminate_work['stage']['activation'], 'values': {}}
+
+    original_leader = until(leader)
+    lagging = next(i for i in range(3) if i != original_leader)
+    stop(lagging)
+    partial_receipt = request(finish_first)
+    embedded_receipt = request(finish_human)
+    score_receipt = request(check_score)
+    staged_termination_receipt = request(stage_termination)
+    terminate_waiting = request(terminate_query)['state']
+    assert terminate_waiting['tokens'] == {'staged': 1} and len(terminate_waiting['scopes']) == 1
+    scoped_waiting = request(data_query)['state']
+    assert scoped_waiting['data'] == scoped_input
+    assert [scope['data'] for scope in scoped_waiting['scopes']] == [{'draftScore': 84}, {'checkedScore': 92}]
+    publisher, = (task for task in scoped_waiting['work'] if task['element'] == 'publish')
+    assert publisher['inputs'] == {'scoreInput': 92}
+    assert ('flow.take', 'priorityFlow') in {(event['type'], event['element']) for event in scoped_waiting['trace']}
+    embedded_marked = request(embedded_query)['state']
+    assert embedded_marked['scopes'] == [{**outer, 'tokens': {'humanFinished': 1}}, inner]
+    assert not embedded_marked['tokens'] and not embedded_marked['terminal']
+    marked = request(query)['state']
+    assert marked['state'] == 'waiting' and marked['tokens'] == {'approved': 1}
+    assert marked['work'] == [active['work'][1]]
+    request({'op': 'workflowTokenFire', **quote_pin, 'at': 1120, 'ik': 'quote-retry',
+             'expected': 4, 'activation': quote_timeout['activation']})
+    current_quote, _ = request(quote_query)['state']['work']
+    assert current_quote['activation'] > expired_quote['activation']
+    second_request = quote_message(5, current_quote, 'requestQuote', 1130, 'quote-second-request')
+    second_request_receipt = request(second_request)
+    quote_waiting = request(quote_query)['state']
+    assert quote_waiting['work'][0] == {**current_quote, 'trigger': 'returnQuote'}
+    snapshot = call(original_leader, 'compact')['base']
+    assert snapshot >= second_request_receipt['revision'] > score_receipt['revision']
+    assert score_receipt['revision'] > embedded_receipt['revision'] > partial_receipt['revision']
+    start(lagging)
+    until(lambda: True if call(lagging, 'status')['base'] >= snapshot else None)
+    stop(original_leader)
+    assert request(query)['state'] == marked
+    assert request(race_query)['state'] == armed
+    assert request(timer_query)['state'] == timer_armed
+    assert request(correlation_query)['state'] == subscription
+    assert request(kept_query)['state'] == kept and request(remind) == reminded
+    assert request(cancelled_query)['state'] == cancelled_armed
+    assert request(boundary_query)['state'] == correlated_armed
+    assert request(receive_query)['state'] == receive_armed
+    assert request(embedded_query)['state'] == embedded_marked and request(finish_human) == embedded_receipt
+    assert request(abort_query)['state'] == abort_waiting
+    assert request(data_query)['state'] == scoped_waiting and request(check_score) == score_receipt
+    assert request(discard_query)['state'] == discard_waiting
+    assert request(finish_first) == partial_receipt
+    assert request(quote_query)['state'] == quote_waiting and request(second_request) == second_request_receipt
+    assert request(terminate_query)['state'] == terminate_waiting
+    assert request(stage_termination) == staged_termination_receipt
+    abort_process = {**stage_termination, 'at': 300, 'ik': 'terminate-process', 'expected': 2,
+                     'activation': terminate_work['abort']['activation']}
+    terminate_receipt = request(abort_process)
+    assert request(abort_process) == terminate_receipt
+    terminated = request(terminate_query)['state']
+    assert terminated['terminal'] and terminated['state'] == 'terminated' and terminated['instanceRevision'] == 3
+    assert not terminated['tokens'] and not terminated['work'] and not terminated.get('scopes')
+    termination_trace = {(event['type'], event['element']) for event in terminated['trace']}
+    assert {('scope.terminate', 'abortEnd'), ('activity.discard', 'deadline'),
+            ('activity.discard', 'release'), ('activity.discard', 'race')} <= termination_trace
+    stale_timer = {'op': 'workflowTokenFire', **terminate_pin, 'at': 5100, 'ik': 'terminate-withdrawn-deadline',
+                   'expected': 3, 'activation': terminate_work['deadline']['activation']}
+    assert request(stale_timer, 409)['outcome'] == 'workflow-finished'
+    assert request({**terminate_query, 'revision': staged_termination_receipt['revision']})['state'] == terminate_waiting
+    late_reply = quote_message(6, expired_quote, 'returnQuote', 1140, 'quote-late-reply')
+    assert request(late_reply, 409)['outcome'] == 'workflow-invalid'
+    assert request(quote_query)['state'] == quote_waiting
+    current_reply = quote_message(6, current_quote, 'returnQuote', 1150, 'quote-current-reply')
+    quote_receipt = request(current_reply)
+    assert request(current_reply) == quote_receipt
+    duplicate_reply = quote_message(7, current_quote, 'returnQuote', 1160, 'quote-duplicate-reply')
+    assert request(duplicate_reply, 409)['outcome'] == 'workflow-finished'
+    quote_completed = request(quote_query)['state']
+    assert quote_completed['terminal'] and not quote_completed['work'] and quote_completed['instanceRevision'] == 7
+    assert {'type': 'choreography.reply', 'element': 'returnQuote',
+            'activation': current_quote['activation']} in quote_completed['trace']
+    stale = {**finish_first, 'activation': second, 'ik': 'token-stale'}
+    assert request(stale, 409)['outcome'] == 'workflow-conflict'
+
+    trigger = {'op': 'workflowTokenTrigger', **race_pin, 'at': 200, 'ik': 'event-win',
+               'expected': 1, 'activation': armed['work'][1]['activation'], 'ref': 'cancelRequest'}
+    # Token endpoints must keep the same tenant boundary after failover;
+    # unauthorized reads or signals cannot consume another tenant's wait.
+    request(race_query, 403, outside)
+    request(trigger, 403, outside)
+    assert request(race_query)['state'] == armed
+    fired = request(trigger)
+    assert request(trigger) == fired
+    request({**trigger, 'ref': 'readySignal'}, 409)
+    race_done = request(race_query)['state']
+    assert race_done['terminal'] and not race_done['work']
+    race_trace = {(event['type'], event['element']) for event in race_done['trace']}
+    assert ('activity.discard', 'ready') in race_trace and ('flow.take', 'cancelWork') in race_trace
+    timer_receipt = request(fire)
+    assert request(fire) == timer_receipt
+    timer_done = request(timer_query)['state']
+    timer_trace = {(event['type'], event['element']) for event in timer_done['trace']}
+    assert timer_done['terminal'] and not timer_done['work']
+    assert ('activity.timeout', 'deadline') in timer_trace and ('activity.discard', 'reply') in timer_trace
+    correlated_receipt = request(ack)
+    assert request(ack) == correlated_receipt
+    correlated = request(correlation_query)['state']
+    assert correlated['terminal'] and correlated['data']['attempt'] == 2
+    assert ('activity.catch', 'received') in {(event['type'], event['element']) for event in correlated['trace']}
+
+    duplicate = {**remind, 'expected': 2, 'ik': 'boundary-reminder-again'}
+    assert request(duplicate, 409)['outcome'] == 'workflow-invalid'
+    signal = {'op': 'workflowTokenTrigger', **kept_pin, 'at': 2200, 'ik': 'boundary-status-delivered',
+              'expected': 2, 'activation': kept_work['status']['activation'], 'ref': 'statusUpdate'}
+    signaled = request(signal)
+    assert request(signal) == signaled
+    current = request(kept_query)['state']
+    listener = next(task for task in current['work'] if task['element'] == 'status')
+    assert listener['activation'] != kept_work['status']['activation'] and listener['attachedTo'] == owner
+    assert 'reminder' not in {task['element'] for task in current['work']}
+    complete = {'op': 'workflowTokenComplete', **kept_pin, 'at': 2300, 'ik': 'boundary-normal-finish',
+                'expected': 3, 'activation': owner, 'values': {}}
+    request(complete)
+    handlers = request(kept_query)['state']
+    assert handlers['state'] == 'waiting' and {task['element'] for task in handlers['work']} == {'reminderTask', 'noticeTask'}
+    for expected, task in enumerate(handlers['work'], start=4):
+        request({**complete, 'expected': expected, 'activation': task['activation'], 'ik': f'boundary-branch-{expected}'})
+    assert request(kept_query)['state']['terminal']
+
+    expire = {'op': 'workflowTokenFire', **cancelled_pin, 'at': 5100, 'ik': 'boundary-expired',
+              'expected': 1, 'activation': cancelled_work['deadline']['activation']}
+    expiry = request(expire)
+    assert request(expire) == expiry
+    terminal = request(cancelled_query)['state']
+    trace = {(event['type'], event['element']) for event in terminal['trace']}
+    assert terminal['terminal'] and not terminal['work']
+    assert {('activity.discard', 'review'), ('activity.discard', 'reminder'), ('flow.take', 'expire')} <= trace
+    assert ('flow.take', 'finish') not in trace
+    request({**complete, **cancelled_pin, 'at': 5200, 'expected': 2, 'ik': 'boundary-cancelled-finish',
+             'activation': cancelled_work['review']['activation']}, 409)
+
+    cancel = {'op': 'workflowTokenDeliver', **boundary_pin, 'at': 200, 'ik': 'boundary-correlated-cancel',
+              'expected': 1, 'ref': 'cancellation', 'values': {'incomingOrder': 'supplier-42'}}
+    request(cancel, 403, outside)
+    assert request({**cancel, 'ik': 'boundary-unmatched-cancel', 'values': {'incomingOrder': 'supplier-43'}},
+                   409)['outcome'] == 'workflow-invalid'
+    assert request(boundary_query)['state'] == correlated_armed
+    cancellation = request(cancel)
+    assert request(cancel) == cancellation
+    assert request(boundary_query)['state']['terminal']
+
+    receive = {'op': 'workflowTokenTrigger', **receive_pin, 'at': 200, 'ik': 'boundary-receive-response',
+               'expected': 1, 'activation': receive_work['inbox']['activation'], 'ref': 'shipmentResponse'}
+    response = request(receive)
+    assert request(receive) == response
+    received = request(receive_query)['state']
+    assert received['terminal'] and not received['work']
+    assert ('activity.discard', 'deadline') in {(event['type'], event['element']) for event in received['trace']}
+
+    reply = {'op': 'workflowTokenTrigger', **embedded_pin, 'at': 300, 'ik': 'embedded-reply',
+             'expected': 2, 'activation': embedded_work['reply']['activation'], 'ref': 'replySignal'}
+    replied = request(reply)
+    assert request(reply) == replied
+    closed = request(embedded_query)['state']
+    taken = [item['element'] for item in closed['trace'] if item['type'] == 'flow.take']
+    assert closed['terminal'] and not closed['work'] and not closed.get('scopes')
+    assert taken.count('accepted') == 1 and 'reviewFinished' in taken
+    assert request({**embedded_query, 'revision': embedded_receipt['revision']})['state'] == embedded_marked
+    request(embedded_query, 403, outside)
+
+    interrupt = {'op': 'workflowTokenFire', **abort_pin, 'at': 5100, 'ik': 'embedded-interrupt',
+                 'expected': 3, 'activation': abort_work['deadline']['activation']}
+    interrupted = request(interrupt)
+    assert request(interrupt) == interrupted
+    withdrawn = request(abort_query)['state']
+    discarded = {item['element'] for item in withdrawn['trace'] if item['type'] == 'activity.discard'}
+    assert withdrawn['work'] == [observer] and not withdrawn.get('scopes')
+    assert {'review', 'supplier', 'supplierRace', 'reply', 'late'} <= discarded
+    assert not any(item['type'] in ('flow.take', 'activity.end') and
+                   item['element'] in ('join', 'reviewFinished', 'accepted') for item in withdrawn['trace'])
+    assert request({**reply, **abort_pin, 'at': 5200, 'ik': 'embedded-withdrawn-reply',
+                    'expected': 4, 'activation': abort_work['reply']['activation']}, 409)['outcome'] == 'workflow-invalid'
+    assert request({**interrupt, 'at': 20100, 'ik': 'embedded-withdrawn-timer',
+                    'expected': 4, 'activation': abort_work['late']['activation']}, 409)['outcome'] == 'workflow-invalid'
+    assert request(abort_query)['state'] == withdrawn
+    request({**finish_human, **abort_pin, 'at': 5200, 'ik': 'embedded-observer',
+             'expected': 4, 'activation': observer['activation']})
+    assert request(abort_query)['state']['terminal']
+
+    publish = {'op': 'workflowTokenComplete', **data_pin, 'at': 400, 'ik': 'scoped-data-publish',
+               'expected': 3, 'activation': publisher['activation'], 'values': {'decisionOutput': 'approved'}}
+    result = request(publish)
+    assert request(publish) == result
+    reporting = request(data_query)['state']
+    assert not reporting.get('scopes') and reporting['data'] == {**scoped_input, 'decision': 'approved'}
+    report, = reporting['work']
+    assert report['inputs'] == {'decisionInput': 'approved'}
+    request({**publish, 'at': 500, 'ik': 'scoped-data-report', 'expected': 4,
+             'activation': report['activation'], 'values': {}})
+    assert request(data_query)['state']['terminal']
+    assert request({**data_query, 'revision': score_receipt['revision']})['state'] == scoped_waiting
+    request(data_query, 403, outside)
+
+    request({'op': 'workflowTokenFire', **discard_pin, 'at': 5100, 'ik': 'scoped-data-discard',
+             'expected': 3, 'activation': discard_deadline['activation']})
+    discarded = request(discard_query)['state']
+    assert discarded['terminal'] and not discarded.get('scopes') and discarded['data'] == scoped_input
+    assert ('activity.discard', 'publish') in {(event['type'], event['element']) for event in discarded['trace']}
+
+    finish_second = {**finish_first, 'at': 300, 'ik': 'token-second', 'expected': 2, 'activation': second}
+    last = request(finish_second)
+    final = request(query)['state']
+    assert final['terminal'] and final['state'] == 'completed' and final['dataRevision'] == last['revision']
+    assert final['instanceRevision'] == 3 and not final['tokens'] and not final['work']
+    assert final['data'] == original_data
+    assert request({**query, 'revision': partial_receipt['revision']})['state'] == marked
+    assert request({**query, 'at': 150})['state'] == active
+    request(query, 403, outside)
+    start(original_leader)
+    print('PASS: durable BPMN scope markings, boundary and correlation waits, receipts and history across snapshot catch-up and failover')

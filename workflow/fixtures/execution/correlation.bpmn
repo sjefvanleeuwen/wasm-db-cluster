@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+                  xmlns:ord="urn:raftdb:correlation"
+                  id="correlationDefinitions" targetNamespace="urn:raftdb:correlation">
+  <bpmn:message id="acknowledgement"/>
+  <bpmn:correlationProperty id="orderProperty" type="xsd:string">
+    <bpmn:correlationPropertyRetrievalExpression messageRef="ord:acknowledgement">
+      <bpmn:messagePath>$incomingOrder</bpmn:messagePath>
+    </bpmn:correlationPropertyRetrievalExpression>
+  </bpmn:correlationProperty>
+  <bpmn:correlationProperty id="attemptProperty" type="xsd:double">
+    <bpmn:correlationPropertyRetrievalExpression messageRef="ord:acknowledgement">
+      <bpmn:messagePath>$incomingAttempt</bpmn:messagePath>
+    </bpmn:correlationPropertyRetrievalExpression>
+  </bpmn:correlationProperty>
+  <bpmn:process id="correlatedOrder" isExecutable="true">
+    <bpmn:startEvent id="start"/>
+    <bpmn:dataObject id="order"/>
+    <bpmn:dataObject id="attempt"/>
+    <bpmn:parallelGateway id="fork"/>
+    <bpmn:userTask id="amend">
+      <bpmn:ioSpecification>
+        <bpmn:dataOutput id="newAttempt"/>
+        <bpmn:inputSet/>
+        <bpmn:outputSet><bpmn:dataOutputRefs>newAttempt</bpmn:dataOutputRefs></bpmn:outputSet>
+      </bpmn:ioSpecification>
+      <bpmn:dataOutputAssociation id="mapAttempt">
+        <bpmn:sourceRef>newAttempt</bpmn:sourceRef>
+        <bpmn:targetRef>attempt</bpmn:targetRef>
+      </bpmn:dataOutputAssociation>
+    </bpmn:userTask>
+    <bpmn:intermediateCatchEvent id="received">
+      <bpmn:messageEventDefinition messageRef="ord:acknowledgement"/>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:endEvent id="end"/>
+    <bpmn:endEvent id="amended"/>
+    <bpmn:sequenceFlow id="entry" sourceRef="start" targetRef="fork"/>
+    <bpmn:sequenceFlow id="toAmend" sourceRef="fork" targetRef="amend"/>
+    <bpmn:sequenceFlow id="waitReply" sourceRef="fork" targetRef="received"/>
+    <bpmn:sequenceFlow id="amendDone" sourceRef="amend" targetRef="amended"/>
+    <bpmn:sequenceFlow id="fulfilled" sourceRef="received" targetRef="end"/>
+    <bpmn:correlationSubscription correlationKeyRef="ord:orderAttemptKey">
+      <bpmn:correlationPropertyBinding correlationPropertyRef="ord:orderProperty">
+        <bpmn:dataPath>$order</bpmn:dataPath>
+      </bpmn:correlationPropertyBinding>
+      <bpmn:correlationPropertyBinding correlationPropertyRef="ord:attemptProperty">
+        <bpmn:dataPath>$attempt</bpmn:dataPath>
+      </bpmn:correlationPropertyBinding>
+    </bpmn:correlationSubscription>
+  </bpmn:process>
+  <bpmn:collaboration id="supplier">
+    <bpmn:participant id="orders" processRef="ord:correlatedOrder"/>
+    <bpmn:participant id="externalSupplier"/>
+    <bpmn:messageFlow id="response" sourceRef="ord:externalSupplier" targetRef="ord:received" messageRef="ord:acknowledgement"/>
+    <bpmn:correlationKey id="orderAttemptKey">
+      <bpmn:correlationPropertyRef>ord:orderProperty</bpmn:correlationPropertyRef>
+      <bpmn:correlationPropertyRef>ord:attemptProperty</bpmn:correlationPropertyRef>
+    </bpmn:correlationKey>
+  </bpmn:collaboration>
+</bpmn:definitions>

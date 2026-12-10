@@ -1,0 +1,93 @@
+name: Workflow Engine CI
+on:
+  push:
+    paths:
+      - 'workflow/**'
+      - 'native-raft-runtime.cpp'
+      - 'native-runtime.cpp'
+      - 'native-*.h'
+      - 'query-kernel.cpp'
+      - 'query-aggregate.h'
+      - '.github/actions/wasmer/**'
+      - 'raft-node.cpp'
+      - 'state-machine.cpp'
+      - '.github/workflows/workflow-engine.yml'
+  pull_request:
+    paths:
+      - 'workflow/**'
+      - 'native-raft-runtime.cpp'
+      - 'native-runtime.cpp'
+      - 'native-*.h'
+      - 'query-kernel.cpp'
+      - 'query-aggregate.h'
+      - '.github/actions/wasmer/**'
+      - 'raft-node.cpp'
+      - 'state-machine.cpp'
+      - '.github/workflows/workflow-engine.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libxml2-dev nlohmann-json3-dev
+      - run: cmake -S workflow -B build/workflow -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build/workflow --parallel
+      - run: ctest --test-dir build/workflow --output-on-failure
+      - run: npm --prefix workflow/execution-check ci --ignore-scripts --no-audit --no-fund
+      - name: Compare BPMN token traces with an independent engine
+        env:
+          WORKFLOW_EXECUTE_COMMAND: '["../../build/workflow/workflow_bpmn_execute"]'
+        run: npm --prefix workflow/execution-check test
+      - run: build/workflow/workflow_benchmark
+
+  browser-wasm:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: emscripten-core/setup-emsdk@v15
+        with:
+          version: '5.0.1'
+      - run: |
+          mkdir -p build/workflow-web
+          em++ workflow/extension_tests.cpp -std=c++17 -O2 -fexceptions -sEXIT_RUNTIME=1 -sENVIRONMENT=web -o build/workflow-web/extension_tests.js
+          cp workflow/browser_smoke.html build/workflow-web/
+      - run: npm --prefix frontend install --no-audit --no-fund
+      - run: npm --prefix frontend exec -- playwright install --with-deps chromium
+      - run: npm --prefix workflow/editor ci --ignore-scripts --no-audit --no-fund
+      - run: npm --prefix workflow/editor test
+      - run: |
+          python3 -m http.server 8765 --directory build/workflow-web > /tmp/workflow-http.log 2>&1 &
+          trap 'kill $! || true' EXIT
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8765/browser_smoke.html >/dev/null && break; sleep 1; done
+          node workflow/browser_smoke.cjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: workflow-browser-wasm
+          path: build/workflow-web/
+  wasi-wasmer:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned WASI SDK
+        run: |
+          curl -fsSL https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz -o /tmp/wasi.tar.gz
+          echo 'b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4  /tmp/wasi.tar.gz' | sha256sum -c -
+          tar xzf /tmp/wasi.tar.gz -C /tmp
+      - name: Compile C++ WASI test
+        run: |
+          mkdir -p build/workflow-wasi
+          /tmp/wasi-sdk-34.0-x86_64-linux/bin/clang++ workflow/extension_tests.cpp -std=c++17 -O2 -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false -lunwind -o build/workflow-wasi/extension_tests.wasm
+          /tmp/wasi-sdk-34.0-x86_64-linux/bin/clang++ workflow/choreography_message_tests.cpp -std=c++17 -O2 -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false -lunwind -o build/workflow-wasi/choreography_message_tests.wasm
+      - name: Install the database's pinned Wasmer release
+        uses: ./.github/actions/wasmer
+      - name: Run WASI module in Wasmer
+        run: |
+          wasmer run build/workflow-wasi/extension_tests.wasm
+          wasmer run build/workflow-wasi/choreography_message_tests.wasm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: workflow-wasi
+          path: build/workflow-wasi/

@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" id="embeddedDefinitions"
+             targetNamespace="urn:raftdb:embedded-execution">
+  <signal id="replySignal" name="Reply"/>
+  <process id="embeddedReview" isExecutable="true">
+    <startEvent id="begin"><outgoing>startReview</outgoing></startEvent>
+    <subProcess id="review">
+      <incoming>startReview</incoming><outgoing>accepted</outgoing>
+      <startEvent id="reviewStart"><outgoing>openReview</outgoing></startEvent>
+      <parallelGateway id="fork">
+        <incoming>openReview</incoming><outgoing>askHuman</outgoing><outgoing>askSupplier</outgoing>
+      </parallelGateway>
+      <userTask id="human"><incoming>askHuman</incoming><outgoing>humanFinished</outgoing></userTask>
+      <subProcess id="supplier">
+        <incoming>askSupplier</incoming><outgoing>supplierFinished</outgoing>
+        <startEvent id="supplierStart"><outgoing>waitSupplier</outgoing></startEvent>
+        <eventBasedGateway id="supplierRace">
+          <incoming>waitSupplier</incoming><outgoing>listenReply</outgoing><outgoing>listenLate</outgoing>
+        </eventBasedGateway>
+        <intermediateCatchEvent id="reply">
+          <incoming>listenReply</incoming><outgoing>supplierAnswered</outgoing>
+          <signalEventDefinition signalRef="replySignal"/>
+        </intermediateCatchEvent>
+        <intermediateCatchEvent id="late">
+          <incoming>listenLate</incoming><outgoing>supplierLate</outgoing>
+          <timerEventDefinition><timeDuration>PT20S</timeDuration></timerEventDefinition>
+        </intermediateCatchEvent>
+        <endEvent id="answerEnd"><incoming>supplierAnswered</incoming></endEvent>
+        <endEvent id="lateEnd"><incoming>supplierLate</incoming></endEvent>
+        <sequenceFlow id="waitSupplier" sourceRef="supplierStart" targetRef="supplierRace"/>
+        <sequenceFlow id="listenReply" sourceRef="supplierRace" targetRef="reply"/>
+        <sequenceFlow id="listenLate" sourceRef="supplierRace" targetRef="late"/>
+        <sequenceFlow id="supplierAnswered" sourceRef="reply" targetRef="answerEnd"/>
+        <sequenceFlow id="supplierLate" sourceRef="late" targetRef="lateEnd"/>
+      </subProcess>
+      <parallelGateway id="join">
+        <incoming>humanFinished</incoming><incoming>supplierFinished</incoming><outgoing>reviewFinished</outgoing>
+      </parallelGateway>
+      <endEvent id="reviewEnd"><incoming>reviewFinished</incoming></endEvent>
+      <sequenceFlow id="openReview" sourceRef="reviewStart" targetRef="fork"/>
+      <sequenceFlow id="askHuman" sourceRef="fork" targetRef="human"/>
+      <sequenceFlow id="askSupplier" sourceRef="fork" targetRef="supplier"/>
+      <sequenceFlow id="humanFinished" sourceRef="human" targetRef="join"/>
+      <sequenceFlow id="supplierFinished" sourceRef="supplier" targetRef="join"/>
+      <sequenceFlow id="reviewFinished" sourceRef="join" targetRef="reviewEnd"/>
+    </subProcess>
+    <boundaryEvent id="deadline" attachedToRef="review">
+      <outgoing>expired</outgoing><timerEventDefinition><timeDuration>PT5S</timeDuration></timerEventDefinition>
+    </boundaryEvent>
+    <boundaryEvent id="observe" attachedToRef="review" cancelActivity="false">
+      <outgoing>inspect</outgoing><timerEventDefinition><timeDuration>PT2S</timeDuration></timerEventDefinition>
+    </boundaryEvent>
+    <userTask id="observer"><incoming>inspect</incoming><outgoing>observationDone</outgoing></userTask>
+    <endEvent id="acceptedEnd"><incoming>accepted</incoming></endEvent>
+    <endEvent id="expiredEnd"><incoming>expired</incoming></endEvent>
+    <endEvent id="observationEnd"><incoming>observationDone</incoming></endEvent>
+    <sequenceFlow id="startReview" sourceRef="begin" targetRef="review"/>
+    <sequenceFlow id="accepted" sourceRef="review" targetRef="acceptedEnd"/>
+    <sequenceFlow id="expired" sourceRef="deadline" targetRef="expiredEnd"/>
+    <sequenceFlow id="inspect" sourceRef="observe" targetRef="observer"/>
+    <sequenceFlow id="observationDone" sourceRef="observer" targetRef="observationEnd"/>
+  </process>
+</definitions>

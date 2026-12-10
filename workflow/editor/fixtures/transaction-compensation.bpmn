@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  id="ReservationCompensation" targetNamespace="urn:raftdb:transaction:compensation">
+  <bpmn:compensateEventDefinition id="UndoDefinition"/>
+  <bpmn:process id="Booking" name="Roll back a booking">
+    <bpmn:startEvent id="Start"/>
+    <bpmn:transaction id="Reservation" name="Reserve room" method="##Compensate">
+      <bpmn:startEvent id="BeginReservation"/>
+      <bpmn:serviceTask id="ReserveRoom" name="Reserve a room"/>
+      <bpmn:boundaryEvent id="Compensation" attachedToRef="ReserveRoom">
+        <bpmn:eventDefinitionRef>UndoDefinition</bpmn:eventDefinitionRef>
+      </bpmn:boundaryEvent>
+      <bpmn:serviceTask id="ReleaseRoom" name="Release the room" isForCompensation="true"/>
+      <bpmn:endEvent id="CancelReservation" name="Reject reservation">
+        <bpmn:cancelEventDefinition/>
+      </bpmn:endEvent>
+      <bpmn:sequenceFlow id="BeginReservationFlow" sourceRef="BeginReservation" targetRef="ReserveRoom"/>
+      <bpmn:sequenceFlow id="RejectBooking" sourceRef="ReserveRoom" targetRef="CancelReservation"/>
+      <bpmn:association id="UndoAssociation" sourceRef="Compensation" targetRef="ReleaseRoom" associationDirection="One"/>
+    </bpmn:transaction>
+    <bpmn:boundaryEvent id="RolledBack" attachedToRef="Reservation"><bpmn:cancelEventDefinition/></bpmn:boundaryEvent>
+    <bpmn:task id="Notify" name="Offer another room"/>
+    <bpmn:endEvent id="Done"/>
+    <bpmn:sequenceFlow id="StartBooking" sourceRef="Start" targetRef="Reservation"/>
+    <bpmn:sequenceFlow id="OfferAlternative" sourceRef="RolledBack" targetRef="Notify"/>
+    <bpmn:sequenceFlow id="CompleteBooking" sourceRef="Notify" targetRef="Done"/>
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="BookingDiagram">
+    <bpmndi:BPMNPlane id="BookingPlane" bpmnElement="Booking">
+      <bpmndi:BPMNShape id="StartShape" bpmnElement="Start"><dc:Bounds x="52" y="160" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ReservationShape" bpmnElement="Reservation" isExpanded="true"><dc:Bounds x="132" y="80" width="550" height="265"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="BeginShape" bpmnElement="BeginReservation"><dc:Bounds x="173" y="160" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ReserveShape" bpmnElement="ReserveRoom"><dc:Bounds x="285" y="142" width="135" height="72"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="CompensationShape" bpmnElement="Compensation"><dc:Bounds x="341" y="196" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ReleaseShape" bpmnElement="ReleaseRoom"><dc:Bounds x="290" y="250" width="135" height="72"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="CancelShape" bpmnElement="CancelReservation"><dc:Bounds x="550" y="160" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RolledBackShape" bpmnElement="RolledBack"><dc:Bounds x="550" y="327" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="NotifyShape" bpmnElement="Notify"><dc:Bounds x="625" y="382" width="135" height="72"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="DoneShape" bpmnElement="Done"><dc:Bounds x="805" y="400" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="StartBookingEdge" bpmnElement="StartBooking"><di:waypoint x="88" y="178"/><di:waypoint x="132" y="178"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="BeginReservationEdge" bpmnElement="BeginReservationFlow"><di:waypoint x="209" y="178"/><di:waypoint x="285" y="178"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RejectBookingEdge" bpmnElement="RejectBooking"><di:waypoint x="420" y="178"/><di:waypoint x="550" y="178"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="UndoEdge" bpmnElement="UndoAssociation"><di:waypoint x="359" y="232"/><di:waypoint x="359" y="250"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="OfferAlternativeEdge" bpmnElement="OfferAlternative"><di:waypoint x="568" y="363"/><di:waypoint x="568" y="418"/><di:waypoint x="625" y="418"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="CompleteBookingEdge" bpmnElement="CompleteBooking"><di:waypoint x="760" y="418"/><di:waypoint x="805" y="418"/></bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

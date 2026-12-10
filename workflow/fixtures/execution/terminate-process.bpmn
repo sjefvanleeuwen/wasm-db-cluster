@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" id="terminateProcessDefinitions"
+             targetNamespace="urn:raftdb:terminate-process">
+  <signal id="releaseSignal" name="Release"/>
+  <process id="terminateProcess" isExecutable="true">
+    <startEvent id="begin"/>
+    <parallelGateway id="fork"/>
+    <userTask id="abort"/>
+    <endEvent id="abortEnd"><terminateEventDefinition/></endEvent>
+    <userTask id="stage"/>
+    <subProcess id="review">
+      <startEvent id="reviewStart"/>
+      <eventBasedGateway id="race"/>
+      <intermediateCatchEvent id="deadline">
+        <timerEventDefinition><timeDuration>PT5S</timeDuration></timerEventDefinition>
+      </intermediateCatchEvent>
+      <intermediateCatchEvent id="release"><signalEventDefinition signalRef="releaseSignal"/></intermediateCatchEvent>
+      <endEvent id="reviewEnd"/>
+      <sequenceFlow id="reviewReady" sourceRef="reviewStart" targetRef="race"/>
+      <sequenceFlow id="toDeadline" sourceRef="race" targetRef="deadline"/>
+      <sequenceFlow id="toRelease" sourceRef="race" targetRef="release"/>
+      <sequenceFlow id="deadlineWon" sourceRef="deadline" targetRef="reviewEnd"/>
+      <sequenceFlow id="releaseWon" sourceRef="release" targetRef="reviewEnd"/>
+    </subProcess>
+    <parallelGateway id="join"/>
+    <endEvent id="done"/>
+    <sequenceFlow id="started" sourceRef="begin" targetRef="fork"/>
+    <sequenceFlow id="toAbort" sourceRef="fork" targetRef="abort"/>
+    <sequenceFlow id="abortRequested" sourceRef="abort" targetRef="abortEnd"/>
+    <sequenceFlow id="toStage" sourceRef="fork" targetRef="stage"/>
+    <sequenceFlow id="toReview" sourceRef="fork" targetRef="review"/>
+    <sequenceFlow id="staged" sourceRef="stage" targetRef="join"/>
+    <sequenceFlow id="reviewed" sourceRef="review" targetRef="join"/>
+    <sequenceFlow id="joined" sourceRef="join" targetRef="done"/>
+  </process>
+</definitions>

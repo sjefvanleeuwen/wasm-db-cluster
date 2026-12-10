@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  id="ShipmentDefinitions" targetNamespace="urn:raftdb:choreography:boundary">
+  <bpmn:choreography id="Booking" name="Book loading">
+    <bpmn:participant id="Sender" name="Sender"/>
+    <bpmn:participant id="Carrier" name="Carrier"/>
+    <bpmn:participant id="Broker" name="Broker"/>
+    <bpmn:messageFlow id="BookingRequest" sourceRef="Sender" targetRef="Carrier"/>
+    <bpmn:messageFlow id="LoadingRequest" sourceRef="Sender" targetRef="Carrier"/>
+    <bpmn:choreographyTask id="BookShipment" initiatingParticipantRef="Sender">
+      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef>
+      <bpmn:messageFlowRef>BookingRequest</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:choreographyTask id="LoadShipment" initiatingParticipantRef="Sender">
+      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef>
+      <bpmn:messageFlowRef>LoadingRequest</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:boundaryEvent id="ExtraInformation" attachedToRef="BookShipment" cancelActivity="false"><bpmn:messageEventDefinition/></bpmn:boundaryEvent>
+    <bpmn:boundaryEvent id="AirportClosed" attachedToRef="BookShipment"><bpmn:signalEventDefinition/></bpmn:boundaryEvent>
+    <bpmn:boundaryEvent id="CancelBooking" attachedToRef="BookShipment"><bpmn:cancelEventDefinition/></bpmn:boundaryEvent>
+    <bpmn:boundaryEvent id="CompensateLoading" attachedToRef="LoadShipment"><bpmn:compensateEventDefinition/></bpmn:boundaryEvent>
+    <bpmn:boundaryEvent id="WaitForLoading" attachedToRef="LoadShipment">
+      <bpmn:timerEventDefinition><bpmn:timeDuration xsi:type="bpmn:tFormalExpression">PT10M</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:sequenceFlow id="ContinueToLoad" sourceRef="BookShipment" targetRef="LoadShipment"/>
+  </bpmn:choreography>
+</bpmn:definitions>

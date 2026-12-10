@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" id="LinkedDefinitions"
+                  targetNamespace="urn:raftdb:choreography:link">
+  <bpmn:choreography id="LinkedExchange" name="Prepare and release">
+    <bpmn:participant id="Sender" name="Sender"/>
+    <bpmn:participant id="Carrier" name="Carrier"/>
+    <bpmn:participant id="Broker" name="Broker"/>
+    <bpmn:messageFlow id="Prepare" sourceRef="Sender" targetRef="Carrier"/>
+    <bpmn:messageFlow id="Release" sourceRef="Sender" targetRef="Carrier"/>
+    <bpmn:choreographyTask id="PrepareShipment" initiatingParticipantRef="Sender">
+      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef>
+      <bpmn:messageFlowRef>Prepare</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:intermediateThrowEvent id="JumpToRelease">
+      <bpmn:linkEventDefinition id="ReleaseSource" name="Release"><bpmn:target>ReleaseTarget</bpmn:target></bpmn:linkEventDefinition>
+    </bpmn:intermediateThrowEvent>
+    <bpmn:intermediateCatchEvent id="AtRelease">
+      <bpmn:linkEventDefinition id="ReleaseTarget" name="Release"><bpmn:source>ReleaseSource</bpmn:source></bpmn:linkEventDefinition>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:choreographyTask id="ReleaseShipment" initiatingParticipantRef="Sender">
+      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef>
+      <bpmn:messageFlowRef>Release</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:sequenceFlow id="BeforeJump" sourceRef="PrepareShipment" targetRef="JumpToRelease"/>
+    <bpmn:sequenceFlow id="AfterJump" sourceRef="AtRelease" targetRef="ReleaseShipment"/>
+  </bpmn:choreography>
+</bpmn:definitions>

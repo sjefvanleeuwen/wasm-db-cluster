@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  id="InclusiveDefinitions" targetNamespace="urn:raftdb:choreography:inclusive">
+  <bpmn:choreography id="Booking" name="Choose a booking route">
+    <bpmn:participant id="Sender" name="Sender"/>
+    <bpmn:participant id="Carrier" name="Carrier"/>
+    <bpmn:participant id="Broker" name="Broker"/>
+    <bpmn:messageFlow id="PlanMessage" sourceRef="Sender" targetRef="Carrier"/>
+    <bpmn:messageFlow id="ReserveMessage" sourceRef="Sender" targetRef="Carrier"/>
+    <bpmn:messageFlow id="ReviewMessage" sourceRef="Sender" targetRef="Broker"/>
+    <bpmn:messageFlow id="ConfirmMessage" sourceRef="Sender" targetRef="Carrier"/>
+    <bpmn:choreographyTask id="Plan" initiatingParticipantRef="Sender">
+      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef>
+      <bpmn:messageFlowRef>PlanMessage</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:inclusiveGateway id="Choose" default="Standard" gatewayDirection="Diverging"/>
+    <bpmn:exclusiveGateway id="Relay"/>
+    <bpmn:choreographyTask id="Reserve" initiatingParticipantRef="Sender">
+      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef>
+      <bpmn:messageFlowRef>ReserveMessage</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:choreographyTask id="Review" initiatingParticipantRef="Sender">
+      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef>
+      <bpmn:messageFlowRef>ReviewMessage</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:inclusiveGateway id="Join" gatewayDirection="Converging"/>
+    <bpmn:choreographyTask id="Confirm" initiatingParticipantRef="Sender">
+      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef>
+      <bpmn:messageFlowRef>ConfirmMessage</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:sequenceFlow id="OpenChoice" sourceRef="Plan" targetRef="Choose"/>
+    <bpmn:sequenceFlow id="UseReserved" sourceRef="Choose" targetRef="Reserve">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">$capacity &gt; 0</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Standard" sourceRef="Choose" targetRef="Relay"/>
+    <bpmn:sequenceFlow id="RelayReview" sourceRef="Relay" targetRef="Review"/>
+    <bpmn:sequenceFlow id="ReserveJoin" sourceRef="Reserve" targetRef="Join"/>
+    <bpmn:sequenceFlow id="ReviewJoin" sourceRef="Review" targetRef="Join"/>
+    <bpmn:sequenceFlow id="Finish" sourceRef="Join" targetRef="Confirm"/>
+  </bpmn:choreography>
+</bpmn:definitions>

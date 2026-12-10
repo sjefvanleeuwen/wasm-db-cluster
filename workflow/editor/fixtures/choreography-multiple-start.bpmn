@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  id="MultipleStartDefinitions" targetNamespace="urn:raftdb:choreography:multiple-start">
+  <bpmn:signal id="QuoteReady" name="Quote ready"/>
+  <bpmn:signal id="OrderReady" name="Order ready"/>
+  <bpmn:choreography id="Booking" name="Choreography start alternatives">
+    <bpmn:startEvent id="ScheduledStart">
+      <bpmn:timerEventDefinition>
+        <bpmn:timeDate xsi:type="bpmn:tFormalExpression">2027-01-01T10:00:00Z</bpmn:timeDate>
+      </bpmn:timerEventDefinition>
+      <bpmn:timerEventDefinition>
+        <bpmn:timeCycle xsi:type="bpmn:tFormalExpression">R3/PT5M</bpmn:timeCycle>
+      </bpmn:timerEventDefinition>
+    </bpmn:startEvent>
+    <bpmn:startEvent id="ExternalStart">
+      <bpmn:signalEventDefinition id="QuoteSignal" signalRef="QuoteReady"/>
+      <bpmn:signalEventDefinition id="OrderSignal" signalRef="OrderReady"/>
+    </bpmn:startEvent>
+  </bpmn:choreography>
+</bpmn:definitions>

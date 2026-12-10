@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  xmlns:tns="urn:raftdb:choreography-reply-retry"
+                  id="RetryDefinitions" targetNamespace="urn:raftdb:choreography-reply-retry">
+  <bpmn:message id="InviteMessage"/>
+  <bpmn:message id="ReadyMessage"/>
+  <bpmn:message id="RequestMessage"/>
+  <bpmn:message id="QuoteMessage"/>
+  <bpmn:choreography id="quoteRetry" name="Retry a delayed quote">
+    <bpmn:participant id="Buyer"/>
+    <bpmn:participant id="Supplier"/>
+    <bpmn:messageFlow id="invite" sourceRef="tns:Buyer" targetRef="tns:Supplier" messageRef="tns:InviteMessage"/>
+    <bpmn:messageFlow id="ready" sourceRef="tns:Supplier" targetRef="tns:Buyer" messageRef="tns:ReadyMessage"/>
+    <bpmn:messageFlow id="requestQuote" sourceRef="tns:Buyer" targetRef="tns:Supplier" messageRef="tns:RequestMessage"/>
+    <bpmn:messageFlow id="returnQuote" sourceRef="tns:Supplier" targetRef="tns:Buyer" messageRef="tns:QuoteMessage"/>
+    <bpmn:startEvent id="begin"/>
+    <bpmn:choreographyTask id="prepare" initiatingParticipantRef="tns:Buyer">
+      <bpmn:participantRef>tns:Buyer</bpmn:participantRef>
+      <bpmn:participantRef>tns:Supplier</bpmn:participantRef>
+      <bpmn:messageFlowRef>tns:invite</bpmn:messageFlowRef>
+      <bpmn:messageFlowRef>tns:ready</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:choreographyTask id="quote" initiatingParticipantRef="tns:Buyer">
+      <bpmn:participantRef>tns:Buyer</bpmn:participantRef>
+      <bpmn:participantRef>tns:Supplier</bpmn:participantRef>
+      <bpmn:messageFlowRef>tns:returnQuote</bpmn:messageFlowRef>
+      <bpmn:messageFlowRef>tns:requestQuote</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:boundaryEvent id="quoteTimeout" attachedToRef="tns:quote">
+      <bpmn:timerEventDefinition>
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">PT1S</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:endEvent id="quoted"/>
+    <bpmn:sequenceFlow id="inviteSupplier" sourceRef="begin" targetRef="prepare"/>
+    <bpmn:sequenceFlow id="beginQuote" sourceRef="prepare" targetRef="quote"/>
+    <bpmn:sequenceFlow id="retryQuote" sourceRef="quoteTimeout" targetRef="quote"/>
+    <bpmn:sequenceFlow id="acceptQuote" sourceRef="quote" targetRef="quoted"/>
+  </bpmn:choreography>
+</bpmn:definitions>

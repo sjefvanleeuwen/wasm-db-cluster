@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  id="routingDefinitions" targetNamespace="urn:raftdb:routing">
+  <bpmn:process id="routing" isExecutable="true">
+    <bpmn:startEvent id="start"/>
+    <bpmn:dataObject id="amount"/>
+    <bpmn:dataObjectReference id="requestAmount" dataObjectRef="amount"/>
+    <bpmn:dataObject id="score"/>
+    <bpmn:dataObjectReference id="calculatedScore" dataObjectRef="score"/>
+    <bpmn:userTask id="review">
+      <bpmn:ioSpecification>
+        <bpmn:dataInput id="reviewAmount"/>
+        <bpmn:dataOutput id="reviewScore"/>
+        <bpmn:inputSet><bpmn:dataInputRefs>reviewAmount</bpmn:dataInputRefs></bpmn:inputSet>
+        <bpmn:outputSet><bpmn:dataOutputRefs>reviewScore</bpmn:dataOutputRefs></bpmn:outputSet>
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation id="mapReviewAmount">
+        <bpmn:sourceRef>requestAmount</bpmn:sourceRef>
+        <bpmn:targetRef>reviewAmount</bpmn:targetRef>
+      </bpmn:dataInputAssociation>
+      <bpmn:dataOutputAssociation id="mapReviewScore">
+        <bpmn:sourceRef>reviewScore</bpmn:sourceRef>
+        <bpmn:targetRef>calculatedScore</bpmn:targetRef>
+      </bpmn:dataOutputAssociation>
+    </bpmn:userTask>
+    <bpmn:exclusiveGateway id="decide" default="rejectFlow"/>
+    <bpmn:endEvent id="automatic"/>
+    <bpmn:endEvent id="manual"/>
+    <bpmn:endEvent id="rejected"/>
+    <bpmn:sequenceFlow id="reviewFlow" sourceRef="start" targetRef="review"/>
+    <bpmn:sequenceFlow id="toDecision" sourceRef="review" targetRef="decide"/>
+    <bpmn:sequenceFlow id="automaticFlow" sourceRef="decide" targetRef="automatic">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">$calculatedScore &gt;= 90</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="manualFlow" sourceRef="decide" targetRef="manual">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">$score &gt;= 50</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="rejectFlow" sourceRef="decide" targetRef="rejected"/>
+  </bpmn:process>
+</bpmn:definitions>
