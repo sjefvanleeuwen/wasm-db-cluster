@@ -1,0 +1,20 @@
+# BPMN to WS-BPEL fixture verification
+
+Run the portable mapping test from the repository root with CMake, Python 3 and the native libxml2 development package.
+
+```sh
+cmake -S workflow -B build/workflow -DWORKFLOW_LOCAL_SQLITE=OFF -DWORKFLOW_REPLICATED=OFF
+cmake --build build/workflow --target workflow_bpmn_bpel
+ctest --test-dir build/workflow --output-on-failure -R workflow_bpmn_bpel_mapping
+```
+
+For schema and execution evidence, run the command below in a Linux container with only loopback networking. It uses Python's standard library, the local libxml2 shared library, Apache Tomcat 9.0.124 and Java 8. Provision the local inputs before starting the container; the runner uses no downloads. `BPMN20.xsd` needs the companion schemas from the same OMG release in its directory. The runner checks SHA-256 for the OASIS and W3C schemas and the ODE archive. [OMG machine-readable schemas](https://www.omg.org/spec/BPMN/machine-readable) · [OASIS executable schema](https://docs.oasis-open.org/wsbpel/2.0/OS/ws-bpel_executable.xsd) · [W3C XML namespace schema](https://www.w3.org/2001/xml.xsd) · [Apache ODE 1.3.8 archive](https://archive.apache.org/dist/ode/apache-ode-war-1.3.8.zip)
+
+```sh
+python3 workflow/bpel-check/verify.py build/workflow/workflow_bpmn_bpel workflow/fixtures/bpel \
+  --bpmn-schema /inputs/bpmn/BPMN20.xsd \
+  --schema /inputs/ws-bpel_executable.xsd --xml-schema /inputs/xml.xsd \
+  --ode /inputs/apache-ode-war-1.3.8.zip --catalina-home /usr/local/tomcat
+```
+
+The fixture uses isolated Tomcat and Derby storage in a temporary directory, with Tomcat on port 8080 and the SOAP receiver on port 8081. The checked-in `deploy.xml` binds services only for the test runtime. The generated BPEL process and its WSDL remain independent of that descriptor format. [Apache ODE deployment](https://ode.apache.org/war-deployment.html) · [Apache ODE execution events](https://ode.apache.org/ode-execution-events.html)

@@ -58,6 +58,8 @@ if(WORKFLOW_XML)
   target_link_libraries(workflow_model_tests PRIVATE raftdb_workflow LibXml2::LibXml2)
   add_executable(workflow_model model_cli.cpp)
   target_link_libraries(workflow_model PRIVATE workflow_bpmn_document)
+  add_executable(workflow_bpmn_bpel bpmn_bpel_cli.cpp bpmn_bpel.cpp)
+  target_link_libraries(workflow_bpmn_bpel PRIVATE workflow_bpmn_document)
   add_library(workflow_bpmn_execution STATIC bpmn_execution.cpp)
   target_link_libraries(workflow_bpmn_execution PUBLIC workflow_bpmn_document OpenSSL::Crypto)
   if(TARGET workflow_raftdb_cluster)
@@ -81,6 +83,9 @@ if(WORKFLOW_XML)
     find_package(Python3 QUIET COMPONENTS Interpreter)
   endif()
   if(Python3_Interpreter_FOUND)
+    add_test(NAME workflow_bpmn_bpel_mapping COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/bpel-check/verify.py $<TARGET_FILE:workflow_bpmn_bpel>
+      ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/bpel)
     add_test(NAME workflow_bpmn_package COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/publication_tests.py $<TARGET_FILE:workflow_model>
       ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/approval.bpmn)

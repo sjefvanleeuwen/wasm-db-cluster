@@ -1,0 +1,495 @@
+#include "bpmn_bpel.hpp"
+#include "bpmn_bpel_contract.hpp"
+#include <deque>
+#include <limits>
+
+namespace raftdb::workflow::bpel {
+namespace {
+using namespace detail;
+
+using NodeIndex = std::map<std::string,xmlNode*>;
+
+struct Node {
+ xmlNode* xml;
+ std::vector<std::string> incoming,outgoing;
+};
+
+std::string checked_id(xmlNode* node) {
+ const auto id=attr(node,"id");
+ if(!name(id))unsupported(node,"Expected an XML NCName ID");
+ return id;
+}
+
+void index(NodeIndex& nodes,xmlNode* node) {
+ const auto id=checked_id(node);
+ if(!nodes.emplace(id,node).second)unsupported(node,"Duplicate ID");
+}
+
+void validate_ids(xmlNode* node,NodeIndex& ids) {
+ if(!in(node,model))return;
+ if(xmlHasProp(node,BAD_CAST "id"))index(ids,node);
+ for(auto* child=node->children;child;child=child->next)validate_ids(child,ids);
+}
+
+std::string get_id(xmlNode* node,const std::string& value,const std::string& target) {
+ const auto id=qname(node,value,target);
+ if(id.first!=target)unsupported(node,"Reference must resolve in this BPMN document");
+ return id.second;
+}
+
+xmlNode* referenced(xmlNode* from,const NodeIndex& map,const std::string& id,const char* expected) {
+ const auto it=map.find(id);
+ if(it==map.end()||!is(it->second,expected))unsupported(from,"Unresolved "+std::string(expected)+" "+id);
+ return it->second;
+}
+
+void prop(xmlNode* node,const char* key,const std::string& value) {
+ if(!xmlNewProp(node,BAD_CAST key,BAD_CAST value.c_str()))throw std::bad_alloc();
+}
+
+xmlNode* add(xmlNode* parent,const char* type,const std::string& text={}) {
+ auto* node=xmlNewTextChild(parent,parent->ns,BAD_CAST type,text.empty()?nullptr:BAD_CAST text.c_str());
+ if(!node)throw std::bad_alloc();
+ return node;
+}
+
+class Names {
+ std::set<std::string> names_;
+public:
+ std::string add(std::string value,const std::string& fallback) {
+  if(!name(value)){
+   std::string filtered;
+   for(std::size_t offset=0;offset<value.size();){
+    const auto lead=static_cast<unsigned char>(value[offset]);
+    const auto width=lead<0x80?1u:lead<0xe0?2u:lead<0xf0?3u:4u;
+    const auto part=value.substr(offset,width);
+    offset+=width;
+    if(name(filtered+part))filtered+=part;
+   }
+   value=filtered.empty()?fallback:std::move(filtered);
+  }
+  if(names_.insert(value).second)return value;
+  for(std::size_t i=2;;++i){
+   const auto alternative=value+"_"+std::to_string(i);
+   if(names_.insert(alternative).second)return alternative;
+  }
+ }
+};
+
+class Translator {
+ xml::Doc source_;
+ xml::Doc result_;
+ xmlNode* definitions_;
+ xmlNode* process_;
+ xmlNode* root_;
+ xmlNode* partners_;
+ xmlNode* variables_;
+ std::string target_;
+ Contracts contracts_;
+ Names activity_names_,variable_names_,partner_names_;
+ std::map<std::string,std::string> prefixes_;
+ NodeIndex root_ids_,data_;
+ std::map<std::string,Node> graph_;
+ std::map<std::string,std::string> aliases_,data_variables_;
+ NodeIndex participants_;
+ std::vector<xmlNode*> messages_;
+ std::string owned_participant_;
+ std::map<std::pair<std::string,QName>,std::string> partner_links_;
+ std::set<std::string> emitted_;
+ std::set<std::string> ready_data_;
+ std::string start_;
+
+ std::string prefix(const QName& component) {
+  const auto& ns=component.first;
+  auto it=prefixes_.find(ns);
+  if(it==prefixes_.end()){
+   const auto prefix="ns"+std::to_string(prefixes_.size()+1);
+   if(!xmlNewNs(root_,BAD_CAST ns.c_str(),BAD_CAST prefix.c_str()))throw std::bad_alloc();
+   it=prefixes_.emplace(ns,prefix).first;
+  }
+  return it->second+":"+component.second;
+ }
+
+ std::string activity_name(xmlNode* node) {
+  return activity_names_.add(attr(node,"name"),checked_id(node));
+ }
+
+ std::string variable_name(std::string preferred,std::string fallback) {
+  std::replace(preferred.begin(),preferred.end(),'.','_');
+  std::replace(fallback.begin(),fallback.end(),'.','_');
+  return variable_names_.add(std::move(preferred),fallback);
+ }
+
+ std::string element_ref(xmlNode* node,const std::string& value) const {
+  return get_id(node,value,target_);
+ }
+
+ QName item_element(xmlNode* item,const char* property) const {
+  auto* type=referenced(item,root_ids_,element_ref(item,attr(item,property)),"itemDefinition");
+  const auto collection=attr(type,"isCollection");
+  if(!collection.empty()&&collection!="false"&&collection!="0")unsupported(type,"Collection items are outside this profile");
+  const auto element=qname(type,attr(type,"structureRef"));
+  if(!contracts_.element_declared(element))unsupported(type,"Item structure must be a locally declared XML Schema element");
+  return element;
+ }
+
+ void read_root() {
+  if(!in(definitions_,model)||!is(definitions_,"definitions")||target_.empty())
+   unsupported(definitions_,"Expected BPMN definitions with a target namespace");
+  NodeIndex ids;
+  validate_ids(definitions_,ids);
+  if(children(definitions_,model,"process").size()!=1)unsupported(definitions_,"Expected exactly one BPMN process");
+  process_=one(definitions_,model,"process");
+  checked_id(process_);
+  if(attr(process_,"isExecutable")!="true"&&attr(process_,"isExecutable")!="1")unsupported(process_,"Process must be executable");
+  auto* collaboration=one(definitions_,model,"collaboration");
+  element_kinds(collaboration,model,{"documentation","participant","messageFlow"});
+  for(auto* participant:children(collaboration,model,"participant")){
+   element_kinds(participant,model,{"documentation","interfaceRef"});
+   index(participants_,participant);
+   const auto ref=attr(participant,"processRef");
+   if(ref.empty())continue;
+   if(!owned_participant_.empty()||element_ref(participant,ref)!=attr(process_,"id"))
+    unsupported(participant,"Expected one pool for the mapped process");
+   owned_participant_=attr(participant,"id");
+  }
+  if(owned_participant_.empty())unsupported(collaboration,"The process needs a participant");
+  messages_=children(collaboration,model,"messageFlow");
+  for(auto* node=definitions_->children;node;node=node->next){
+   if(node->type!=XML_ELEMENT_NODE)continue;
+   if(!in(node,model)){
+    if(in(node,"http://www.omg.org/spec/BPMN/20100524/DI")&&is(node,"BPMNDiagram"))continue;
+    unsupported(node,"Unsupported BPMN definitions child");
+   }
+   const std::string_view kind=tag(node);
+   if(kind=="message"||kind=="itemDefinition"||kind=="interface")index(root_ids_,node);
+   else if(kind!="documentation"&&kind!="process"&&kind!="collaboration"&&kind!="import")
+    unsupported(node,"Unsupported BPMN definitions child");
+   if(kind=="interface")for(auto* op:children(node,model,"operation"))index(root_ids_,op);
+  }
+ }
+
+ void read_graph() {
+  NodeIndex flow_ids;
+  std::size_t ends=0;
+  for(auto* element=process_->children;element;element=element->next){
+   if(element->type!=XML_ELEMENT_NODE)continue;
+   if(!in(element,model))unsupported(element,"Unsupported process extension");
+   if(is(element,"documentation")||is(element,"laneSet")||is(element,"textAnnotation")||is(element,"association"))continue;
+   if(is(element,"sequenceFlow")){
+    index(flow_ids,element);
+    continue;
+   }
+   const auto id=checked_id(element);
+   if(is(element,"dataObject")||is(element,"dataObjectReference")){
+    element_kinds(element,model,{"documentation"});
+    index(data_,element);
+    continue;
+   }
+   if(is(element,"startEvent")){
+    if(!start_.empty())unsupported(element,"Only one Message Start Event is supported");
+    start_=id;
+   }else if(is(element,"endEvent"))++ends;
+   else if(!is(element,"task")&&!is(element,"sendTask")&&!is(element,"parallelGateway"))
+    unsupported(element,"Flow node is outside this BPEL profile");
+   if(!graph_.emplace(id,Node{element,{},{}}).second)unsupported(element,"Duplicate flow node");
+  }
+  if(start_.empty()||ends!=1||graph_.size()>256||flow_ids.size()>512)
+   unsupported(process_,"Expected one start and one end within the mapping limits");
+
+  // Source document order controls deterministic branch emission.
+  for(auto* flow:children(process_,model,"sequenceFlow")){
+   element_kinds(flow,model,{"documentation"});
+   if(attr(flow,"isImmediate")=="false"||attr(flow,"isImmediate")=="0")unsupported(flow,"Deferred flow is unsupported");
+   const auto from=attr(flow,"sourceRef"),to=attr(flow,"targetRef");
+   if(!graph_.count(from)||!graph_.count(to))unsupported(flow,"Unknown sequence flow endpoint");
+   graph_.at(from).outgoing.push_back(to);
+   graph_.at(to).incoming.push_back(from);
+  }
+  for(const auto& entry:graph_){
+   const auto& node=entry.second;
+   if(is(node.xml,"startEvent")){
+    if(!node.incoming.empty()||node.outgoing.size()!=1)unsupported(node.xml,"Invalid start degree");
+   }else if(is(node.xml,"endEvent")){
+    if(node.incoming.size()!=1||!node.outgoing.empty())unsupported(node.xml,"Invalid end degree");
+   }else if(is(node.xml,"parallelGateway")){
+    const auto& direction=attr(node.xml,"gatewayDirection");
+    const bool fork=node.incoming.size()==1&&node.outgoing.size()>1;
+    const bool join=node.incoming.size()>1&&node.outgoing.size()==1;
+    if((!fork&&!join)||(!direction.empty()&&direction!="Unspecified"&&direction!=(fork?"Diverging":"Converging")))
+     unsupported(node.xml,"Expected a parallel split or merge");
+   }else if(node.incoming.size()!=1||node.outgoing.size()!=1)unsupported(node.xml,"Expected a single input and output");
+  }
+ }
+
+ void declare_data() {
+  for(const auto& [id,node]:data_){
+   if(is(node,"dataObjectReference")){
+    aliases_.emplace(id,element_ref(node,attr(node,"dataObjectRef")));
+    continue;
+   }
+   const auto variable=variable_name(attr(node,"name"),id);
+   auto* declaration=add(variables_,"variable");
+   prop(declaration,"name",variable);
+   prop(declaration,"element",prefix(item_element(node,"itemSubjectRef")));
+   data_variables_[id]=variable;
+  }
+  for(const auto& [id,target]:aliases_){
+   if(!data_variables_.count(target))unsupported(data_.at(id),"Unresolved data object reference");
+  }
+ }
+
+ bool implements(xmlNode* participant,xmlNode* interface) const {
+  for(auto* link:children(participant,model,"interfaceRef")){
+   if(element_ref(link,content(link))==attr(interface,"id"))return true;
+  }
+  return false;
+ }
+
+ std::string partner(xmlNode* node,xmlNode* interface,const QName& port,const std::string& message,bool receiving) {
+  auto participant=owned_participant_;
+  std::string external;
+  for(auto* flow:messages_){
+   const auto source=element_ref(flow,attr(flow,"sourceRef"));
+   const auto destination=element_ref(flow,attr(flow,"targetRef"));
+   if((receiving?destination:source)!=attr(node,"id"))continue;
+   if(!external.empty())unsupported(node,"Expected one addressed message flow");
+   const auto ref=attr(flow,"messageRef");
+   if(!ref.empty()&&element_ref(flow,ref)!=message)unsupported(flow,"Message flow does not match the operation");
+   external=receiving?source:destination;
+  }
+  if(external.empty()||external==owned_participant_||!participants_.count(external))
+   unsupported(node,"Expected a message flow to an external participant");
+  if(!receiving)participant=external;
+  const auto found=participants_.find(participant);
+  if(found==participants_.end()||!implements(found->second,interface))
+   unsupported(node,"The participant must declare the operation interface");
+  const auto key=std::make_pair(participant,port);
+  const auto known=partner_links_.find(key);
+  if(known!=partner_links_.end())return known->second;
+  const auto role=contracts_.role(port);
+  const auto id=partner_names_.add(participant+"_"+port.second,"partner");
+  auto* link=add(partners_,"partnerLink");
+  prop(link,"name",id);
+  prop(link,"partnerLinkType",prefix(role.type));
+  prop(link,receiving?"myRole":"partnerRole",role.name);
+  partner_links_.emplace(key,id);
+  return id;
+ }
+
+ std::string data_binding(xmlNode* owner,xmlNode* direction,xmlNode* port,const Message& message,bool receiving) {
+  const auto sources=children(direction,model,"sourceRef");
+  if(sources.size()!=1)unsupported(direction,"Expected one whole-message data source");
+  const auto source=element_ref(sources.front(),content(sources.front()));
+  auto* target=one(direction,model,"targetRef");
+  const auto destination=element_ref(target,content(target));
+  element_kinds(direction,model,{"documentation","sourceRef","targetRef"});
+  if((receiving?source:destination)!=checked_id(port))unsupported(direction,"Data association must name the message port");
+  auto data=receiving?destination:source;
+  const auto alias=aliases_.find(data);
+  if(alias!=aliases_.end())data=alias->second;
+  if(!data_variables_.count(data))unsupported(owner,"Unresolved whole-message data object");
+  if(item_element(port,"itemSubjectRef")!=message.element||item_element(data_.at(data),"itemSubjectRef")!=message.element)
+   unsupported(direction,"Data object and port types must match the WSDL message part");
+  if(receiving)ready_data_.insert(data);
+  else if(!ready_data_.count(data))unsupported(direction,"The message input must be initialized by the start event");
+  return data_variables_.at(data);
+ }
+
+ static void copy(xmlNode* sequence,const std::string& source,const std::string& target,
+                  const std::string& part,bool receiving) {
+  auto* assign=add(sequence,"assign");
+  auto* copy=add(assign,"copy");
+  auto* from=add(copy,"from");
+  prop(from,"variable",source);
+  auto* to=add(copy,"to");
+  prop(to,"variable",target);
+  prop(receiving?from:to,"part",part);
+ }
+
+ void emit_message(xmlNode* owner,xmlNode* parent,xmlNode* event,bool receiving) {
+  auto* binding=event?event:owner;
+  if(event)element_kinds(event,model,{"documentation","operationRef"});
+  const auto operation_ref=event?content(one(event,model,"operationRef")):attr(owner,"operationRef");
+  auto* operation=referenced(binding,root_ids_,element_ref(binding,operation_ref),"operation");
+  auto* interface=operation->parent;
+  if(!in(interface,model)||!is(interface,"interface"))unsupported(operation,"Operation must belong to a BPMN interface");
+  element_kinds(operation,model,{"documentation","inMessageRef"});
+  const auto port=qname(interface,attr(interface,"implementationRef"));
+  auto method=attr(operation,"name");
+  const auto implementation=attr(operation,"implementationRef");
+  if(!implementation.empty()){
+   const auto impl=qname(operation,implementation);
+   if(impl.first!=port.first)unsupported(operation,"Operation implementation must belong to the imported WSDL port");
+   method=impl.second;
+  }
+  if(!name(method))unsupported(operation,"Expected a WSDL operation name");
+  const auto ws=contracts_.operation(port,method);
+  if(ws.output)unsupported(operation,"Only one-way message operations are supported");
+  auto* in_message=one(operation,model,"inMessageRef");
+  const auto message_id=element_ref(in_message,content(in_message));
+  const auto message_attr=attr(binding,"messageRef");
+  if((receiving||!message_attr.empty())&&element_ref(binding,message_attr)!=message_id)
+   unsupported(binding,"Message does not match the BPMN operation input");
+  auto* message=referenced(binding,root_ids_,message_id,"message");
+  if(item_element(message,"itemRef")!=ws.input.element)unsupported(message,"Message type does not match the WSDL message");
+  const auto partner_id=partner(owner,interface,ws.port,message_id,receiving);
+
+  auto* io=receiving?owner:one(owner,model,"ioSpecification");
+  if(!receiving)element_kinds(io,model,{"documentation","dataInput","inputSet","outputSet"});
+  auto* message_port=one(io,model,receiving?"dataOutput":"dataInput");
+  auto* set=one(io,model,receiving?"outputSet":"inputSet");
+  const auto* ref_kind=receiving?"dataOutputRefs":"dataInputRefs";
+  element_kinds(set,model,{"documentation",ref_kind});
+  auto* ref=one(set,model,ref_kind);
+  if(element_ref(ref,content(ref))!=checked_id(message_port))unsupported(set,"Expected the single whole-message data port");
+  auto* link=one(owner,model,receiving?"dataOutputAssociation":"dataInputAssociation");
+  const auto data=data_binding(owner,link,message_port,ws.input,receiving);
+  const auto variable=variable_name(attr(owner,"id")+"_message","message");
+  auto* declaration=add(variables_,"variable");
+  prop(declaration,"name",variable);
+  prop(declaration,"messageType",prefix(ws.input.message));
+  if(!receiving)copy(parent,data,variable,ws.input.part,false);
+  auto* activity=add(parent,receiving?"receive":"invoke");
+  prop(activity,"name",activity_name(owner));
+  prop(activity,"partnerLink",partner_id);
+  prop(activity,"portType",prefix(ws.port));
+  prop(activity,"operation",method);
+  prop(activity,receiving?"variable":"inputVariable",variable);
+  if(receiving){
+   prop(activity,"createInstance","yes");
+   copy(parent,variable,data,ws.input.part,true);
+  }
+ }
+
+ void leaf(xmlNode* node,xmlNode* parent) {
+  const auto compensation=attr(node,"isForCompensation");
+  if(compensation=="true"||compensation=="1")unsupported(node,"Compensation activities are outside this profile");
+  if(is(node,"startEvent")){
+   element_kinds(node,model,{"documentation","incoming","outgoing","messageEventDefinition",
+                              "dataOutput","dataOutputAssociation","outputSet"});
+   emit_message(node,parent,one(node,model,"messageEventDefinition"),true);
+  }else if(is(node,"sendTask")){
+   const auto technology=attr(node,"implementation");
+   if(!technology.empty()&&technology!="##WebService")unsupported(node,"Send Task requires the WSDL implementation");
+   element_kinds(node,model,{"documentation","incoming","outgoing","ioSpecification","dataInputAssociation"});
+   emit_message(node,parent,nullptr,false);
+  }else{
+   element_kinds(node,model,{"documentation","incoming","outgoing"});
+   prop(add(parent,"empty"),"name",activity_name(node));
+  }
+ }
+
+ std::map<std::string,std::size_t> distances(const std::string& start) const {
+  std::deque<std::string> pending{start};
+  std::map<std::string,std::size_t> found{{start,0}};
+  while(!pending.empty()){
+   const auto current=std::move(pending.front());
+   pending.pop_front();
+   for(const auto& next:graph_.at(current).outgoing){
+    if(found.emplace(next,found.at(current)+1).second)pending.push_back(next);
+   }
+  }
+  return found;
+ }
+
+ std::string paired_merge(const Node& split) const {
+  std::vector<std::map<std::string,std::size_t>> branches;
+  for(const auto& next:split.outgoing)branches.push_back(distances(next));
+  std::string best;
+  std::size_t score=std::numeric_limits<std::size_t>::max();
+  for(const auto& [id,node]:graph_){
+   if(!is(node.xml,"parallelGateway")||node.incoming.size()!=branches.size()||node.outgoing.size()!=1)continue;
+   std::size_t total=0;
+   bool shared=true;
+   for(const auto& branch:branches){
+    const auto distance=branch.find(id);
+    if(distance==branch.end()){shared=false;break;}
+    total+=distance->second;
+   }
+   if(shared&&total<score){score=total;best=id;}
+  }
+  if(best.empty())unsupported(split.xml,"Parallel branches need a matching merge");
+  return best;
+ }
+
+ void region(std::string current,const std::string& stop,xmlNode* parent) {
+  auto* sequence=add(parent,"sequence");
+  if(current==stop){
+   add(sequence,"empty");
+   return;
+  }
+  while(current!=stop){
+   const auto& node=graph_.at(current);
+   if(!emitted_.insert(current).second)unsupported(node.xml,"Flow revisits a node or crosses a block boundary");
+   if(is(node.xml,"parallelGateway")){
+    element_kinds(node.xml,model,{"documentation","incoming","outgoing"});
+    if(node.outgoing.size()==1)unsupported(node.xml,"Parallel merge has no matching split in this region");
+    const auto join=paired_merge(node);
+    if(join==stop)unsupported(node.xml,"Nested split crosses the enclosing merge");
+    auto* flow=add(sequence,"flow");
+    prop(flow,"name",activity_name(node.xml));
+    for(const auto& next:node.outgoing)region(next,join,flow);
+    const auto& close=graph_.at(join);
+    element_kinds(close.xml,model,{"documentation","incoming","outgoing"});
+    if(!emitted_.insert(join).second)unsupported(close.xml,"Parallel merge is shared across regions");
+    current=close.outgoing.front();
+   }else{
+    leaf(node.xml,sequence);
+    if(node.outgoing.empty()){
+     if(!stop.empty())unsupported(node.xml,"Parallel branch ended before its matching merge");
+     break;
+    }
+    current=node.outgoing.front();
+   }
+  }
+ }
+
+public:
+ Translator(const fs::path& input) : source_(xml::parse(xml_file(input))),result_(xmlNewDoc(BAD_CAST "1.0")),
+  definitions_(xmlDocGetRootElement(source_.get())),process_(nullptr),root_(nullptr),partners_(nullptr),
+  variables_(nullptr),target_(attr(definitions_,"targetNamespace")) {
+  if(!result_)throw std::bad_alloc();
+  read_root();
+  contracts_.load(definitions_,input.parent_path());
+  read_graph();
+  root_=xmlNewDocNode(result_.get(),nullptr,BAD_CAST "process",nullptr);
+  if(!root_)throw std::bad_alloc();
+  xmlDocSetRootElement(result_.get(),root_);
+  auto* bpel=xmlNewNs(root_,BAD_CAST executable,nullptr);
+  if(!bpel)throw std::bad_alloc();
+  xmlSetNs(root_,bpel);
+  Names process_names;
+  prop(root_,"name",process_names.add(attr(process_,"name"),checked_id(process_)));
+  prop(root_,"targetNamespace",target_);
+  prop(root_,"suppressJoinFailure","yes");
+  contracts_.imports([&](const std::string& ns,const std::string& location){
+   auto* imported=add(root_,"import");
+   prop(imported,"namespace",ns);
+   prop(imported,"location",location);
+   prop(imported,"importType",wsdl);
+  });
+  partners_=add(root_,"partnerLinks");
+  variables_=add(root_,"variables");
+  declare_data();
+ }
+
+ std::string map() {
+  region(start_,"",root_);
+  if(emitted_.size()!=graph_.size())unsupported(process_,"Unreachable or unstructured flow nodes");
+  xmlChar* raw=nullptr;
+  int length=0;
+  xmlDocDumpFormatMemoryEnc(result_.get(),&raw,&length,"UTF-8",1);
+  if(!raw)throw std::bad_alloc();
+  const std::string output(reinterpret_cast<const char*>(raw),length);
+  xmlFree(raw);
+  return output;
+ }
+};
+}
+
+std::string map_process(const fs::path& entry) {
+ return Translator(fs::canonical(entry)).map();
+}
+
+}

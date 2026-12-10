@@ -6,8 +6,8 @@ The workflow branch targets **Complete BPMN Conformance** against OMG BPMN 2.0.2
 |---|---|---|
 | Process Modeling | The native document model can import, edit and export BPMN bundles. The standalone editor edits labels, shape geometry and routes, with Chromium interchange evidence on the first diagram profile. The broader modeling palette, collaborations and conversations are open. | W8.6 |
 | Process Execution | The versioned kernel, timers, worker leases and replicated transitions support selected workflows. The standalone BPMN executor has scalar data mappings and native traces for all five gateway types within its current execution profile. | W8.8 |
-| BPEL Process Execution | The BPMN to WS-BPEL 2.0 mapping and execution comparison are open. This class also requires Process Execution. | W8.10 |
-| Choreography Modeling | The editor authors standalone choreography tasks and sub-choreographies with participant bands and messages. Native draft validation and Chromium exchange cover this profile. | W8.9 |
+| BPEL Process Execution | The native mapper covers one Message Start, one-way sends, typed whole-message copies and structured sequence and parallel routing. The remaining mappings and full Process Execution evidence are open. | W8.10 |
+| Choreography Modeling | Native validation and Chromium exchange cover standalone choreography tasks, sub-choreographies, participant bands, reusable tasks and calls. | W8.9 |
 
 The W1–W7 baseline exercised the native adapters and native XML importer. Chromium and Wasmer exercised the portable kernel and extensions. The approval fixture adds a native CLI regression for one document. It represents a request reaching a review task and ending on approval. The test compares the imported process ID, version, initial node, transitions and terminal node. The same document passed local validation against the five OMG schemas. [Baseline CI](https://github.com/sjefvanleeuwen/wasm-db-cluster/actions/runs/48235690719) · [Approval fixture](fixtures/approval.bpmn) · [CLI regression](bpmn_approval_test.cmake) · [OMG schema files](https://www.omg.org/spec/BPMN/machine-readable)
 
@@ -108,6 +108,21 @@ Timer discovery across cases, recurring timers, timer boundary events, cross-cas
 ## W8.9 choreography modeling
 
 The standalone editor authors two-participant choreography tasks, initiating and return messages, participant bands, loop markers, and sequence flows within the choreography. The editor authors expanded and collapsed sub-choreographies with scoped participant rosters and nested activities. Calls can reference reusable tasks and full choreographies by ID or QName and map the callee's participants to the caller's participants. The native document model resolves the semantic and DI references, checks task exchanges, band roles, call mappings and the direct activity sequence rule, and preserves opaque XML on export. Chromium exchanges authored tasks, sub-choreographies and calls with chor-js 0.7.1. The modeling matrix tracks the remaining choreography requirements. [Choreography modeling evidence](editor/MODELING-COVERAGE.md#w89-choreography-modeling)
+
+## W8.10 WS-BPEL mapping
+
+`workflow_bpmn_bpel BPMN_FILE` emits one WS-BPEL 2.0 executable process to standard output. Keep the WSDL 1.1 documents at their declared relative import locations next to the generated artifact. The mapper preserves the standard input XML. An unsupported construct produces a diagnostic with the BPMN element ID when available.
+
+| Mapping | Current scope |
+|---|---|
+| 14.2.1 process and partner links | One executable process in a collaboration. Resolve the participant and BPMN interface to a WSDL port type, operation and partner-link role from direct local WSDL 1.1 imports. The start uses `myRole`; outbound messages use the addressed participant's `partnerRole`. Deployment endpoints come from the reference engine's deployment descriptor. |
+| 14.2.2 tasks and 14.2.3 events | Message Start becomes an instantiating `receive`. A one-way Send Task becomes `invoke`. An abstract task and a None End become `empty`. Activity names are made unique XML NCNames. |
+| 14.2.4 structured flow | Unconditional paths become `sequence`. A matched Parallel split and merge becomes `flow`; each branch must enter the matching merge without leaving or sharing that block. Nested parallel blocks follow the same rule. |
+| 14.2.5 data | A single document-style WSDL message part and one BPMN whole-message data association copy the typed payload between the receive, a process data object, and the outbound messages. A data-object reference resolves to its original object. |
+
+Coverage remains open for service request and response, additional start and catch events, timers, event handlers, fault and compensation scopes, transactions, subprocesses, conditional and inclusive routing, loops, correlation, extended mappings and full Process Execution. [OMG §14](https://www.omg.org/spec/BPMN/2.0.2/PDF#page=475) · [OASIS WS-BPEL 2.0 executable process standard](https://docs.oasis-open.org/wsbpel/2.0/OS/wsbpel-v2.0-OS.html)
+
+The `workflow_bpmn_bpel_mapping` CTest checks deterministic output, exact data bindings, a matched split and merge, and refusal diagnostics for invalid imports, references and flow nodes. An optional Linux reference run validates the original XML against the BPMN XSD and the generated XML against the OASIS executable XSD. Apache ODE 1.3.8 deploys the generated artifact, receives an actual SOAP request and reports a completed instance. Its activity trace checks that both branches finish before the continuation starts. An independent SOAP receiver checks that each branch and the continuation deliver the original XML payload. [Mapper fixture](fixtures/bpel/intake.bpmn) · [Reference runner and inputs](bpel-check/README.md)
 
 ## Evidence and integration
 
