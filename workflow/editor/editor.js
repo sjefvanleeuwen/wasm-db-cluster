@@ -2,6 +2,7 @@
 
 (() => {
   const documentModel = BpmnEditorDocument;
+  const authoring = BpmnEditorAuthoring;
   const svgNS = 'http://www.w3.org/2000/svg';
   const control = id => document.getElementById(id);
   const canvas = control('canvas');
@@ -12,6 +13,10 @@
   const diagramPicker = control('diagram');
   const elementPicker = control('element');
   const useLabelBounds = control('position-label');
+  const shapeKind = control('shape-kind');
+  const shapeScope = control('shape-scope');
+  const edgeSource = control('edge-source');
+  const edgeTarget = control('edge-target');
   const boundsKeys = ['x', 'y', 'width', 'height'];
   let documents = new Map();
   let current = null;
@@ -48,9 +53,18 @@
       return { x: (left.x + right.x) / 2 - 60, y: (left.y + right.y) / 2 - 20, width: 120, height: 16 };
     }
     const box = documentModel.bounds(entry.geometry);
-    return ['startEvent', 'endEvent', 'exclusiveGateway'].includes(entry.model.localName)
+    if (entry.model.localName === 'participant') {
+      return horizontalPool(entry)
+        ? { x: box.x, y: box.y, width: 30, height: box.height }
+        : { x: box.x, y: box.y, width: box.width, height: 30 };
+    }
+    return ['startEvent', 'endEvent', 'exclusiveGateway', 'parallelGateway'].includes(entry.model.localName)
       ? { x: box.x + box.width / 2 - 60, y: box.y + box.height + 5, width: 120, height: 18 }
       : { x: box.x + 5, y: box.y + 5, width: box.width - 10, height: box.height - 10 };
+  }
+
+  function horizontalPool(entry) {
+    return !['0', 'false'].includes(documentModel.attribute(entry.element, 'isHorizontal'));
   }
 
   function geometryFor(entry) {
@@ -84,12 +98,23 @@
           class: entry.model.localName === 'endEvent' ? 'shape end-event' : 'shape' }));
         return;
       case 'exclusiveGateway':
+      case 'parallelGateway':
         group.append(svg('polygon', { points: `${cx},${y} ${x + width},${cy} ${cx},${y + height} ${x},${cy}`, class: 'shape' }));
-        if (['true', '1'].includes(documentModel.attribute(entry.element, 'isMarkerVisible'))) {
+        if (entry.model.localName === 'parallelGateway') {
+          group.append(svg('path', { class: 'symbol', d: `M ${cx - 9},${cy} h 18 M ${cx},${cy - 9} v 18` }));
+        } else if (['true', '1'].includes(documentModel.attribute(entry.element, 'isMarkerVisible'))) {
           group.append(svg('path', { class: 'symbol',
             d: `M ${cx - 6},${cy - 6} l 12,12 m 0,-12 l -12,12` }));
         }
         return;
+      case 'participant': {
+        group.append(svg('rect', { ...box, class: 'shape pool' }));
+        if (documentModel.attribute(entry.model, 'processRef')) {
+          group.append(svg('path', { class: 'symbol', d: horizontalPool(entry)
+            ? `M ${x + 30},${y} v ${height}` : `M ${x},${y + 30} h ${width}` }));
+        }
+        return;
+      }
       default:
         group.append(svg('rect', { ...box, rx: 9, class: entry.model.localName === 'callActivity' ? 'shape call-activity' : 'shape' }));
     }
@@ -109,15 +134,20 @@
     const text = labelOf(entry);
     if (!text) return;
     const { x, y, width, height } = textBounds(entry);
-    const label = svg('text', { x: x + dx + width / 2, y: y + dy + height / 2,
+    const cx = x + dx + width / 2;
+    const cy = y + dy + height / 2;
+    const label = svg('text', { x: cx, y: cy,
       'text-anchor': 'middle', 'dominant-baseline': 'central', class: 'label' });
+    if (entry.model.localName === 'participant' && horizontalPool(entry) && !documentModel.bounds(entry.labelBounds))
+      label.setAttribute('transform', `rotate(-90 ${cx} ${cy})`);
     label.textContent = text;
     group.append(label);
   }
 
   function render() {
     const order = entries.map((entry, index) => ({ entry, index }));
-    order.sort((a, b) => Number(a.entry.kind === 'shape') - Number(b.entry.kind === 'shape'));
+    const layer = entry => entry.model.localName === 'participant' ? 0 : entry.kind === 'edge' ? 1 : 2;
+    order.sort((a, b) => layer(a.entry) - layer(b.entry));
     const groups = order.map(({ entry, index }) => {
       const active = index === selection;
       const group = svg('g', { 'data-entry': index, 'data-bpmn-id': entry.id, class: active ? 'selected' : '',
@@ -130,7 +160,8 @@
         const points = geometryFor(entry);
         if (drag?.index === index && drag.waypoint !== undefined) points[drag.waypoint] = drag.position;
         const line = points.map(p => `${p.x},${p.y}`).join(' ');
-        group.append(svg('polyline', { points: line, class: 'edge' }), svg('polyline', { points: line, class: 'edge-hit' }));
+        const style = entry.model.localName === 'messageFlow' ? 'edge message-flow' : 'edge';
+        group.append(svg('polyline', { points: line, class: style }), svg('polyline', { points: line, class: 'edge-hit' }));
         if (active) {
           for (let i = 1; i < points.length - 1; i += 1)
             group.append(svg('circle', { 'data-waypoint': i, cx: points[i].x, cy: points[i].y, r: 5, class: 'waypoint-handle' }));
@@ -208,6 +239,16 @@
       useLabelBounds.checked = !!documentModel.bounds(entry.labelBounds);
       control('label-fields').hidden = !useLabelBounds.checked;
       fillBounds('label', textBounds(entry));
+      const pool = entry.model.localName === 'participant';
+      control('process-link').hidden = !pool;
+      if (pool) {
+        const processes = authoring.availableProcesses(current, entry.model);
+        const previous = authoring.participantProcess(current, entry.model);
+        field('process').replaceChildren(option('', 'Black box'), option('?new', 'Create a process'),
+          ...processes.map(process => option(documentModel.attribute(process, 'id'),
+            documentModel.attribute(process, 'name') || documentModel.attribute(process, 'id'))));
+        field('process').value = documentModel.attribute(previous, 'id');
+      }
     }
     if (draw) render();
   }
@@ -218,7 +259,25 @@
     elementPicker.disabled = !entries.length;
   }
 
-  function openDiagram() {
+  function authoringControls() {
+    const diagramIndex = Number(diagramPicker.value);
+    const palette = authoring.palette(current, diagramIndex);
+    const previousKind = shapeKind.value;
+    const previousScope = shapeScope.value;
+    shapeKind.replaceChildren(...palette.map(([kind, [name]]) => option(kind, name)));
+    if (palette.some(([kind]) => kind === previousKind)) shapeKind.value = previousKind;
+    const scopes = authoring.scopes(current, diagramIndex, entries);
+    shapeScope.replaceChildren(...scopes.map(([id, name]) => option(id, name)));
+    if (scopes.some(([id]) => id === previousScope)) shapeScope.value = previousScope;
+    control('scope-field').hidden = shapeKind.value === 'participant';
+    const shapes = entries.flatMap((entry, index) => entry.kind === 'shape'
+      ? [[index, `${labelOf(entry) || entry.id} (${entry.id})`]] : []);
+    for (const picker of [edgeSource, edgeTarget])
+      picker.replaceChildren(option('', 'Select an element'), ...shapes.map(([index, label]) => option(index, label)));
+    control('authoring').hidden = !palette.length;
+  }
+
+  function openDiagram(keepId = null) {
     const snapshot = documentModel.diagram(current, Number(diagramPicker.value));
     entries = snapshot.entries;
     const missing = documentModel.missingImports(documents);
@@ -228,8 +287,9 @@
     if (missing.length) hints.push(`Missing local imports: ${missing.join('; ')}.`);
     status(hints.join(' ') || `${current.path} · ${entries.length} diagram elements`);
     listElements();
+    authoringControls();
     fit();
-    select(-1);
+    select(keepId ? entries.findIndex(entry => entry.id === keepId) : -1);
   }
 
   function openDocument() {
@@ -242,6 +302,14 @@
     openDiagram();
   }
 
+  function setDocuments(loaded, selected) {
+    documents = new Map(loaded.map(file => [file.path, file]));
+    documentPicker.replaceChildren(...loaded.map(file => option(file.path, file.path)));
+    documentPicker.disabled = false;
+    documentPicker.value = selected.path;
+    openDocument();
+  }
+
   async function load(files, folder) {
     const id = ++loadId;
     try {
@@ -252,11 +320,7 @@
       }));
       if (!loaded.length) throw new Error('No BPMN files found.');
       if (id !== loadId) return;
-      documents = new Map(loaded.map(file => [file.path, file]));
-      documentPicker.replaceChildren(...loaded.map(file => option(file.path, file.path)));
-      documentPicker.disabled = false;
-      documentPicker.value = (loaded.find(file => file.diagrams.length) ?? loaded[0]).path;
-      openDocument();
+      setDocuments(loaded, loaded.find(file => file.diagrams.length) ?? loaded[0]);
     } catch (error) {
       if (id === loadId) status(error.message);
     }
@@ -366,12 +430,16 @@
     drag = null;
     if (Math.hypot(offset.x, offset.y) > 0.1) {
       const entry = entries[index];
-      if (waypoint !== undefined) documentModel.moveWaypoint(entry, waypoint, position);
-      else {
-        const box = documentModel.bounds(entry.geometry);
-        documentModel.moveShape(entry, { ...box, x: box.x + offset.x, y: box.y + offset.y }, entries);
+      try {
+        if (waypoint !== undefined) documentModel.moveWaypoint(entry, waypoint, position);
+        else {
+          const box = documentModel.bounds(entry.geometry);
+          authoring.moveShape(current, entry, { ...box, x: box.x + offset.x, y: box.y + offset.y }, entries);
+        }
+        status(`Edited ${current.path}.`);
+      } catch (error) {
+        status(error.message);
       }
-      status(`Edited ${current.path}.`);
     }
     fit();
     select(index);
@@ -396,6 +464,18 @@
     event.target.value = '';
     if (files.length) load(files, false);
   });
+  control('new-model').addEventListener('click', async () => {
+    const kind = control('new-type').value;
+    loadId += 1;
+    let path = `${kind}.bpmn`;
+    for (let n = 2; documents.has(path); n += 1) path = `${kind}-${n}.bpmn`;
+    try {
+      const created = await authoring.newDocument(kind, path);
+      setDocuments([...documents.values(), created], created);
+    } catch (error) {
+      status(error.message);
+    }
+  });
   control('open-folder').addEventListener('change', event => {
     const files = Array.from(event.target.files).filter(file => /(?:\.bpmn|\.bpmn20\.xml)$/i.test(file.name));
     event.target.value = '';
@@ -404,8 +484,39 @@
   control('save-file').addEventListener('click', download);
   control('save-folder').addEventListener('click', writeFolder);
   documentPicker.addEventListener('change', openDocument);
-  diagramPicker.addEventListener('change', openDiagram);
+  diagramPicker.addEventListener('change', () => openDiagram());
   elementPicker.addEventListener('change', () => select(Number(elementPicker.value)));
+  shapeKind.addEventListener('change', () => {
+    control('scope-field').hidden = shapeKind.value === 'participant';
+  });
+  control('shape-maker').addEventListener('submit', event => {
+    event.preventDefault();
+    try {
+      const id = authoring.addShape(current, Number(diagramPicker.value), entries, shapeKind.value, shapeScope.value);
+      openDiagram(id);
+    } catch (error) {
+      status(error.message);
+    }
+  });
+  control('edge-maker').addEventListener('submit', event => {
+    event.preventDefault();
+    try {
+      const source = edgeSource.value === '' ? undefined : entries[Number(edgeSource.value)];
+      const target = edgeTarget.value === '' ? undefined : entries[Number(edgeTarget.value)];
+      const id = authoring.addConnection(current, Number(diagramPicker.value), control('edge-kind').value, source, target);
+      openDiagram(id);
+    } catch (error) {
+      status(error.message);
+    }
+  });
+  control('delete-element').addEventListener('click', () => {
+    try {
+      authoring.deletion(current, entries[selection], entries);
+      openDiagram();
+    } catch (error) {
+      status(error.message);
+    }
+  });
   useLabelBounds.addEventListener('change', () => {
     control('label-fields').hidden = !useLabelBounds.checked;
   });
@@ -422,13 +533,15 @@
     const entry = entries[selection];
     try {
       let label = useLabelBounds.checked ? readBounds('label') : null;
+      const pool = entry.model.localName === 'participant';
+      if (pool) authoring.verifyPoolChange(current, entry.model, field('process').value, entries);
       if (entry.kind === 'shape') {
         const previous = documentModel.bounds(entry.geometry);
         const next = readBounds('shape');
         const initialLabel = documentModel.bounds(entry.labelBounds);
         if (label && initialLabel && boundsKeys.every(key => label[key] === initialLabel[key]))
           label = { ...label, x: label.x + next.x - previous.x, y: label.y + next.y - previous.y };
-        documentModel.moveShape(entry, next, entries);
+        authoring.moveShape(current, entry, next, entries);
       } else {
         const points = readWaypoints();
         if (!points.every(point => Number.isFinite(point.x) && Number.isFinite(point.y)))
@@ -443,6 +556,10 @@
         });
       }
       documentModel.setLabel(entry, field('label').value, label);
+      if (pool) {
+        authoring.setPool(current, entry.model, field('process').value, entries);
+        openDiagram(entry.id);
+      }
       listElements();
       fit();
       select(selection);

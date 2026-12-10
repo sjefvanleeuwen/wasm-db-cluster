@@ -55,6 +55,8 @@ The local Chromium test opens the OMG BPMN MIWG A.1.0 reference diagram in both 
 
 ## Evidence and integration
 
+The Process Modeling coverage matrix tracks the first Descriptive authoring release and its remaining requirements. It also tracks the Analytic, Common Executable and full class checkpoints. [Modeling coverage](editor/MODELING-COVERAGE.md)
+
 For each requirement record the specification clause, class, applicable modeling subclass, implementation, fixture, expected result and tested target. Keep XML validation, edited diagram interchange and execution traces as separate results. Track optional features explicitly. Before a release, check OMG's formal version index and publish the version matched by the evidence. A new formal revision gets its own coverage comparison. [OMG normative artifacts](https://www.omg.org/spec/BPMN/2.0.2/) · [BPMN Model Interchange Working Group examples](https://github.com/bpmn-miwg/bpmn-miwg-test-suite)
 
 The RaftDB integration can start with the existing kernel. Phase 6 binds process tasks to versioned ontology terms and authorized operations, connects the designer to the catalog, and checks the four-class result on the integrated product. Standard models must retain their behavior when these optional product bindings are absent. DMN has its own OMG specification. The current decision table supports a limited profile. Any broader DMN or FEEL claim needs its own version, coverage and execution tests. [Workflow implementation](README.md) · [OMG DMN](https://www.omg.org/spec/DMN/)

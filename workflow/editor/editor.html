@@ -7,12 +7,15 @@
   <title>RaftDB BPMN Editor</title>
   <link rel="stylesheet" href="editor.css">
   <script defer src="document.js"></script>
+  <script defer src="authoring.js"></script>
   <script defer src="editor.js"></script>
 </head>
 <body>
   <header>
     <h1>RaftDB BPMN Editor</h1>
     <div class="toolbar">
+      <label>New <select id="new-type"><option value="process">Process</option><option value="collaboration">Collaboration</option></select></label>
+      <button id="new-model" type="button">Create BPMN</button>
       <label class="button">Open BPMN<input id="open-file" type="file" accept=".bpmn,.xml,application/xml,text/xml"></label>
       <label class="button">Open folder<input id="open-folder" type="file" webkitdirectory multiple></label>
       <button id="save-file" type="button" disabled>Save BPMN</button>
@@ -31,16 +34,46 @@
           <marker id="arrow" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse">
             <path d="M 0 0 L 8 4 L 0 8 Z"></path>
           </marker>
+          <marker id="open-arrow" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+            <path d="M 1 1 L 9 5 L 1 9 Z"></path>
+          </marker>
+          <marker id="open-circle" markerWidth="9" markerHeight="9" refX="1" refY="4.5" orient="auto" markerUnits="userSpaceOnUse">
+            <circle cx="4.5" cy="4.5" r="3.5"></circle>
+          </marker>
         </defs>
         <g id="drawing"></g>
       </svg>
     </section>
     <aside aria-label="Element properties">
+      <section id="authoring" hidden aria-label="Authoring">
+        <h2>Authoring</h2>
+        <details open>
+          <summary>Add element</summary>
+          <form id="shape-maker">
+            <label>Type <select id="shape-kind"></select></label>
+            <label id="scope-field">In <select id="shape-scope"></select></label>
+            <button type="submit" class="primary">Add element</button>
+          </form>
+        </details>
+        <details>
+          <summary>Connect elements</summary>
+          <form id="edge-maker">
+            <label>Connection <select id="edge-kind">
+              <option value="sequenceFlow">Sequence flow</option>
+              <option value="messageFlow">Message flow</option>
+            </select></label>
+            <label>Source <select id="edge-source"></select></label>
+            <label>Target <select id="edge-target"></select></label>
+            <button type="submit" class="primary">Add connection</button>
+          </form>
+        </details>
+      </section>
       <h2>Properties</h2>
       <label>Element <select id="element" disabled></select></label>
       <p id="empty">Select a shape or sequence flow.</p>
       <form id="properties" hidden>
         <label>Label <input name="label" maxlength="1024"></label>
+        <label id="process-link" hidden>Pool process <select name="process"></select></label>
         <fieldset id="shape-fields" hidden>
           <legend>Shape bounds</legend>
           <div class="coordinates">
@@ -66,6 +99,7 @@
           </div>
         </fieldset>
         <button type="submit" class="primary">Apply changes</button>
+        <button type="button" id="delete-element">Delete element</button>
       </form>
     </aside>
   </main>

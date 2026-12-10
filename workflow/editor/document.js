@@ -5,7 +5,8 @@ const BpmnEditorDocument = (() => {
   const BPMNDI = 'http://www.omg.org/spec/BPMN/20100524/DI';
   const DI = 'http://www.omg.org/spec/DD/20100524/DI';
   const DC = 'http://www.omg.org/spec/DD/20100524/DC';
-  const SHAPES = new Set(['startEvent', 'endEvent', 'task', 'userTask', 'serviceTask', 'callActivity', 'exclusiveGateway']);
+  const SHAPES = new Set(['startEvent', 'endEvent', 'task', 'userTask', 'serviceTask', 'callActivity',
+    'exclusiveGateway', 'parallelGateway', 'participant']);
   const BOUNDS = ['x', 'y', 'width', 'height'];
 
   function children(node, ns, name) {
@@ -54,6 +55,12 @@ const BpmnEditorDocument = (() => {
     }
   }
 
+  function reindex(document) {
+    document.index.clear();
+    indexSemantic(document.xml.documentElement, document.index);
+    document.diagrams = children(document.xml.documentElement, BPMNDI, 'BPMNDiagram');
+  }
+
   async function parse(path, source) {
     if (source.size > 1024 * 1024) throw new Error(`${path} exceeds 1 MiB.`);
     const bytes = await source.arrayBuffer();
@@ -67,9 +74,9 @@ const BpmnEditorDocument = (() => {
     const root = xml.documentElement;
     if (xml.doctype || root.namespaceURI !== MODEL || root.localName !== 'definitions')
       throw new Error(`${path} must contain well-formed BPMN definitions without a DTD.`);
-    const index = new Map();
-    indexSemantic(root, index);
-    return { path, source, xml, index, changed: false, diagrams: children(root, BPMNDI, 'BPMNDiagram') };
+    const document = { path, source, xml, index: new Map(), changed: false };
+    reindex(document);
+    return document;
   }
 
   function resolve(document, scope, value) {
@@ -105,7 +112,7 @@ const BpmnEditorDocument = (() => {
         const source = document.index.get(attribute(model, 'sourceRef').trim());
         const plainFlow = model?.localName === 'sequenceFlow' && !child(model, MODEL, 'conditionExpression') &&
           attribute(source, 'default') !== id;
-        if (plainFlow && geometry.length >= 2 && geometry.every(point)) {
+        if ((plainFlow || model?.localName === 'messageFlow') && geometry.length >= 2 && geometry.every(point)) {
           entries.push({ ...base, geometry, kind: 'edge' });
           continue;
         }
@@ -211,6 +218,7 @@ const BpmnEditorDocument = (() => {
     return new Blob(['<?xml version="1.0" encoding="UTF-8"?>\n', xml], { type: 'application/xml' });
   }
 
-  return { attribute, bounds, point, parse, diagram, moveShape, moveWaypoint, insertWaypoint, removeWaypoint,
+  return { MODEL, BPMNDI, DI, DC, children, child, attribute, bounds, point, create, setNumbers,
+    parse, resolve, reindex, diagram, moveShape, moveWaypoint, insertWaypoint, removeWaypoint,
     setLabel, missingImports, exportFile };
 })();

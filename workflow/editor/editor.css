@@ -33,6 +33,10 @@ main {
 .toolbar, .selectors { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
 .workspace { min-width: 0; padding: 20px; }
 aside { padding: 20px; background: #fff; border-left: 1px solid #d6deea; }
+#authoring { margin-bottom: 20px; }
+#authoring details { margin-bottom: 10px; }
+#authoring summary { cursor: pointer; font-weight: 600; }
+#authoring form { display: grid; gap: 7px; padding-top: 6px; }
 #status, #empty { min-height: 24px; margin: 12px 0; color: #4c5c75; }
 .selectors label { min-width: 10rem; max-width: min(100%, 24rem); }
 
@@ -72,12 +76,15 @@ fieldset { margin: 12px 0; padding: 8px; border: 1px solid #d6deea; border-radiu
 }
 
 #arrow path { fill: #34425a; }
+#open-arrow path, #open-circle circle { stroke: #34425a; fill: #fff; }
 .shape { fill: #fff; stroke: #34425a; stroke-width: 1.7; cursor: move; }
+.pool { fill: #f7f9fc; }
 .end-event { stroke-width: 4; }
 .call-activity { stroke-width: 3; }
 .symbol { fill: none; stroke: #34425a; stroke-width: 1.65; pointer-events: none; }
 .label { fill: #17233a; font-size: 13px; pointer-events: none; }
 .edge { fill: none; stroke: #34425a; stroke-width: 1.7; marker-end: url(#arrow); pointer-events: none; }
+.message-flow { stroke-dasharray: 6 4; marker-start: url(#open-circle); marker-end: url(#open-arrow); }
 .edge-hit { fill: none; stroke: transparent; stroke-width: 12; cursor: pointer; pointer-events: stroke; }
 .selected .shape, .selected .edge { stroke: #1b52ba; stroke-width: 3; }
 .waypoint-handle { fill: #fff; stroke: #1b52ba; stroke-width: 2; cursor: move; }

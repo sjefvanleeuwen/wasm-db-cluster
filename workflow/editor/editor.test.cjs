@@ -10,6 +10,7 @@ const { chromium } = require('playwright');
 const routes = new Map([
   ['/editor.html', ['editor.html', 'text/html']],
   ['/editor.js', ['editor.js', 'text/javascript']],
+  ['/authoring.js', ['authoring.js', 'text/javascript']],
   ['/document.js', ['document.js', 'text/javascript']],
   ['/editor.css', ['editor.css', 'text/css']],
   ['/viewer.js', [require.resolve('bpmn-js/dist/bpmn-viewer.development.js'), 'text/javascript']]
@@ -244,4 +245,105 @@ test('importing and exporting a folder preserves local BPMN imports, notation, a
   await page.getByRole('status').filter({ hasText: 'no supported diagram elements' }).waitFor();
   await selector.selectOption('order.bpmn');
   assert.equal(await call.locator('.label').textContent(), 'Review from folder');
+});
+
+async function addElement(page, type, scope) {
+  await page.locator('#shape-kind').selectOption(type);
+  if (scope) await page.locator('#shape-scope').selectOption(scope);
+  await page.getByRole('button', { name: 'Add element', exact: true }).click();
+}
+
+async function connect(page, type, source, target) {
+  await page.locator('#edge-kind').selectOption(type);
+  for (const [side, id] of [['source', source], ['target', target]]) {
+    const select = page.locator(`#edge-${side}`);
+    const label = (await select.locator('option').allTextContents()).find(text => text.endsWith(`(${id})`));
+    assert.ok(label, `Diagram shape ${id} is missing`);
+    await select.selectOption({ label });
+  }
+  await page.getByRole('button', { name: 'Add connection', exact: true }).click();
+}
+
+test('author a collaboration, enforce flow constraints and exchange it with an independent BPMN tool', async t => {
+  const page = await openEditor(t);
+  await page.locator('#new-type').selectOption('collaboration');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  for (const name of ['Buyer', 'Supplier']) {
+    await addElement(page, 'participant');
+    await page.locator('[name="label"]').fill(name);
+    await page.locator('[name="process"]').selectOption('?new');
+    await page.getByRole('button', { name: 'Apply changes' }).click();
+  }
+  await addElement(page, 'participant');
+  await page.locator('[name="label"]').fill('Carrier');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+
+  await addElement(page, 'startEvent', 'Process_1');
+  await addElement(page, 'userTask', 'Process_1');
+  await page.locator('[name="label"]').fill('Send purchase order');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await addElement(page, 'endEvent', 'Process_1');
+  await addElement(page, 'serviceTask', 'Process_2');
+  await page.locator('[name="label"]').fill('Accept order');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await addElement(page, 'parallelGateway', 'Process_2');
+  await addElement(page, 'task', 'Process_2');
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'startEvent_1', 'userTask_1');
+  await connect(page, 'sequenceFlow', 'userTask_1', 'endEvent_1');
+  await connect(page, 'sequenceFlow', 'task_1', 'parallelGateway_1');
+  await connect(page, 'sequenceFlow', 'userTask_1', 'serviceTask_1');
+  await page.getByRole('status').filter({ hasText: 'within one process' }).waitFor();
+  await connect(page, 'sequenceFlow', 'endEvent_1', 'userTask_1');
+  await page.getByRole('status').filter({ hasText: 'cannot leave an end event' }).waitFor();
+  await connect(page, 'messageFlow', 'participant_1', 'userTask_1');
+  await page.getByRole('status').filter({ hasText: 'must join separate pools' }).waitFor();
+  await connect(page, 'messageFlow', 'userTask_1', 'serviceTask_1');
+  await page.locator('[name="label"]').fill('Purchase order');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await connect(page, 'messageFlow', 'participant_2', 'participant_3');
+  assert.equal(await page.locator('.message-flow').count(), 2);
+  assert.ok(await page.locator('[data-bpmn-id="parallelGateway_1"] .symbol').count());
+
+  await page.locator('[data-bpmn-id="task_1"] .shape').click();
+  await page.getByRole('button', { name: 'Delete element' }).click();
+  assert.equal(await page.locator('[data-bpmn-id="task_1"],[data-bpmn-id="sequenceFlow_3"]').count(), 0);
+
+  const xml = await download(page);
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent`);
+  const verified = await independent.evaluate(async xml => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      const { warnings } = await viewer.importXML(xml);
+      const definitions = viewer.getDefinitions();
+      const collaboration = definitions.rootElements.find(element => element.$type === 'bpmn:Collaboration');
+      const registry = viewer.get('elementRegistry');
+      const flow = registry.get('messageFlow_1');
+      return {
+        warnings: warnings.map(warning => warning.message),
+        pools: collaboration.participants.map(participant => [participant.name, participant.processRef?.id ?? null]),
+        sequenceFlows: definitions.rootElements.filter(element => element.$type === 'bpmn:Process').map(process =>
+          process.flowElements.filter(element => element.$type === 'bpmn:SequenceFlow')
+            .map(element => [element.sourceRef.id, element.targetRef.id])),
+        messageFlows: collaboration.messageFlows.map(element => [element.sourceRef.id, element.targetRef.id, element.name ?? null]),
+        marker: registry.getGraphics(flow).querySelector('path').getAttribute('style'),
+        gatewayRendered: !!registry.getGraphics('parallelGateway_1').querySelector('polygon'),
+        exported: (await viewer.saveXML()).xml
+      };
+    } finally { viewer.destroy(); }
+  }, xml);
+  assert.deepEqual(verified.warnings, []);
+  assert.deepEqual(verified.pools, [['Buyer', 'Process_1'], ['Supplier', 'Process_2'], ['Carrier', null]]);
+  assert.deepEqual(verified.sequenceFlows, [[['startEvent_1', 'userTask_1'], ['userTask_1', 'endEvent_1']], []]);
+  assert.deepEqual(verified.messageFlows, [['userTask_1', 'serviceTask_1', 'Purchase order'], ['participant_2', 'participant_3', null]]);
+  assert.match(verified.marker, /stroke-dasharray/);
+  assert.ok(verified.gatewayRendered);
+  await page.locator('#open-file').setInputFiles({
+    name: 'independent-collaboration.bpmn', mimeType: 'application/xml', buffer: Buffer.from(verified.exported)
+  });
+  await page.waitForFunction(() => document.getElementById('document').value === 'independent-collaboration.bpmn');
+  assert.equal(await page.locator('.pool').count(), 3);
+  assert.equal(await page.locator('.message-flow').count(), 2);
+  assert.equal(await page.locator('[data-bpmn-id="messageFlow_1"] .label').textContent(), 'Purchase order');
 });
