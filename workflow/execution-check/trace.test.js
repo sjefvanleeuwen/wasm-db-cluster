@@ -20,6 +20,11 @@ const scenarios = [
     inputs: { amount: 125.5 },
     actions: [{ node: 'review', output: { reviewScore: score } }],
   })),
+  { name: 'standard post-test loop repeats until its data condition becomes false', model: 'standard-loop',
+    actions: [
+      { node: 'review', output: { continueValue: true } },
+      { node: 'review', output: { continueValue: false } },
+    ] },
   ...[['approve', 'check'], ['check', 'approve']].map((order) => ({
     name: `parallel ${order.join(' then ')}`,
     model: 'parallel',
@@ -78,7 +83,10 @@ const scenarios = [
 const expressions = {
   resolveExpression(expression, { environment }) {
     const data = environment.variables.data;
-    switch (expression.trim()) {
+    if (typeof expression === 'number') return expression;
+    const text = typeof expression === 'string' ? expression : expression?.body;
+    if (typeof text !== 'string') throw new Error(`unrecognized fixture expression ${JSON.stringify(expression)}`);
+    switch (text.trim()) {
       case '$calculatedScore >= 90': return data.score >= 90;
       case '$score >= 50': return data.score >= 50;
       case '$needLegal': return data.needLegal;
@@ -138,7 +146,8 @@ async function* native(scenario) {
 }
 
 async function* reference({ model, inputs, actions }) {
-  const source = await readFile(join(fixtures, `${model}.bpmn`), 'utf8');
+  const referenceModel = model === 'standard-loop' ? 'standard-loop-unrolled' : model;
+  const source = await readFile(join(fixtures, `${referenceModel}.bpmn`), 'utf8');
   const engine = new Engine(['timer', 'boundary', 'boundary-receive', 'subprocess', 'terminate-process'].includes(model)
     ? { source } : { source, expressions });
   const listener = new EventEmitter();
@@ -150,6 +159,7 @@ async function* reference({ model, inputs, actions }) {
     listener.on(type, (api) => { events.push([type, api.id]); });
   }
   const execution = await engine.execute({ listener, variables: { data: { ...inputs } } });
+  engine.environment.variables.data ??= { ...inputs };
   function postponed() {
     const seen = new Set();
     function walk(items) {
@@ -163,18 +173,21 @@ async function* reference({ model, inputs, actions }) {
     return walk(execution.getPostponed());
   }
   const snapshot = () => ({
-    events: events.splice(0).sort(),
+    events: events.splice(0).map(([type, id]) => [type, model === 'standard-loop' && /^review/.test(id) ? 'review' : id]).sort(),
     work: postponed().filter(({ id }) => waits.has(id)).map(({ id, content }) => ({
-      element: id,
+      element: model === 'standard-loop' && /^review/.test(id) ? 'review' : id,
       inputs: Object.fromEntries((content.ioSpecification?.dataInputs ?? []).map(({ id, value }) => [id, value])),
     })).sort((a, b) => a.element.localeCompare(b.element)),
     completed: engine.state === 'idle',
   });
   try {
     yield snapshot();
+    let standardLoopIteration = 0;
     for (const action of actions) {
-      const pending = postponed().find(({ id }) => id === action.node);
-      assert(pending, `no reference pending work for ${action.node}`);
+      const referenceNode = model === 'standard-loop'
+        ? (standardLoopIteration++ === 0 ? 'reviewFirst' : 'reviewSecond') : action.node;
+      const pending = postponed().find(({ id }) => id === referenceNode);
+      assert(pending, `no reference pending work for ${referenceNode}`);
       const dataOutputs = Object.entries(action.output ?? {}).map(([id, value]) => ({ id, value }));
       if (model === 'timer') {
         const [timer] = engine.environment.timers.executing;
@@ -202,13 +215,14 @@ for (const scenario of scenarios) {
     let count = 0;
     for await (const step of native(scenario)) {
       const timerNodes = new Set(step.work.filter(({ due }) => due !== undefined).map(({ element }) => element));
+      const eventTypes = scenario.model === 'standard-loop' ? new Set(['activity.wait','activity.end']) : monitored;
       assert.deepEqual({
-        events: step.trace.filter(({ type, element }) => monitored.has(type) &&
+        events: step.trace.filter(({ type, element }) => eventTypes.has(type) &&
           (type !== 'activity.wait' || !timerNodes.has(element))).map(({ type, element }) => [type, element]).sort(),
         work: step.work.map(({ element, inputs }) => ({ element, inputs }))
           .sort((a, b) => a.element.localeCompare(b.element)),
         completed: step.state === 'completed' || step.state === 'terminated',
-      }, expected[count], `marking ${count}`);
+      }, { ...expected[count], events: expected[count].events.filter(([type]) => eventTypes.has(type)) }, `marking ${count}`);
       ++count;
     }
     assert.equal(count, expected.length);

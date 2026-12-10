@@ -1,4 +1,5 @@
 #include "bpmn_execution.hpp"
+#include "token_checkpoint.hpp"
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>
@@ -58,6 +59,70 @@ void routing(const std::filesystem::path& fixture) {
   check(chosen==1,"exclusive decision emits exactly one flow even when both branches match");
   rejects([&] { process.complete(id,{{"reviewScore",score}}); });
  }
+}
+
+void standard_loop(const std::filesystem::path& fixture) {
+ const auto program = Program::load(fixture,"loop-v1");
+ auto process = Execution(program);
+ const auto first = process.start();
+ check(first.work.size()==1 && first.work[0].element=="review" && first.work[0].loop_counter==1,
+       "standard loop starts its first activity instance with loopCounter one");
+ const auto first_id = first.work[0].activation;
+ auto reopened = Execution::restore(program,process.checkpoint());
+ auto repeated = reopened.complete(first_id,{{"continueValue",true}},100);
+ check(repeated.status==Status::waiting && repeated.work.size()==1 &&
+       repeated.work[0].element=="review" && repeated.work[0].activation!=first_id &&
+       repeated.work[0].loop_counter==2 && repeated.data.at("againObject")==Scalar(true) &&
+       !event(repeated,"flow.take","complete"),"post-test condition creates a fresh second iteration");
+ const auto saved = reopened.checkpoint();
+ check(saved.work.at(repeated.work[0].activation).loop_counter==2,
+       "checkpoint stores the current standard loopCounter");
+ const auto encoded = checkpoint_json::encode(saved);
+ const auto decoded = checkpoint_json::decode(encoded);
+ check(decoded.work.at(repeated.work[0].activation).loop_counter==2,
+       "JSON checkpoint retains the standard loopCounter across restart");
+ auto second = Execution::restore(program,saved);
+ const auto done = second.complete(repeated.work[0].activation,{{"continueValue",false}},200);
+ check(done.status==Status::completed && done.data.at("againObject")==Scalar(false) &&
+       event(done,"activity.end","review") && event(done,"flow.take","complete"),
+       "post-test false condition leaves the loop and takes its outgoing flow");
+
+ auto test_before_source = program.source();
+ auto test_before_at = test_before_source.find("testBefore=\"false\"");
+ check(test_before_at!=std::string::npos,"fixture declares a post-test loop");
+ test_before_source.replace(test_before_at,std::string("testBefore=\"false\"").size(),"testBefore=\"true\"");
+ const auto pretest_program = Program::compile(test_before_source,"loop-pretest-v1");
+ auto pretest = Execution(pretest_program);
+ const auto pretest_start = pretest.start({{"again",true}});
+ check(pretest_start.work.size()==1 && pretest_start.work[0].loop_counter==1,
+       "pre-test condition runs before first activity instance");
+ const auto no_repeat = pretest.complete(pretest_start.work[0].activation,{{"continueValue",false}},300);
+ check(no_repeat.status==Status::completed && event(no_repeat,"flow.take","complete"),
+       "pre-test condition is evaluated for the next iteration");
+ auto skipped = Execution(pretest_program).start({{"again",false}});
+ check(skipped.status==Status::completed && skipped.work.empty() &&
+       event(skipped,"activity.loop.skip","review") && !event(skipped,"activity.start","review") &&
+       event(skipped,"flow.take","complete"),"false pre-test condition bypasses the activity");
+
+ auto bounded_source = program.source();
+ const auto maximum_at = bounded_source.find("loopMaximum=\"3\"");
+ check(maximum_at!=std::string::npos,"fixture declares an iteration cap");
+ bounded_source.replace(maximum_at,std::string("loopMaximum=\"3\"").size(),"loopMaximum=\"1\"");
+ auto bounded = Execution(Program::compile(bounded_source,"loop-maximum-v1"));
+ const auto capped_start = bounded.start();
+ const auto capped = bounded.complete(capped_start.work[0].activation,{{"continueValue",true}},400);
+ check(capped.status==Status::completed && capped.work.empty() && event(capped,"flow.take","complete"),
+       "loopMaximum caps iterations even while the condition remains true");
+
+ auto corrupt = saved;
+ corrupt.work.at(repeated.work[0].activation).loop_counter=0;
+ rejects([&] { Execution::restore(program,corrupt); });
+ auto invalid = program.source();
+ const auto loop_at = invalid.find("loopCondition xsi:type");
+ invalid.replace(loop_at,std::string("loopCondition").size(),"unsupportedLoopChild");
+ const auto close_loop_at = invalid.find("</bpmn:loopCondition>");
+ invalid.replace(close_loop_at,std::string("</bpmn:loopCondition>").size(),"</bpmn:unsupportedLoopChild>");
+ rejects([&] { Program::compile(invalid,"bad-loop"); });
 }
 
 void parallel(const std::filesystem::path& fixture) {
@@ -725,6 +790,7 @@ int main(int argc, char** argv) {
  try {
   const auto fixtures = std::filesystem::u8path(argv[1]);
   routing(fixtures/"routing.bpmn");
+  standard_loop(fixtures/"standard-loop.bpmn");
   parallel(fixtures/"parallel.bpmn");
   inclusive(fixtures/"inclusive.bpmn");
   event_based(fixtures/"event-based.bpmn");

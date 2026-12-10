@@ -72,6 +72,7 @@ inline Json encode(const Checkpoint& saved) {
   if (!task.fired_boundary_timers.empty()) active["firedBoundaryTimers"] = task.fired_boundary_timers;
   if (task.scope) active["scope"] = task.scope;
   if (task.awaiting_reply) active["awaitingReply"] = true;
+  if (task.loop_counter) active["loopCounter"] = task.loop_counter;
   work.push_back(std::move(active));
  }
  for (const auto& [id,race] : saved.races) {
@@ -139,12 +140,17 @@ inline Checkpoint decode(const Json& json) {
  }
  for (const auto& task : work) {
   if (!task.is_object() || task.size() != 4u+task.contains("due")+task.contains("attachedTo")+
-       task.contains("firedBoundaryTimers")+task.contains("scope")+task.contains("awaitingReply"))
+       task.contains("firedBoundaryTimers")+task.contains("scope")+task.contains("awaitingReply")+
+       task.contains("loopCounter"))
    throw std::invalid_argument("invalid BPMN checkpoint work");
   const auto id = unsigned_number(task.at("id"));
   const auto due = task.contains("due") ? std::optional<Instant>(instant(task.at("due"))) : std::nullopt;
   CheckpointWork pending{task.at("node").get<std::string>(),values(task.at("inputs")),unsigned_number(task.at("race")),
                          due,0,{},scope_id(task)};
+  if (task.contains("loopCounter")) {
+   pending.loop_counter = unsigned_number(task.at("loopCounter"));
+   if (!pending.loop_counter) throw std::invalid_argument("invalid BPMN standard loop counter");
+  }
   if (task.contains("awaitingReply")) {
    if (task.at("awaitingReply") != true) throw std::invalid_argument("invalid BPMN choreography reply state");
    pending.awaiting_reply = true;
@@ -191,6 +197,7 @@ inline Json projection(const ExecutionStep& result) {
   if (task.correlated) active["correlated"] = true;
   if (task.attached_to) active["attachedTo"] = task.attached_to;
   if (task.scope) active["scope"] = task.scope;
+  if (task.loop_counter) active["loopCounter"] = task.loop_counter;
   work.push_back(std::move(active));
  }
  for (const auto& event : result.trace)

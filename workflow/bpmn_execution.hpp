@@ -47,6 +47,7 @@ struct Work {
  bool correlated = false;
  std::uint64_t attached_to = 0;
  std::uint64_t scope = 0;
+ std::uint64_t loop_counter = 0;
 };
 
 enum class Status { ready, waiting, blocked, completed, terminated };
@@ -82,6 +83,7 @@ struct CheckpointWork {
  std::vector<std::string> fired_boundary_timers;
  std::uint64_t scope = 0;
  bool awaiting_reply = false;
+ std::uint64_t loop_counter = 0;
 };
 
 struct CheckpointRace {

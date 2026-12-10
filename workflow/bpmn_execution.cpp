@@ -20,6 +20,7 @@ constexpr auto xsi_ns = "http://www.w3.org/2001/XMLSchema-instance";
 constexpr auto xsd_ns = "http://www.w3.org/2001/XMLSchema";
 constexpr std::size_t max_nodes = 256, max_flows = 512, max_live = 1024;
 constexpr std::size_t max_nested_values = 1024;
+constexpr std::uint64_t max_loop_iterations = 1000000;
 constexpr std::size_t process_scope = max_nodes, max_scope_depth = 16;
 constexpr std::size_t max_dispatches = 4096;
 
@@ -43,10 +44,13 @@ struct Node {
  std::string activation_condition, trigger, reply;
  std::optional<Trigger> trigger_type;
  std::optional<Instant> duration;
+ std::string loop_condition;
+ std::optional<std::uint64_t> loop_maximum;
  std::optional<std::size_t> attached_to;
  std::vector<std::size_t> boundaries;
  bool interrupting = true;
  bool terminate = false;
+ bool loop_test_before = false;
 };
 
 struct Flow {
@@ -85,6 +89,7 @@ struct Pending {
  std::set<std::size_t> fired_boundary_timers;
  std::uint64_t scope = 0;
  bool awaiting_reply = false;
+ std::uint64_t loop_counter = 0;
 };
 
 struct Race {
@@ -434,6 +439,9 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
  if (!attr(element,"operationRef").empty())
   reject(element,"bound services require an operation runtime");
  if (node.kind == Kind::subprocess) {
+  for (auto* child : elements(element))
+   if (is(child,"standardLoopCharacteristics") || is(child,"multiInstanceLoopCharacteristics"))
+    reject(child,"loop characteristics on Sub-Processes are outside this execution profile");
   const auto event = attr(element,"triggeredByEvent");
   if (!event.empty() && event != "false" && event != "0")
    reject(element,"event subprocesses require a separate execution profile");
@@ -455,6 +463,7 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
  std::set<std::string> inputs, outputs;
  std::vector<xmlNode*> associations;
  bool has_ports = false;
+ bool has_loop = false;
  for (auto* child : elements(element)) {
   if (is(child,"incoming") || is(child,"outgoing")) continue;
   if (node.kind == Kind::end && !node.terminate && is(child,"terminateEventDefinition") &&
@@ -477,6 +486,31 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
     reject(child,"only unbound message and signal events are supported");
    node.trigger_type = is(child,"messageEventDefinition") ? Trigger::message : Trigger::signal;
    node.trigger = trigger_reference(child,process,*node.trigger_type);
+   continue;
+  }
+  if (is(child,"standardLoopCharacteristics")) {
+   if (has_loop || node.kind != Kind::work)
+    reject(child,"the execution profile supports one standard loop on user, manual, or service tasks");
+   has_loop = true;
+   const auto before = attr(child,"testBefore");
+   if (!before.empty() && before != "true" && before != "1" && before != "false" && before != "0")
+    reject(child,"testBefore must be a Boolean");
+   node.loop_test_before = before == "true" || before == "1";
+   const auto maximum = attr(child,"loopMaximum");
+   if (!maximum.empty()) {
+    std::uint64_t parsed = 0;
+    const auto converted = std::from_chars(maximum.data(),maximum.data()+maximum.size(),parsed);
+    if (converted.ec != std::errc{} || converted.ptr != maximum.data()+maximum.size() ||
+        parsed > max_loop_iterations)
+     reject(child,"loopMaximum must be an integer from 0 through 1000000 in this execution profile");
+    node.loop_maximum = parsed;
+   }
+   const auto loop_children = elements(child);
+   if (loop_children.size() > 1 || (!loop_children.empty() && !is(loop_children.front(),"loopCondition")))
+    reject(child,"standardLoopCharacteristics supports at most one loopCondition expression");
+   if (!loop_children.empty()) node.loop_condition = expression(loop_children.front(),language);
+   if (node.loop_condition.empty())
+    reject(child,"an executable standard loop requires a loopCondition expression");
    continue;
   }
   if (node.kind == Kind::work && is(child,"ioSpecification") && !has_ports) {
@@ -881,8 +915,8 @@ struct Execution::Impl {
   for (const auto& [id,scope] : state.scopes)
    if (id) result.scopes.emplace(id,save_scope(scope));
   for (const auto& [activation,work] : state.work) {
-   CheckpointWork pending{model.nodes[work.node].id,work.inputs,work.race,work.due,work.attached_to,{},work.scope,
-                          work.awaiting_reply};
+  CheckpointWork pending{model.nodes[work.node].id,work.inputs,work.race,work.due,work.attached_to,{},work.scope,
+                          work.awaiting_reply,work.loop_counter};
    for (auto boundary : work.fired_boundary_timers)
     pending.fired_boundary_timers.push_back(model.nodes[boundary].id);
    result.work.emplace(activation,std::move(pending));
@@ -997,6 +1031,8 @@ struct Execution::Impl {
        (!external(node.kind) && node.kind != Kind::subprocess) ||
        (node.kind == Kind::subprocess && !saved.scopes.count(activation)) ||
        (work.awaiting_reply && node.kind != Kind::choreography_task) ||
+       (node.loop_condition.empty() != (work.loop_counter == 0)) || work.loop_counter > max_loop_iterations ||
+       (node.loop_maximum && work.loop_counter > *node.loop_maximum) ||
        work.inputs.size() != node.input_map.size() ||
        work.due.has_value() != node.duration.has_value())
     throw std::invalid_argument("invalid work inputs in BPMN checkpoint");
@@ -1004,7 +1040,8 @@ struct Execution::Impl {
     if (!node.input_map.count(key)) throw std::invalid_argument("unknown work input in BPMN checkpoint");
     check_value(value);
    }
-   Pending pending{at->second,work.inputs,work.race,work.due,work.attached_to,{},work.scope,work.awaiting_reply};
+   Pending pending{at->second,work.inputs,work.race,work.due,work.attached_to,{},work.scope,
+                   work.awaiting_reply,work.loop_counter};
    for (const auto& id : work.fired_boundary_timers) {
     const auto timer = model.node_ids.find(id);
     if (timer == model.node_ids.end()) throw std::invalid_argument("unknown fired BPMN boundary timer");
@@ -1055,8 +1092,8 @@ struct Execution::Impl {
   for (const auto& [activation, work] : current.work) {
    const auto& node = model.nodes[work.node];
    if (!external(node.kind)) continue;
-   result.work.push_back({activation,node.id,work.inputs,work.awaiting_reply ? node.reply : node.trigger,work.due,
-                          model.message_keys.count(node.trigger)!=0,work.attached_to,work.scope});
+  result.work.push_back({activation,node.id,work.inputs,work.awaiting_reply ? node.reply : node.trigger,work.due,
+                          model.message_keys.count(node.trigger)!=0,work.attached_to,work.scope,work.loop_counter});
   }
   if (current.terminated) result.status = Status::terminated;
   else if (current.started) result.status = !result.work.empty() ? Status::waiting
@@ -1158,9 +1195,10 @@ struct Execution::Impl {
  }
 
  void arm(State& current, std::vector<TraceEvent>& trace, std::size_t index, std::uint64_t activation,
-          std::uint64_t scope, Instant effective, std::uint64_t race, std::uint64_t attached_to = 0) const {
+          std::uint64_t scope, Instant effective, std::uint64_t race, std::uint64_t attached_to = 0,
+          std::uint64_t loop_counter = 0) const {
   const auto& node = model.nodes[index];
-  Pending work{index,{},race,{},attached_to,{},scope};
+  Pending work{index,{},race,{},attached_to,{},scope,false,loop_counter};
   if (node.duration) {
    if (effective > std::numeric_limits<Instant>::max()-*node.duration)
     throw std::invalid_argument("BPMN timer due time is out of range");
@@ -1174,6 +1212,12 @@ struct Execution::Impl {
   }
   current.work.emplace(activation,std::move(work));
   trace.push_back({"activity.wait",node.id,activation});
+ }
+
+ bool loop_condition(const State& current, std::uint64_t scope, const Node& node,
+                     std::uint64_t counter) const {
+  Values local{{"loopCounter",static_cast<double>(counter)}};
+  return evaluate(model,current,scope,node.loop_condition,node.id,&local);
  }
 
  void arm_boundary(State& current, std::vector<TraceEvent>& trace, std::size_t index,
@@ -1242,6 +1286,16 @@ struct Execution::Impl {
     if (!resetting) consumed.insert(edge);
    } else if (node.kind != Kind::parallel && node.kind != Kind::inclusive) break;
   }
+  if (!node.loop_condition.empty() &&
+      ((node.loop_maximum && *node.loop_maximum == 0) ||
+       (node.loop_test_before && !loop_condition(current,scope,node,1)))) {
+   trace.push_back({"activity.loop.skip",node.id,0});
+   for (auto edge : node.outgoing) {
+    ++marking.tokens[edge];
+    trace.push_back({"flow.take",model.flows[edge].id,0});
+   }
+   return;
+  }
   const auto activation = begin(current,trace,node);
   if (node.kind == Kind::event_based) {
    // Arm all alternatives together before the scheduler can advance another node.
@@ -1255,7 +1309,7 @@ struct Execution::Impl {
    return;
   }
   if (external(node.kind)) {
-   arm(current,trace,index,activation,scope,effective,race);
+   arm(current,trace,index,activation,scope,effective,race,0,node.loop_condition.empty() ? 0 : 1);
    for (const auto boundary : node.boundaries) arm_boundary(current,trace,boundary,activation,effective);
    return;
   }
@@ -1430,7 +1484,8 @@ ExecutionStep Execution::complete(std::uint64_t activation, const Values& output
  auto next = impl_->state;
  const auto work = next.work.find(activation);
  if (work == next.work.end()) throw std::invalid_argument("unknown or completed BPMN activation");
- const auto& node = impl_->model.nodes[work->second.node];
+ const auto node_index = work->second.node;
+ const auto& node = impl_->model.nodes[node_index];
  if (!external(node.kind)) throw std::invalid_argument("BPMN subprocess completes through its internal flow");
  if (work->second.due) throw std::invalid_argument("timer activation requires fire");
  if (!node.trigger.empty()) throw std::invalid_argument("use the expected trigger for " + node.id);
@@ -1445,6 +1500,27 @@ ExecutionStep Execution::complete(std::uint64_t activation, const Values& output
   next.scopes.at(owner).data[key] = value->second;
  }
  std::vector<TraceEvent> trace;
+ const auto loop_counter = work->second.loop_counter;
+ bool repeat_loop = false;
+ std::uint64_t next_loop_counter = 0;
+ if (loop_counter) {
+  if (!node.loop_maximum || loop_counter < *node.loop_maximum) {
+   if (loop_counter == std::numeric_limits<std::uint64_t>::max() || loop_counter >= max_loop_iterations)
+    throw std::invalid_argument("BPMN standard loop exceeded the execution profile iteration limit");
+   next_loop_counter = loop_counter+1;
+   repeat_loop = impl_->loop_condition(next,scope,node,node.loop_test_before ? next_loop_counter : loop_counter);
+  }
+ }
+ if (repeat_loop) {
+  if (!node.boundaries.empty()) impl_->withdraw_boundaries(next,trace,activation);
+  next.work.erase(work);
+  trace.push_back({"activity.end",node.id,activation});
+  const auto next_activation = impl_->begin(next,trace,node);
+  impl_->arm(next,trace,node_index,next_activation,scope,effective,0,0,next_loop_counter);
+  for (const auto boundary : node.boundaries)
+   impl_->arm_boundary(next,trace,boundary,next_activation,effective);
+  return impl_->settle(std::move(next),std::move(trace),effective);
+ }
  if (!node.boundaries.empty()) impl_->withdraw_boundaries(next,trace,activation);
  next.work.erase(work);
  trace.push_back({"activity.end",node.id,activation});
