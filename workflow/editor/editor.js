@@ -60,13 +60,14 @@
       return { x: (left.x + right.x) / 2 - 60, y: (left.y + right.y) / 2 - 20, width: 120, height: 16 };
     }
     const box = documentModel.bounds(entry.geometry);
-    if (entry.model.localName === 'participant') {
+    if (['participant', 'lane'].includes(entry.model.localName)) {
       return horizontalPool(entry)
         ? { x: box.x, y: box.y, width: 30, height: box.height }
         : { x: box.x, y: box.y, width: box.width, height: 30 };
     }
     if (expanded(entry)) return { x: box.x + 5, y: box.y + 3, width: box.width - 10, height: 20 };
-    return ['startEvent', 'endEvent', 'exclusiveGateway', 'parallelGateway'].includes(entry.model.localName)
+    return ['startEvent', 'endEvent', 'exclusiveGateway', 'parallelGateway', 'dataObjectReference',
+      'dataStoreReference'].includes(entry.model.localName)
       ? { x: box.x + box.width / 2 - 60, y: box.y + box.height + 5, width: 120, height: 18 }
       : { x: box.x + 5, y: box.y + 5, width: box.width - 10, height: box.height - 10 };
   }
@@ -115,9 +116,11 @@
             d: `M ${cx - 6},${cy - 6} l 12,12 m 0,-12 l -12,12` }));
         }
         return;
-      case 'participant': {
-        group.append(svg('rect', { ...box, class: 'shape pool' }));
-        if (documentModel.attribute(entry.model, 'processRef')) {
+      case 'participant':
+      case 'lane': {
+        const lane = entry.model.localName === 'lane';
+        group.append(svg('rect', { ...box, class: lane ? 'shape lane' : 'shape pool' }));
+        if (lane || documentModel.attribute(entry.model, 'processRef')) {
           group.append(svg('path', { class: 'symbol', d: horizontalPool(entry)
             ? `M ${x + 30},${y} v ${height}` : `M ${x},${y + 30} h ${width}` }));
         }
@@ -129,6 +132,18 @@
           ...box, fill: 'transparent', class: 'annotation-hit'
         }));
         return;
+      case 'dataObjectReference':
+        group.append(svg('path', { class: 'shape data-object', d: `M ${x},${y} h ${width - 11} l 11,11
+          v ${height - 11} h ${-width} z M ${x + width - 11},${y} v 11 h 11` }));
+        return;
+      case 'dataStoreReference': {
+        const rx = width / 2;
+        const ry = height / 7;
+        group.append(svg('path', { class: 'shape data-store', d: `M ${x},${y + ry} a ${rx},${ry} 0 0 1 ${width},0
+          v ${height - 2 * ry} a ${rx},${ry} 0 0 1 ${-width},0 z M ${x},${y + ry} a ${rx},${ry} 0 0 0 ${width},0
+          M ${x},${y + 1.65 * ry} a ${rx},${ry} 0 0 0 ${width},0 M ${x},${y + 2.3 * ry} a ${rx},${ry} 0 0 0 ${width},0` }));
+        return;
+      }
       default:
         group.append(svg('rect', { ...box, rx: 9,
           class: expanded(entry) ? 'shape subprocess' : entry.model.localName === 'callActivity' ? 'shape call-activity' : 'shape' }));
@@ -153,7 +168,7 @@
     const cy = y + dy + height / 2;
     const label = svg('text', { x: cx, y: cy,
       'text-anchor': 'middle', 'dominant-baseline': 'central', class: 'label' });
-    if (entry.model.localName === 'participant' && horizontalPool(entry) && !documentModel.bounds(entry.labelBounds))
+    if (['participant', 'lane'].includes(entry.model.localName) && horizontalPool(entry) && !documentModel.bounds(entry.labelBounds))
       label.setAttribute('transform', `rotate(-90 ${cx} ${cy})`);
     const lines = text.split(/\r?\n/);
     if (lines.length === 1) label.textContent = text;
@@ -167,8 +182,14 @@
 
   function render() {
     const order = entries.map((entry, index) => ({ entry, index }));
-    const layer = entry => entry.model.localName === 'participant' ? 0 : expanded(entry) ? 1 : entry.kind === 'edge' ? 2 : 3;
-    order.sort((a, b) => layer(a.entry) - layer(b.entry));
+    const layer = entry => ['participant', 'lane'].includes(entry.model.localName) || expanded(entry)
+      ? 0 : entry.kind === 'edge' ? 1 : 2;
+    const area = entry => {
+      const box = documentModel.bounds(entry.geometry);
+      return box.width * box.height;
+    };
+    order.sort((a, b) => layer(a.entry) - layer(b.entry) ||
+      (layer(a.entry) === 0 ? area(b.entry) - area(a.entry) : 0));
     const groups = order.map(({ entry, index }) => {
       const active = index === selection;
       const group = svg('g', { 'data-entry': index, 'data-bpmn-id': entry.id, class: active ? 'selected' : '',
@@ -183,6 +204,7 @@
         const line = points.map(p => `${p.x},${p.y}`).join(' ');
         let style = 'edge';
         if (entry.model.localName === 'messageFlow') style += ' message-flow';
+        else if (documentModel.isDataAssociation(entry.model)) style += ' association one-way data-association';
         else if (entry.model.localName === 'association') {
           const direction = documentModel.attribute(entry.model, 'associationDirection');
           style += direction === 'One' ? ' association one-way' : direction === 'Both' ? ' association two-way' : ' association';
@@ -258,7 +280,7 @@
     control('empty').hidden = !!entry;
     if (entry) {
       const annotation = entry.model.localName === 'textAnnotation';
-      control('name-field').hidden = annotation;
+      control('name-field').hidden = annotation || documentModel.isDataAssociation(entry.model);
       control('annotation-field').hidden = !annotation;
       field('annotation').value = annotation ? labelOf(entry) : '';
       field('label').value = labelOf(entry);
@@ -281,6 +303,21 @@
       }
       control('call-link').hidden = entry.model.localName !== 'callActivity';
       field('called-element').value = documentModel.attribute(entry.model, 'calledElement');
+      const object = documentModel.resolve(current, entry.model, documentModel.attribute(entry.model, 'dataObjectRef'));
+      control('object-name').hidden = object?.localName !== 'dataObject';
+      field('object-name').value = documentModel.attribute(object, 'name');
+      const store = entry.model.localName === 'dataStoreReference';
+      control('store-link').hidden = !store;
+      if (store) {
+        const currentRef = documentModel.attribute(entry.model, 'dataStoreRef');
+        const choices = authoring.dataStores(current).map(node => {
+          const id = documentModel.attribute(node, 'id');
+          return option(id, `${documentModel.attribute(node, 'name') || id} (${id})`);
+        });
+        if (currentRef && !choices.some(choice => choice.value === currentRef)) choices.push(option(currentRef, currentRef));
+        field('store').replaceChildren(option('', 'Unlinked data store'), option('?new', 'Create a data store'), ...choices);
+        field('store').value = currentRef;
+      }
       control('association-direction').hidden = entry.model.localName !== 'association';
       field('association-direction').value = documentModel.attribute(entry.model, 'associationDirection') || 'None';
     }
@@ -604,6 +641,13 @@
         if (calledElement) entry.model.setAttribute('calledElement', calledElement);
         else entry.model.removeAttribute('calledElement');
       }
+      if (!control('object-name').hidden) {
+        const object = documentModel.resolve(current, entry.model, documentModel.attribute(entry.model, 'dataObjectRef'));
+        if (documentModel.attribute(object, 'name') !== field('object-name').value)
+          object.setAttribute('name', field('object-name').value);
+      }
+      if (entry.model.localName === 'dataStoreReference') authoring.setDataStore(current, entry.model,
+        field('store').value, field('label').value);
       if (entry.model.localName === 'association') {
         const direction = field('association-direction').value;
         if (direction === 'None') entry.model.removeAttribute('associationDirection');

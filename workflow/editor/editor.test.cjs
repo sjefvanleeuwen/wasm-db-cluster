@@ -429,3 +429,115 @@ test('exchange nested subprocess diagrams, call targets and text associations', 
   await page.locator('#diagram').selectOption('1');
   assert.equal(await page.locator('[data-bpmn-id="task_1"] .label').textContent(), 'Task');
 });
+
+test('exchange nested lane membership and sequence flows crossing lanes', async t => {
+  const page = await openEditor(t);
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  for (const [scope, label] of [['Process_1', 'Operations'], ['lane_1', 'Intake'], ['lane_1', 'Review']]) {
+    await addElement(page, 'lane', scope);
+    await page.locator('[name="label"]').fill(label);
+    await page.getByRole('button', { name: 'Apply changes' }).click();
+  }
+  await addElement(page, 'startEvent', 'lane_2');
+  await addElement(page, 'userTask', 'lane_3');
+  await addElement(page, 'endEvent', 'lane_3');
+  await addElement(page, 'task', 'lane_3');
+  await page.getByRole('button', { name: 'Delete element' }).click();
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'startEvent_1', 'userTask_1');
+  await connect(page, 'sequenceFlow', 'userTask_1', 'endEvent_1');
+  assert.equal(await page.locator('.lane').count(), 3);
+  const xml = await download(page);
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent`);
+  const evidence = await independent.evaluate(async xml => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      const { warnings } = await viewer.importXML(xml);
+      const { rootElements, diagrams } = viewer.getDefinitions();
+      const process = rootElements[0];
+      const laneSet = process.laneSets[0];
+      const lane = laneSet.lanes[0];
+      return {
+        warnings: warnings.map(warning => warning.message),
+        lane: [laneSet.id, lane.name, lane.childLaneSet.id],
+        children: lane.childLaneSet.lanes.map(member => [member.name, member.flowNodeRef.map(node => node.id)]),
+        orientations: diagrams[0].plane.planeElement.filter(element => element.bpmnElement.$type === 'bpmn:Lane')
+          .map(element => element.isHorizontal),
+        flows: process.flowElements.filter(element => element.$type === 'bpmn:SequenceFlow')
+          .map(element => [element.sourceRef.id, element.targetRef.id]),
+        exported: (await viewer.saveXML()).xml
+      };
+    } finally { viewer.destroy(); }
+  }, xml);
+  assert.deepEqual(evidence.warnings, []);
+  assert.deepEqual(evidence.lane, ['laneSet_1', 'Operations', 'childLaneSet_1']);
+  assert.deepEqual(evidence.children, [['Intake', ['startEvent_1']], ['Review', ['userTask_1', 'endEvent_1']]]);
+  assert.deepEqual(evidence.orientations, [true, true, true]);
+  assert.deepEqual(evidence.flows, [['startEvent_1', 'userTask_1'], ['userTask_1', 'endEvent_1']]);
+  await page.locator('#open-file').setInputFiles({
+    name: 'lane-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(evidence.exported)
+  });
+  await page.waitForFunction(() => document.getElementById('document').value === 'lane-export.bpmn');
+  assert.equal(await page.locator('.lane').count(), 3);
+  assert.equal(await page.locator('[data-bpmn-id="lane_2"] .label').textContent(), 'Intake');
+});
+
+test('exchange data associations with explicit activity input and output structures', async t => {
+  const page = await openEditor(t);
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await addElement(page, 'dataObjectReference', 'Process_1');
+  await page.locator('[name="label"]').fill('Purchase order');
+  await page.locator('[name="object-name"]').fill('Order document');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await addElement(page, 'userTask', 'Process_1');
+  await addElement(page, 'dataStoreReference', 'Process_1');
+  await page.locator('[name="label"]').fill('Order ledger');
+  await page.locator('[name="store"]').selectOption('?new');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'dataInputAssociation', 'userTask_1', 'dataObjectReference_1');
+  await page.getByRole('status').filter({ hasText: 'joins an activity and a data object or store' }).waitFor();
+  await connect(page, 'dataInputAssociation', 'dataObjectReference_1', 'userTask_1');
+  await connect(page, 'dataOutputAssociation', 'userTask_1', 'dataStoreReference_1');
+  assert.equal(await page.locator('.data-association').count(), 2);
+  const xml = await download(page);
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent`);
+  const evidence = await independent.evaluate(async xml => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      const { warnings } = await viewer.importXML(xml);
+      const { rootElements } = viewer.getDefinitions();
+      const { flowElements } = rootElements.find(element => element.$type === 'bpmn:Process');
+      const object = flowElements.find(element => element.$type === 'bpmn:DataObjectReference');
+      const store = flowElements.find(element => element.$type === 'bpmn:DataStoreReference');
+      const task = flowElements.find(element => element.$type === 'bpmn:UserTask');
+      const input = task.dataInputAssociations[0];
+      const output = task.dataOutputAssociations[0];
+      return {
+        warnings: warnings.map(warning => warning.message),
+        object: [object.id, object.name, object.dataObjectRef.id, object.dataObjectRef.name],
+        store: [store.id, store.dataStoreRef.id, store.dataStoreRef.name],
+        input: [input.sourceRef[0].id, input.targetRef.id, task.ioSpecification.inputSets[0].dataInputRefs[0].id],
+        output: [output.sourceRef[0].id, output.targetRef.id, task.ioSpecification.outputSets[0].dataOutputRefs[0].id],
+        rendered: !!viewer.get('elementRegistry').getGraphics(input.id).querySelector('path'),
+        exported: (await viewer.saveXML()).xml
+      };
+    } finally { viewer.destroy(); }
+  }, xml);
+  assert.deepEqual(evidence.warnings, []);
+  assert.deepEqual(evidence.object, ['dataObjectReference_1', 'Purchase order', 'dataObject_1', 'Order document']);
+  assert.deepEqual(evidence.store, ['dataStoreReference_1', 'dataStore_2', 'Order ledger']);
+  assert.deepEqual(evidence.input, ['dataObjectReference_1', 'dataInput_1', 'dataInput_1']);
+  assert.deepEqual(evidence.output, ['dataOutput_1', 'dataStoreReference_1', 'dataOutput_1']);
+  assert.ok(evidence.rendered);
+  await page.locator('#open-file').setInputFiles({
+    name: 'data-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(evidence.exported)
+  });
+  await page.waitForFunction(() => document.getElementById('document').value === 'data-export.bpmn');
+  assert.equal(await page.locator('.data-association').count(), 2);
+  await page.locator('[data-bpmn-id="dataObjectReference_1"]').press('Enter');
+  await page.getByRole('button', { name: 'Delete element' }).click();
+  assert.equal(await page.locator('.data-association').count(), 1);
+});
