@@ -26,6 +26,12 @@ const argsImpact = z.object({
   mapping: z.record(stableId, z.array(stableId).min(1).max(16)).optional(),
   limit: z.number().int().min(1).max(128).optional(),
 });
+const idempotencyKey = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/);
+const boundedText = limit => z.string().min(1).refine(value => Buffer.byteLength(value) <= limit);
+const noteShape = {
+  ...scopeShape, note: stableId, text: boundedText(160), source: boundedText(96),
+  from: validTime, to: validTime.optional(), ik: idempotencyKey,
+};
 
 function scopeOf({ tenant, catalog, version }) {
   return { tenant, catalog, version };
@@ -83,6 +89,23 @@ export function createMcpServer(createExecutor) {
       }
     });
   }
+  function writeTool(name, description, inputSchema, operation, destructiveHint = false) {
+    server.registerTool(name, {
+      description, inputSchema,
+      annotations: { readOnlyHint: false, idempotentHint: true, destructiveHint, openWorldHint: false },
+    }, async args => {
+      try {
+        return toolResult(await createExecutor()({ op: operation, ...args }));
+      } catch (error) {
+        const status = error instanceof GatewayError ? error.status : 502;
+        if (status === 503 || status === 502) {
+          return toolResult({ state: 'unconfirmed', ik: args.ik, retryWithSameKey: true });
+        }
+        return toolResult({ state: 'rejected', ik: args.ik, reason: status === 403 ? 'Authorization denied' :
+          status === 409 ? 'Conflicting memory operation' : 'Invalid or unavailable memory operation' });
+      }
+    });
+  }
   readTool('read_fact', 'Read visible properties of one named record at a valid time and recording revision.',
     argsAt, async (args, run) => readFacts(args, run, await getSchema(args, run)));
   readTool('read_history', 'Read visible effective intervals at one recording revision.',
@@ -115,6 +138,21 @@ export function createMcpServer(createExecutor) {
     argsImpact, async (args, run) => ({
       kind: 'proposal', preview: await run({ op: 'ontologyImpactPreview', ...args }),
     }));
+  readTool('read_note', 'Read a recorded memory note and its visible source, writer and recording revision.',
+    z.object({ ...scopeShape, note: stableId, ...pointShape }), async (args, run) => ({
+      kind: 'asserted', note: await run({ op: 'ontologyNoteGet', ...args }),
+    }));
+  readTool('read_note_proposal', 'Read the visible status and review evidence of a proposed note correction.',
+    z.object({ ...scopeShape, proposal: stableId, revision: revisionType.optional() }), async (args, run) => ({
+      kind: 'proposal', proposal: await run({ op: 'ontologyNoteProposalGet', ...args }),
+    }));
+  writeTool('append_note', 'Commit a source-linked note under the authenticated caller.',
+    z.object(noteShape), 'ontologyNoteAppend');
+  writeTool('propose_note_correction', 'Record a correction for review with no change to the committed note.',
+    z.object({ ...noteShape, proposal: stableId, expected: revisionType.positive() }), 'ontologyNotePropose');
+  writeTool('review_note_correction', 'Apply the caller’s authorized approval or rejection to a pending correction.',
+    z.object({ ...scopeShape, proposal: stableId, decision: z.enum(['approve', 'reject']), ik: idempotencyKey }),
+    'ontologyNoteReview', true);
   return server;
 }
 

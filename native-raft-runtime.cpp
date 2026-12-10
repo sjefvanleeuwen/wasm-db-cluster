@@ -272,7 +272,7 @@ static void install_application(Db& db,const Snapshot& snap){
       "'rejected: ontology catalog conflict','rejected: ontology draft not validated','rejected: ontology draft not reviewed','rejected: incomplete ontology draft','rejected: invalid ontology definition','rejected: minimum relationship cardinality unsupported',"
       "'rejected: ontology schema conflict','rejected: invalid ontology schema','rejected: ontology schema constraint',"
       "'rejected: ontology dependency conflict','rejected: ontology dependency limit','rejected: ontology migration conflict',"
-      "'rejected: invalid ontology migration','rejected: ontology migration not reviewed')")||
+      "'rejected: invalid ontology migration','rejected: ontology migration not reviewed','rejected: ontology memory conflict')")||
     db.scalar("SELECT COUNT(*) FROM temporal_transactions t LEFT JOIN local_receipts r ON r.log_index=t.tx AND r.request_id=t.request_id WHERE r.request_id IS NULL")||
     db.scalar("SELECT COUNT(*) FROM temporal_versions v LEFT JOIN temporal_transactions a ON a.tx=v.tx_from LEFT JOIN temporal_transactions b ON b.tx=v.tx_to WHERE a.tx IS NULL OR (v.tx_to IS NOT NULL AND b.tx IS NULL) OR v.valid_from NOT BETWEEN -8640000000000000 AND 8640000000000000 OR (v.valid_to IS NOT NULL AND v.valid_to NOT BETWEEN -8640000000000000 AND 8640000000000000) OR NOT json_valid(v.value_json)")||
     db.scalar("SELECT COUNT(*) FROM temporal_versions WHERE json_type(value_json)!='object'"))
@@ -1072,8 +1072,9 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
   const bool impactLookup=native_ontology_impact::lookup(op);
   const bool migrationLookup=native_ontology_migration::lookup(op);
   const bool validationLookup=native_ontology_validation::lookup(op);
+  const bool memoryLookup=native_ontology_memory::lookup(op);
   bool reading=op=="query"||op=="export"||catalogLookup||schemaLookup||assertionLookup||dependencyLookup||
-               inferenceLookup||impactLookup||migrationLookup||validationLookup;
+               inferenceLookup||impactLookup||migrationLookup||validationLookup||memoryLookup;
   if(b.contains("actor")||b.contains("ts")||b.contains("lc"))throw std::runtime_error("Reserved field");
   J cmd={{"actor",actor},{"ts",ts}};
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
@@ -1096,6 +1097,7 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
    else if(impactLookup)b=native_ontology_impact::lookup_body(b);
    else if(migrationLookup)b=native_ontology_migration::lookup_body(b);
    else if(validationLookup)b=native_ontology_validation::lookup_body(b);
+   else if(memoryLookup)b=native_ontology_memory::lookup_body(b);
    else if(b.contains("view")){
     const bool snapshot=b.size()==4&&b.contains("at");
     const bool interval=b.size()==5&&b.contains("from")&&b.contains("to");
@@ -1107,7 +1109,7 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
   }else{
    if(op!="secWrite"&&op!="secIdentity"&&op!="secPolicy"&&op!="secConstraint"&&
       !native_ontology::mutation(op)&&!native_ontology_schema::mutation(op)&&!native_ontology_assertions::mutation(op)&&
-      !native_ontology_dependencies::mutation(op)&&!native_ontology_migration::mutation(op))
+      !native_ontology_dependencies::mutation(op)&&!native_ontology_migration::mutation(op)&&!native_ontology_memory::mutation(op))
     throw std::runtime_error("Unsupported operation");
    cmd=b;cmd["actor"]=actor;cmd["ts"]=ts;if(!cmd.contains("ik"))throw std::runtime_error("Idempotency key required");
    if(native_ontology_dependencies::mutation(op))cmd=native_ontology_dependencies::wire_command(cmd);
@@ -1191,11 +1193,20 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
   if(p.body.at("op")=="ontologyPublish")receipt["publicationRevision"]=native_ontology::publication_revision(node->db,p.body,rev);
   if(p.body.at("op")=="ontologySchemaApply")receipt["schemaRevision"]=native_ontology_schema::schema_revision(node->db,p.body,rev);
   if(p.body.at("op")=="ontologyMigrationApply")receipt["migrationRevision"]=native_ontology_migration::migration_revision(node->db,p.body,rev);
+  if(native_ontology_memory::mutation(p.body.at("op").get<std::string>()))
+   return client_result(200,native_ontology_memory::receipt(node->db,p.body,p.actor));
   return client_result(200,std::move(receipt));
  }
  try{
   native_domain::Policy policy(node->db,rev,at,p.actor);if(!policy.present())return client_error(403,"Authorization denied");
   auto& b=p.body;
+  if(native_ontology_memory::lookup(b.at("op").get<std::string>())){
+   if(!policy.tenant_is(b.at("tenant").get<std::string>()))return client_error(403,"Authorization denied");
+   const auto revision=b.value("revision",rev);
+   if(revision>rev)return client_error(400,"Unavailable revision");
+   auto result=native_ontology_memory::read(node->db,b,policy,revision,b.value("at",at));
+   return result.is_null()?client_error(404,"Memory record unavailable"):client_result(200,std::move(result));
+  }
   if(native_ontology_migration::lookup(b.at("op").get<std::string>())){
    if(!native_ontology_migration::allowed(policy,b))return client_error(403,"Authorization denied");
    const auto revision=b.value("revision",rev);

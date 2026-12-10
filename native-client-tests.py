@@ -20,10 +20,11 @@ with tempfile.TemporaryDirectory() as d:
     def openssl(*args):subprocess.run(['openssl',*map(str,args)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     openssl('req','-x509','-newkey','rsa:2048','-nodes','-days','2','-subj','/CN=Test CA','-keyout',p/'ca.key','-out',p/'ca.pem')
     graphql_test = '--ontology-graphql' in sys.argv[2:]
+    memory_mcp = '--ontology-memory' in sys.argv[2:] and '--mcp' in sys.argv[2:]
     for i in range(3):
         openssl('req','-newkey','rsa:2048','-nodes','-subj',f'/CN=node{i}','-keyout',p/f'node{i}.key','-out',p/f'node{i}.csr')
         extra = []
-        if graphql_test:
+        if graphql_test or memory_mcp:
             extensions = p/'gateway.cnf'
             extensions.write_text('subjectAltName=IP:127.0.0.1\n')
             extra = ['-extfile', extensions]
@@ -93,6 +94,10 @@ with tempfile.TemporaryDirectory() as d:
                 assert len(rows)==1,(relation,key,revision,rows)
                 return json.loads(rows[0][0])
             verify_catalog(api,token,leader,until,call,start,stop,temporal_record)
+            sys.exit(0)
+        if '--ontology-memory' in sys.argv[2:]:
+            from ontology_memory_tests import verify_memory
+            verify_memory(api, token, leader, until, call, start, stop, p/'ca.pem', port+3, mcp=memory_mcp)
             sys.exit(0)
         if '--ontology-schema' in sys.argv[2:]:
             from ontology_schema_tests import verify_schema

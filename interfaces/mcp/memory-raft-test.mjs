@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+
+const client = new Client({ name: 'raftdb-mcp-note-integration', version: '0.1.0' });
+await client.connect(new StdioClientTransport({
+  command: process.execPath,
+  args: [fileURLToPath(new URL('./server.mjs', import.meta.url))],
+  env: {
+    RAFTDB_HTTPS_ORIGIN: process.env.RAFTDB_HTTPS_ORIGIN,
+    RAFTDB_HTTPS_CA: process.env.RAFTDB_HTTPS_CA,
+    RAFTDB_ACCESS_TOKEN: process.env.RAFTDB_ACCESS_TOKEN,
+  },
+}));
+try {
+  const scope = { tenant: 'A', catalog: 'memory', version: 'v1' };
+  const note = { ...scope, note: 'mcp-note', text: 'Saved from MCP', source: 'urn:note:mcp', from: 0, ik: 'mcp-note-0001' };
+  async function tool(name, args) {
+    const result = await client.callTool({ name, arguments: args });
+    assert.ok(result.structuredContent, JSON.stringify(result.content));
+    return result.structuredContent;
+  }
+  const receipt = await tool('append_note', note);
+  if (process.argv[2] === 'minority') {
+    assert.deepEqual(receipt, { state: 'unconfirmed', ik: note.ik, retryWithSameKey: true });
+  } else {
+    assert.equal(receipt.state, 'committed');
+    assert.deepEqual(await tool('append_note', note), receipt);
+    const result = await tool('read_note', { ...scope, note: note.note, at: 20 });
+    assert.equal(result.note.recordingRevision, receipt.revision);
+    assert.equal(result.note.recordedBy, 'alice');
+    assert.equal(result.note.source, note.source);
+    const correction = { ...note, proposal: 'mcp-proposal', source: 'urn:note:correction', text: 'Corrected from MCP',
+      expected: receipt.revision, ik: 'mcp-note-0002' };
+    const proposed = await tool('propose_note_correction', correction);
+    assert.equal(proposed.state, 'pending');
+    const status = await tool('read_note_proposal', { ...scope, proposal: correction.proposal });
+    assert.equal(status.proposal.state, 'pending');
+    const denied = await tool('review_note_correction', {
+      ...scope, proposal: correction.proposal, decision: 'approve', ik: 'mcp-note-0003',
+    });
+    assert.deepEqual(denied, { state: 'rejected', ik: 'mcp-note-0003', reason: 'Authorization denied' });
+  }
+} finally {
+  await client.close();
+}

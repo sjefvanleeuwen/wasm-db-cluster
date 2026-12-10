@@ -41,6 +41,8 @@ on:
       - 'native-ontology-reasoning.h'
       - 'native-ontology-interchange.h'
       - 'native-ontology-validation.h'
+      - 'native-ontology-memory.h'
+      - 'ontology_memory_tests.py'
       - 'ontology_reasoning_tests.py'
       - 'ontology_impact_tests.py'
       - 'ontology_migration_tests.py'
@@ -157,6 +159,8 @@ on:
       - 'native-ontology-reasoning.h'
       - 'native-ontology-interchange.h'
       - 'native-ontology-validation.h'
+      - 'native-ontology-memory.h'
+      - 'ontology_memory_tests.py'
       - 'ontology_reasoning_tests.py'
       - 'ontology_impact_tests.py'
       - 'ontology_migration_tests.py'
@@ -262,6 +266,7 @@ jobs:
           npm --prefix interfaces/mcp ci --ignore-scripts --no-audit --no-fund
           npm --prefix interfaces/graphql test
           python3 native-client-tests.py core-dist/raftdb-raft-local --ontology-graphql --mcp
+          python3 native-client-tests.py core-dist/raftdb-raft-local --ontology-memory --mcp
       - name: Publish versioned core build artifact
         uses: actions/upload-artifact@v4
         with:
