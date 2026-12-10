@@ -27,6 +27,8 @@ const scenarios = [
     ] },
   { name: 'standard loop repeats an embedded subprocess to its third loopCounter', model: 'standard-loop-subprocess',
     actions: [{ node: 'review' }, { node: 'review' }, { node: 'review' }] },
+  { name: 'sequential Multi-Instance runs three distinct task activations', model: 'sequential-multi-instance',
+    actions: [{ node: 'review' }, { node: 'review' }, { node: 'review' }] },
   ...[['approve', 'check'], ['check', 'approve']].map((order) => ({
     name: `parallel ${order.join(' then ')}`,
     model: 'parallel',
@@ -149,7 +151,8 @@ async function* native(scenario) {
 
 async function* reference({ model, inputs, actions }) {
   const referenceModel = model === 'standard-loop' ? 'standard-loop-unrolled'
-    : model === 'standard-loop-subprocess' ? 'standard-loop-subprocess-unrolled' : model;
+    : model === 'standard-loop-subprocess' ? 'standard-loop-subprocess-unrolled'
+    : model === 'sequential-multi-instance' ? 'sequential-multi-instance-unrolled' : model;
   const source = await readFile(join(fixtures, `${referenceModel}.bpmn`), 'utf8');
   const engine = new Engine(['timer', 'boundary', 'boundary-receive', 'subprocess', 'terminate-process',
     'standard-loop-subprocess'].includes(model)
@@ -179,6 +182,7 @@ async function* reference({ model, inputs, actions }) {
   const normalizeElement = (id) => {
     if (model === 'standard-loop' && /^review/.test(id)) return 'review';
     if (model === 'standard-loop-subprocess' && /^review/.test(id)) return 'review';
+    if (model === 'sequential-multi-instance' && /^review/.test(id)) return 'review';
     if (model === 'standard-loop-subprocess' && /^repeat/.test(id)) return 'repeat';
     if (model === 'standard-loop-subprocess' && /^loopStart/.test(id)) return 'loopStart';
     if (model === 'standard-loop-subprocess' && /^loopEnd/.test(id)) return 'loopEnd';
@@ -196,7 +200,7 @@ async function* reference({ model, inputs, actions }) {
     yield snapshot();
     let standardLoopIteration = 0;
     for (const action of actions) {
-      const referenceNode = model === 'standard-loop-subprocess'
+      const referenceNode = ['standard-loop-subprocess','sequential-multi-instance'].includes(model)
         ? ['reviewFirst', 'reviewSecond', 'reviewThird'][standardLoopIteration++]
         : model === 'standard-loop'
         ? (standardLoopIteration++ === 0 ? 'reviewFirst' : 'reviewSecond') : action.node;
@@ -229,7 +233,7 @@ for (const scenario of scenarios) {
     let count = 0;
     for await (const step of native(scenario)) {
       const timerNodes = new Set(step.work.filter(({ due }) => due !== undefined).map(({ element }) => element));
-      const eventTypes = ['standard-loop','standard-loop-subprocess'].includes(scenario.model)
+      const eventTypes = ['standard-loop','standard-loop-subprocess','sequential-multi-instance'].includes(scenario.model)
         ? new Set(['activity.wait','activity.end']) : monitored;
       assert.deepEqual({
         events: step.trace.filter(({ type, element }) => eventTypes.has(type) &&

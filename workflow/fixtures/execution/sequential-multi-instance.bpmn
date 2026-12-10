@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  id="multiInstanceDefinitions" targetNamespace="urn:raftdb:multi-instance">
+  <bpmn:process id="sequentialMultiInstance" isExecutable="true">
+    <bpmn:startEvent id="begin"/>
+    <bpmn:userTask id="review">
+      <bpmn:multiInstanceLoopCharacteristics isSequential="true">
+        <bpmn:loopCardinality xsi:type="bpmn:tFormalExpression">3</bpmn:loopCardinality>
+      </bpmn:multiInstanceLoopCharacteristics>
+    </bpmn:userTask>
+    <bpmn:endEvent id="done"/>
+    <bpmn:sequenceFlow id="beginToReview" sourceRef="begin" targetRef="review"/>
+    <bpmn:sequenceFlow id="reviewToDone" sourceRef="review" targetRef="done"/>
+  </bpmn:process>
+</bpmn:definitions>

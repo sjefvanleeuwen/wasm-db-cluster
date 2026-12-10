@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  id="multiInstanceReferenceDefinitions" targetNamespace="urn:raftdb:multi-instance-reference">
+  <bpmn:process id="sequentialMultiInstanceReference" isExecutable="true">
+    <bpmn:startEvent id="begin"/>
+    <bpmn:userTask id="reviewFirst"/>
+    <bpmn:userTask id="reviewSecond"/>
+    <bpmn:userTask id="reviewThird"/>
+    <bpmn:endEvent id="done"/>
+    <bpmn:sequenceFlow id="beginToFirst" sourceRef="begin" targetRef="reviewFirst"/>
+    <bpmn:sequenceFlow id="firstToSecond" sourceRef="reviewFirst" targetRef="reviewSecond"/>
+    <bpmn:sequenceFlow id="secondToThird" sourceRef="reviewSecond" targetRef="reviewThird"/>
+    <bpmn:sequenceFlow id="thirdToDone" sourceRef="reviewThird" targetRef="done"/>
+  </bpmn:process>
+</bpmn:definitions>

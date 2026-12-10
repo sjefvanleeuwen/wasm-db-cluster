@@ -139,6 +139,56 @@ void standard_loop(const std::filesystem::path& fixture) {
  rejects([&] { Program::compile(invalid,"bad-loop"); });
 }
 
+void sequential_multi_instance(const std::filesystem::path& fixture) {
+ const auto program=Program::load(fixture,"multi-instance-v1");
+ auto process=Execution(program);
+ const auto first=process.start();
+ check(first.work.size()==1 && first.work[0].element=="review" && first.work[0].loop_counter==1,
+       "sequential Multi-Instance starts only its first one-based instance");
+ const auto first_id=first.work[0].activation;
+ auto checkpoint=process.checkpoint();
+ check(checkpoint.work.at(first_id).loop_counter==1,
+       "checkpoint stores the active sequential Multi-Instance index");
+ auto recovered=Execution::restore(program,checkpoint);
+ const auto second=recovered.complete(first_id);
+ check(second.status==Status::waiting && second.work.size()==1 &&
+       second.work[0].element=="review" && second.work[0].activation!=first_id &&
+       second.work[0].loop_counter==2 && event(second,"activity.end","review") &&
+       event(second,"activity.start","review"),
+       "completion creates a fresh activation for the next sequential instance");
+ checkpoint=recovered.checkpoint();
+ const auto second_id=second.work[0].activation;
+ check(checkpoint.work.at(second_id).loop_counter==2,
+       "checkpoint preserves the second sequential instance index");
+ auto restarted=Execution::restore(program,checkpoint);
+ const auto third=restarted.complete(second_id);
+ check(third.status==Status::waiting && third.work.size()==1 &&
+       third.work[0].activation!=second_id && third.work[0].loop_counter==3,
+       "restart resumes at the third sequential instance");
+ auto final_process=Execution::restore(program,restarted.checkpoint());
+ const auto done=final_process.complete(third.work[0].activation);
+ check(done.status==Status::completed && done.work.empty() &&
+       event(done,"flow.take","reviewToDone"),
+       "last sequential instance takes the activity outgoing flow once");
+
+ auto invalid=program.source();
+ const auto sequential=invalid.find("isSequential=\"true\"");
+ invalid.replace(sequential,std::string("isSequential=\"true\"").size(),"isSequential=\"false\"");
+ rejects([&] { Program::compile(invalid,"parallel-multi-instance"); });
+ invalid=program.source();
+ const auto cardinality=invalid.find(">3</bpmn:loopCardinality>");
+ invalid.replace(cardinality+1,1,"0");
+ rejects([&] { Program::compile(invalid,"zero-multi-instance"); });
+ invalid=program.source();
+ const auto loop_end=invalid.find("</bpmn:multiInstanceLoopCharacteristics>");
+ invalid.insert(loop_end,"<bpmn:completionCondition xsi:type=\"bpmn:tFormalExpression\">true()</bpmn:completionCondition>");
+ rejects([&] { Program::compile(invalid,"unsupported-multi-instance-condition"); });
+ invalid=program.source();
+ const auto characteristics=invalid.find("multiInstanceLoopCharacteristics");
+ invalid.insert(characteristics+std::string("multiInstanceLoopCharacteristics").size()," behavior=\"All\"");
+ rejects([&] { Program::compile(invalid,"unsupported-multi-instance-behavior"); });
+}
+
 void standard_loop_subprocess(const std::filesystem::path& fixture) {
  const auto program=Program::load(fixture,"subprocess-loop-v1");
  auto process=Execution(program);
@@ -873,6 +923,7 @@ int main(int argc, char** argv) {
   declared_xml_encoding();
   routing(fixtures/"routing.bpmn");
   standard_loop(fixtures/"standard-loop.bpmn");
+  sequential_multi_instance(fixtures/"sequential-multi-instance.bpmn");
   standard_loop_subprocess(fixtures/"standard-loop-subprocess.bpmn");
   parallel(fixtures/"parallel.bpmn");
   inclusive(fixtures/"inclusive.bpmn");
