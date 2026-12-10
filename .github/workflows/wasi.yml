@@ -6,7 +6,34 @@ on:
     paths:
       - 'raft-node.cpp'
       - 'native-query.h'
+      - 'typed-values.h'
+      - 'typed-zone-rules.h'
       - 'native-domain.h'
+      - 'native-ontology-catalog.h'
+      - 'native-ontology-schema.h'
+      - 'native-ontology-assertions.h'
+      - 'native-ontology-dependencies.h'
+      - 'native-ontology-impact.h'
+      - 'native-ontology-impact-inferences.h'
+      - 'native-ontology-migration.h'
+      - 'ontology_catalog_tests.py'
+      - 'ontology_schema_tests.py'
+      - 'ontology_assertions_tests.py'
+      - 'ontology_dependency_tests.py'
+      - 'native-ontology-reasoning.h'
+      - 'native-ontology-interchange.h'
+      - 'native-ontology-validation.h'
+      - 'native-ontology-memory.h'
+      - 'ontology_memory_tests.py'
+      - 'native-ontology-read.h'
+      - 'native-ontology-read-cursors.h'
+      - 'interfaces/graphql/**'
+      - 'native-ontology-graph-write.h'
+      - 'ontology_reasoning_tests.py'
+      - 'ontology_impact_tests.py'
+      - 'ontology_migration_tests.py'
+      - 'ontology_interchange_tests.py'
+      - 'ontology_graph_write_tests.py'
       - 'native-sql.h'
       - 'native-raft-runtime.cpp'
       - 'native-client-tests.py'
@@ -83,6 +110,14 @@ jobs:
           c++ -O2 -std=c++17 native-wasi-sidecar.cpp -pthread -lssl -lcrypto -o wasi-dist/raftdb-wasi-sidecar
           RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-raft-tests.py wasi-dist/raftdb-wasi-sidecar ./wasmer-local.sh --tls
           RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar
+          RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar --ontology-catalog
+          RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar --ontology-schema
+          RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar --ontology-interchange
+          RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar --ontology-dependencies
+          RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar --ontology-impact
+          RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar --ontology-memory
+          npm --prefix interfaces/graphql ci --ignore-scripts --no-audit --no-fund
+          RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar --ontology-graphql
       - name: Verify dynamic authenticated Wasmer membership
         run: |
           chmod +x wasmer-dynamic-guest.sh

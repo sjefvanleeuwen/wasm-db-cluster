@@ -4,9 +4,11 @@ from pathlib import Path
 exe=str(Path(sys.argv[1]).resolve())
 with tempfile.TemporaryDirectory() as d:
     db=str(Path(d)/'q.sqlite')
-    def run(*a,expected=0):
+    def run(*a,expected=0,error=None):
         r=subprocess.run([exe,db,*map(str,a)],capture_output=True,text=True)
         assert r.returncode==expected,(a,r.stdout,r.stderr)
+        if error is not None:
+            assert error in r.stderr,(a,r.stderr)
         return json.loads(r.stdout) if r.stdout.strip() else None
     def apply(i,*changes):
         return run('apply',i,json.dumps({'op':'temporal','ts':1000+i,'changes':list(changes)}))['revision']
@@ -204,6 +206,35 @@ with tempfile.TemporaryDirectory() as d:
             'frame':{'unit':'range','start':-1,'end':1}}),expected=1)
     print('PASS: snapshot windows, stable ranks and ROWS, GROUPS, RANGE parity with SQLite')
 
+    ontology_revision=apply(4,
+        set_('assertedTypes','car',{'entity':'car','type':'ElectricVehicle'},0,100),
+        set_('subclasses','evVehicle',{'child':'ElectricVehicle','parent':'Vehicle'},10,70),
+        set_('subclasses','vehicleAsset',{'child':'Vehicle','parent':'Asset'},20,80),
+        set_('subclasses','evAsset',{'child':'ElectricVehicle','parent':'Asset'},60,90),
+        set_('subclasses','cycle',{'child':'Asset','parent':'ElectricVehicle'}),
+        set_('assertedRelations','charger',{'source':'charger','predicate':'smartCharges','target':'car'}),
+        set_('subproperties','smartCharges',{'child':'smartCharges','parent':'charges'},20,40),
+        set_('subproperties','charges',{'child':'charges','parent':'interactsWith'},30,50),
+    )
+    types={'op':'ontologyClosure','kind':'type','input':scan('assertedTypes'),'hierarchy':scan('subclasses')}
+    assert sorted((r['values']['type'],r['validFrom'],r['validTo']) for r in query(types,rev=ontology_revision))==[
+        ('Asset',20,90),('ElectricVehicle',0,100),('Vehicle',10,70),
+    ]
+    assert {v['type'] for v in values(snap(types,rev=ontology_revision,at=70))}=={'Asset','ElectricVehicle'}
+    relationships={'op':'ontologyClosure','kind':'relationship','input':scan('assertedRelations'),'hierarchy':scan('subproperties')}
+    relations=query(relationships,rev=ontology_revision)
+    assert sorted((r['values']['predicate'],r['validFrom'],r['validTo']) for r in relations)==[
+        ('charges',20,40),('interactsWith',30,40),('smartCharges',0,100),
+    ]
+    assert all(r['values']['source']=='charger' and r['values']['target']=='car' for r in relations)
+    corrected=apply(5,set_('subclasses','evVehicle',{'child':'ElectricVehicle','parent':'Equipment'},35,45))
+    assert {v['type'] for v in values(snap(types,rev=ontology_revision,at=40))}=={'Asset','ElectricVehicle','Vehicle'}
+    assert {v['type'] for v in values(snap(types,rev=corrected,at=40))}=={'ElectricVehicle','Equipment'}
+    assert not query(types,rev=2)
+    run('snapshot',corrected,40,json.dumps({**types,'kind':'unknown'}),expected=1)
+    run('snapshot',corrected,40,json.dumps({**types,'hierarchy':scan('products')}),expected=1)
+    print('PASS: bitemporal ontology closure, subclass and subproperty inference, cycles and policy-compatible inputs')
+
     # The scratch path is opt-in and trusted local only. Do not silently use
     # plaintext scratch for authenticated queries.
     import os
@@ -230,3 +261,147 @@ with tempfile.TemporaryDirectory() as d:
         graph={'op':'joinGraph','inputs':[scan('big','b'),scan('products','p'),scan('orders','o')],'edges':[{'left':'b.id','right':'p.id'},{'left':'p.id','right':'o.pid'}]}
         assert sorted(v['b.id'] for v in values(spill(graph)))==[1,2]
         print('PASS: native external event sweep beyond 10000 rows per group and spill-aware C++ DP join graph')
+
+    def typed(kind,value):
+        return {'$raftdb.scalar/v1':{'type':kind,'value':value}}
+
+    malformed={'$raftdb.scalar/v1':{'type':'date','value':'1900-02-29'}}
+    legacy=apply(31,set_('payloads','legacy',{'metadata':malformed}))
+    assert run('get','payloads','legacy',legacy,50)[0]['value']=={'metadata':malformed}
+    amount=typed('decimal','0.10')
+    earlier=typed('instant','2024-02-29T23:59:59.123456788Z')
+    later=typed('instant','2024-02-29T23:59:59.123456789Z')
+    first={
+        'name':'early','id':typed('bigint','9007199254740992'),'amount':amount,
+        'data':typed('bytes','/w=='),'calendar':typed('date','2024-02-29'),
+        'start':typed('time','01:02:03.123456789'),'moment':earlier,
+        'zone':typed('zone','Europe/Amsterdam'),'optional':None,
+    }
+    second={
+        **{k:v for k,v in first.items() if k!='optional'},
+        'name':'late','id':typed('bigint','9007199254740993'),
+        'amount':typed('decimal','0.1'),'moment':later,'data':typed('bytes','//8='),
+    }
+    def write_typed(request,*changes,expected=0):
+        return run('apply',request,json.dumps({'op':'temporal','ts':1000+request,
+            'valueFormat':'raftdb-scalar/v1','changes':list(changes)}),expected=expected)
+
+    typed_rev=write_typed(32,set_('typedValues','b',first),set_('typedValues','a',second),
+                          set_('typedLookup','a',{'amount':typed('decimal','0.100')}))['revision']
+    assert run('get','typedValues','b',typed_rev,50)[0]['value']==first
+    assert run('get','typedValues','a',typed_rev,50)[0]['value']==second
+    assert run('get','typedValues','b',legacy,50)==[]
+    select=run('select-snapshot',typed_rev,50,'SELECT id, amount FROM typedValues WHERE id >= ? ORDER BY id',
+               json.dumps([first['id']]))
+    assert values(select['rows'])==[{k:row[k] for k in ('id','amount')} for row in (first,second)]
+    assert values(run('select-snapshot',typed_rev,50,'SELECT name FROM typedValues WHERE id = ?',
+                      json.dumps([second['id']]))['rows'])==[{'name':'late'}]
+    assert not run('select-snapshot',typed_rev,50,'SELECT id FROM typedValues WHERE id = ?',
+                   json.dumps([9007199254740992]))['rows']
+    for field in ('moment','data'):
+        assert [x['name'] for x in values(snap({'op':'sort','input':scan('typedValues'),
+            'by':[{'field':field}]},rev=typed_rev))]==['early','late']
+    assert len(snap({**scan('typedValues'),'attribute':{'field':'amount','equals':typed('decimal','0.1000')}},
+                    rev=typed_rev))==2
+    for op in ('group','columnarGroup'):
+        typed_group={'op':op,'input':scan('typedValues'),'by':['amount'],'measures':[{'fn':'count','as':'n'}]}
+        assert values(snap(typed_group,rev=typed_rev))==[{'amount':second['amount'],'n':2}]
+    typed_join={'op':'join','left':scan('typedValues','src'),'right':scan('typedLookup','lookup'),
+                'on':[{'left':'src.amount','right':'lookup.amount'}]}
+    assert len(snap(typed_join,rev=typed_rev))==2
+    assert len(snap({'op':'limit','count':3,'input':typed_join},rev=typed_rev))==2
+
+    for i,bad in enumerate([
+        malformed, typed('decimal','1e-1'), typed('decimal','0.'+'1'*65),
+        typed('bigint','1'+'0'*128), typed('bytes','/x=='), typed('time','24:00:00'),
+        typed('instant','2024-02-29T00:00:00.1234567890Z'), typed('zone','../Europe/Amsterdam'),
+    ],start=40):
+        write_typed(i,set_('typedValues','invalid',{'value':bad}),expected=1)
+    assert run('latest')==typed_rev
+    print('PASS: lossless typed scalar histories, SELECT, temporal comparisons and bounds')
+
+    def compute(alias,op,left,right):
+        return {'as':alias,'compute':{'op':op,'left':left,'right':right}}
+
+    calculation={'op':'project','input':scan('typedValues'),'fields':[
+        'name',
+        compute('next','add',{'field':'id'},{'value':typed('bigint','1')}),
+        compute('balance','subtract',{'field':'amount'},{'value':typed('decimal','0.29')}),
+        compute('product','multiply',{'field':'amount'},{'value':typed('decimal','-12.40')}),
+        compute('empty','add',{'field':'id'},{'value':None}),
+    ]}
+    assert values(snap(calculation,rev=typed_rev))==[
+        {'name':'late','next':typed('bigint','9007199254740994'),
+         'balance':typed('decimal','-0.19'),'product':typed('decimal','-1.240'),'empty':None},
+        {'name':'early','next':typed('bigint','9007199254740993'),
+         'balance':typed('decimal','-0.19'),'product':typed('decimal','-1.2400'),'empty':None},
+    ]
+    assert values(snap({'op':'limit','count':1,'input':calculation},rev=typed_rev))[0]['name']=='late'
+    for kind,op,left,right,expected in [
+        ('bigint','add','-123456789012345678901234567890','123456789012345678901234567891','1'),
+        ('bigint','multiply','12345678901234567890','12345678901234567890','152415787532388367501905199875019052100'),
+        ('bigint','subtract','-9999999999999999999','-9999999999999999999','0'),
+        ('decimal','add','-0.10','0.10000','0.00000'),
+        ('decimal','subtract','-0.10','-1.00001','0.90001'),
+    ]:
+        p={'op':'project','input':scan('typedLookup'),'fields':[
+            compute('value',op,{'value':typed(kind,left)},{'value':typed(kind,right)})]}
+        assert values(snap(p,rev=typed_rev))==[{'value':typed(kind,expected)}]
+    for left,right,op in [
+        (typed('decimal','1.0'),typed('bigint','1'),'add'),
+        (typed('bigint','9'*128),typed('bigint','1'),'add'),
+        (typed('decimal','0.'+'1'*64),typed('decimal','0.1'),'multiply'),
+        (typed('decimal','1.0'),typed('decimal','3.0'),'divide'),
+    ]:
+        p={'op':'project','input':scan('typedLookup'),'fields':[
+            compute('value',op,{'value':left},{'value':right})]}
+        run('snapshot',typed_rev,50,json.dumps(p),expected=1)
+    print('PASS: bounded exact arithmetic through public temporal projection')
+
+    # EU's 2024 transitions in the published 2024a IANA data, fixed as
+    # query inputs so native and portable guests use the same test rules.
+    amsterdam={'zone':'Europe/Amsterdam','version':'2024a',
+               'fromUtc':'2024-01-01T00:00:00Z','toUtc':'2025-01-01T00:00:00Z',
+               'initialOffsetSeconds':3600,'transitions':[
+                   {'at':'2024-03-31T01:00:00Z','offsetSeconds':7200},
+                   {'at':'2024-10-27T01:00:00Z','offsetSeconds':3600},
+               ]}
+    zone=typed('zone','Europe/Amsterdam')
+    local_time=typed('time','02:30:00.123456789')
+    def schedule(date,time=local_time,region=zone):
+        return {'date':typed('date',date),'time':time,'zone':region}
+    schedule_rev=write_typed(60,
+        set_('schedules','fold',schedule('2024-10-27')),
+        set_('schedules','gap',schedule('2024-03-31')),
+        set_('schedules','normal',schedule('2024-02-29',typed('time','00:01:00.0020'))),
+        set_('schedules','outside',schedule('2024-01-01')),
+        set_('schedules','unknown',schedule('2024-10-27',region=typed('zone','America/New_York'))))['revision']
+    def resolve_plan(entity,fold=None,rules=amsterdam):
+        conversion={'op':'resolveZone','date':{'field':'date'},'time':{'field':'time'},'zone':{'field':'zone'}}
+        if rules is not None:
+            conversion['rules']=rules
+        if fold is not None:
+            conversion['fold']=fold
+        return {'op':'project','input':{**scan('schedules'),'key':entity},'fields':[
+            {'as':'occurrence','compute':conversion}]}
+    def resolve_schedule(entity,fold=None):
+        return values(snap(resolve_plan(entity,fold),rev=schedule_rev))[0]['occurrence']
+    for fold,offset,utc in [
+        ('earlier',7200,'2024-10-27T00:30:00.123456789Z'),
+        ('later',3600,'2024-10-27T01:30:00.123456789Z'),
+    ]:
+        assert resolve_schedule('fold',fold)=={**schedule('2024-10-27'),
+            'instant':typed('instant',utc),'zoneRulesVersion':'2024a','offsetSeconds':offset}
+    assert resolve_schedule('normal')=={**schedule('2024-02-29',typed('time','00:01:00.0020')),
+        'instant':typed('instant','2024-02-28T23:01:00.0020Z'),'zoneRulesVersion':'2024a','offsetSeconds':3600}
+    for p,error in [
+        (resolve_plan('fold'),'Ambiguous local time'),
+        (resolve_plan('gap','earlier'),'Local time does not exist'),
+        (resolve_plan('outside'),'outside complete pinned'),
+        (resolve_plan('unknown'),'No pinned rules for the named time zone'),
+        (resolve_plan('fold',rules=None),'Named time zone requires pinned rules'),
+        (resolve_plan('fold',rules={**amsterdam,'transitions':list(reversed(amsterdam['transitions']))}),
+         'transitions must be in increasing UTC order'),
+    ]:
+        run('snapshot',schedule_rev,50,json.dumps(p),expected=1,error=error)
+    print('PASS: pinned named time-zone rules, fold, gap and fractional UTC resolution')

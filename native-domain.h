@@ -69,7 +69,28 @@ public:
  }
  bool present()const{return !ident.is_null();}
  J read_context()const{return J::array({subject,ident,rules});}
- bool admin()const{if(!present())return false;for(const auto& r:ident.at("roles"))if(r=="security-admin")return true;return false;}
+ bool tenant_is(const std::string& tenant)const{return present()&&ident.at("tenant")==tenant;}
+ bool has_role(const char* role)const{
+  if(present())for(const auto& allowed:ident.at("roles"))if(allowed==role)return true;
+  return false;
+ }
+ bool admin()const{return has_role("security-admin");}
+ bool complete_read(const std::string& table)const{
+  if(!present())return false;
+  for(const char* action:{"read","history"}){
+   bool allowed=false;
+   for(const auto& rule:rules){
+    if(rule.at("action")!=action||(rule.at("table")!=table&&rule.at("table")!="*"))continue;
+    const bool matches=rule.contains("subject")?rule.at("subject")==subject:
+     has_role(rule.at("role").get_ref<const std::string&>().c_str());
+    if(!matches)continue;
+    if(rule.at("effect")=="deny")return false;
+    if(rule.at("columns")=="*"&&!rule.contains("where"))allowed=true;
+   }
+   if(!allowed)return false;
+  }
+  return true;
+ }
  std::set<std::string> columns(const std::string& table,const std::string& action,const J& row)const{
   std::set<std::string> out;if(!present()||!row.is_object()||!row.contains("tenant")||row["tenant"]!=ident["tenant"])return out;
   validate_read_names(table,"_");require(row.size()<=10000,"Policy column count limit");
@@ -77,8 +98,8 @@ public:
   const auto& roles=ident["roles"];for(int i=0;i<int(roles.size());++i)qk_policy_roles()[i]=d.id(roles[i]);
   for(int i=0;i<int(rules.size());++i){const auto& p=rules[i];qk_policy_action()[i]=d.id(p["action"]);qk_policy_table()[i]=p["table"]=="*"?0:d.id(p["table"]);qk_policy_subject()[i]=p.contains("subject")?d.id(p["subject"]):0;qk_policy_role()[i]=p.contains("role")?d.id(p["role"]):0;
    qk_policy_condition()[i]=p.contains("where");qk_policy_actual()[i]=qk_policy_expected()[i]=0;
-   if(p.contains("where")){const auto& w=p["where"];auto f=w["field"].get<std::string>();if(row.contains(f)&&scalar(row[f]))qk_policy_actual()[i]=d.id(row[f]);
-    if(w.contains("equals"))qk_policy_expected()[i]=d.id(w["equals"]);else {auto a=w["attr"].get<std::string>();if(ident["attrs"].contains(a))qk_policy_expected()[i]=d.id(ident["attrs"][a]);}}
+   if(p.contains("where")){const auto& w=p["where"];auto f=w["field"].get<std::string>();if(row.contains(f)&&scalar(row[f]))qk_policy_actual()[i]=d.id(row[f],true);
+    if(w.contains("equals"))qk_policy_expected()[i]=d.id(w["equals"],true);else {auto a=w["attr"].get<std::string>();if(ident["attrs"].contains(a))qk_policy_expected()[i]=d.id(ident["attrs"][a],true);}}
   }
   int n=qk_policy_match(rules.size(),act,tab,sub,tenant,rowTenant,roles.size());check(n);
   std::vector<int> matches(qk_index(),qk_index()+n);std::vector<std::string> names;
@@ -120,7 +141,7 @@ static void validate_integrity(Host& c){
   auto parents=facts(c.db,unique?rule["table"].get<std::string>():rule["parent"].get<std::string>(),c.revision);
   auto children=unique?Facts{}:facts(c.db,rule["child"].get<std::string>(),c.revision);
   if(parents.size()+children.size()>std::size_t(qk_integrity_capacity()))throw IntegrityReject("Constraint scan limit");
-  Dict d;auto encode=[&](const Facts& a,const J& f,int offset){for(int i=0;i<int(a.size());++i){auto k=tuple(a[i],f,scoped);qk_integrity_keys()[offset+i]=k.is_null()?0:d.id(k);qk_integrity_from()[offset+i]=a[i].from;qk_integrity_to()[offset+i]=a[i].to;}};
+  Dict d;auto encode=[&](const Facts& a,const J& f,int offset){for(int i=0;i<int(a.size());++i){auto k=tuple(a[i],f,scoped);qk_integrity_keys()[offset+i]=k.is_null()?0:d.id(k,true);qk_integrity_from()[offset+i]=a[i].from;qk_integrity_to()[offset+i]=a[i].to;}};
   encode(parents,unique?rule["fields"]:rule["references"],0);encode(children,rule["fields"],parents.size());
   int rc=unique?qk_integrity_unique(parents.size(),1000000-work):qk_integrity_fk(parents.size(),children.size(),1000000-work);work+=qk_integrity_work();
   if(rc!=0)throw IntegrityReject("Temporal integrity violation or work limit");
@@ -137,12 +158,20 @@ struct CascadeContext {
 };
 static CascadeContext* cascade=nullptr;
 static std::vector<std::pair<double,double>> gaps(CascadeContext& c,const Facts& parents,const Fact& child,const J& k){
- int n=0;for(const auto& f:parents)if(key(tuple(f,c.rule["references"],c.rule.value("tenantScoped",true)))==key(k)){
+ int n=0;const auto expected=semantic_key(k);
+ for(const auto& f:parents)if(semantic_key(tuple(f,c.rule["references"],c.rule.value("tenantScoped",true)))==expected){
   if(n>=qk_integrity_capacity())throw IntegrityReject("Cascade scan limit");
   qk_integrity_keys()[n]=1;qk_integrity_from()[n]=f.from;qk_integrity_to()[n]=f.to;++n;
  }
  int count=qk_integrity_gaps(n,child.from,child.to,1000000-c.work);c.work+=qk_integrity_work();if(count<0)throw IntegrityReject("Cascade work limit");
  std::vector<std::pair<double,double>> out;for(int i=0;i<count;++i)out.emplace_back(qk_integrity_gap_from()[i],qk_integrity_gap_to()[i]);return out;
+}
+static std::string client_key(const J& value){
+ require(value.is_string(),"Invalid client key");
+ auto key=value.get<std::string>();
+ require(key.size()>=8&&key.size()<=64,"Invalid client key");
+ for(char c:key)require(letter(c)||(c>='0'&&c<='9')||c=='-'||c=='_',"Invalid client key");
+ return key;
 }
 static J security_body(const J& j){
  require(j.is_object()&&j.at("op").is_string(),"Invalid security command");std::string op=j["op"].get<std::string>();J body={{"op",op}};
@@ -199,20 +228,73 @@ static J security_body(const J& j){
   body["value"]=value.is_null()?J():op=="secIdentity"?identity_value(value):op=="secPolicy"?policy_value(value):constraint_value(value);
   if(op!="secConstraint"){if(j.contains("from"))body["from"]=instant(j.at("from"));if(j.contains("to")&&!j["to"].is_null()){require(body.contains("from"),"Finite end requires start");body["to"]=instant(j.at("to"));require(body["from"].get<I>()<body["to"].get<I>(),"Invalid grant interval");}}
  }
- if(j.contains("ik")){
-  require(j["ik"].is_string(),"Invalid client key");auto k=j["ik"].get<std::string>();require(k.size()>=8&&k.size()<=64,"Invalid client key");for(char a:k)require(letter(a)||(a>='0'&&a<='9')||a=='-'||a=='_',"Invalid client key");body["ik"]=k;
- }return body;
+ if(j.contains("ik"))body["ik"]=client_key(j["ik"]);
+ return body;
 }
 static std::string replay_key(J body){body.erase("ik");return key(body);}
 }
+namespace native_ontology_dependencies {
+ static void catalog_published(Host&,const native_query::J&);
+ static void schema_adopted(Host&,const native_query::J&);
+}
+#include "native-ontology-catalog.h"
 using native_domain::IntegrityReject;
 static Host parse_sql_command(Db&,I,const std::string&,bool,const native_query::J&);
 static i32 sql_execute(Host&,bool);static int sql_managed(Host&,const std::string&);static bool sql_is_managed(Db&,I,I,const std::string&);
+#include "native-ontology-schema.h"
+#include "native-ontology-assertions.h"
+#include "native-ontology-dependencies.h"
+#include "native-ontology-reasoning.h"
+#include "native-ontology-impact-inferences.h"
+#include "native-ontology-impact.h"
+#include "native-ontology-migration.h"
+#include "native-ontology-validation.h"
+#include "native-ontology-memory.h"
+#include "native-ontology-read.h"
+#include "native-ontology-graph-write.h"
 static Host parse_command(Db& db,I request,const std::string& raw,bool replicated){
  using namespace native_query;using namespace native_domain;
  require(raw.size()<(replicated?512u:65537u),"Command size invalid");auto j=parse(raw);auto op=j.at("op").get<std::string>();
+ if(native_ontology_memory::mutation(op)){
+  Host c{db,request,0,instant(j.at("ts")),0,raw,"applied",{}};
+  c.body=native_ontology_memory::mutation_body(j);
+  c.operation=0;c.securityOp=native_ontology_memory::security_operation;
+  return c;
+ }
  if(op=="temporal")return parse_temporal(db,request,raw,replicated);
  if(op=="sqlSchema"||op=="sqlPatch")return parse_sql_command(db,request,raw,replicated,j);
+ if(native_ontology_graph_write::mutation(op)){
+  Host c{db,request,0,instant(j.at("ts")),0,raw,"applied",{}};
+  c.body=native_ontology_graph_write::mutation_body(j);
+  c.operation=0;c.securityOp=native_ontology_graph_write::security_operation;
+  return c;
+ }
+ if(native_ontology_migration::mutation(op)||op==native_ontology_migration::wire_part){
+  Host c{db,request,0,instant(j.at("ts")),0,raw,"applied",{}};
+  c.body=native_ontology_migration::mutation_body(j);
+  c.operation=0;c.securityOp=native_ontology_migration::security_operation;
+  return c;
+ }
+ if(op==native_ontology_dependencies::wire_operation||native_ontology_dependencies::mutation(op)){
+  Host c{db,request,0,instant(j.at("ts")),0,raw,"applied",{}};
+  c.body=op==native_ontology_dependencies::wire_operation?native_ontology_dependencies::decode_command(j):
+         native_ontology_dependencies::mutation_body(j);
+  c.operation=0;c.securityOp=native_ontology_dependencies::security_operation;
+  return c;
+ }
+ if(native_ontology_assertions::mutation(op)){
+  Host c{db,request,0,instant(j.at("ts")),0,raw,"applied",{}};
+  c.body=native_ontology_assertions::mutation_body(j);
+  c.operation=0;c.securityOp=native_ontology_assertions::security_operation;
+  return c;
+ }
+ if(native_ontology::mutation(op)||native_ontology_schema::mutation(op)){
+  Host c{db,request,0,instant(j.at("ts")),0,raw,"applied",{}};
+  const bool schema=native_ontology_schema::mutation(op);
+  c.body=schema?native_ontology_schema::mutation_body(j):native_ontology::mutation_body(j);
+  c.operation=0;c.securityOp=schema?native_ontology_schema::security_operation:native_ontology::security_operation;
+  return c;
+ }
  const std::vector<std::string> inventory={"put","delete","adjust","transfer"};
  auto inv=std::find(inventory.begin(),inventory.end(),op);
  if(inv!=inventory.end()){
@@ -240,13 +322,34 @@ static i32 domain_replay(Host& c){
  auto actor=c.body["actor"].get<std::string>(),id=c.body["ik"].get<std::string>();
  Statement s(c.db.db,"SELECT command,outcome FROM local_receipts WHERE json_extract(command,'$.actor')=? AND json_extract(command,'$.ik')=? ORDER BY log_index LIMIT 1");s.text(1,actor);s.text(2,id);
  if(!s.row())return 0;Policy policy(c.db,c.previous,c.at,actor);
- if(c.securityOp==5?!policy.present():!policy.admin()){c.outcome="rejected: authorization denied";return 1;}
+ const bool allowed=c.securityOp==native_ontology::security_operation?native_ontology::allowed(policy,c.body):
+  c.securityOp==native_ontology_schema::security_operation?native_ontology_schema::allowed(policy,c.body):
+  c.securityOp==native_ontology_dependencies::security_operation?native_ontology_dependencies::allowed(policy,c.body):
+  c.securityOp==native_ontology_migration::security_operation?native_ontology_migration::allowed(policy,c.body):
+  c.securityOp==native_ontology_memory::security_operation?native_ontology_memory::allowed(policy,c.body,c.revision):
+  c.securityOp==native_ontology_graph_write::security_operation?native_ontology_graph_write::allowed(policy,c.body):
+  c.securityOp==native_ontology_assertions::security_operation?native_ontology_assertions::allowed(
+   policy,native_ontology_assertions::values(c.body,c.revision)):
+  c.securityOp==5?policy.present():policy.admin();
+ if(!allowed){c.outcome="rejected: authorization denied";return 1;}
  auto old=parse_command(c.db,c.request,s.str(0),false);
  c.outcome=replay_key(old.body)!=replay_key(c.body)?"rejected: idempotency key conflict":s.str(1);return 1;
 }
 static i32 domain_execute(Host& c,i32 op){
  using namespace native_domain;
- if(op==1)return sql_execute(c,false);if(op!=0)return -1;SecContext context{c};if(sec)return -1;sec=&context;
+ if(op==1)return sql_execute(c,false);if(op!=0)return -1;
+ if(c.securityOp==native_ontology::security_operation)return guard([&]{return native_ontology::execute(c);});
+ if(c.securityOp==native_ontology_schema::security_operation)return guard([&]{return native_ontology_schema::execute(c);});
+ if(c.securityOp==native_ontology_assertions::security_operation)return guard([&]{
+  const int result=native_ontology_assertions::execute(c);
+  if(result==0)native_ontology_reasoning::refresh(c);
+  return result;
+ });
+ if(c.securityOp==native_ontology_dependencies::security_operation)return guard([&]{return native_ontology_dependencies::execute(c);});
+ if(c.securityOp==native_ontology_migration::security_operation)return guard([&]{return native_ontology_migration::execute(c);});
+ if(c.securityOp==native_ontology_memory::security_operation)return guard([&]{return native_ontology_memory::execute(c);});
+ if(c.securityOp==native_ontology_graph_write::security_operation)return guard([&]{return native_ontology_graph_write::execute(c);});
+ SecContext context{c};if(sec)return -1;sec=&context;
  try{int rc=state_security(c.securityOp);sec=nullptr;return rc;}catch(...){sec=nullptr;throw;}
 }
 extern "C" i32 host_sec_bootstrapped(){return guard([]{Statement s(h().db.db,"SELECT 1 FROM temporal_versions WHERE relation='SecurityIdentity' LIMIT 1");return s.row()?1:0;});}
@@ -288,12 +391,21 @@ extern "C" i32 host_cascade_delete(i32 i){
 }
 static i32 domain_integrity(Host& c){
  using namespace native_domain;
+ if(c.securityOp==native_ontology_graph_write::security_operation&&c.outcome!="applied")return 1;
+ // Public temporal constraints cannot name private ontology relations.
+ if(c.securityOp==native_ontology::security_operation||c.securityOp==native_ontology_schema::security_operation||
+    c.securityOp==native_ontology_assertions::security_operation||c.securityOp==native_ontology_dependencies::security_operation||
+    c.securityOp==native_ontology_migration::security_operation||c.securityOp==native_ontology_memory::security_operation)return 0;
  try{
   std::vector<Change> changes=c.changes;if(changes.empty()&&c.operation==2&&!c.change.relation.empty())changes.push_back(c.change);
+  try{native_ontology_schema::check_writes(c,changes);}
+  catch(const std::exception&){c.outcome="rejected: ontology schema constraint";return 1;}
   bool deleting=!changes.empty()&&(c.operation==2||c.securityOp==5)&&std::all_of(changes.begin(),changes.end(),[](const Change& x){return !x.set;});
   if(deleting){CascadeContext x{c};for(auto& r:constraints(c.db,c.previous))if(r.value("onDelete","")=="cascade")x.rules.push_back(r);
    if(!x.rules.empty()){for(auto& ch:changes)x.explicitChanges.insert({ch.relation,ch.key});if(c.securityOp==5)x.policy=std::make_unique<Policy>(c.db,c.previous,c.at,c.body["actor"].get<std::string>());
     if(cascade)throw std::runtime_error("Reentrant cascade");cascade=&x;int rc;try{rc=state_cascade();cascade=nullptr;}catch(...){cascade=nullptr;throw;}if(rc)throw IntegrityReject("Cascade limit");}}
-  validate_integrity(c);return 0;
+  validate_integrity(c);
+  native_ontology_assertions::validate_references(c);
+  return 0;
  }catch(const IntegrityReject&){return 1;}
 }

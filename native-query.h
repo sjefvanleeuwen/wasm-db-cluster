@@ -10,7 +10,11 @@
 #include <functional>
 #include <cmath>
 #include <numeric>
+#include <tuple>
+#include <variant>
 #include "query-aggregate.h"
+#include "typed-values.h"
+#include "typed-zone-rules.h"
 extern "C" {
  int qk_capacity(); int qk_abi();
  double* qk_lhs(); double* qk_rhs(); int* qk_kinds(); int* qk_index();
@@ -45,14 +49,22 @@ static std::string name(const J& j,bool field=false){
  }while(true);return s;
 }
 static const J& get(const Row& r,const std::string& k){auto it=r.values.find(k);require(it!=r.values.end(),"Unavailable query field");return *it;}
-static double num(const J& v){require(v.is_number(),"Expected number");double d=v.get<double>();require(std::isfinite(d),"Nonfinite number");return d;}
-static bool scalar(const J& v){return v.is_null()||v.is_boolean()||v.is_number()||v.is_string();}
-static J normalized(const J& v,int depth=0){
+static double num(const J& v){
+ require(!typed_values::scalar(v),"This operator does not support exact typed arithmetic");
+ require(v.is_number(),"Expected number");double d=v.get<double>();require(std::isfinite(d),"Nonfinite number");return d;
+}
+static bool scalar(const J& v){return v.is_null()||v.is_boolean()||v.is_number()||v.is_string()||bool(typed_values::scalar(v));}
+static J normalized(const J& v,int depth=0,bool semantic=false){
  require(depth<=32,"JSON depth exceeded");if(v.is_number()){double d=num(v);return d==0?J(0.0):J(d);}
- if(v.is_array()){J a=J::array();for(const auto& x:v)a.push_back(normalized(x,depth+1));return a;}
- if(v.is_object()){J a=J::object();for(auto it=v.begin();it!=v.end();++it)a[it.key()]=normalized(it.value(),depth+1);return a;}return v;
+ if(v.is_array()){J a=J::array();for(const auto& x:v)a.push_back(normalized(x,depth+1,semantic));return a;}
+ if(v.is_object()){
+  if(semantic)if(auto scalar=typed_values::scalar(v))return typed_values::equality_key(scalar);
+  J a=J::object();for(auto it=v.begin();it!=v.end();++it)a[it.key()]=normalized(it.value(),depth+1,semantic);return a;
+ }
+ return v;
 }
 static std::string key(const J& v){return normalized(v).dump();}
+static std::string semantic_key(const J& v){return normalized(v,0,true).dump();}
 static std::u16string utf16(const std::string& s){
  std::u16string out;
  for(std::size_t i=0;i<s.size();){unsigned c=static_cast<unsigned char>(s[i++]);unsigned v=c;int n=0;
@@ -61,12 +73,13 @@ static std::u16string utf16(const std::string& s){
   if(v>0xffff){v-=0x10000;out.push_back(char16_t(0xd800+(v>>10)));out.push_back(char16_t(0xdc00+(v&1023)));}else out.push_back(char16_t(v));
  }return out;
 }
-static int type(const J& j){return j.is_boolean()?0:j.is_number()?1:j.is_string()?2:j.is_null()?3:4;}
+static int type(const J& j){return j.is_boolean()?0:j.is_number()?1:j.is_string()?2:j.is_null()?3:4+static_cast<int>(typed_values::scalar(j).kind);}
 static int cmp(const J& a,const J& b){
  int t=type(a),u=type(b);if(t!=u)return t<u?-1:1;
  if(t==0){bool x=a.get<bool>(),y=b.get<bool>();return int(x)-int(y);}
  if(t==1){double x=num(a),y=num(b);return x==y?0:x<y?-1:1;}
  if(t==2){auto x=utf16(a.get<std::string>()),y=utf16(b.get<std::string>());return x==y?0:x<y?-1:1;}
+ if(t>4)return typed_values::compare(typed_values::scalar(a),typed_values::scalar(b));
  require(t==3,"Scalar comparison required");return 0;
 }
 static int count(const J& j,int lo,int hi){require(j.is_number_integer(),"Expected integer");auto n=j.get<double>();require(n>=lo&&n<=hi,"Integer out of range");return static_cast<int>(n);}
@@ -84,13 +97,72 @@ static J parse(const std::string& text){
 }
 struct Dict {
  std::map<std::string,int> ids;std::vector<J> vals{J()};
- int id(const J& v){auto k=key(v);auto it=ids.find(k);if(it!=ids.end())return it->second;int n=static_cast<int>(vals.size());ids.emplace(std::move(k),n);vals.push_back(v);return n;}
+ int id(const J& v,bool semantic=false){auto k=semantic?semantic_key(v):key(v);auto it=ids.find(k);if(it!=ids.end())return it->second;int n=static_cast<int>(vals.size());ids.emplace(std::move(k),n);vals.push_back(v);return n;}
 };
 static Rows coalesce(const Rows& rows){
  cap(rows);Dict d;for(int i=0;i<int(rows.size());++i){qk_left_keys()[i]=d.id(rows[i].values);qk_left_from()[i]=rows[i].from;qk_left_to()[i]=rows[i].to;}
  int n=qk_coalesce(rows.size());check(n);Rows out;for(int i=0;i<n;++i)out.push_back({rows[qk_out_left()[i]].values,qk_out_from()[i],qk_out_to()[i]});return out;
 }
 struct Context {I revision;double from,to;bool snapshot;};
+
+// Apply subclass or subproperty rules only where both the assertion and
+// every rule in the derivation are valid. Both inputs are ordinary plans
+// and have already passed the caller's scan policy.
+static Rows ontology_closure(const Rows& assertions,const Rows& hierarchy,bool relationships){
+ Dict terms;
+ auto term=[&](const Row& row,const std::string& field){
+  const auto& value=get(row,field);
+  require(value.is_string(),"Expected an ontology term");
+  const auto& text=value.get_ref<const std::string&>();
+  require(!text.empty()&&text.size()<=256,"Invalid ontology term length");
+  return terms.id(value);
+ };
+
+ struct Edge {int parent;double from,to;};
+ std::map<int,std::vector<Edge>> parents;
+ for(const auto& row:hierarchy){
+  auto child=term(row,"child");
+  auto parent=term(row,"parent");
+  parents[child].push_back({parent,row.from,row.to});
+ }
+
+ struct Fact {int source,predicate,target;double from,to;};
+ std::vector<Fact> closure;
+ std::set<std::tuple<int,int,int,double,double>> seen;
+ auto accept=[&](Fact fact){
+  if(seen.emplace(fact.source,fact.predicate,fact.target,fact.from,fact.to).second){
+   require(closure.size()<CAP,"Ontology result limit exceeded");
+   closure.push_back(fact);
+  }
+ };
+ for(const auto& row:assertions){
+  if(relationships)accept({term(row,"source"),term(row,"predicate"),term(row,"target"),row.from,row.to});
+  else accept({term(row,"entity"),term(row,"type"),0,row.from,row.to});
+ }
+
+ int work=0;
+ for(std::size_t next=0;next<closure.size();++next){
+  const auto fact=closure[next];
+  auto edges=parents.find(fact.predicate);
+  if(edges==parents.end())continue;
+  for(const auto& edge:edges->second){
+   require(++work<=1000000,"Ontology inference work limit exceeded");
+   auto from=std::max(fact.from,edge.from),to=std::min(fact.to,edge.to);
+   if(from<to)accept({fact.source,edge.parent,fact.target,from,to});
+  }
+ }
+
+ Rows result;
+ result.reserve(closure.size());
+ for(const auto& fact:closure){
+  const auto& source=terms.vals[fact.source];
+  const auto& predicate=terms.vals[fact.predicate];
+  J values=relationships?J{{"source",source},{"predicate",predicate},{"target",terms.vals[fact.target]}}
+                        :J{{"entity",source},{"type",predicate}};
+  result.push_back({std::move(values),fact.from,fact.to});
+ }
+ return coalesce(result);
+}
 
 struct Measure {std::string as,field;int fn;};
 static Measure aggregate_measure(const J& measure,std::string alias){
@@ -154,7 +226,7 @@ class ColumnarGroups {
  std::size_t pending=0,consumed=0,keyBytes=0;
 
  std::size_t group_id(J values){
-  auto keyText=key(values);
+  auto keyText=semantic_key(values);
   auto existing=groupIds.find(keyText);
   if(existing!=groupIds.end())return existing->second;
   require(groups.size()<CAP&&keyText.size()<=keyBudget-keyBytes,"Columnar group budget exceeded");
@@ -264,6 +336,7 @@ public:
 
 class Engine {
  Db& db;Context context;ScanFilter filter;bool external=false;int nodes=0,scans=0,predicates=0;long long planning=0;
+ std::size_t exactWork=0;
  std::map<std::string,Rows> cache;
  using Yield=std::function<bool(Row)>;
  bool scan_each(const J& p,const Yield& yield){
@@ -282,7 +355,7 @@ class Engine {
    require(++scans<=50000,"Raw temporal scan budget exceeded");
    J values=J::parse(s.str(0));require(values.is_object(),"Invalid stored row");
    if(filter){values=filter(table,values);if(values.is_null())continue;require(values.is_object(),"Invalid authorized row");}
-   if(!attr.empty()){auto it=values.find(attr);if(it==values.end()||!scalar(*it)||key(*it)!=key(expected))continue;}
+   if(!attr.empty()){auto it=values.find(attr);if(it==values.end()||!scalar(*it)||semantic_key(*it)!=semantic_key(expected))continue;}
    if(!alias.empty()){J a=J::object();for(auto it=values.begin();it!=values.end();++it)a[alias+"."+it.key()]=it.value();values=std::move(a);}
    double from=context.snapshot?context.from:std::max(context.from,double(s.number(1))),to=context.snapshot?context.to:std::min(context.to,s.null(2)?INF:double(s.number(2)));
    if(from<to&&!yield({std::move(values),from,to}))return false;
@@ -314,7 +387,7 @@ class Engine {
   if(!whole){require(on.is_array()&&!on.empty()&&on.size()<=16,"Invalid join keys");for(const auto& x:on){name(x.at("left"),true);name(x.at("right"),true);}}
   Dict d;
   auto write=[&](const Rows& rows,bool left){auto* ids=left?qk_left_keys():qk_right_keys();auto* f=left?qk_left_from():qk_right_from();auto* t=left?qk_left_to():qk_right_to();
-   for(int i=0;i<int(rows.size());++i){J v=whole?rows[i].values:tuple(rows[i],on,left?"left":"right");ids[i]=v.is_null()?0:d.id(v);f[i]=rows[i].from;t[i]=rows[i].to;}
+   for(int i=0;i<int(rows.size());++i){J v=whole?rows[i].values:tuple(rows[i],on,left?"left":"right");ids[i]=v.is_null()?0:d.id(v,!whole);f[i]=rows[i].from;t[i]=rows[i].to;}
   };write(a,true);write(b,false);
  }
  static Rows join(Rows a,Rows b,J on,const std::string& op,const J& fields=J::array()){
@@ -510,7 +583,7 @@ class Engine {
     require(scalar(value),"Window partition field must be scalar");
     partitionTuple.push_back(value);
    }
-   auto [it,inserted]=partitions.try_emplace(key(partitionTuple));
+   auto [it,inserted]=partitions.try_emplace(semantic_key(partitionTuple));
    if(inserted){
     partitionBytes+=it->first.size();
     require(partitionBytes<=4*1024*1024,"Window partition key budget exceeded");
@@ -545,7 +618,7 @@ class Engine {
   std::set<std::string> names;std::vector<std::string> fields;for(const auto& x:by){auto f=name(x,true);names.insert(f);fields.push_back(f);}
   auto ms=group_measures(measures,names);
   struct Group{J values;Rows rows;};std::vector<Group> groups;std::map<std::string,int> idx;
-  for(const auto& r:rows){J v=J::object();for(const auto& f:fields)v[f]=get(r,f);auto k=key(v);auto it=idx.find(k);if(it==idx.end()){int n=groups.size();idx[k]=n;groups.push_back({v,{}});it=idx.find(k);}groups[it->second].rows.push_back(r);}
+  for(const auto& r:rows){J v=J::object();for(const auto& f:fields)v[f]=get(r,f);auto k=semantic_key(v);auto it=idx.find(k);if(it==idx.end()){int n=groups.size();idx[k]=n;groups.push_back({v,{}});it=idx.find(k);}groups[it->second].rows.push_back(r);}
   if(groups.empty()&&fields.empty()&&context.snapshot)groups.push_back({J::object(),{}});
   Rows out;int work=0;
   auto value=[&](const Row& r,const Measure& m){return m.field.empty()?J(1):get(r,m.field);};
@@ -585,11 +658,92 @@ class Engine {
   require(bi>=0,"Disconnected join graph");result=join(parts[bi],parts[bj],best,"join");used.insert(aliases[bi]);used.insert(aliases[bj]);
   while(used.size()<parts.size()){bj=-1;for(int j=0;j<int(parts.size());++j){if(used.count(aliases[j]))continue;auto on=onFor(used,aliases[j]);if(on.empty())continue;double pairs=estimate(result,parts[j],on),c=result.size()+parts[j].size()+pairs;if(bj<0||c<cost||(c==cost&&pairs<priorPairs)){bj=j;best=on;cost=c;priorPairs=pairs;}}require(bj>=0,"Disconnected join graph");result=join(std::move(result),parts[bj],best,"join");used.insert(aliases[bj]);}return result;
  }
- static std::map<std::string,std::string> projection(const J& f){
-  require(f.is_array()&&!f.empty()&&f.size()<=64,"Invalid projection");std::map<std::string,std::string> fields;
-  for(const auto& x:f){auto a=x.is_string()?name(x,true):name(x.at("as"),true),b=x.is_string()?name(x,true):name(x.at("field"),true);require(fields.emplace(a,b).second,"Duplicate projection alias");}return fields;
+ struct Operand {
+  std::string field;
+  J value;
+  const J& read(const Row& row) const { return field.empty()?value:get(row,field); }
+ };
+ struct Calculation { typed_values::Arithmetic op; Operand left,right; };
+ struct ZoneConversion {
+  Operand date,time,zone;
+  typed_values::ZoneRules rules;
+  typed_values::Fold fold;
+ };
+ struct ProjectionField {
+  std::string alias,field;
+  std::variant<std::monostate,Calculation,ZoneConversion> expression;
+ };
+ static Operand projection_operand(const J& input){
+  require(input.is_object()&&input.size()==1,"Invalid typed projection operand");
+  if(input.contains("field"))return {name(input.at("field"),true),{}};
+  const auto& literal=input.at("value");
+  require(literal.is_null()||bool(typed_values::scalar(literal)),"Expected an exact typed literal");
+  return {{},literal};
  }
- static Row projected(Row r,const std::map<std::string,std::string>& fields){J v=J::object();for(auto& f:fields)v[f.first]=get(r,f.second);r.values=std::move(v);return r;}
+ static std::vector<ProjectionField> projection(const J& f){
+  require(f.is_array()&&!f.empty()&&f.size()<=64,"Invalid projection");
+  std::vector<ProjectionField> fields;
+  std::set<std::string> aliases;
+  for(const auto& x:f){
+   auto alias=x.is_string()?name(x,true):name(x.at("as"),true);
+   require(aliases.insert(alias).second,"Duplicate projection alias");
+   if(x.is_string()||x.contains("field")){
+    fields.push_back({std::move(alias),name(x.is_string()?x:x.at("field"),true),{}});
+    continue;
+   }
+   const auto& calculation=x.at("compute");
+   require(calculation.is_object(),"Invalid typed projection expression");
+   const auto op=calculation.at("op").get<std::string>();
+   if(op=="resolveZone"){
+    const auto rules=calculation.find("rules");
+    require(rules!=calculation.end(),"Named time zone requires pinned rules");
+    require(calculation.size()==5+calculation.contains("fold"),"Invalid time-zone projection expression");
+    const auto fold=calculation.value("fold","reject");
+    require(fold=="reject"||fold=="earlier"||fold=="later","Invalid time-zone fold policy");
+    using typed_values::Fold;
+    fields.push_back({std::move(alias),{},ZoneConversion{
+     projection_operand(calculation.at("date")),projection_operand(calculation.at("time")),
+     projection_operand(calculation.at("zone")),typed_values::ZoneRules(*rules),
+     fold=="earlier"?Fold::earlier:fold=="later"?Fold::later:Fold::reject}});
+    continue;
+   }
+   require(calculation.size()==3,"Invalid exact arithmetic expression");
+   using typed_values::Arithmetic;
+   require(op=="add"||op=="subtract"||op=="multiply","Unsupported exact arithmetic operation");
+   const auto kind=op=="add"?Arithmetic::add:op=="subtract"?Arithmetic::subtract:Arithmetic::multiply;
+   fields.push_back({std::move(alias),{},Calculation{kind,
+     projection_operand(calculation.at("left")),projection_operand(calculation.at("right"))}});
+  }
+  return fields;
+ }
+ void charge_exact_work(std::size_t amount){
+  exactWork+=amount;
+  require(exactWork<=4000000,"Typed projection work limit exceeded");
+ }
+ Row projected(Row row,const std::vector<ProjectionField>& fields){
+  J values=J::object();
+  for(const auto& field:fields){
+   if(const auto* calculation=std::get_if<Calculation>(&field.expression)){
+    const auto& left=calculation->left.read(row);
+    const auto& right=calculation->right.read(row);
+    if(left.is_null()||right.is_null()){values[field.alias]=nullptr;continue;}
+    const auto a=typed_values::scalar(left),b=typed_values::scalar(right);
+    charge_exact_work(calculation->op==typed_values::Arithmetic::multiply?a.text.size()*b.text.size():
+                      a.text.size()+b.text.size()+typed_values::max_scale);
+    values[field.alias]=typed_values::calculate(calculation->op,a,b);
+   }else if(const auto* conversion=std::get_if<ZoneConversion>(&field.expression)){
+    const auto& date=conversion->date.read(row);
+    const auto& time=conversion->time.read(row);
+    const auto& zone=conversion->zone.read(row);
+    if(date.is_null()||time.is_null()||zone.is_null()){values[field.alias]=nullptr;continue;}
+    charge_exact_work(conversion->rules.work());
+    values[field.alias]=conversion->rules.resolve(typed_values::scalar(date),typed_values::scalar(time),
+                                                typed_values::scalar(zone),conversion->fold);
+   }else values[field.alias]=get(row,field.field);
+  }
+  row.values=std::move(values);
+  return row;
+ }
  bool streamable(const J& p,int depth)const{
   if(depth>32||!p.is_object())return false;auto op=p.value("op","");
   if(op=="scan")return true;
@@ -640,10 +794,10 @@ class Engine {
  }
  bool spill_join(const J& p,int depth,const Yield& yield){
   const auto& on=p.at("on");require(on.is_array()&&!on.empty()&&on.size()<=16,"Invalid join keys");for(const auto& k:on){name(k.at("left"),true);name(k.at("right"),true);}
-  Scratch scratch;scratch.db.exec("BEGIN");input_each(p.at("right"),depth+1,[&](Row r){auto k=tuple(r,on,"right");if(!k.is_null())scratch.add(key(k),r);return true;});scratch.db.exec("COMMIT;CREATE INDEX lookup_rows ON rows(k,seq)");
+  Scratch scratch;scratch.db.exec("BEGIN");input_each(p.at("right"),depth+1,[&](Row r){auto k=tuple(r,on,"right");if(!k.is_null())scratch.add(semantic_key(k),r);return true;});scratch.db.exec("COMMIT;CREATE INDEX lookup_rows ON rows(k,seq)");
   int work=0;
   return input_each(p.at("left"),depth+1,[&](Row l){
-   auto k=tuple(l,on,"left");if(k.is_null())return true;Statement s(scratch.db.db,"SELECT v,f,t FROM rows WHERE k=? ORDER BY seq");s.text(1,key(k));
+   auto k=tuple(l,on,"left");if(k.is_null())return true;Statement s(scratch.db.db,"SELECT v,f,t FROM rows WHERE k=? ORDER BY seq");s.text(1,semantic_key(k));
    while(s.row()){require(++work<=1000000,"Join work limit exceeded");auto r=Scratch::read(s);double from=std::max(l.from,r.from),to=std::min(l.to,r.to);if(from>=to)continue;
     auto values=l.values;for(auto v=r.values.begin();v!=r.values.end();++v){require(!values.contains(v.key()),"Use distinct scan aliases");values[v.key()]=v.value();}
     if(!yield({std::move(values),from,to}))return false;
@@ -657,7 +811,7 @@ class Engine {
   Scratch scratch;scratch.db.exec("BEGIN");input_each(p.at("input"),depth+1,[&](Row r){
    J v=J::object();for(auto& f:fields)v[f]=get(r,f);
    for(auto& m:ms)if(!m.field.empty()){const auto& a=get(r,m.field);if(m.fn!=0&&!a.is_null())num(a);}
-   scratch.add(key(v),r);return true;
+   scratch.add(semantic_key(v),r);return true;
   });scratch.db.exec("COMMIT;CREATE INDEX group_rows ON rows(k,seq)");
   auto snapshot_group=[&](const std::string& k){
    J values=J::parse(k);for(int m=0;m<int(ms.size());++m)qk_group_fns()[m]=ms[m].fn;check(qk_acc_reset(ms.size()));
@@ -737,9 +891,9 @@ class Engine {
   if(op=="join"){
    const auto& on=p.at("on");require(on.is_array()&&!on.empty()&&on.size()<=16,"Invalid join keys");for(const auto& k:on){name(k.at("left"),true);name(k.at("right"),true);}
    auto right=eval(p.at("right"),depth+1);std::map<std::string,std::vector<size_t>> index;int work=0;
-   for(size_t i=0;i<right.size();++i){auto k=tuple(right[i],on,"right");if(!k.is_null())index[key(k)].push_back(i);}
+   for(size_t i=0;i<right.size();++i){auto k=tuple(right[i],on,"right");if(!k.is_null())index[semantic_key(k)].push_back(i);}
    return stream(p.at("left"),depth+1,[&](Row l){
-    auto k=tuple(l,on,"left");if(k.is_null())return true;auto it=index.find(key(k));if(it==index.end())return true;
+    auto k=tuple(l,on,"left");if(k.is_null())return true;auto it=index.find(semantic_key(k));if(it==index.end())return true;
     for(auto i:it->second){require(++work<=1000000,"Join work limit exceeded");auto& r=right[i];double from=std::max(l.from,r.from),to=std::min(l.to,r.to);if(from>=to)continue;
      auto values=l.values;for(auto v=r.values.begin();v!=r.values.end();++v){require(!values.contains(v.key()),"Use distinct scan aliases");values[v.key()]=v.value();}
      if(!yield({std::move(values),from,to}))return false;
@@ -759,6 +913,13 @@ class Engine {
   if(op=="window"){
    require(context.snapshot,"Window functions require a snapshot query");
    return window(eval(p.at("input"),depth+1),p);
+  }
+  if(op=="ontologyClosure"){
+   const auto& kind=p.at("kind");
+   require(p.size()==4&&(kind=="type"||kind=="relationship"),"Invalid ontology query");
+   auto assertions=eval(p.at("input"),depth+1);
+   auto hierarchy=eval(p.at("hierarchy"),depth+1);
+   return ontology_closure(assertions,hierarchy,kind=="relationship");
   }
   if(external&&(op=="sort"||op=="group"||op=="join"||op=="joinGraph")){Rows out;auto yield=[&](Row r){out.push_back(std::move(r));cap(out);return true;};if(op=="sort")spill_sort(p,depth,yield);else if(op=="group")spill_group(p,depth,yield);else if(op=="join")spill_join(p,depth,yield);else spill_graph(p,depth,yield);return out;}
   if(op=="join"||op=="leftJoin"||op=="antiJoin"||op=="semiJoin"||op=="intersect"||op=="difference"||op=="union"){

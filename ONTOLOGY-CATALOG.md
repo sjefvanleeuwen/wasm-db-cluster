@@ -1,0 +1,135 @@
+# Versioned ontology catalog
+
+The authenticated `POST /v1/execute` endpoint accepts catalog commands on native Raft and the WASI guest. Supply your tenant with each operation. RaftDB checks that it matches your current replicated identity. The authenticated principal supplies the author, validator, reviewer and publisher. Each write requires an idempotency key `ik`. A successful write response means the command committed and applied.
+
+Tenant security administrators can perform catalog operations for their own tenant. Grant `ontology-author` to create, upload and validate drafts, `ontology-reviewer` to approve them, and `ontology-publisher` to publish them. These roles can read drafts and publications within their tenant. `ontology-reader` grants access to publications. Reads use a current quorum fence and the current identity even when requesting an older revision.
+
+Enable catalog writes after all replicas have upgraded to a build that supports the new replicated commands.
+
+## Publishing
+
+1. Call `ontologyDraft` with `tenant`, `draft`, `catalog`, `version`, `source` and `parts`. The source is an opaque reference to the original publication artifact. Each draft ID identifies one candidate for an immutable version.
+2. Encode the JSON document as UTF-8 bytes and divide it into 1–512 chunks of at most 96 bytes. Send each chunk with `ontologyPart` and the fields `tenant`, `draft`, zero-based `index`, and lowercase `hex`. Chunks can arrive out of order. An identical chunk can be sent again. Use a fresh draft ID when changing a chunk's content.
+3. Call `ontologyValidate` with `tenant` and `draft`. It validates the complete definition, reference targets and stable term IDs. After validation, `ontologyDraftStatus` returns the complete document for review. Before validation, it returns metadata and the number of parts received.
+4. Approve with `ontologyReview` and publish with `ontologyPublish`, each with `tenant` and `draft`. Publication adds the whole definition and term identity records in one replicated transaction. A matching repeat returns the original `publicationRevision`. A different definition or source for the same catalog version returns a conflict.
+5. Call `ontologyGet` with `tenant`, `catalog`, and `version`. Optionally supply the recorded Raft `revision` to see whether that version had already been published. A tenant can keep querying an older version after publishing a new one.
+
+The command envelope must fit the existing 511-byte Raft limit after the gateway adds the authenticated actor and timestamp. Use a new idempotency key to retry a request that was rejected and that you have since corrected.
+
+## Definition
+
+```json
+{
+  "classes": [
+    {"id": "order", "name": "Purchase order"},
+    {"id": "supplier", "name": "Supplier"}
+  ],
+  "properties": [
+    {"id": "delivery-date", "name": "Delivery date", "class": "order", "type": "date"}
+  ],
+  "relationships": [
+    {"id": "supplied-by", "name": "Supplied by", "source": "order", "target": "supplier"}
+  ],
+  "rules": []
+}
+```
+
+Term IDs are unique across the four lists within a tenant's catalog. The catalog preserves an ID's kind and binding across publications, including the owner and type of a property, the endpoints of a relationship, or the children and parents of a rule. Labels can change under the same ID. A rule has `id`, `kind`, `child` and `parent`. The supported declarations are `subclass` between classes and `subproperty` between relationships. Property declarations support `string`, `integer`, `boolean`, `number`, `bigint`, `decimal`, `bytes`, `date`, `time`, `instant` and `zone`.
+## Ontology schema adoption
+
+An ontology publisher or a security administrator can compile a published version into ordinary named temporal relations in their own tenant. Every class receives a relation and the logical key `(tenant, entityKey)`. Each property gets a field, its declared scalar type, and its optional `required` and `unique` constraints. Uniqueness compares canonical scalar values over overlapping effective intervals within the tenant. A relation with named class and property IDs keeps the same generated names in later catalog versions.
+
+Use the existing `/v1/execute` endpoint for all operations. Each write carries its own `ik`.
+
+1. `ontologySchemaDraft` takes `tenant`, `draft`, `catalog`, `version` and `parts`. Pass `parts: 0` to derive all names for a new schema. For legacy adoption, encode a JSON map keyed by class ID. Each mapped class includes `relation` and `fields`, with each property ID mapped to its existing field. Upload the map in the same hex chunks as the catalog using `ontologySchemaPart` with `tenant`, `draft`, `index` and `hex`.
+2. `ontologySchemaPreview` takes `tenant` and `draft` plus optional `revision`. It returns `publicationRevision`, the resolved `classes`, declared `relationships`, and the preview's `base` revision. Legacy adoption validates the tenant's existing rows, including their currently recorded effective history, against its mapped types and constraints.
+3. `ontologySchemaApply` takes `tenant`, `draft` and the preview's `base`. It rechecks current data and concurrent schema changes inside a committed transaction. An exact reapplication returns the original `schemaRevision`. A conflicting mapping, a stale active schema, or invalid existing data rejects the entire adoption.
+4. `ontologySchemaGet` takes `tenant`, `catalog`, `version` and optional `revision`. It returns the adopted schema, actor and `schemaRevision`, subject to current catalog access.
+
+For example, `{"supplier":{"relation":"legacySupplier","fields":{"legal-name":"companyName"}}}` maps an existing supplier relation and preserves its entity keys, fields, and earlier temporal revisions. Later versions must retain adopted relation and field bindings. A row is written through normal `secWrite` using the relation and field names returned by preview, with the caller's existing write authorization. Read and history policy continues to apply to ordinary scans. `TYPED-VALUES.md` defines the envelopes accepted for exact decimal, big integer, byte, date, time, instant and zone values.
+
+## Named relationship assertions
+
+A relationship declaration can include `maxTargets`, an integer from 1 to 64. RaftDB counts distinct targets of that predicate for one subject at each effective instant, within the tenant and catalog. Independent assertions can cite different sources for the same target. The cardinality bound is part of the stable relationship binding across catalog versions. Omitting `maxTargets` leaves the target count unrestricted.
+
+Draft validation reports `rejected: minimum relationship cardinality unsupported` for `minTargets`. Enforcing a lower bound requires a commit that writes the entity and its required edges atomically. An exactly-one relationship needs both bounds.
+
+Write an assertion through `ontologyAssert` on `/v1/execute`. Supply `tenant`, `catalog`, adopted `version`, `assertion`, `predicate`, `subject`, `object`, `source` and `ik`. The subject and object use the original entity keys on the declared source and target classes. An optional `from` sets the inclusive effective start in UTC milliseconds. It defaults to recorded time. With an explicit start, `to` can set an exclusive end. The gateway records the authenticated writer and Raft supplies the recording revision. The source is an application-provided reference. The same envelope limit applies to assertions.
+
+Use the original assertion ID, version, subject and predicate for a correction. The corrected interval can point to a different object. Earlier transaction revisions still show their original writers, sources and targets. Use `ontologyRetract` with the same fields and matching object to record a retraction for an effective interval. Endpoint rows must cover an asserted interval in its entirety. A write that would leave a live assertion without either endpoint fails atomically.
+
+Call `ontologyAssertions` with `tenant`, `catalog`, `version`, `predicate`, `entity` and `direction`. Use `outgoing` from the subject or `incoming` from the object. Add `revision` to pin transaction time and either `at` for a point lookup or `from` and optional `to` for an effective interval. Coordinates default to a current committed lookup. Returned effective intervals reflect the request and visible endpoints. Set `includeRetracted: true` to include retraction records under history permissions.
+
+The `OntologyAssertions` policy table controls assertion writes, traversal, and individual provenance fields such as `source`, `recordedBy` and `recordingRevision`. Both endpoint rows must be visible under their own relation policies. The `OntologyEndpointKeys` policy table also controls each endpoint's `entityKey`, with `tenant` and physical `table` available for attribute conditions. Historical lookups require current history access to the assertion fields, endpoint rows and keys. Legacy rows keep their existing provenance when mapped as endpoints. A newly recorded assertion can use those rows without assigning them a historical writer.
+## Dependency paths and compatibility
+
+Catalog publication records dependencies from properties to their owner classes, relationships to their endpoint classes, and rules to their named terms. Schema adoption records its dependency on the catalog version and every mapped type, property and relationship. The commit indexes each edge in both directions. Earlier publications and adoptions provide the same edges from their immutable records.
+
+A dependency reference has the form `[kind, version, id]`. The request supplies the tenant and catalog. Use the catalog ID for the ID of a `catalog` or `schema` reference. A `consumer` reference identifies a versioned API or workflow contract. A tenant publisher or security administrator registers one edge using `ontologyDependencyRegister` with `from`, `to`, `visibility` and `ik`. Set visibility to `tenant` for catalog readers or `owner` for the registering principal and tenant security administrators. Register the next consumer version to publish new dependencies.
+
+`ontologyDependencyTrace` takes `node`, `direction`, and optionally `revision`, `depth` and `limit`. Follow `forward` from a consumer toward its sources and `reverse` from a term toward its consumers. The response includes the recording revision and paths labeled `resolved`, `unresolved` or `cycle`. Unresolved references or traversal limits set `complete` to false. Current policy applies even at older revisions.
+
+`ontologyDependencyCompatibility` takes `node` and target `version` plus the same revision and traversal limits. It compares the reachable contracts by stable ID. A label change reports `renamed`. A missing declaration or changed type, endpoints, requirement, rule or field mapping prevents compatibility. The response reports whether it could verify the contract under current visibility. It keeps existing consumers pinned to their registered versions.
+
+## Named relationship inference
+
+Each published rule needs a stable `id` and a supported `kind`. A `subproperty` rule uses `child` and `parent` with matching endpoint classes for named inference. An `inverse` rule uses `relationship` and `inverse` with reversed endpoint classes. A `symmetric` or `transitive` rule uses one `relationship` whose endpoints have the same class. A `compose` rule uses `left`, `right` and `result`, with matching intermediate classes and result endpoints. Composition and transitivity intersect the premises' effective intervals.
+
+`ontologyInferences` accepts the same traversal keys and temporal coordinates as `ontologyAssertions`. Each derived edge can carry separate proofs formed from recorded assertion IDs, recording revisions and the published rules. The effective span of a proof is limited to the intersection of its usable premises. The current `OntologyRules` policy controls access to rule declarations and their revision fields. `OntologyInferences` controls visibility of derived edges and their `proofs` field. A hidden assertion or rule removes proofs that require it. A result stays visible if an independently authorized proof supports it.
+
+Raft maintains a versioned derived index by affected predicate in the same commit as the assertion or retraction. The index retains effective spans, rule IDs and asserted recording references. The authenticated read worker re-evaluates candidate proofs with the current policy and endpoint visibility. When a version has no complete index, including before its first qualifying mutation, the reader evaluates that scope directly. The preview evaluator applies finite limits to evidence count, scan work and proof count. Catalog versions pin their own rules and assertions.
+
+## Draft impact preview
+
+Call `ontologyImpactPreview` with `tenant`, `draft`, `revision` and `at` to compare a fully uploaded draft with the publication active at that recording revision. The response includes both model sources, a term and constraint diff, stable ID conflicts, visible stored facts and registered dependency paths. `at` selects the effective instant, while current access policy applies to historical evidence and sources. Repeating the request with the same draft, coordinates and permissions returns the same comparison.
+
+For a proposed split, `mapping` can identify candidate replacements. For example, `{"supplier-link":["domestic-supplier","external-supplier"]}` compares the removed relationship and its visible assertions against the two candidate declarations. `limit` bounds evidence and dependency paths. The preview does not publish the draft or activate a consumer.
+
+Relationship or rule changes also compare conclusions over the same visible, recorded premises. The `inferences` list reports additions, removals and changed visible proofs. A committed rule cites its publication revision. A proposed rule cites the draft and revision of its uploaded definition. If the supported reasoning profile or work budget cannot finish the comparison, the response sets `complete` to false.
+
+## Reviewed consumer migration
+
+A publisher who owns a registered consumer can stage its next contract with `ontologyMigrationDraft` and `ontologyMigrationPart`. The manifest identifies `catalog`, `consumer`, `fromConsumer` and `toConsumer` versions, `baseVersion` and `targetVersion` catalog releases, the preview's `baseRevision`, and a `bindings` object mapping old term IDs to selected replacement IDs. For a relationship split, a binding selects the replacement that preserves meaning for that consumer. Compatible dependencies carry forward by stable ID. A workflow or API with a linked consumer dependency migrates each linked contract independently.
+
+An ontology reviewer or tenant security administrator commits `ontologyMigrationReview` after the target schema is adopted. A publisher can then apply the reviewed draft with `ontologyMigrationApply`. RaftDB verifies that the source dependencies and activation still match the reviewed base, then publishes the new dependency set and activation together. The original consumer version and historical reads remain available. Retrying preserves the first `migrationRevision`.
+
+`ontologyMigrationGet` reads an applied draft by `tenant` and `draft`. `ontologyConsumerActivation` reads the last migrated consumer by `tenant`, `catalog` and `consumer`. Both accept an optional `revision` and enforce current access to the registered dependency contract.
+
+## RDF, OWL and SHACL interchange
+
+Set `format` to `jsonld-expanded-v1` or `nquads-v1` when creating an ontology draft. Upload the document as UTF-8 bytes through the usual draft parts. These profiles preserve RDF dataset terms, named graphs, labeled blank nodes, language tags, and exact typed lexical forms. Use absolute IRIs and explicit node references. Expanded JSON-LD input uses arrays and explicit string lexical forms for exact numeric and timestamp literals. Context expansion, nested nodes and RDF collections fall outside this profile. [JSON-LD 1.1](https://www.w3.org/TR/json-ld11/) · [RDF 1.1 N-Quads](https://www.w3.org/TR/n-quads/)
+
+The catalog maps named classes, object and datatype properties with explicit domain and range, subclass and subproperty links, named equivalence, inverse, symmetric and transitive properties. A term gets its catalog ID from the last component of its IRI or its `urn:raftdb:vocab:stableId` annotation. A catalog remembers both mappings across versions and rejects rebinding either side. Each imported OWL equivalence contributes two named hierarchy rules. `ontologyInterchangePreview` returns the proposed definition, IRI bindings and staged SHACL shapes, or a diagnostic for an unsupported statement. Validation and publication remain separate Raft operations. [OWL 2 mapping to RDF graphs](https://www.w3.org/TR/owl2-mapping-to-rdf/)
+
+`ontologyExport` takes `tenant`, `catalog`, `version`, `format` and an optional `revision`. It returns an imported model in either supported format with its publication revision. The representation preserves model-level source references and typed timestamps. Canonical output normalizes statement order and language tag case. This profile exchanges model and shape datasets. Business assertion provenance remains available through the separate temporal assertion API.
+
+`ontologyValidateSnapshot` takes `tenant`, `catalog`, `version`, an effective UTC millisecond `at` and `facts` equal to `asserted` or `entailed`. Optionally pin a committed `revision`. The report identifies the publication and schema revisions, fact scope, number of checked focus entities and any constraint components violated. This profile accepts named relationship paths whose target class is the relationship's source class. Focus and value classes include instances of named subclasses. Within that class closure, matching entity keys identify the same focus or value. The report counts distinct relationship values at the selected point for bounds from 0 to 64. A report needs unconditional current read and history access to its scoped relations, rules and endpoint keys. When a caller has partial access, the request returns 403 so a missing value cannot appear as a conformance result. [SHACL](https://www.w3.org/TR/shacl/)
+
+Imported SHACL bounds are published with the model and evaluated by the snapshot operation. It reports zero or two values for an exactly-one shape. `ontologyGraphWrite` also evaluates imported bounds on the staged entity and edge changes before committing. Standalone assertion writes use the relationship's declared `maxTargets` upper bound.
+
+## Atomic typed graph writes
+
+`ontologyGraphWrite` commits one to eight entity and relationship edits in a single Raft command. Supply the catalog scope, the active `schemaRevision`, your `dataRevision`, an idempotency key `ik`, and the edits. The optional UTC millisecond coordinates `from` and `to` form one half-open effective interval shared by the edits. `from` defaults to recording time. A shared `source` is required for edge edits. The existing Raft command size limit applies after authentication and timestamping.
+
+```json
+{
+  "op": "ontologyGraphWrite",
+  "tenant": "A",
+  "catalog": "purchasing",
+  "version": "v1",
+  "schemaRevision": 30,
+  "dataRevision": 41,
+  "ik": "purchase-001",
+  "from": 0,
+  "source": "urn:order:001",
+  "edits": [
+    ["create", "order", "order-1", {}],
+    ["create", "supplier", "supplier-1", {}],
+    ["connect", "supplied-by", "order-1-supplier", "order-1", "supplier-1"]
+  ]
+}
+```
+
+Entity edits name the class, original entity key and a map from property IDs to values. Use `correct` to update fields on an existing interval. Omitted properties retain their existing values and explicit `null` clears an optional field. Edge edits name the predicate, assertion ID, subject key and object key. Use `disconnect` to retract that assertion for the requested interval.
+
+The active schema and the affected entities and assertion sets are checked against the supplied revisions. Unrelated commits can advance while a writer prepares a request. The state machine stages entities, then disconnections, then connections. It reuses the ordinary schema, reference and authorization checks and evaluates imported SHACL bounds on the affected asserted graph at every effective boundary in the staged interval. A failed edit or bound rolls back the full command. Repeating the same request and idempotency key returns its original receipt.

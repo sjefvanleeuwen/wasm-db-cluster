@@ -103,6 +103,23 @@ Every request commits the normal read fence. The leader checks current access to
 
 Definitions follow normal Raft replication and snapshots. Each leader holds up to 16 results and 4 MiB of encoded cache data in memory. A name resolves again at its requested revision after failover or restart, and a leader can recompute the result from committed data. Named views are available through the query operation.
 
+## Temporal ontology inference
+
+`ontologyClosure` follows a hierarchy of class or property terms over the selected transaction revision and valid time. Use `kind: "type"` with assertions containing `entity` and `type`. For semantic relationships, use `kind: "relationship"` with assertions containing `source`, `predicate` and `target`. The hierarchy plan returns `child` and `parent` in either mode. Terms are nonempty strings of at most 256 bytes.
+
+```json
+{
+  "op": "ontologyClosure",
+  "kind": "type",
+  "input": {"op": "scan", "table": "assertedTypes"},
+  "hierarchy": {"op": "scan", "table": "subclasses"}
+}
+```
+
+For example, an assertion of `car type ElectricVehicle` and valid rules `ElectricVehicle → Vehicle` and `Vehicle → Asset` give the car all three types during the time when both rules apply. Derived intervals intersect the assertion and every rule along the path. Identical facts are coalesced across overlapping and adjacent intervals. Asserting a relationship with a subproperty derives the parent property for the same source and target.
+
+Current row and column policy is applied to both input plans before inference in the authenticated runtime. Cycles terminate through deduplication, and an inference query is limited to 10,000 intermediate facts and one million edge visits.
+
 
 ## Phase 3 extensions
 Left outer temporal join and anti join preserve unmatched portions of the left interval; outer join requires an explicit list of right-side fields for NULL extension. Comparisons with NULL yield unknown; NOT and boolean combinations preserve three-valued logic, and filtering retains true only. Inner equijoins choose the smaller input as their hash build side; output ordering is unspecified. The conservative plan optimizer removes duplicate coalescing without pushing predicates across authorization boundaries. This is initial cost-aware execution, not a full cost-based optimizer.

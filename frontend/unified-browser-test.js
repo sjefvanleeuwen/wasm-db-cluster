@@ -77,6 +77,25 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
   check(c.client('alice',namedView,1309).body.cacheHit,'view reuse before policy window');
   check(c.client('alice',namedView,1310).status===400,'cached view denied during policy window');
   check(c.client('alice',namedView,1320).body.rows[0].values.total===55,'view available after policy window');
+  for(const table of ['types','subclasses'])for(const action of ['read','history']){
+   apply('secPolicy',1321,{actor:'root',key:table+'-'+action,value:{effect:'allow',action,role:'reader',table,columns:'*'}});
+  }
+  const ontologyRev=apply('temporal',1350,{changes:[
+   set('types','car',{tenant:'A',entity:'car',type:'EV'}),
+   set('subclasses','vehicle',{tenant:'A',child:'EV',parent:'Vehicle'},100,200),
+   set('subclasses','asset',{tenant:'A',child:'Vehicle',parent:'Asset'},140,180),
+  ]});
+  const ontology={op:'ontologyClosure',kind:'type',input:scan('types'),hierarchy:scan('subclasses')};
+  check(query(ontologyRev,150,ontology).map(r=>r.type).sort().join(',')==='Asset,EV,Vehicle','transitive ontology closure');
+  check(query(ontologyRev,180,ontology).map(r=>r.type).sort().join(',')==='EV,Vehicle','ontology half-open validity');
+  const secondTenantRev=apply('temporal',1351,{changes:[
+   set('types','truck',{tenant:'B',entity:'truck',type:'EV'}),
+   set('subclasses','private',{tenant:'B',child:'Vehicle',parent:'PrivateAsset'}),
+  ]});
+  const scopedOntology=c.client('alice',{op:'query',revision:secondTenantRev,at:150,plan:ontology},1352);
+  check(scopedOntology.status===200,'authorized historical ontology query');
+  const visibleFacts=scopedOntology.body.rows.map(r=>r.values.entity+':'+r.values.type).sort();
+  check(visibleFacts.join(',')==='car:Asset,car:EV,car:Vehicle','both ontology inputs respect tenant permissions');
   // SQL schema and constraints run in the same engine, not SQL.js.
   let rev=c.statuses()[c.leader()].revision;
   apply('sqlSchema',1400,{base:rev,schema:{name:'items',ddl:'CREATE TABLE items(id INTEGER PRIMARY KEY, qty INTEGER CHECK(qty>=0), code TEXT)'}});
@@ -132,6 +151,153 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
  });
  assert.deepEqual(result.runtime,['unified-cpp-wasm','unified-cpp-wasm','unified-cpp-wasm']);
  assert.deepEqual(errors,[]);console.log('PASS: unified C++ browser replicas, temporal SELECT, secured fences, managed SQL, compaction, snapshot catch-up, failover, minority rejection and IndexedDB checkpoint',result);
+ await page.evaluate(async()=>{
+  const c=await UnifiedCluster.open();
+  const typed=(type,value)=>({'$raftdb.scalar/v1':{type,value}});
+  const check=(test,message)=>{if(!test)throw Error(message);};
+  const schedule={
+   date:typed('date','2024-10-27'),time:typed('time','02:30:00.123456789'),zone:typed('zone','Europe/Amsterdam')
+  };
+  const rules={zone:'Europe/Amsterdam',version:'2024a',
+   fromUtc:'2024-01-01T00:00:00Z',toUtc:'2025-01-01T00:00:00Z',initialOffsetSeconds:3600,
+   transitions:[{at:'2024-03-31T01:00:00Z',offsetSeconds:7200},{at:'2024-10-27T01:00:00Z',offsetSeconds:3600}]};
+  const scan={op:'scan',table:'bookings'};
+  const amount=(cluster,rev,at)=>cluster.call(cluster.leader(),{op:'select-snapshot',
+   revision:rev,at,sql:'SELECT amount FROM bookings',params:[]}).rows[0].values.amount['$raftdb.scalar/v1'].value;
+  const put=(decimal,from,to,ts)=>c.commit({op:'temporal',valueFormat:'raftdb-scalar/v1',ts,
+   changes:[{op:'set',table:'bookings',key:'A',from,to,value:{...schedule,amount:typed('decimal',decimal)}}]});
+  try{
+   const first=put('0.10',0,null,1000),corrected=put('0.20',100,200,1100);
+   check(first.outcome==='applied'&&corrected.outcome==='applied','typed writes replicated');
+   check(amount(c,first.revision,150)==='0.10'&&amount(c,corrected.revision,150)==='0.20'&&
+     amount(c,corrected.revision,200)==='0.10','exact decimal scale survives temporal correction');
+   const resolve=fold=>c.call(c.leader(),{op:'snapshot',revision:corrected.revision,at:150,
+    plan:{op:'project',input:scan,fields:[{as:'occurrence',compute:{op:'resolveZone',rules,fold,
+     date:{field:'date'},time:{field:'time'},zone:{field:'zone'}}}]}}).rows[0].values.occurrence;
+   const early=resolve('earlier'),late=resolve('later');
+   check(early.instant['$raftdb.scalar/v1'].value==='2024-10-27T00:30:00.123456789Z'&&
+     late.instant['$raftdb.scalar/v1'].value==='2024-10-27T01:30:00.123456789Z'&&
+     early.zoneRulesVersion==='2024a'&&late.zoneRulesVersion==='2024a','pinned fold retains nanosecond precision');
+   c.step(800);
+   const restored=await UnifiedCluster.open(c.checkpoint());
+   try{check(amount(restored,first.revision,150)==='0.10'&&amount(restored,corrected.revision,150)==='0.20',
+             'typed history survives persistent browser checkpoint');}
+   finally{restored.close();}
+  }finally{c.close();}
+ });
+ console.log('PASS: Chromium exact typed decimal history, checkpoint and nanosecond time-zone fold');
+ await page.evaluate(async()=>{
+  const c=await UnifiedCluster.open();
+  const scope={tenant:'A',catalog:'purchasing',version:'v1'};
+  const model={
+   classes:[{id:'order',name:'Order'},{id:'supplier',name:'Supplier'}],
+   properties:[],
+   relationships:[{id:'supplied-by',name:'Supplied by',source:'order',target:'supplier',maxTargets:1}],
+   rules:[]
+  };
+  let time=1000,request=0;
+  const client=(cluster,body,status=200)=>{
+   const reply=cluster.client('root',body,++time);
+   if(reply.status!==status)throw Error('Named assertion operation failed '+JSON.stringify({body,reply}));
+   return reply.body;
+  };
+  const write=(op,fields,status)=>client(c,{op,ik:'named-assertion-'+(++request),...fields},status);
+  const assertion={...scope,assertion:'supplier-choice',subject:'order-1',predicate:'supplied-by'};
+  const query=(cluster,entity,revision,at,direction='outgoing')=>client(cluster,{
+   op:'ontologyAssertions',...scope,entity,predicate:assertion.predicate,direction,revision,at
+  }).rows.map(row=>row.values);
+  try{
+   const boot=c.commit({op:'secBootstrap',subject:'root',tenant:'A',ts:time});
+   if(boot.outcome!=='applied')throw Error('Named assertion bootstrap failed');
+   for(const action of ['read','history','write'])write('secPolicy',{key:'assertions-'+action,
+    value:{effect:'allow',action,role:'security-admin',table:'*',columns:'*'}});
+   const bytes=new TextEncoder().encode(JSON.stringify(model));
+   const draft={tenant:'A',draft:'catalog-v1'};
+   write('ontologyDraft',{...draft,...scope,source:'urn:catalog:test',parts:Math.ceil(bytes.length/96)});
+   for(let index=0;index*96<bytes.length;index++){
+    const hex=Array.from(bytes.slice(index*96,(index+1)*96),b=>b.toString(16).padStart(2,'0')).join('');
+    write('ontologyPart',{...draft,index,hex});
+   }
+   for(const op of ['ontologyValidate','ontologyReview','ontologyPublish'])write(op,draft);
+   const schema={tenant:'A',draft:'schema-v1'};
+   write('ontologySchemaDraft',{...schema,...scope,parts:0});
+   const preview=client(c,{op:'ontologySchemaPreview',...schema});
+   write('ontologySchemaApply',{...schema,base:preview.base});
+   const set=(table,key)=>({op:'set',table,key,from:0,value:{tenant:'A'}});
+   write('secWrite',{changes:[set(preview.classes.order.relation,'order-1'),
+    set(preview.classes.supplier.relation,'supplier-a'),set(preview.classes.supplier.relation,'supplier-b')]});
+   const first=write('ontologyAssert',{...assertion,object:'supplier-a',source:'urn:order:original',from:0});
+   const second=write('ontologyAssert',{...assertion,object:'supplier-b',source:'urn:order:corrected',from:10,to:20});
+   write('ontologyAssert',{...assertion,assertion:'conflict',object:'supplier-a',source:'urn:order:rejected',from:12,to:14},409);
+   const before=query(c,'order-1',first.revision,15)[0];
+   const after=query(c,'supplier-b',second.revision,15,'incoming')[0];
+   if(before.object!=='supplier-a'||before.source!=='urn:order:original'||before.recordingRevision!==first.revision||
+      after.object!=='supplier-b'||after.source!=='urn:order:corrected'||after.recordingRevision!==second.revision||
+      after.recordedBy!=='root'||query(c,'order-1',second.revision,20)[0].object!=='supplier-a')
+    throw Error('Named assertion revision or provenance mismatch');
+   c.step(800);
+   const restored=await UnifiedCluster.open(c.checkpoint());
+   try{
+    const replay=query(restored,'order-1',second.revision,15);
+    if(replay.length!==1||JSON.stringify(replay[0])!==JSON.stringify(after))throw Error('Named assertion checkpoint mismatch');
+   }finally{restored.close();}
+
+   const type='<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>';
+   const rdfs='http://www.w3.org/2000/01/rdf-schema#',owl='http://www.w3.org/2002/07/owl#';
+   const sh='http://www.w3.org/ns/shacl#',xs='http://www.w3.org/2001/XMLSchema#';
+   const iri=local=>'<urn:browser-market:'+local+'>', graph=iri('model'), shapes=iri('shapes');
+   const rdf=[
+    [iri('order'),type,'<'+owl+'Class>',graph],
+    [iri('supplier'),type,'<'+owl+'Class>',graph],
+    [iri('link'),type,'<'+owl+'ObjectProperty>',graph],
+    [iri('link'),'<'+rdfs+'domain>',iri('order'),graph],
+    [iri('link'),'<'+rdfs+'range>',iri('supplier'),graph],
+    [iri('rule'),type,'<'+sh+'NodeShape>',shapes],
+    [iri('rule'),'<'+sh+'targetClass>',iri('order'),shapes],
+    [iri('rule'),'<'+sh+'property>','_:one',shapes],
+    ['_:one','<'+sh+'path>',iri('link'),shapes],
+    ['_:one','<'+sh+'minCount>','"1"^^<'+xs+'integer>',shapes],
+    ['_:one','<'+sh+'maxCount>','"1"^^<'+xs+'integer>',shapes]
+   ].map(line=>line.join(' ')+' .').join('\n');
+   const market={tenant:'A',catalog:'interchange',version:'v1'};
+   const imported={tenant:'A',draft:'interchange-native'};
+   const input=new TextEncoder().encode(rdf);
+   write('ontologyDraft',{...market,...imported,format:'nquads-v1',source:'urn:interchange:browser',parts:Math.ceil(input.length/96)});
+   for(let index=0;index*96<input.length;index++){
+    const hex=Array.from(input.slice(index*96,(index+1)*96),b=>b.toString(16).padStart(2,'0')).join('');
+    write('ontologyPart',{...imported,index,hex});
+   }
+   for(const op of ['ontologyValidate','ontologyReview','ontologyPublish'])write(op,imported);
+   const ld=client(c,{op:'ontologyExport',...market,format:'jsonld-expanded-v1'});
+   if(ld.document.length!==2)throw Error('Browser RDF named graph loss');
+   const importedSchema={tenant:'A',draft:'interchange-schema'};
+   write('ontologySchemaDraft',{...market,...importedSchema,parts:0});
+   const plan=client(c,{op:'ontologySchemaPreview',...importedSchema});
+   const adopted=write('ontologySchemaApply',{...importedSchema,base:plan.base});
+   const empty=write('secWrite',{changes:[set(plan.classes.order.relation,'po'),set(plan.classes.supplier.relation,'vendor')]});
+   const filled=write('ontologyAssert',{...market,assertion:'po-vendor',predicate:'link',subject:'po',object:'vendor',
+    from:10,source:'urn:source:browser'});
+   const validate=revision=>client(c,{op:'ontologyValidateSnapshot',...market,at:15,revision,facts:'asserted'});
+   if(validate(empty.revision).results[0]?.component!==sh+'MinCountConstraintComponent'||
+      !validate(filled.revision).conforms)throw Error('Browser SHACL effective-time count mismatch');
+   const graphWrite={...market,schemaRevision:adopted.schemaRevision,dataRevision:filled.revision,
+    from:10,source:'urn:source:browser:atomic'};
+   const committed=write('ontologyGraphWrite',{...graphWrite,edits:[
+    ['create','order','atomic-order',{}],['create','supplier','atomic-supplier',{}],
+    ['connect','link','atomic-link','atomic-order','atomic-supplier']
+   ]});
+   const report=validate(committed.revision);
+   if(report.checked!==2||!report.conforms)throw Error('Browser staged graph write failed');
+   const rejected=write('ontologyGraphWrite',{...graphWrite,dataRevision:committed.revision,edits:[
+    ['create','order','rolled-back',{}],['connect','link','rollback-edge','rolled-back','missing']
+   ]},409);
+   const afterRollback=validate(rejected.revision);
+   if(afterRollback.checked!==2||!afterRollback.conforms)throw Error('Browser graph savepoint left a partial row');
+  }finally{c.close();}
+ });
+ console.log('PASS: Chromium named assertions, bitemporal provenance, cardinality and checkpoint');
+ console.log('PASS: Chromium N-Quads import, named JSON-LD export and pinned SHACL counts');
+ console.log('PASS: Chromium atomic graph changes and staged constraint rollback');
  if(process.env.RAFTDB_PROFILE_ANALYTICS==='1'){
   const {execFileSync}=require('node:child_process');
   const workload=JSON.parse(execFileSync('python3',[require.resolve('../analytics_profile.py'),'--fixture'],{encoding:'utf8'}));

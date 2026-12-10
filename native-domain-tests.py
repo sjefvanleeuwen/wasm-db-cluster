@@ -69,3 +69,24 @@ with tempfile.TemporaryDirectory() as d:
     assert run('get','inventory','B',request,1000+request)==[]
     assert run('sql-query',request,1000+request,'SELECT sku,quantity FROM inventory','[]')==[{'sku':'A','quantity':8}]
     print('PASS: native inventory put/delete/adjust/transfer, rejection receipts, temporal history and SQL snapshot')
+
+    def decimal(value):
+        return {'$raftdb.scalar/v1':{'type':'decimal','value':value}}
+
+    send('secConstraint',actor='root',key='typed-uniq',value={'kind':'unique','table':'typedParents','fields':['gid']})
+    send('secConstraint',actor='root',key='typed-fk',value={
+        'parent':'typedParents','child':'typedChildren','fields':['pid'],'references':['gid'],'onDelete':'cascade'})
+    send('secIdentity',actor='root',subject='typeduser',value={'tenant':'A','roles':['writer']})
+    policy('typed-read','allow','read',table='typedChildren',where={'field':'pid','equals':decimal('0.1000')})
+    policy('typed-history','allow','history',table='typedChildren')
+    before=send('temporal',valueFormat='raftdb-scalar/v1',changes=[
+        set_('typedParents','a',{'tenant':'A','gid':decimal('0.10')}),
+        set_('typedChildren','a',{'tenant':'A','pid':decimal('0.1')})])
+    send('temporal',changes=[set_('typedParents','b',{'tenant':'A','gid':decimal('0.100')})],
+         expected='rejected: temporal referential integrity')
+    typed_scan=json.dumps({'op':'scan','table':'typedChildren'})
+    assert [r['values']['pid'] for r in run('secure-snapshot','typeduser',before,150,typed_scan)['rows']]==[decimal('0.1')]
+    after=send('temporal',changes=[delete('typedParents','a',100,200)])
+    assert run('get','typedChildren','a',after,150)==[]
+    assert run('get','typedChildren','a',after,200)[0]['value']['pid']==decimal('0.1')
+    print('PASS: exact typed equality in current policies, temporal constraints and cascades')

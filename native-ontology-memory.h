@@ -1,0 +1,177 @@
+#pragma once
+
+namespace native_ontology_memory {
+using native_query::J;
+using native_query::require;
+using native_domain::Policy;
+using native_domain::sec_name;
+
+constexpr int security_operation=12;
+constexpr const char* notes="@ontology/notes";
+constexpr const char* proposals="@ontology/note-proposals";
+constexpr const char* note_policy="OntologyMemoryNote";
+constexpr const char* proposal_policy="OntologyMemoryProposal";
+constexpr const char* review_policy="OntologyMemoryReview";
+constexpr const char* conflict="rejected: ontology memory conflict";
+constexpr const char* denied="rejected: authorization denied";
+
+static bool mutation(const std::string& op){
+ return op=="ontologyNoteAppend"||op=="ontologyNotePropose"||op=="ontologyNoteReview";
+}
+static bool lookup(const std::string& op){
+ return op=="ontologyNoteGet"||op=="ontologyNoteProposalGet";
+}
+static J scope(const J& input){return native_ontology_assertions::version_key_body(input);}
+static std::string storage_key(const J& body,const char* field){
+ return native_ontology::version_key(body)+":"+body.at(field).get<std::string>();
+}
+static J mutation_body(const J& input){
+ auto body=scope(input);
+ const auto op=input.at("op").get<std::string>();
+ body["op"]=op;
+ body["actor"]=sec_name(input.at("actor"));
+ body["ik"]=native_domain::client_key(input.at("ik"));
+ if(op=="ontologyNoteReview"){
+  require(input.size()==9,"Invalid memory review fields");
+  body["proposal"]=sec_name(input.at("proposal"));
+  const auto& decision=input.at("decision");
+  require(decision=="approve"||decision=="reject","Invalid proposal decision");
+  body["decision"]=decision;
+  return body;
+ }
+ const bool proposing=op=="ontologyNotePropose",ended=input.contains("to");
+ require(input.size()==11+ended+(proposing?2:0),"Invalid memory command fields");
+ body["note"]=sec_name(input.at("note"));
+ body["text"]=native_ontology::text(input.at("text"),160);
+ body["source"]=native_ontology::text(input.at("source"),96);
+ body["from"]=native_query::instant(input.at("from"));
+ if(ended&&input.at("to")!=nullptr){
+  body["to"]=native_query::instant(input.at("to"));
+  require(body.at("from")<body.at("to"),"Invalid note interval");
+ }
+ if(proposing){
+  body["proposal"]=sec_name(input.at("proposal"));
+  auto expected=native_ontology_schema::revision(input.at("expected"));
+  require(expected>0,"A proposal requires a prior note revision");
+  body["expected"]=expected;
+ }
+ return body;
+}
+static J lookup_body(const J& input){
+ auto body=scope(input);
+ const auto op=input.at("op").get<std::string>();
+ const bool proposal=op=="ontologyNoteProposalGet",pinned=input.contains("revision"),timed=input.contains("at");
+ require(input.size()==5+pinned+timed&&!(proposal&&timed),"Invalid memory lookup fields");
+ body["op"]=op;
+ const char* key=proposal?"proposal":"note";
+ body[key]=sec_name(input.at(key));
+ if(pinned)body["revision"]=native_ontology_schema::revision(input.at("revision"));
+ if(timed)body["at"]=native_query::instant(input.at("at"));
+ return body;
+}
+static J note_value(const J& body,const std::string& actor,I revision){
+ auto record=scope(body);
+ for(const char* field:{"note","text","source"})record[field]=body.at(field);
+ record["recordedBy"]=actor;
+ record["recordingRevision"]=revision;
+ return record;
+}
+static J draft_value(const J& body,I revision){
+ auto record=scope(body);
+ for(const char* field:{"note","proposal","text","source","expected","from"})record[field]=body.at(field);
+ record["to"]=body.value("to",J(nullptr));
+ record["proposedBy"]=body.at("actor");
+ record["proposalRevision"]=revision;
+ record["state"]="pending";
+ return record;
+}
+static bool allowed(const Policy& policy,const J& body,I revision){
+ if(!policy.tenant_is(body.at("tenant").get<std::string>()))return false;
+ const auto& op=body.at("op");
+ if(op=="ontologyNoteAppend")return policy.write(note_policy,note_value(body,body.at("actor").get<std::string>(),revision));
+ if(op=="ontologyNotePropose")return policy.write(proposal_policy,draft_value(body,revision));
+ auto review=scope(body);
+ review["proposal"]=body.at("proposal");
+ review["decision"]=body.at("decision");
+ return policy.write(review_policy,review);
+}
+static double valid_end(const J& body){
+ return body.contains("to")&&body.at("to")!=nullptr?double(body.at("to").get<I>()):INF;
+}
+static bool covers_version(const native_domain::Facts& prior,I from,double to,I expected){
+ return prior.size()==1&&prior.front().from<=double(from)&&prior.front().to>=to&&
+        prior.front().value.at("recordingRevision")==expected;
+}
+static int save_note(Host& host,const J& value,const std::string& key,I from,double to){
+ host.change={notes,key,value.dump(),from,to,true};
+ return state_replace(host.revision,from,to,1);
+}
+static int execute(Host& host){
+ const auto& body=host.body;
+ const auto op=body.at("op").get<std::string>();
+ const auto actor=body.at("actor").get<std::string>();
+ Policy policy(host.db,host.previous,host.at,actor);
+ if(!allowed(policy,body,host.revision))return native_ontology::reject(host,denied);
+ if(native_ontology::record(host.db,native_ontology::versions,native_ontology::version_key(body),host.previous).is_null())
+  return native_ontology::reject(host,conflict);
+ if(op=="ontologyNoteAppend"){
+  const auto key=storage_key(body,"note");
+  if(!native_domain::facts(host.db,notes,host.previous,-TIME,INF,key).empty())return native_ontology::reject(host,conflict);
+  return save_note(host,note_value(body,actor,host.revision),key,body.at("from").get<I>(),valid_end(body));
+ }
+ const auto proposal_key=storage_key(body,"proposal");
+ auto proposal=native_ontology::record(host.db,proposals,proposal_key,host.previous);
+ const bool proposing=op=="ontologyNotePropose";
+ if(proposing?!proposal.is_null():proposal.is_null()||proposal.at("state")!="pending")
+  return native_ontology::reject(host,conflict);
+ if(!proposing&&policy.read(proposal_policy,proposal,false).is_null())
+  return native_ontology::reject(host,denied);
+ if(proposing)proposal=draft_value(body,host.revision);
+ const auto key=storage_key(proposal,"note");
+ const auto from=proposal.at("from").get<I>(),expected=proposal.at("expected").get<I>();
+ const auto to=valid_end(proposal);
+ const auto prior=native_domain::facts(host.db,notes,host.previous,from,to,key);
+ const bool approving=!proposing&&body.at("decision")=="approve";
+ if(proposing||approving){
+  if(prior.empty()||policy.read(note_policy,prior.front().value,false).is_null())
+   return native_ontology::reject(host,denied);
+  if(!covers_version(prior,from,to,expected))return native_ontology::reject(host,conflict);
+ }
+ if(approving){
+  auto value=note_value(proposal,actor,host.revision);
+  value["proposedBy"]=proposal.at("proposedBy");
+  if(!policy.write(note_policy,prior.front().value)||!policy.write(note_policy,value))
+   return native_ontology::reject(host,denied);
+  if(save_note(host,value,key,from,to)!=0)return -1;
+ }
+ if(!proposing){
+  proposal["state"]=approving?"committed":"rejected";
+  proposal["reviewedBy"]=actor;
+  proposal["reviewRevision"]=host.revision;
+ }
+ native_ontology::store(host,proposals,proposal_key,proposal);
+ return 0;
+}
+static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
+ require(policy.tenant_is(body.at("tenant").get<std::string>()),"Ontology memory lookup denied");
+ const bool historical=body.contains("revision")||body.contains("at");
+ if(body.at("op")=="ontologyNoteProposalGet"){
+  auto proposal=native_ontology::record(db,proposals,storage_key(body,"proposal"),revision);
+  return proposal.is_null()?J(nullptr):policy.read(proposal_policy,proposal,historical);
+ }
+ const auto rows=native_domain::facts(db,notes,revision,at,double(at)+1,storage_key(body,"note"));
+ if(rows.empty())return nullptr;
+ require(rows.size()==1,"Overlapping note versions");
+ return policy.read(note_policy,rows.front().value,historical);
+}
+static J receipt(Db& db,const J& body,const std::string& actor){
+ Statement query(db.db,"SELECT request_id,log_index FROM local_receipts "
+  "WHERE json_extract(command,'$.actor')=? AND json_extract(command,'$.ik')=? ORDER BY log_index LIMIT 1");
+ query.text(1,actor);query.text(2,body.at("ik").get<std::string>());
+ require(query.row(),"Missing ontology memory receipt");
+ const auto& op=body.at("op");
+ return {{"requestId",query.number(0)},{"revision",query.number(1)},{"outcome","applied"},
+         {"state",op=="ontologyNoteAppend"?"committed":op=="ontologyNotePropose"?"pending":
+          body.at("decision")=="approve"?"committed":"rejected"}};
+}
+}

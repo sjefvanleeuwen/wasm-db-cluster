@@ -1,5 +1,5 @@
 # Authenticated native HTTPS client integration, real Raft processes.
-import base64,http.client,json,select,socket,ssl,subprocess,sys,tempfile,time
+import base64,http.client,json,os,select,signal,socket,sqlite3,ssl,subprocess,sys,tempfile,time
 from pathlib import Path
 exe=str(Path(sys.argv[1]).resolve())
 def b64(b):return base64.urlsafe_b64encode(b).rstrip(b'=').decode()
@@ -19,9 +19,16 @@ with tempfile.TemporaryDirectory() as d:
     p=Path(d);port=port_range();nodes={}
     def openssl(*args):subprocess.run(['openssl',*map(str,args)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     openssl('req','-x509','-newkey','rsa:2048','-nodes','-days','2','-subj','/CN=Test CA','-keyout',p/'ca.key','-out',p/'ca.pem')
+    graphql_test = '--ontology-graphql' in sys.argv[2:]
+    memory_mcp = '--ontology-memory' in sys.argv[2:] and '--mcp' in sys.argv[2:]
     for i in range(3):
         openssl('req','-newkey','rsa:2048','-nodes','-subj',f'/CN=node{i}','-keyout',p/f'node{i}.key','-out',p/f'node{i}.csr')
-        openssl('x509','-req','-in',p/f'node{i}.csr','-CA',p/'ca.pem','-CAkey',p/'ca.key','-CAcreateserial','-days','2','-out',p/f'node{i}.pem')
+        extra = []
+        if graphql_test or memory_mcp:
+            extensions = p/'gateway.cnf'
+            extensions.write_text('subjectAltName=IP:127.0.0.1\n')
+            extra = ['-extfile', extensions]
+        openssl('x509','-req','-in',p/f'node{i}.csr','-CA',p/'ca.pem','-CAkey',p/'ca.key','-CAcreateserial','-days','2','-out',p/f'node{i}.pem',*extra)
     openssl('genpkey','-algorithm','RSA','-pkeyopt','rsa_keygen_bits:2048','-out',p/'jwt.key')
     openssl('pkey','-in',p/'jwt.key','-pubout','-out',p/'jwt.pem')
     def token(sub='alice',**kw):
@@ -36,12 +43,20 @@ with tempfile.TemporaryDirectory() as d:
         return json.loads(line)
     def start(i):
         a=[exe,str(p/f'node{i}.sqlite'),str(i),'3',str(port),'--tls',str(p/'ca.pem'),str(p/f'node{i}.pem'),str(p/f'node{i}.key'),str(p),'--api',str(port+3+i),str(p/f'node{i}.pem'),str(p/f'node{i}.key'),str(p/'jwt.pem'),'test-issuer','raftdb','test']
-        q=subprocess.Popen(a,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1);nodes[i]=q
+        q=subprocess.Popen(a,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                           text=True,bufsize=1,start_new_session=True);nodes[i]=q
         assert read(q)=={'ready':i}
     def call(i,line):
         q=nodes[i];q.stdin.write(line+'\n');q.stdin.flush();return read(q)
     def stop(i):
-        q=nodes.pop(i);q.kill();q.wait(timeout=5);q.stdin.close();q.stdout.close();q.stderr.close()
+        q=nodes.pop(i)
+        # A Wasmer sidecar also owns the guest process. Stop both before
+        # restarting the voter or removing its SQLite storage.
+        try:
+            os.killpg(q.pid,signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        q.wait(timeout=5);q.stdin.close();q.stdout.close();q.stderr.close()
     def until(f,seconds=12):
         end=time.monotonic()+seconds
         while time.monotonic()<end:
@@ -74,6 +89,44 @@ with tempfile.TemporaryDirectory() as d:
         for action in ['read','write']:
             submit('secPolicy',actor='root',key=action,value={'effect':'allow','action':action,'role':'writer','table':'records','columns':'*'})
         submit('secPolicy',actor='root',key='deny-secret',value={'effect':'deny','action':'read','role':'writer','table':'records','columns':['secret']})
+        if '--ontology-catalog' in sys.argv[2:]:
+            from ontology_catalog_tests import verify_catalog
+            def temporal_record(relation, key, revision):
+                db=p/f'node{until(leader)}.sqlite'
+                with sqlite3.connect(db.as_uri()+'?mode=ro', uri=True) as conn:
+                    rows=conn.execute(
+                        'SELECT value_json FROM temporal_versions WHERE relation=? AND entity_key=? '
+                        'AND tx_from<=? AND (tx_to IS NULL OR tx_to>?)',
+                        (relation,key,revision,revision),
+                    ).fetchall()
+                assert len(rows)==1,(relation,key,revision,rows)
+                return json.loads(rows[0][0])
+            verify_catalog(api,token,leader,until,call,start,stop,temporal_record)
+            sys.exit(0)
+        if '--ontology-memory' in sys.argv[2:]:
+            from ontology_memory_tests import verify_memory
+            verify_memory(api, token, leader, until, call, start, stop, p/'ca.pem', port+3, mcp=memory_mcp)
+            sys.exit(0)
+        if '--ontology-schema' in sys.argv[2:]:
+            from ontology_schema_tests import verify_schema
+            verify_schema(api,token,leader,until,call,start,stop)
+            sys.exit(0)
+        if '--ontology-interchange' in sys.argv[2:]:
+            from ontology_interchange_tests import verify_interchange
+            verify_interchange(api,token,leader,until,call,start,stop)
+            sys.exit(0)
+        if '--ontology-dependencies' in sys.argv[2:]:
+            from ontology_dependency_tests import verify_dependencies
+            verify_dependencies(api,token,leader,until,call,start,stop)
+            sys.exit(0)
+        if graphql_test:
+            from interfaces.graphql.raft_tests import verify_graphql
+            verify_graphql(api, token, leader, until, p/'ca.pem', port+3, test_mcp='--mcp' in sys.argv[2:])
+            sys.exit(0)
+        if '--ontology-impact' in sys.argv[2:]:
+            from ontology_impact_tests import verify_impact
+            verify_impact(api,token,leader,until,call,start,stop)
+            sys.exit(0)
         if '--profile-analytics' in sys.argv[2:]:
             from analytics_profile import profile, workload
             fixture=workload()
@@ -191,6 +244,25 @@ with tempfile.TemporaryDirectory() as d:
         assert api(l,{**w,'changes':[change('a','A',4)]},tok)[0]==409
         assert api(l,{'op':'secWrite','ik':'client-0002','changes':[change('b','A',4)]},tok)[0]==403
         assert api(l,q,tok)[1]['rows'][0]['values']['v']==3
+        def fact(table,key,tenant,**values):
+            return {'op':'set','table':table,'key':key,'from':0,'value':{'tenant':tenant,**values}}
+        for table in ('assertedTypes','subclasses'):
+            submit('secPolicy',actor='root',key='read-'+table,value={
+                'effect':'allow','action':'read','role':'writer','table':table,'columns':'*'})
+        submit('temporal',changes=[
+            fact('assertedTypes','car','A',entity='car',type='EV'),
+            fact('assertedTypes','truck','B',entity='truck',type='EV'),
+            fact('subclasses','vehicle','A',child='EV',parent='Vehicle'),
+            fact('subclasses','private','B',child='Vehicle',parent='PrivateAsset'),
+        ])
+        ontology={'op':'ontologyClosure','kind':'type','input':{'op':'scan','table':'assertedTypes'},
+                  'hierarchy':{'op':'scan','table':'subclasses'}}
+        code,r=api(l,{'op':'query','plan':ontology},tok)
+        assert code==200 and [x['values'] for x in r['rows']]==[
+            {'entity':'car','type':'EV'},{'entity':'car','type':'Vehicle'}],(code,r)
+        submit('secPolicy',actor='root',key='deny-parent',value={
+            'effect':'deny','action':'read','role':'writer','table':'subclasses','columns':['parent']})
+        assert api(l,{'op':'query','plan':ontology},tok)[0]==400
         assert api(next(i for i in nodes if i!=l),q,tok)[0]==503
         stop(l);l=until(leader);assert api(l,q,tok)[0]==200
         code,r=api(l,view,tok)

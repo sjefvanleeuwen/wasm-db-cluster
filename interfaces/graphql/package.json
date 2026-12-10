@@ -1,0 +1,19 @@
+{
+  "name": "raftdb-graphql",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test interface.test.mjs sdk.test.mjs"
+  },
+  "dependencies": {
+    "graphql": "16.15.0"
+  },
+  "devDependencies": {
+    "typescript": "6.0.3"
+  }
+}
