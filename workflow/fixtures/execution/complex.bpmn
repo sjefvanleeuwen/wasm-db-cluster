@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  id="complexDefinitions" targetNamespace="urn:raftdb:complex">
+  <bpmn:process id="complex" isExecutable="true">
+    <bpmn:startEvent id="start"/>
+    <bpmn:parallelGateway id="fork"/>
+    <bpmn:userTask id="first"/>
+    <bpmn:userTask id="second"/>
+    <bpmn:userTask id="third"/>
+    <bpmn:complexGateway id="quorum">
+      <bpmn:activationCondition xsi:type="bpmn:tFormalExpression">
+        $one + $two + $three &gt;= 2
+      </bpmn:activationCondition>
+    </bpmn:complexGateway>
+    <bpmn:endEvent id="quorumReached"/>
+    <bpmn:endEvent id="allReviewed"/>
+    <bpmn:sequenceFlow id="entry" sourceRef="start" targetRef="fork"/>
+    <bpmn:sequenceFlow id="toFirst" sourceRef="fork" targetRef="first"/>
+    <bpmn:sequenceFlow id="toSecond" sourceRef="fork" targetRef="second"/>
+    <bpmn:sequenceFlow id="toThird" sourceRef="fork" targetRef="third"/>
+    <bpmn:sequenceFlow id="one" sourceRef="first" targetRef="quorum"/>
+    <bpmn:sequenceFlow id="two" sourceRef="second" targetRef="quorum"/>
+    <bpmn:sequenceFlow id="three" sourceRef="third" targetRef="quorum"/>
+    <bpmn:sequenceFlow id="reached" sourceRef="quorum" targetRef="quorumReached">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">$waitingForStart</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="reviewed" sourceRef="quorum" targetRef="allReviewed">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">
+        not($waitingForStart) and $reportRemaining
+      </bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+  </bpmn:process>
+</bpmn:definitions>

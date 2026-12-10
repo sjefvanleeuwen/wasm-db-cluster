@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  id="LibraryDefinitions" targetNamespace="urn:raftdb:choreography:library">
+  <bpmn:message id="RequestMessage" name="Booking request"/>
+  <bpmn:message id="ReplyMessage" name="Booking confirmed"/>
+  <bpmn:globalChoreographyTask id="Reservation" name="Reserve a shipment" initiatingParticipantRef="Buyer">
+    <bpmn:participant id="Buyer" name="Buyer"/>
+    <bpmn:participant id="Provider" name="Provider"/>
+    <bpmn:messageFlow id="Request" sourceRef="Buyer" targetRef="Provider" messageRef="RequestMessage"/>
+    <bpmn:messageFlow id="Reply" sourceRef="Provider" targetRef="Buyer" messageRef="ReplyMessage"/>
+  </bpmn:globalChoreographyTask>
+  <bpmn:choreography id="Tracking" name="Track a shipment">
+    <bpmn:participant id="Requester" name="Requester"/>
+    <bpmn:participant id="Tracker" name="Tracker"/>
+    <bpmn:messageFlow id="TrackingRequest" sourceRef="Requester" targetRef="Tracker"/>
+    <bpmn:choreographyTask id="AskTracking" name="Ask for tracking" initiatingParticipantRef="Requester">
+      <bpmn:participantRef>Requester</bpmn:participantRef>
+      <bpmn:participantRef>Tracker</bpmn:participantRef>
+      <bpmn:messageFlowRef>TrackingRequest</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+  </bpmn:choreography>
+</bpmn:definitions>

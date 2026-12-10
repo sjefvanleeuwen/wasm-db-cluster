@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:example="urn:raftdb:workflow:examples"
+                  id="approvalDefinitions"
+                  targetNamespace="urn:raftdb:workflow:examples">
+  <bpmn:process id="approval" name="Approval request" isExecutable="true">
+    <bpmn:startEvent id="start" name="Request received">
+      <bpmn:outgoing>example:submit</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:userTask id="review" name="Approve request">
+      <bpmn:incoming>example:submit</bpmn:incoming>
+      <bpmn:outgoing>example:approve</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:endEvent id="end" name="Request approved">
+      <bpmn:incoming>example:approve</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="submit" sourceRef="start" targetRef="review"/>
+    <bpmn:sequenceFlow id="approve" sourceRef="review" targetRef="end"/>
+  </bpmn:process>
+</bpmn:definitions>

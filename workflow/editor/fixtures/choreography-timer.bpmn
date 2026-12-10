@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  id="AuditDefinitions" targetNamespace="urn:raftdb:choreography:timer">
+  <bpmn:choreography id="AuditChoreography" name="Schedule inspection">
+    <bpmn:participant id="Sender" name="Sender"/>
+    <bpmn:participant id="Carrier" name="Carrier"/>
+    <bpmn:participant id="Auditor" name="Auditor"/>
+    <bpmn:messageFlow id="Booking" sourceRef="Sender" targetRef="Carrier"/>
+    <bpmn:messageFlow id="Inspection" sourceRef="Auditor" targetRef="Carrier"/>
+    <bpmn:choreographyTask id="BookShipment" initiatingParticipantRef="Sender">
+      <bpmn:participantRef>Sender</bpmn:participantRef>
+      <bpmn:participantRef>Carrier</bpmn:participantRef>
+      <bpmn:messageFlowRef>Booking</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:intermediateCatchEvent id="InspectionTime">
+      <bpmn:timerEventDefinition>
+        <bpmn:timeDate xsi:type="bpmn:tFormalExpression">2027-01-01T10:00:00Z</bpmn:timeDate>
+      </bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:choreographyTask id="InspectShipment" initiatingParticipantRef="Auditor">
+      <bpmn:participantRef>Auditor</bpmn:participantRef>
+      <bpmn:participantRef>Carrier</bpmn:participantRef>
+      <bpmn:messageFlowRef>Inspection</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:sequenceFlow id="WaitForInspection" sourceRef="BookShipment" targetRef="InspectionTime"/>
+    <bpmn:sequenceFlow id="StartInspection" sourceRef="InspectionTime" targetRef="InspectShipment"/>
+  </bpmn:choreography>
+</bpmn:definitions>

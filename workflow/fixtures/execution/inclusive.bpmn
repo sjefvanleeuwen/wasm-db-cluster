@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  id="inclusiveDefinitions" targetNamespace="urn:raftdb:inclusive">
+  <bpmn:process id="inclusive" isExecutable="true">
+    <bpmn:startEvent id="start"/>
+    <bpmn:inclusiveGateway id="fork" default="skip"/>
+    <bpmn:userTask id="legal"/>
+    <bpmn:userTask id="finance"/>
+    <bpmn:inclusiveGateway id="join"/>
+    <bpmn:endEvent id="end"/>
+    <bpmn:sequenceFlow id="entry" sourceRef="start" targetRef="fork"/>
+    <bpmn:sequenceFlow id="toLegal" sourceRef="fork" targetRef="legal">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">$needLegal</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="toFinance" sourceRef="fork" targetRef="finance">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">$needFinance</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="skip" sourceRef="fork" targetRef="join"/>
+    <bpmn:sequenceFlow id="legalDone" sourceRef="legal" targetRef="join"/>
+    <bpmn:sequenceFlow id="financeDone" sourceRef="finance" targetRef="join"/>
+    <bpmn:sequenceFlow id="finished" sourceRef="join" targetRef="end"/>
+  </bpmn:process>
+</bpmn:definitions>

@@ -1,5 +1,5 @@
 # Authenticated native HTTPS client integration, real Raft processes.
-import base64,http.client,json,select,socket,ssl,subprocess,sys,tempfile,time
+import base64,http.client,json,os,select,signal,socket,ssl,subprocess,sys,tempfile,time
 from pathlib import Path
 exe=str(Path(sys.argv[1]).resolve())
 def b64(b):return base64.urlsafe_b64encode(b).rstrip(b'=').decode()
@@ -36,12 +36,20 @@ with tempfile.TemporaryDirectory() as d:
         return json.loads(line)
     def start(i):
         a=[exe,str(p/f'node{i}.sqlite'),str(i),'3',str(port),'--tls',str(p/'ca.pem'),str(p/f'node{i}.pem'),str(p/f'node{i}.key'),str(p),'--api',str(port+3+i),str(p/f'node{i}.pem'),str(p/f'node{i}.key'),str(p/'jwt.pem'),'test-issuer','raftdb','test']
-        q=subprocess.Popen(a,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1);nodes[i]=q
+        q=subprocess.Popen(a,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                           text=True,bufsize=1,start_new_session=True);nodes[i]=q
         assert read(q)=={'ready':i}
     def call(i,line):
         q=nodes[i];q.stdin.write(line+'\n');q.stdin.flush();return read(q)
     def stop(i):
-        q=nodes.pop(i);q.kill();q.wait(timeout=5);q.stdin.close();q.stdout.close();q.stderr.close()
+        q=nodes.pop(i)
+        # A Wasmer sidecar also owns the guest process. Stop both before
+        # restarting the voter or removing its SQLite storage.
+        try:
+            os.killpg(q.pid,signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        q.wait(timeout=5);q.stdin.close();q.stdout.close();q.stderr.close()
     def until(f,seconds=12):
         end=time.monotonic()+seconds
         while time.monotonic()<end:
@@ -74,6 +82,15 @@ with tempfile.TemporaryDirectory() as d:
         for action in ['read','write']:
             submit('secPolicy',actor='root',key=action,value={'effect':'allow','action':action,'role':'writer','table':'records','columns':'*'})
         submit('secPolicy',actor='root',key='deny-secret',value={'effect':'deny','action':'read','role':'writer','table':'records','columns':['secret']})
+        if '--workflow-publication' in sys.argv[2:]:
+            from workflow.publication_tests import verify_publication
+            verify_publication(api,submit,token,leader,until,call,start,stop)
+            sys.exit(0)
+        if '--bpmn-token-journal' in sys.argv[2:]:
+            from workflow.token_journal_tests import verify_token_journal
+            executor = sys.argv[sys.argv.index('--bpmn-token-journal')+1]
+            verify_token_journal(executor,api,submit,token,leader,until,call,start,stop)
+            sys.exit(0)
         if '--profile-analytics' in sys.argv[2:]:
             from analytics_profile import profile, workload
             fixture=workload()
@@ -192,7 +209,10 @@ with tempfile.TemporaryDirectory() as d:
         assert api(l,{'op':'secWrite','ik':'client-0002','changes':[change('b','A',4)]},tok)[0]==403
         assert api(l,q,tok)[1]['rows'][0]['values']['v']==3
         assert api(next(i for i in nodes if i!=l),q,tok)[0]==503
+        from workflow.secured_tests import exercise_cases
+        verify_workflow=exercise_cases(api,submit,token,l)
         stop(l);l=until(leader);assert api(l,q,tok)[0]==200
+        verify_workflow(l)
         code,r=api(l,view,tok)
         assert code==200 and r['rows']==expected and not r['cacheHit'],(code,r)
         assert api(l,view,tok)[1]['cacheHit']

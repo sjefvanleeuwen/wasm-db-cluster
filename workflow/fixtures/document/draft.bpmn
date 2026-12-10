@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+             xmlns:notes="urn:raftdb:w8:notes"
+             id="draftDefinitions" targetNamespace="urn:raftdb:w8:draft">
+  <extension definition="notes:reviewMetadata" mustUnderstand="false"/>
+  <process id="draft" name="Draft review" isExecutable="true">
+    <startEvent id="start"/>
+    <userTask id="review" name="Review">
+      <extensionElements><notes:annotation>Keep the original draft note</notes:annotation></extensionElements>
+    </userTask>
+    <endEvent id="end"/>
+    <sequenceFlow id="begin" sourceRef="start" targetRef="review"/>
+    <sequenceFlow id="finish" sourceRef="review" targetRef="pendingEnd"/>
+  </process>
+</definitions>

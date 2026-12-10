@@ -6,10 +6,19 @@ on:
     paths:
       - 'raft-node.cpp'
       - 'native-query.h'
+      - 'workflow/engine.hpp'
+      - 'workflow/activity.hpp'
+      - 'workflow/analytics.hpp'
+      - 'workflow/replicated_*.hpp'
+      - 'workflow/replicated_*.inc'
+      - 'workflow/native_*.inc'
+      - 'workflow/publication_bundle.hpp'
+      - 'workflow/publication_tests.py'
       - 'native-domain.h'
       - 'native-sql.h'
       - 'native-raft-runtime.cpp'
       - 'native-client-tests.py'
+      - 'workflow/secured_tests.py'
       - 'native-materialized-view.h'
       - 'native-query-tests.py'
       - 'native-sql-tests.py'
@@ -83,6 +92,7 @@ jobs:
           c++ -O2 -std=c++17 native-wasi-sidecar.cpp -pthread -lssl -lcrypto -o wasi-dist/raftdb-wasi-sidecar
           RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-raft-tests.py wasi-dist/raftdb-wasi-sidecar ./wasmer-local.sh --tls
           RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar
+          RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar --workflow-publication
       - name: Verify dynamic authenticated Wasmer membership
         run: |
           chmod +x wasmer-dynamic-guest.sh

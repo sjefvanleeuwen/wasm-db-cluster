@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/" xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+  xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/" xmlns:tns="urn:raftdb:bpel:contract"
+  xmlns:plnk="http://docs.oasis-open.org/wsbpel/2.0/plnktype" targetNamespace="urn:raftdb:bpel:contract">
+  <wsdl:types>
+    <xsd:schema targetNamespace="urn:raftdb:bpel:contract" elementFormDefault="qualified">
+      <xsd:element name="Order" type="xsd:string"/>
+    </xsd:schema>
+  </wsdl:types>
+  <wsdl:message name="OrderMessage"><wsdl:part name="payload" element="tns:Order"/></wsdl:message>
+  <wsdl:portType name="IntakePortType">
+    <wsdl:operation name="submit"><wsdl:input message="tns:OrderMessage"/></wsdl:operation>
+  </wsdl:portType>
+  <wsdl:portType name="AuditPortType">
+    <wsdl:operation name="sendWest"><wsdl:input message="tns:OrderMessage"/></wsdl:operation>
+    <wsdl:operation name="sendEast"><wsdl:input message="tns:OrderMessage"/></wsdl:operation>
+    <wsdl:operation name="finish"><wsdl:input message="tns:OrderMessage"/></wsdl:operation>
+  </wsdl:portType>
+  <wsdl:binding name="IntakeBinding" type="tns:IntakePortType">
+    <soap:binding transport="http://schemas.xmlsoap.org/soap/http" style="document"/>
+    <wsdl:operation name="submit">
+      <soap:operation soapAction="urn:raftdb:bpel:submit"/>
+      <wsdl:input><soap:body use="literal"/></wsdl:input>
+    </wsdl:operation>
+  </wsdl:binding>
+  <wsdl:binding name="AuditBinding" type="tns:AuditPortType">
+    <soap:binding transport="http://schemas.xmlsoap.org/soap/http" style="document"/>
+    <wsdl:operation name="sendWest">
+      <soap:operation soapAction="urn:raftdb:bpel:sendWest"/>
+      <wsdl:input><soap:body use="literal"/></wsdl:input>
+    </wsdl:operation>
+    <wsdl:operation name="sendEast">
+      <soap:operation soapAction="urn:raftdb:bpel:sendEast"/>
+      <wsdl:input><soap:body use="literal"/></wsdl:input>
+    </wsdl:operation>
+    <wsdl:operation name="finish">
+      <soap:operation soapAction="urn:raftdb:bpel:finish"/>
+      <wsdl:input><soap:body use="literal"/></wsdl:input>
+    </wsdl:operation>
+  </wsdl:binding>
+  <wsdl:service name="intake">
+    <wsdl:port name="IntakePort" binding="tns:IntakeBinding">
+      <soap:address location="http://127.0.0.1:8080/ode/processes/intake"/>
+    </wsdl:port>
+  </wsdl:service>
+  <wsdl:service name="audit">
+    <wsdl:port name="AuditPort" binding="tns:AuditBinding">
+      <soap:address location="http://127.0.0.1:8081/audit"/>
+    </wsdl:port>
+  </wsdl:service>
+  <plnk:partnerLinkType name="IntakeLinkType">
+    <plnk:role name="intake" portType="tns:IntakePortType"/>
+  </plnk:partnerLinkType>
+  <plnk:partnerLinkType name="AuditLinkType">
+    <plnk:role name="audit" portType="tns:AuditPortType"/>
+  </plnk:partnerLinkType>
+</wsdl:definitions>

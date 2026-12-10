@@ -1,0 +1,1175 @@
+#include "bpmn_execution.hpp"
+#include "bpmn_document.hpp"
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <cmath>
+#include <limits>
+#include <libxml/xpathInternals.h>
+#include <openssl/evp.h>
+#include <regex>
+
+namespace raftdb::workflow::bpmn {
+namespace {
+
+constexpr auto model_ns = "http://www.omg.org/spec/BPMN/20100524/MODEL";
+constexpr auto diagram_ns = "http://www.omg.org/spec/BPMN/20100524/DI";
+constexpr auto xpath_uri = "http://www.w3.org/1999/XPath";
+constexpr auto xsi_ns = "http://www.w3.org/2001/XMLSchema-instance";
+constexpr auto xsd_ns = "http://www.w3.org/2001/XMLSchema";
+constexpr std::size_t max_nodes = 256, max_flows = 512, max_live = 1024;
+constexpr std::size_t max_dispatches = 4096;
+
+enum class Kind { start, end, task, work, catch_event, boundary, receive, exclusive, parallel, inclusive, event_based, complex };
+enum class Trigger { message, signal };
+enum class ScalarType { boolean, number, string };
+
+struct Binding {
+ std::string context_variable, payload_variable;
+ std::optional<ScalarType> type;
+};
+
+struct Node {
+ std::string id;
+ Kind kind;
+ std::vector<std::size_t> incoming, outgoing;
+ std::optional<std::size_t> fallback;
+ std::map<std::string,std::string> input_map, output_map;
+ std::string activation_condition, trigger;
+ std::optional<Trigger> trigger_type;
+ std::optional<Instant> duration;
+ std::optional<std::size_t> attached_to;
+ std::vector<std::size_t> boundaries;
+ bool interrupting = true;
+};
+
+struct Flow {
+ std::string id;
+ std::size_t source, target;
+ std::string condition;
+};
+
+struct Process {
+ std::string id, version;
+ std::vector<Node> nodes;
+ std::vector<Flow> flows;
+ std::map<std::string,std::size_t> node_ids, flow_ids;
+ std::map<std::string,std::string> aliases;
+ std::map<std::string,Trigger> triggers;
+ std::map<std::string,std::vector<Binding>> message_keys;
+ std::size_t initial = 0;
+};
+
+struct Pending {
+ std::size_t node;
+ Values inputs;
+ std::uint64_t race;
+ std::optional<Instant> due;
+ std::uint64_t attached_to = 0;
+ std::set<std::size_t> fired_boundary_timers;
+};
+
+struct State {
+ bool started = false;
+ std::vector<std::size_t> tokens;
+ std::map<std::uint64_t,Pending> work;
+ Values data;
+ std::uint64_t next = 1;
+ std::map<std::size_t,std::set<std::size_t>> resetting;
+ std::map<std::uint64_t,std::size_t> races;
+};
+
+bool in_ns(xmlNode* node, const char* uri) {
+ return node->ns && xmlStrEqual(node->ns->href, BAD_CAST uri);
+}
+
+bool is(xmlNode* node, const char* name) {
+ return xml::is(node, name) && in_ns(node, model_ns);
+}
+
+std::string attr(xmlNode* node, const char* name, const char* ns = nullptr) {
+ auto* found = ns ? xmlGetNsProp(node, BAD_CAST name, BAD_CAST ns)
+                  : xmlGetNoNsProp(node, BAD_CAST name);
+ if (!found) return {};
+ std::string value(reinterpret_cast<const char*>(found));
+ xmlFree(found);
+ return value;
+}
+
+std::string trim(std::string value) {
+ const auto first = value.find_first_not_of(" \r\n\t");
+ if (first == std::string::npos) return {};
+ return value.substr(first, value.find_last_not_of(" \r\n\t") - first + 1);
+}
+
+bool metadata(xmlNode* node) {
+ return is(node,"documentation") || is(node,"extensionElements");
+}
+
+std::vector<xmlNode*> elements(xmlNode* node) {
+ std::vector<xmlNode*> result;
+ for (auto* child = node->children; child; child = child->next)
+  if (child->type == XML_ELEMENT_NODE && !metadata(child)) result.push_back(child);
+ return result;
+}
+
+[[noreturn]] void reject(xmlNode* node, const std::string& reason) {
+ const auto id = attr(node,"id");
+ const std::string type(reinterpret_cast<const char*>(node->name));
+ throw std::invalid_argument(type + (id.empty() ? "" : " " + id) + ": " + reason);
+}
+
+Instant timer_duration(xmlNode* definition) {
+ const auto children = elements(definition);
+ if (children.size() != 1 || !is(children.front(),"timeDuration") || !elements(children.front()).empty())
+  reject(definition,"only a literal timeDuration is supported for this timer");
+ const auto text = trim(xml::content(children.front()));
+ static const std::regex syntax(R"(^P(?:([0-9]+)D)?(?:T(?:([0-9]+)H)?(?:([0-9]+)M)?(?:([0-9]+)(?:\.([0-9]{1,3}))?S)?)?$)");
+ std::smatch parts;
+ if (text.size() > 64 || !std::regex_match(text,parts,syntax) || text.back()=='P' || text.back()=='T')
+  reject(definition,"invalid ISO 8601 day/time duration");
+ constexpr Instant units[] = {86400000,3600000,60000,1000,1};
+ Instant duration = 0;
+ for (std::size_t i = 1; i < parts.size(); ++i) {
+  if (!parts[i].matched) continue;
+  auto amount = parts[i].str();
+  if (i == 5) amount.append(3-amount.size(),'0');
+  Instant parsed = 0;
+  if (std::from_chars(amount.data(),amount.data()+amount.size(),parsed).ec != std::errc{} ||
+      parsed > (std::numeric_limits<Instant>::max()-duration)/units[i-1])
+   reject(definition,"BPMN timer duration is out of range");
+  duration += parsed*units[i-1];
+ }
+ return duration;
+}
+
+bool identifier(const std::string& id) {
+ return !id.empty() && id.size() <= 128 && id.find('\0') == std::string::npos &&
+        xmlValidateNCName(BAD_CAST id.c_str(), 0) == 0;
+}
+
+std::string required_id(xmlNode* node) {
+ auto id = attr(node,"id");
+ if (!identifier(id)) reject(node, "a valid ID is required");
+ return id;
+}
+
+void check_value(const Scalar& value) {
+ if (const auto* number = std::get_if<double>(&value); number && !std::isfinite(*number))
+  throw std::invalid_argument("BPMN numbers must be finite");
+ if (const auto* str = std::get_if<std::string>(&value);
+     str && (str->size() > 8192 || str->find('\0') != std::string::npos ||
+             !xmlCheckUTF8(BAD_CAST str->c_str())))
+  throw std::invalid_argument("BPMN strings must be UTF-8 and at most 8192 bytes");
+}
+
+bool matches_type(const Scalar& value, const std::optional<ScalarType>& type) {
+ if (!type) return true;
+ switch (*type) {
+ case ScalarType::boolean: return std::holds_alternative<bool>(value);
+ case ScalarType::number: return std::holds_alternative<double>(value);
+ case ScalarType::string: return std::holds_alternative<std::string>(value);
+ }
+ return false;
+}
+
+using Compiled = std::unique_ptr<xmlXPathCompExpr, decltype(&xmlXPathFreeCompExpr)>;
+
+std::string expression(xmlNode* node, const std::string& default_language) {
+ const auto type = attr(node,"type",xsi_ns);
+ if (!type.empty()) {
+  const auto separator = type.find(':');
+  const auto prefix = separator == std::string::npos ? "" : type.substr(0,separator);
+  const auto local = separator == std::string::npos ? type : type.substr(separator+1);
+  const auto* ns = xmlSearchNs(node->doc, node, prefix.empty() ? nullptr : BAD_CAST prefix.c_str());
+  if (local != "tFormalExpression" || !ns || !xmlStrEqual(ns->href, BAD_CAST model_ns))
+   reject(node,"only BPMN FormalExpression is supported");
+ }
+ auto language = attr(node,"language");
+ if (language.empty()) language = default_language;
+ if (language != xpath_uri) reject(node,"only XPath 1.0 expressions are supported");
+ if (!elements(node).empty() || !attr(node,"evaluatesToTypeRef").empty())
+  reject(node,"only scalar XPath expressions are supported");
+ auto result = trim(xml::content(node));
+ if (result.empty() || result.size() > 1024)
+  reject(node,"a non-empty XPath expression of at most 1024 bytes is required");
+ const Compiled compiled(xmlXPathCompile(BAD_CAST result.c_str()), xmlXPathFreeCompExpr);
+ if (!compiled) reject(node,"invalid XPath expression");
+ return result;
+}
+
+xmlXPathObject* xpath_value(const Scalar& value) {
+ if (const auto* flag = std::get_if<bool>(&value)) return xmlXPathNewBoolean(*flag);
+ if (const auto* number = std::get_if<double>(&value)) return xmlXPathNewFloat(*number);
+ return xmlXPathNewString(BAD_CAST std::get<std::string>(value).c_str());
+}
+
+struct XPathValues {
+ const Process& process;
+ const Values& data;
+ const Values* local;
+
+ static xmlXPathObject* lookup(void* context, const xmlChar* name, const xmlChar* ns) {
+  if (ns) return nullptr;
+  const auto& variables = *static_cast<const XPathValues*>(context);
+  const auto* key = reinterpret_cast<const char*>(name);
+  if (variables.local) {
+   const auto found = variables.local->find(key);
+   if (found != variables.local->end()) return xpath_value(found->second);
+  }
+  const auto alias = variables.process.aliases.find(key);
+  const auto found = alias == variables.process.aliases.end()
+   ? variables.data.find(key) : variables.data.find(alias->second);
+  return found == variables.data.end() ? nullptr : xpath_value(found->second);
+ }
+};
+
+bool evaluate(const Process& process, const Values& data, const std::string& expression,
+              const std::string& element, const Values* local = nullptr) {
+ if (expression.empty()) return true;
+ const std::unique_ptr<xmlXPathContext, decltype(&xmlXPathFreeContext)> context(
+  xmlXPathNewContext(nullptr), xmlXPathFreeContext);
+ if (!context) throw std::bad_alloc();
+ XPathValues values{process,data,local};
+ xmlXPathRegisterVariableLookup(context.get(), XPathValues::lookup, &values);
+ const std::unique_ptr<xmlXPathObject, decltype(&xmlXPathFreeObject)> result(
+  xmlXPathEvalExpression(BAD_CAST expression.c_str(), context.get()), xmlXPathFreeObject);
+ if (!result) throw std::invalid_argument("cannot evaluate XPath for " + element);
+ return xmlXPathCastToBoolean(result.get()) != 0;
+}
+
+Kind node_kind(xmlNode* node) {
+ if (is(node,"startEvent")) return Kind::start;
+ if (is(node,"endEvent")) return Kind::end;
+ if (is(node,"task")) return Kind::task;
+ if (is(node,"userTask") || is(node,"manualTask") || is(node,"serviceTask")) return Kind::work;
+ if (is(node,"intermediateCatchEvent")) return Kind::catch_event;
+ if (is(node,"boundaryEvent")) return Kind::boundary;
+ if (is(node,"receiveTask")) return Kind::receive;
+ if (is(node,"exclusiveGateway")) return Kind::exclusive;
+ if (is(node,"parallelGateway")) return Kind::parallel;
+ if (is(node,"inclusiveGateway")) return Kind::inclusive;
+ if (is(node,"eventBasedGateway")) return Kind::event_based;
+ if (is(node,"complexGateway")) return Kind::complex;
+ reject(node,"unsupported executable element");
+}
+
+bool decision(Kind kind) {
+ return kind == Kind::exclusive || kind == Kind::inclusive || kind == Kind::complex;
+}
+
+bool external(Kind kind) {
+ return kind == Kind::work || kind == Kind::catch_event || kind == Kind::boundary || kind == Kind::receive;
+}
+
+std::pair<std::string,std::string> qname(xmlNode* node, const std::string& value) {
+ const auto target = attr(xmlDocGetRootElement(node->doc),"targetNamespace");
+ const auto separator = value.find(':');
+ if (separator == std::string::npos) return {target,value};
+ const auto prefix = value.substr(0,separator);
+ const auto* ns = xmlSearchNs(node->doc,node,BAD_CAST prefix.c_str());
+ if (!ns || !ns->href) reject(node,"unbound BPMN QName");
+ return {reinterpret_cast<const char*>(ns->href),value.substr(separator+1)};
+}
+
+std::string local_reference(xmlNode* node, const std::string& value) {
+ const auto [ns,id] = qname(node,value);
+ if (ns != attr(xmlDocGetRootElement(node->doc),"targetNamespace") || !identifier(id))
+  reject(node,"expected a local BPMN reference");
+ return id;
+}
+
+std::string trigger_reference(xmlNode* node, const Process& process, Trigger type) {
+ const auto id = local_reference(node,attr(node,type == Trigger::message ? "messageRef" : "signalRef"));
+ const auto found = process.triggers.find(id);
+ if (found == process.triggers.end() || found->second != type)
+  reject(node,"event must reference a local trigger definition of the corresponding type");
+ return id;
+}
+
+void ports(xmlNode* definition, std::set<std::string>& inputs, std::set<std::string>& outputs) {
+ xmlNode* input_set = nullptr;
+ xmlNode* output_set = nullptr;
+ for (auto* port : elements(definition)) {
+  if (is(port,"inputSet") || is(port,"outputSet")) {
+   auto*& set = is(port,"inputSet") ? input_set : output_set;
+   if (set) reject(port,"only one input and one output set are supported");
+   set = port;
+   continue;
+  }
+  if (!is(port,"dataInput") && !is(port,"dataOutput"))
+   reject(port,"unsupported input/output specification");
+  const auto collection = attr(port,"isCollection");
+  if (!attr(port,"itemSubjectRef").empty() || (!collection.empty() && collection!="false" && collection!="0") ||
+      !elements(port).empty()) reject(port,"only untyped scalar ports are supported");
+  auto& declared = is(port,"dataInput") ? inputs : outputs;
+  declared.insert(required_id(port));
+ }
+ for (auto* set : {input_set,output_set}) {
+  if (!set) continue;
+  const bool input = is(set,"inputSet");
+  const auto& declared = input ? inputs : outputs;
+  std::set<std::string> seen;
+  for (auto* member : elements(set)) {
+   const auto ref = trim(xml::content(member));
+   if (!is(member,input ? "dataInputRefs" : "dataOutputRefs") ||
+       !declared.count(ref) || !seen.insert(ref).second)
+    reject(member,"set must reference unique ordinary ports declared on this activity");
+  }
+  if (seen != declared) reject(set,"set must cover all declared ports on this activity");
+ }
+}
+
+void map_port(xmlNode* association, const Process& process, Node& node,
+              const std::set<std::string>& declared) {
+ std::string source, target;
+ for (auto* ref : elements(association)) {
+  if (is(ref,"sourceRef") && source.empty()) source = trim(xml::content(ref));
+  else if (is(ref,"targetRef") && target.empty()) target = trim(xml::content(ref));
+  else reject(association,"only direct single-source data mappings are supported");
+ }
+ const bool input = is(association,"dataInputAssociation");
+ const auto& port = input ? target : source;
+ const auto& object = input ? source : target;
+ const auto alias = process.aliases.find(object);
+ if (!declared.count(port) || alias == process.aliases.end())
+  reject(association,"mapping requires a declared task port and a process data object");
+ auto& mapped = input ? node.input_map : node.output_map;
+ if (mapped.count(port) || (!input && std::any_of(mapped.begin(),mapped.end(),
+     [&](const auto& entry) { return entry.second == alias->second; })))
+  reject(association,"data mapping has more than one writer");
+ mapped.emplace(port,alias->second);
+}
+
+void node_details(xmlNode* element, const Process& process, Node& node, const std::string& language) {
+ const bool catches = node.kind == Kind::catch_event || node.kind == Kind::boundary;
+ for (const auto* flag : {"isForCompensation","instantiate","parallelMultiple"}) {
+  const auto value = attr(element,flag);
+  if (!value.empty() && value != "false" && value != "0")
+   reject(element,std::string("unsupported executable attribute ") + flag);
+ }
+ for (const auto* quantity : {"startQuantity","completionQuantity"}) {
+  const auto value = attr(element,quantity);
+  if (!value.empty() && value != "1")
+   reject(element,std::string("unsupported executable attribute ") + quantity);
+ }
+ if (!attr(element,"operationRef").empty())
+  reject(element,"bound services require an operation runtime");
+ if (node.kind == Kind::receive) {
+  node.trigger = trigger_reference(element,process,Trigger::message);
+  node.trigger_type = Trigger::message;
+ }
+ if (node.kind == Kind::boundary && xmlHasProp(element,BAD_CAST "cancelActivity")) {
+  const auto cancels = attr(element,"cancelActivity");
+  if (cancels != "true" && cancels != "1" && cancels != "false" && cancels != "0")
+   reject(element,"cancelActivity must be a Boolean");
+  node.interrupting = cancels == "true" || cancels == "1";
+ }
+ const auto gateway_type = attr(element,"eventGatewayType");
+ if (node.kind == Kind::event_based && !gateway_type.empty() && gateway_type != "Exclusive")
+  reject(element,"only in-process exclusive event-based gateways are supported");
+ std::set<std::string> inputs, outputs;
+ std::vector<xmlNode*> associations;
+ bool has_ports = false;
+ for (auto* child : elements(element)) {
+  if (is(child,"incoming") || is(child,"outgoing")) continue;
+  if (node.kind == Kind::complex && is(child,"activationCondition") && node.activation_condition.empty()) {
+   node.activation_condition = expression(child,language);
+   continue;
+  }
+  if (catches && node.trigger.empty() && !node.duration &&
+      is(child,"timerEventDefinition")) {
+   node.duration = timer_duration(child);
+   continue;
+  }
+  if (catches && node.trigger.empty() && !node.duration &&
+      (is(child,"messageEventDefinition") || is(child,"signalEventDefinition"))) {
+   if (!elements(child).empty() || !attr(child,"operationRef").empty())
+    reject(child,"only unbound message and signal events are supported");
+   node.trigger_type = is(child,"messageEventDefinition") ? Trigger::message : Trigger::signal;
+   node.trigger = trigger_reference(child,process,*node.trigger_type);
+   continue;
+  }
+  if (node.kind == Kind::work && is(child,"ioSpecification") && !has_ports) {
+   ports(child,inputs,outputs);
+   has_ports = true;
+  } else if (node.kind == Kind::work &&
+             (is(child,"dataInputAssociation") || is(child,"dataOutputAssociation"))) {
+   associations.push_back(child);
+  } else reject(child,"unsupported executable node metadata");
+ }
+ for (auto* association : associations)
+  map_port(association,process,node,is(association,"dataInputAssociation") ? inputs : outputs);
+ if (catches && node.trigger.empty() && !node.duration)
+  reject(element,"declare one in-process message, signal or duration timer catch definition");
+ if (node.kind == Kind::complex && node.activation_condition.empty())
+  reject(element,"complex gateway needs an XPath activation condition");
+}
+
+std::string variable_path(xmlNode* owner, const char* field, const std::string& language) {
+ const auto children = elements(owner);
+ if (children.size() != 1 || !is(children.front(),field))
+  reject(owner,std::string("expected one ") + field + " correlation expression");
+ const auto path = expression(children.front(),language);
+ const auto key = path.substr(1);
+ if (path.front() != '$' || !identifier(key))
+  reject(owner,"correlation expression must reference one scalar XPath variable");
+ return key;
+}
+
+std::optional<ScalarType> correlation_type(xmlNode* property) {
+ const auto declared = attr(property,"type");
+ if (declared.empty()) return std::nullopt;
+ const auto [ns,kind] = qname(property,declared);
+ if (ns == xsd_ns) {
+  if (kind == "boolean") return ScalarType::boolean;
+  if (kind == "double") return ScalarType::number;
+  if (kind == "string") return ScalarType::string;
+ }
+ reject(property,"correlation property type must be XML Schema boolean, double, or string");
+}
+
+void load_correlation(Process& model, xmlNode* subscription, xmlNode* collaboration,
+                      const std::map<std::string,xmlNode*>& properties, const std::string& language) {
+ if (!subscription) {
+  if (collaboration || !properties.empty())
+   reject(collaboration ? collaboration : properties.begin()->second,"an executable scalar correlation subscription is required");
+  return;
+ }
+ if (!collaboration) reject(subscription,"correlation key must be declared in a local collaboration");
+ const auto key_id = local_reference(subscription,attr(subscription,"correlationKeyRef"));
+ xmlNode* key = nullptr;
+ std::size_t participants = 0;
+ for (auto* child : elements(collaboration)) {
+  if (is(child,"correlationKey") && !key && attr(child,"id") == key_id) key = child;
+  else if (is(child,"participant") && elements(child).empty()) {
+   const auto target = attr(child,"processRef");
+   if (!target.empty()) {
+    if (local_reference(child,target) != model.id)
+     reject(child,"correlation collaboration must reference the executable process in this document");
+    ++participants;
+   }
+  } else if (is(child,"messageFlow") && elements(child).empty()) continue;
+  else reject(child,"unsupported correlation collaboration element");
+ }
+ if (!key || participants != 1) reject(collaboration,"declare one executable participant and its correlation key");
+ std::map<std::string,std::string> context;
+ for (auto* binding : elements(subscription)) {
+  if (!is(binding,"correlationPropertyBinding")) reject(binding,"expected a correlation property binding");
+  const auto id = local_reference(binding,attr(binding,"correlationPropertyRef"));
+  const auto variable = variable_path(binding,"dataPath",language);
+  const auto alias = model.aliases.find(variable);
+  if (alias == model.aliases.end()) reject(binding,"correlation binding must address a process data object");
+  if (!context.emplace(id,alias->second).second) reject(binding,"duplicate correlation property binding");
+ }
+ std::set<std::string> members;
+ for (auto* ref : elements(key)) {
+  if (!is(ref,"correlationPropertyRef")) reject(ref,"expected a correlation property reference");
+  const auto id = local_reference(ref,trim(xml::content(ref)));
+  if (!members.insert(id).second || !context.count(id) || !properties.count(id))
+   reject(key,"correlation key requires a unique local property and binding for every member");
+  auto* property = properties.at(id);
+  const auto type = correlation_type(property);
+  std::set<std::string> messages;
+  for (auto* path : elements(property)) {
+   if (!is(path,"correlationPropertyRetrievalExpression"))
+    reject(path,"expected a correlation property retrieval expression");
+   const auto message = trigger_reference(path,model,Trigger::message);
+   if (!messages.insert(message).second)
+    reject(path,"duplicate retrieval expression for a message");
+   model.message_keys[message].push_back({context.at(id),variable_path(path,"messagePath",language),type});
+  }
+  if (messages.empty()) reject(property,"correlation property requires a retrieval expression");
+ }
+ if (members.empty() || members.size() != context.size() || members.size() != properties.size())
+  reject(subscription,"correlation subscription must bind exactly the properties of one key");
+ for (const auto& entry : model.message_keys) {
+  const auto& message = entry.first;
+  if (entry.second.size() != members.size())
+   reject(key,"each correlated message needs retrieval expressions for every key member");
+  if (std::none_of(model.nodes.begin(),model.nodes.end(),[&message](const Node& node) {
+      return node.trigger_type == Trigger::message && node.trigger == message;
+     })) reject(key,"correlated message must have a receive activity in the process");
+ }
+}
+
+Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xml) {
+ const auto inspection = bundle.inspect();
+ if (!inspection.diagnostics.empty()) {
+  const auto& issue = inspection.diagnostics.front();
+  throw std::invalid_argument(issue.element.file + "/" + issue.element.id + ": " + issue.reason);
+ }
+ const auto doc = xml::parse(source_xml);
+ auto* definitions = xmlDocGetRootElement(doc.get());
+ xmlNode *process = nullptr, *collaboration = nullptr, *subscription = nullptr;
+ std::map<std::string,xmlNode*> properties;
+ Process result;
+ for (auto* child : elements(definitions)) {
+  if (is(child,"process") && !process) process = child;
+  else if (is(child,"collaboration") && !collaboration) collaboration = child;
+  else if (is(child,"correlationProperty")) properties.emplace(required_id(child),child);
+  else if (is(child,"extension")) {
+   const auto required = attr(child,"mustUnderstand");
+   if (!required.empty() && required != "false" && required != "0")
+    reject(child,"required extension has no BPMN execution implementation");
+  } else if (is(child,"message") || is(child,"signal")) {
+   if (!attr(child,"itemRef").empty() || !attr(child,"structureRef").empty() || !elements(child).empty())
+    reject(child,"only message and signal definitions without payload schemas are supported");
+   result.triggers.emplace(required_id(child),is(child,"message") ? Trigger::message : Trigger::signal);
+  } else if (!in_ns(child,diagram_ns)) reject(child,"unsupported execution definition");
+ }
+ if (!process) reject(definitions,"one executable process is required");
+ const auto executable = attr(process,"isExecutable");
+ if (executable != "true" && executable != "1") reject(process,"declare isExecutable=true");
+
+ result.id = required_id(process);
+ result.version = bundle.version();
+ auto language = attr(definitions,"expressionLanguage");
+ if (language.empty()) language = xpath_uri;
+ std::vector<xmlNode*> nodes, flows;
+ auto& node_ids = result.node_ids;
+ auto& flow_ids = result.flow_ids;
+ std::vector<xmlNode*> aliases;
+ std::size_t starts = 0, ends = 0;
+ for (auto* child : elements(process)) {
+  if (is(child,"sequenceFlow")) flows.push_back(child);
+  else if (is(child,"correlationSubscription") && !subscription) subscription = child;
+  else if (is(child,"dataObjectReference")) aliases.push_back(child);
+  else if (is(child,"dataObject")) {
+   const auto collection = attr(child,"isCollection");
+   if (!attr(child,"itemSubjectRef").empty() || (!collection.empty() && collection!="false" && collection!="0") ||
+       !elements(child).empty()) reject(child,"only untyped scalar data objects are supported");
+   const auto id = required_id(child);
+   result.aliases.emplace(id,id);
+  } else {
+   const auto id = required_id(child);
+   const auto kind = node_kind(child);
+   if (kind == Kind::start) {
+    result.initial = nodes.size();
+    ++starts;
+   }
+   if (kind == Kind::end) ++ends;
+   node_ids.emplace(id,nodes.size());
+   nodes.push_back(child);
+   auto& node = result.nodes.emplace_back();
+   node.id = id;
+   node.kind = kind;
+  }
+ }
+ if (nodes.size() > max_nodes || flows.size() > max_flows || result.aliases.size()+aliases.size() > max_nodes)
+  reject(process,"executable model exceeds its node, flow or data-object limit");
+ if (starts != 1 || ends == 0) reject(process,"one None start and at least one None end event are required");
+ for (auto* alias : aliases) {
+  const auto target = attr(alias,"dataObjectRef");
+  const auto found = result.aliases.find(target);
+  if (found == result.aliases.end() || found->first != found->second ||
+      !attr(alias,"itemSubjectRef").empty() || !elements(alias).empty())
+   reject(alias,"data-object reference must address a scalar object in this process");
+  result.aliases.emplace(required_id(alias),target);
+ }
+ for (std::size_t i = 0; i < nodes.size(); ++i) {
+  auto& node = result.nodes[i];
+  node_details(nodes[i],result,node,language);
+  if (node.kind != Kind::boundary) continue;
+  const auto owner = node_ids.find(local_reference(nodes[i],attr(nodes[i],"attachedToRef")));
+  if (owner == node_ids.end() ||
+      (result.nodes[owner->second].kind != Kind::work && result.nodes[owner->second].kind != Kind::receive))
+   reject(nodes[i],"boundary event requires a supported waiting activity in this process");
+  node.attached_to = owner->second;
+  result.nodes[owner->second].boundaries.push_back(i);
+ }
+ load_correlation(result,subscription,collaboration,properties,language);
+ for (auto* flow : flows) {
+  const auto id = required_id(flow);
+  const auto source = node_ids.find(attr(flow,"sourceRef"));
+  const auto target = node_ids.find(attr(flow,"targetRef"));
+  if (source == node_ids.end() || target == node_ids.end())
+   reject(flow,"sequence flow must connect two nodes in this process");
+  auto& from = result.nodes[source->second];
+  auto& to = result.nodes[target->second];
+  std::string condition;
+  for (auto* child : elements(flow)) {
+   if (!is(child,"conditionExpression") || !condition.empty() ||
+       !decision(from.kind))
+    reject(flow,"only exclusive, inclusive and complex gateways may have a condition");
+   condition = expression(child,language);
+  }
+  const auto index = result.flows.size();
+  flow_ids.emplace(id,index);
+  from.outgoing.push_back(index);
+  to.incoming.push_back(index);
+  result.flows.push_back({id,source->second,target->second,std::move(condition)});
+ }
+ for (std::size_t i = 0; i < nodes.size(); ++i) {
+  auto& node = result.nodes[i];
+  if (node.kind == Kind::boundary) {
+   if (!node.incoming.empty() || node.outgoing.empty())
+    reject(nodes[i],"boundary event requires outgoing sequence flow and forbids incoming flow");
+  } else if (node.incoming.empty() != (node.kind == Kind::start) ||
+      node.outgoing.empty() != (node.kind == Kind::end))
+   reject(nodes[i],"start has no incoming flow, end has no outgoing flow, and all other sides require a flow");
+  if (node.kind == Kind::event_based) {
+   bool receives = false, catches_messages = false;
+   if (node.outgoing.size() < 2) reject(nodes[i],"event-based gateway needs at least two alternatives");
+   for (auto flow : node.outgoing) {
+    const auto& target = result.nodes[result.flows[flow].target];
+    if ((target.kind != Kind::catch_event && target.kind != Kind::receive) || target.incoming.size() != 1)
+     reject(nodes[i],"each alternative must be an exclusively attached catch event or receive task");
+    if (!target.boundaries.empty()) reject(nodes[i],"event-based alternatives cannot have boundary events");
+    receives = receives || target.kind == Kind::receive;
+    catches_messages = catches_messages || (target.kind == Kind::catch_event && target.trigger_type == Trigger::message);
+   }
+   if (receives && catches_messages)
+    reject(nodes[i],"an event-based gateway cannot mix receive tasks and message catch events");
+  }
+  if (node.kind == Kind::complex) {
+   for (auto flow : node.incoming)
+    if (result.flows[flow].id == "waitingForStart")
+     reject(nodes[i],"the incoming flow ID waitingForStart is reserved for gateway expressions");
+  }
+  const auto fallback = attr(nodes[i],"default");
+  if (fallback.empty()) continue;
+  const auto found = flow_ids.find(fallback);
+  if (!decision(node.kind) ||
+      found == flow_ids.end() || std::find(node.outgoing.begin(),node.outgoing.end(),found->second)==node.outgoing.end() ||
+      !result.flows[found->second].condition.empty())
+   reject(nodes[i],"default must be an unconditional outgoing flow of a decision gateway");
+  node.fallback = found->second;
+ }
+ return result;
+}
+
+std::string program_fingerprint(const std::string& version, const std::string& source) {
+ const auto frame = "raftdb-bpmn-token-v1\n" + version + '\n' + source;
+ std::array<unsigned char,32> digest{};
+ unsigned int length = 0;
+ if (EVP_Digest(frame.data(),frame.size(),digest.data(),&length,EVP_sha256(),nullptr) != 1 ||
+     length != digest.size())
+  throw std::runtime_error("cannot fingerprint BPMN program");
+ constexpr char digits[] = "0123456789abcdef";
+ std::string result;
+ result.reserve(digest.size()*2);
+ for (unsigned char byte : digest) {
+  result += digits[byte >> 4];
+  result += digits[byte & 15];
+ }
+ return result;
+}
+
+}
+
+struct Program::Data {
+ std::string source;
+ Process model;
+ std::string fingerprint;
+
+ explicit Data(const xml::BpmnBundle& bundle)
+  : source(bundle.xml_documents().at(bundle.entry())), model(load_process(bundle,source)),
+    fingerprint(program_fingerprint(model.version,source)) {}
+};
+
+Program::Program(std::shared_ptr<const Data> data) : data_(std::move(data)) {}
+
+Program Program::load(const std::filesystem::path& entry, std::string version) {
+ return Program(std::make_shared<Data>(xml::BpmnBundle::read(entry,std::move(version))));
+}
+
+Program Program::compile(const std::string& source, std::string version) {
+ return Program(std::make_shared<Data>(xml::BpmnBundle::from_source(source,std::move(version))));
+}
+
+const std::string& Program::process() const { return data_->model.id; }
+const std::string& Program::version() const { return data_->model.version; }
+const std::string& Program::source() const { return data_->source; }
+const std::string& Program::fingerprint() const { return data_->fingerprint; }
+
+struct Execution::Impl {
+ std::shared_ptr<const Program::Data> program;
+ const Process& model;
+ State state;
+
+ explicit Impl(std::shared_ptr<const Program::Data> pinned)
+  : program(std::move(pinned)), model(program->model) {
+  state.tokens.resize(model.flows.size());
+ }
+
+ Checkpoint checkpoint() const {
+  Checkpoint result;
+  result.program = program->fingerprint;
+  result.started = state.started;
+  result.next_activation = state.next;
+  result.data = state.data;
+  for (std::size_t flow = 0; flow < state.tokens.size(); ++flow)
+   if (state.tokens[flow]) result.tokens.emplace(model.flows[flow].id,state.tokens[flow]);
+  for (const auto& [activation,work] : state.work) {
+   CheckpointWork pending{model.nodes[work.node].id,work.inputs,work.race,work.due,work.attached_to,{}};
+   for (auto boundary : work.fired_boundary_timers)
+    pending.fired_boundary_timers.push_back(model.nodes[boundary].id);
+   result.work.emplace(activation,std::move(pending));
+  }
+  for (const auto& [gateway,consumed] : state.resetting) {
+   auto& marked = result.resetting[model.nodes[gateway].id];
+   for (auto flow : consumed) marked.push_back(model.flows[flow].id);
+  }
+  for (const auto& [activation,node] : state.races)
+   result.races.emplace(activation,model.nodes[node].id);
+  return result;
+ }
+
+ void restore(const Checkpoint& saved) {
+  if (saved.format != 1 || saved.program != program->fingerprint)
+   throw std::invalid_argument("checkpoint belongs to a different BPMN program or format");
+  if (!saved.started) {
+   if (saved.next_activation != 1 || !saved.tokens.empty() || !saved.work.empty() ||
+       !saved.data.empty() || !saved.resetting.empty() || !saved.races.empty())
+    throw std::invalid_argument("unstarted BPMN checkpoint contains execution state");
+   return;
+  }
+  if (saved.next_activation < 2 || saved.tokens.size() > model.flows.size() ||
+      saved.resetting.size() > model.nodes.size() || saved.races.size() > saved.work.size() ||
+      saved.work.size() > max_live || saved.data.size() > 2*max_nodes)
+   throw std::invalid_argument("BPMN checkpoint exceeds execution bounds");
+  State loaded;
+  loaded.started = true;
+  loaded.next = saved.next_activation;
+  loaded.tokens.resize(model.flows.size());
+  auto live = saved.work.size();
+  for (const auto& [id,count] : saved.tokens) {
+   const auto at = model.flow_ids.find(id);
+   if (at == model.flow_ids.end() || count == 0 || count > max_live-live)
+    throw std::invalid_argument("invalid sequence-flow tokens in BPMN checkpoint");
+   loaded.tokens[at->second] = count;
+   live += count;
+  }
+  for (const auto& [key,value] : saved.data) {
+   const auto alias = model.aliases.find(key);
+   if (!identifier(key) || (alias != model.aliases.end() && alias->second != key))
+    throw std::invalid_argument("invalid data name in BPMN checkpoint");
+   check_value(value);
+   loaded.data.emplace(key,value);
+  }
+  for (const auto& [id,flows] : saved.resetting) {
+   const auto at = model.node_ids.find(id);
+   if (at == model.node_ids.end() || model.nodes[at->second].kind != Kind::complex ||
+       flows.empty() || flows.size() > model.flows.size())
+    throw std::invalid_argument("invalid complex gateway in BPMN checkpoint");
+   auto& consumed = loaded.resetting[at->second];
+   for (const auto& flow : flows) {
+    const auto index = model.flow_ids.find(flow);
+    if (index == model.flow_ids.end() || model.flows[index->second].target != at->second ||
+        !consumed.insert(index->second).second)
+     throw std::invalid_argument("invalid complex gateway inputs in BPMN checkpoint");
+   }
+  }
+  for (const auto& [activation,id] : saved.races) {
+   const auto at = model.node_ids.find(id);
+   if (activation < 2 || activation >= loaded.next || at == model.node_ids.end() ||
+       model.nodes[at->second].kind != Kind::event_based || saved.work.count(activation))
+    throw std::invalid_argument("invalid event race in BPMN checkpoint");
+   loaded.races.emplace(activation,at->second);
+  }
+  std::map<std::uint64_t,std::set<std::size_t>> alternatives, listeners;
+  for (const auto& [activation,work] : saved.work) {
+   const auto at = model.node_ids.find(work.element);
+   if (activation < 2 || activation >= loaded.next || at == model.node_ids.end())
+    throw std::invalid_argument("invalid work activation in BPMN checkpoint");
+   const auto& node = model.nodes[at->second];
+   if (!external(node.kind) || work.inputs.size() != node.input_map.size() ||
+       work.due.has_value() != node.duration.has_value())
+    throw std::invalid_argument("invalid work inputs in BPMN checkpoint");
+   for (const auto& [key,value] : work.inputs) {
+    if (!node.input_map.count(key)) throw std::invalid_argument("unknown work input in BPMN checkpoint");
+    check_value(value);
+   }
+   Pending pending{at->second,work.inputs,work.race,work.due,work.attached_to,{}};
+   for (const auto& id : work.fired_boundary_timers) {
+    const auto timer = model.node_ids.find(id);
+    if (timer == model.node_ids.end()) throw std::invalid_argument("unknown fired BPMN boundary timer");
+    const auto& boundary = model.nodes[timer->second];
+    if (boundary.attached_to != at->second || !boundary.duration || boundary.interrupting ||
+        !pending.fired_boundary_timers.insert(timer->second).second)
+     throw std::invalid_argument("invalid fired BPMN boundary timer in checkpoint");
+   }
+   if (node.attached_to) {
+    const auto owner = loaded.work.find(work.attached_to);
+    if (work.race || owner == loaded.work.end() || owner->second.node != *node.attached_to ||
+        owner->second.fired_boundary_timers.count(at->second) ||
+        !listeners[work.attached_to].insert(at->second).second)
+     throw std::invalid_argument("invalid BPMN boundary attachment in checkpoint");
+   } else {
+    const auto origin = model.flows[node.incoming.front()].source;
+    const bool racing = model.nodes[origin].kind == Kind::event_based;
+    if (work.attached_to || racing != (work.race != 0) || (racing &&
+        (work.race >= activation || !loaded.races.count(work.race) || loaded.races.at(work.race) != origin ||
+         !alternatives[work.race].insert(at->second).second)))
+     throw std::invalid_argument("invalid pending event alternative in BPMN checkpoint");
+   }
+   loaded.work.emplace(activation,std::move(pending));
+  }
+  for (const auto& [activation,gateway] : loaded.races)
+   if (alternatives[activation].size() != model.nodes[gateway].outgoing.size())
+    throw std::invalid_argument("incomplete event race in BPMN checkpoint");
+  for (const auto& [activation,work] : loaded.work) {
+   const auto found = listeners.find(activation);
+   const auto armed = found == listeners.end() ? 0u : found->second.size();
+   if (armed+work.fired_boundary_timers.size() != model.nodes[work.node].boundaries.size())
+    throw std::invalid_argument("incomplete BPMN boundary activity in checkpoint");
+  }
+  for (std::size_t i = 0; i < model.nodes.size(); ++i)
+   if (enabled(loaded,i)) throw std::invalid_argument("BPMN checkpoint has enabled internal work");
+  state = std::move(loaded);
+ }
+
+ ExecutionStep snapshot(const State& current, std::vector<TraceEvent> trace = {}) const {
+  ExecutionStep result{Status::ready, std::move(trace), {}, {}, current.data, {}};
+  for (std::size_t i = 0; i < current.tokens.size(); ++i)
+   if (current.tokens[i]) result.tokens.emplace(model.flows[i].id,current.tokens[i]);
+  for (const auto& [activation, work] : current.work) {
+   const auto& node = model.nodes[work.node];
+   result.work.push_back({activation,node.id,work.inputs,node.trigger,work.due,
+                          model.message_keys.count(node.trigger)!=0,work.attached_to});
+  }
+  for (const auto& [index,consumed] : current.resetting) {
+   auto& marked = result.complex_waiting_for_reset[model.nodes[index].id];
+   for (auto flow : consumed) marked.push_back(model.flows[flow].id);
+  }
+  if (current.started) result.status = !result.work.empty() ? Status::waiting
+     : result.tokens.empty() ? Status::completed : Status::blocked;
+  return result;
+ }
+
+ // Tables 13.3 and 13.5 check paths that have yet to enter the join. Active
+ // work can emit a token along any outgoing flow when it completes.
+ bool delays_join(const State& current, std::size_t join, std::vector<std::size_t> path,
+                  const std::set<std::size_t>* consumed) const {
+  bool reaches_empty = false;
+  std::vector<bool> visited(model.flows.size());
+  while (!path.empty()) {
+   const auto flow = path.back();
+   path.pop_back();
+   if (visited[flow]) continue;
+   visited[flow] = true;
+   const auto target = model.flows[flow].target;
+   if (target == join) {
+    if (current.tokens[flow] || (consumed && consumed->count(flow))) return false;
+    reaches_empty = true;
+   } else {
+    const auto& edges = model.nodes[target].outgoing;
+    path.insert(path.end(),edges.begin(),edges.end());
+   }
+  }
+  return reaches_empty;
+ }
+
+ bool synchronized(const State& current, std::size_t index,
+                   const std::set<std::size_t>* consumed = nullptr) const {
+  for (std::size_t i = 0; i < model.flows.size(); ++i)
+   if (current.tokens[i] && delays_join(current,index,{i},consumed)) return false;
+  for (const auto& [activation,work] : current.work)
+   if (delays_join(current,index,model.nodes[work.node].outgoing,consumed)) return false;
+  return true;
+ }
+
+ Values gateway_values(const State& current, const Node& node, bool resetting) const {
+  Values values{{"waitingForStart",!resetting}};
+  for (auto flow : node.incoming)
+   values.emplace(model.flows[flow].id,static_cast<double>(current.tokens[flow]));
+  return values;
+ }
+
+ bool enabled(const State& current, std::size_t index) const {
+  const auto& node = model.nodes[index];
+  if (node.kind == Kind::start || node.kind == Kind::boundary) return false;
+  const auto has_token = [&](std::size_t edge) { return current.tokens[edge] != 0; };
+  if (node.kind == Kind::parallel)
+   return std::all_of(node.incoming.begin(),node.incoming.end(),has_token);
+  if (node.kind == Kind::complex) {
+   const auto phase = current.resetting.find(index);
+   if (phase != current.resetting.end()) return synchronized(current,index,&phase->second);
+   if (std::none_of(node.incoming.begin(),node.incoming.end(),has_token)) return false;
+   const auto values = gateway_values(current,node,false);
+   return evaluate(model,current.data,node.activation_condition,node.id,&values);
+  }
+  if (std::none_of(node.incoming.begin(),node.incoming.end(),has_token)) return false;
+  if (node.kind != Kind::inclusive || std::all_of(node.incoming.begin(),node.incoming.end(),has_token))
+   return true;
+  return synchronized(current,index);
+ }
+
+ void leave(State& current, std::vector<TraceEvent>& trace, const Node& node,
+            std::uint64_t activation, bool resetting = false) const {
+  trace.push_back({"activity.leave",node.id,activation});
+  const bool choice = decision(node.kind);
+  const auto local = node.kind == Kind::complex ? gateway_values(current,node,resetting) : Values{};
+  std::vector<std::size_t> outgoing;
+  for (auto edge : node.outgoing) {
+   if (edge == node.fallback) continue;
+   const auto& flow = model.flows[edge];
+   if (choice && !evaluate(model,current.data,flow.condition,flow.id,local.empty() ? nullptr : &local)) continue;
+   outgoing.push_back(edge);
+   if (node.kind == Kind::exclusive) break;
+  }
+  if (choice && outgoing.empty()) {
+   if (node.fallback) outgoing.push_back(*node.fallback);
+   else if (!resetting) throw std::invalid_argument("no outgoing condition matched at " + node.id);
+  }
+  for (auto edge : outgoing) {
+   ++current.tokens[edge];
+   trace.push_back({"flow.take",model.flows[edge].id,activation});
+  }
+ }
+
+ std::uint64_t begin(State& current, std::vector<TraceEvent>& trace, const Node& node) const {
+  if (current.next == std::numeric_limits<std::uint64_t>::max())
+   throw std::overflow_error("BPMN activation counter exhausted");
+  const auto activation = current.next++;
+  trace.push_back({"activity.enter",node.id,activation});
+  trace.push_back({"activity.start",node.id,activation});
+  return activation;
+ }
+
+ void arm(State& current, std::vector<TraceEvent>& trace, std::size_t index, std::uint64_t activation,
+          Instant effective, std::uint64_t race, std::uint64_t attached_to = 0) const {
+  const auto& node = model.nodes[index];
+  Pending work{index,{},race,{},attached_to,{}};
+  if (node.duration) {
+   if (effective > std::numeric_limits<Instant>::max()-*node.duration)
+    throw std::invalid_argument("BPMN timer due time is out of range");
+   work.due = effective+*node.duration;
+   trace.push_back({"activity.timer",node.id,activation});
+  }
+  for (const auto& [port,key] : node.input_map) {
+   const auto found = current.data.find(key);
+   if (found == current.data.end()) throw std::invalid_argument("missing task input " + node.id + "/" + port);
+   work.inputs.emplace(port,found->second);
+  }
+  current.work.emplace(activation,std::move(work));
+  trace.push_back({"activity.wait",node.id,activation});
+ }
+
+ void arm_boundary(State& current, std::vector<TraceEvent>& trace, std::size_t index,
+                   std::uint64_t owner, Instant effective) const {
+  const auto activation = begin(current,trace,model.nodes[index]);
+  arm(current,trace,index,activation,effective,0,owner);
+ }
+
+ void discard(std::vector<TraceEvent>& trace, std::uint64_t activation, const Pending& pending) const {
+  const auto& id = model.nodes[pending.node].id;
+  trace.push_back({"activity.discard",id,activation});
+  trace.push_back({"activity.leave",id,activation});
+ }
+
+ void withdraw_boundaries(State& current, std::vector<TraceEvent>& trace, std::uint64_t owner) const {
+  for (auto work = current.work.begin(); work != current.work.end();) {
+   if (work->second.attached_to != owner) {
+    ++work;
+    continue;
+   }
+   discard(trace,work->first,work->second);
+   work = current.work.erase(work);
+  }
+ }
+
+ void enter(State& current, std::vector<TraceEvent>& trace, std::size_t index, Instant effective,
+            std::uint64_t race = 0) const {
+  const auto& node = model.nodes[index];
+  const auto phase = current.resetting.find(index);
+  const bool resetting = phase != current.resetting.end();
+  std::set<std::size_t> consumed;
+  for (const auto edge : node.incoming) {
+   if (!current.tokens[edge] || (resetting && phase->second.count(edge))) continue;
+   --current.tokens[edge];
+   if (node.kind == Kind::complex) {
+    if (!resetting) consumed.insert(edge);
+   } else if (node.kind != Kind::parallel && node.kind != Kind::inclusive) break;
+  }
+  const auto activation = begin(current,trace,node);
+  if (node.kind == Kind::event_based) {
+   // Arm all alternatives together before the scheduler can advance another node.
+   current.races.emplace(activation,index);
+   for (auto edge : node.outgoing) {
+    const auto& flow = model.flows[edge];
+    ++current.tokens[edge];
+    trace.push_back({"flow.take",flow.id,activation});
+    enter(current,trace,flow.target,effective,activation);
+   }
+   return;
+  }
+  if (external(node.kind)) {
+   arm(current,trace,index,activation,effective,race);
+   for (const auto boundary : node.boundaries) arm_boundary(current,trace,boundary,activation,effective);
+   return;
+  }
+  trace.push_back({"activity.end",node.id,activation});
+  leave(current,trace,node,activation,resetting);
+  if (node.kind == Kind::complex) {
+   trace.push_back({resetting ? "gateway.reset" : "gateway.activate",node.id,activation});
+   if (resetting) current.resetting.erase(phase);
+   else current.resetting.emplace(index,std::move(consumed));
+  }
+ }
+
+ ExecutionStep settle(State next, std::vector<TraceEvent> trace, Instant effective) {
+  for (std::size_t operations = 0; operations < max_dispatches; ++operations) {
+   auto live = next.work.size();
+   for (auto count : next.tokens) live += count;
+   if (live > max_live) throw std::invalid_argument("BPMN process exceeded its live token limit");
+   std::size_t i = 0;
+   while (i < model.nodes.size() && !enabled(next,i)) ++i;
+   if (i == model.nodes.size()) {
+    auto result = snapshot(next,std::move(trace));
+    state = std::move(next);
+    return result;
+   }
+   enter(next,trace,i,effective);
+  }
+  throw std::invalid_argument("BPMN process did not settle within the immediate dispatch limit");
+ }
+
+ ExecutionStep resolve_event(std::uint64_t activation, Instant effective) {
+  auto next = state;
+  const auto work = next.work.find(activation);
+  const auto index = work->second.node;
+  const auto& node = model.nodes[index];
+  const auto race = work->second.race;
+  const auto owner = work->second.attached_to;
+  const bool timed = work->second.due.has_value();
+  next.work.erase(work);
+  std::vector<TraceEvent> trace{{timed ? "activity.timeout" : "activity.catch",node.id,activation}};
+  if (owner) {
+   if (node.interrupting) {
+    const auto activity = next.work.find(owner);
+    discard(trace,owner,activity->second);
+    next.work.erase(activity);
+    withdraw_boundaries(next,trace,owner);
+   } else if (timed) {
+    next.work.at(owner).fired_boundary_timers.insert(index);
+   }
+  } else if (race) {
+   for (auto other = next.work.begin(); other != next.work.end();) {
+    if (other->second.race != race) {
+     ++other;
+     continue;
+    }
+    discard(trace,other->first,other->second);
+    other = next.work.erase(other);
+   }
+   const auto gateway = next.races.find(race);
+   const auto& id = model.nodes[gateway->second].id;
+   trace.push_back({"activity.end",id,race});
+   trace.push_back({"activity.leave",id,race});
+   next.races.erase(gateway);
+  } else if (!node.boundaries.empty()) withdraw_boundaries(next,trace,activation);
+  trace.push_back({"activity.end",node.id,activation});
+  leave(next,trace,node,activation);
+  if (owner && !node.interrupting && !timed) arm_boundary(next,trace,index,owner,effective);
+  return settle(std::move(next),std::move(trace),effective);
+ }
+};
+
+Execution::Execution(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+Execution::Execution(const Program& program) : Execution(std::make_unique<Impl>(program.data_)) {}
+Execution::Execution(Execution&&) noexcept = default;
+Execution& Execution::operator=(Execution&&) noexcept = default;
+Execution::~Execution() = default;
+
+Execution Execution::load(const std::filesystem::path& entry, std::string version) {
+ return Execution(Program::load(entry,std::move(version)));
+}
+
+Execution Execution::restore(const Program& program, const Checkpoint& checkpoint) {
+ Execution resumed(program);
+ resumed.impl_->restore(checkpoint);
+ return resumed;
+}
+
+const std::string& Execution::process() const { return impl_->model.id; }
+const std::string& Execution::version() const { return impl_->model.version; }
+Checkpoint Execution::checkpoint() const { return impl_->checkpoint(); }
+ExecutionStep Execution::snapshot() const { return impl_->snapshot(impl_->state); }
+
+ExecutionStep Execution::start(const Values& input, Instant effective) {
+ if (impl_->state.started) throw std::logic_error("BPMN process has already started");
+ if (input.size() > max_nodes) throw std::invalid_argument("too many initial BPMN variables");
+ auto next = impl_->state;
+ for (const auto& [key,value] : input) {
+  if (!identifier(key)) throw std::invalid_argument("invalid BPMN variable name");
+  check_value(value);
+  const auto alias = impl_->model.aliases.find(key);
+  const auto& canonical = alias == impl_->model.aliases.end() ? key : alias->second;
+  if (!next.data.emplace(canonical,value).second)
+   throw std::invalid_argument("BPMN variable supplied twice: " + canonical);
+ }
+ std::vector<TraceEvent> trace;
+ next.started = true;
+ impl_->enter(next,trace,impl_->model.initial,effective);
+ return impl_->settle(std::move(next),std::move(trace),effective);
+}
+
+ExecutionStep Execution::complete(std::uint64_t activation, const Values& output, Instant effective) {
+ auto next = impl_->state;
+ const auto work = next.work.find(activation);
+ if (work == next.work.end()) throw std::invalid_argument("unknown or completed BPMN activation");
+ const auto& node = impl_->model.nodes[work->second.node];
+ if (work->second.due) throw std::invalid_argument("timer activation requires fire");
+ if (!node.trigger.empty()) throw std::invalid_argument("use the expected trigger for " + node.id);
+ if (output.size() != node.output_map.size())
+  throw std::invalid_argument("completion must supply all mapped outputs for " + node.id);
+ for (const auto& [port,key] : node.output_map) {
+  const auto value = output.find(port);
+  if (value == output.end()) throw std::invalid_argument("missing task output " + node.id + "/" + port);
+  check_value(value->second);
+  next.data[key] = value->second;
+ }
+ std::vector<TraceEvent> trace;
+ if (!node.boundaries.empty()) impl_->withdraw_boundaries(next,trace,activation);
+ next.work.erase(work);
+ trace.push_back({"activity.end",node.id,activation});
+ impl_->leave(next,trace,node,activation);
+ return impl_->settle(std::move(next),std::move(trace),effective);
+}
+
+ExecutionStep Execution::trigger(std::uint64_t activation, const std::string& reference, Instant effective) {
+ const auto work = impl_->state.work.find(activation);
+ if (work == impl_->state.work.end()) throw std::invalid_argument("unknown or withdrawn BPMN activation");
+ const auto& node = impl_->model.nodes[work->second.node];
+ if (node.trigger.empty() || node.trigger != reference)
+  throw std::invalid_argument("unexpected trigger for " + node.id);
+ if (impl_->model.message_keys.count(reference))
+  throw std::invalid_argument("use a correlated message delivery for " + node.id);
+ return impl_->resolve_event(activation,effective);
+}
+
+ExecutionStep Execution::deliver(const std::string& message, const Values& payload, Instant effective) {
+ const auto key = impl_->model.message_keys.find(message);
+ if (key == impl_->model.message_keys.end() || payload.size() > max_nodes)
+  throw std::invalid_argument("no correlation key for this BPMN message");
+ for (const auto& binding : key->second) {
+  const auto incoming = payload.find(binding.payload_variable);
+  const auto expected = impl_->state.data.find(binding.context_variable);
+  if (incoming == payload.end() || expected == impl_->state.data.end())
+   throw std::invalid_argument("BPMN message correlation key is incomplete");
+  check_value(incoming->second);
+  if (!matches_type(incoming->second,binding.type) || incoming->second != expected->second)
+   throw std::invalid_argument("BPMN message correlation key does not match");
+ }
+ std::uint64_t activation = 0;
+ for (const auto& [id,work] : impl_->state.work) {
+  if (impl_->model.nodes[work.node].trigger != message) continue;
+  if (activation) throw std::invalid_argument("BPMN message delivery matches more than one activation");
+  activation = id;
+ }
+ if (!activation) throw std::invalid_argument("no BPMN activation for this message");
+ return impl_->resolve_event(activation,effective);
+}
+
+ExecutionStep Execution::fire_timer(std::uint64_t activation, Instant effective, Instant observed) {
+ const auto work = impl_->state.work.find(activation);
+ if (work == impl_->state.work.end() || !work->second.due)
+  throw std::invalid_argument("unknown or withdrawn BPMN timer");
+ if (effective < *work->second.due || observed < *work->second.due)
+  throw std::invalid_argument("BPMN timer is not due");
+ return impl_->resolve_event(activation,effective);
+}
+
+}

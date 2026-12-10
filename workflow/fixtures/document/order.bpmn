@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  xmlns:local="urn:raftdb:w8:order"
+                  xmlns:review="urn:raftdb:w8:review"
+                  xmlns:notes="urn:raftdb:w8:notes"
+                  id="orderDefinitions" targetNamespace="urn:raftdb:w8:order">
+  <bpmn:import namespace="urn:raftdb:w8:review" location="library/review.bpmn"
+               importType="http://www.omg.org/spec/BPMN/20100524/MODEL"/>
+  <bpmn:extension definition="notes:reviewMetadata" mustUnderstand="false"/>
+  <bpmn:process id="order" name="Order approval" isExecutable="true">
+    <bpmn:startEvent id="start">
+      <bpmn:outgoing>local:submit</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:callActivity id="reviewOrder" name="Review the order" calledElement="review:reviewRequest">
+      <bpmn:extensionElements>
+        <notes:annotation notes:audience="operators">Review before release</notes:annotation>
+      </bpmn:extensionElements>
+      <bpmn:incoming>local:submit</bpmn:incoming>
+      <bpmn:outgoing>local:release</bpmn:outgoing>
+    </bpmn:callActivity>
+    <bpmn:endEvent id="end">
+      <bpmn:incoming>local:release</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="submit" sourceRef="start" targetRef="reviewOrder"/>
+    <bpmn:sequenceFlow id="release" sourceRef="reviewOrder" targetRef="end"/>
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="orderDiagram">
+    <bpmndi:BPMNPlane id="orderPlane" bpmnElement="local:order">
+      <bpmndi:BPMNShape id="startShape" bpmnElement="local:start">
+        <dc:Bounds x="24" y="52" width="36" height="36"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="reviewShape" bpmnElement="local:reviewOrder">
+        <dc:Bounds x="110" y="40" width="120" height="60"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="endShape" bpmnElement="local:end">
+        <dc:Bounds x="280" y="52" width="36" height="36"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="submitEdge" bpmnElement="local:submit">
+        <di:waypoint x="60" y="70"/>
+        <di:waypoint x="110" y="70"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="releaseEdge" bpmnElement="local:release">
+        <di:waypoint x="230" y="70"/>
+        <di:waypoint x="280" y="70"/>
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

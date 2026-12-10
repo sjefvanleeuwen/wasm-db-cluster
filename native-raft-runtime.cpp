@@ -268,11 +268,12 @@ static void install_application(Db& db,const Snapshot& snap){
  for(auto q:inserts){Statement s(db.db,q);s.text(1,snap.bytes);s.done();}
  if(db.scalar("SELECT COALESCE(MAX(tx),0) FROM temporal_transactions")>snap.index||
     db.scalar("SELECT COUNT(*) FROM temporal_transactions WHERE tx<1 OR request_id<1 OR recorded_at NOT BETWEEN -8640000000000000 AND 8640000000000000 OR logical>9007199254740991")||
-    db.scalar("SELECT COUNT(*) FROM local_receipts r LEFT JOIN temporal_transactions t ON t.tx=r.log_index AND t.request_id=r.request_id WHERE t.tx IS NULL OR r.outcome NOT IN ('applied','rejected: authorization denied','rejected: security already initialized','rejected: temporal referential integrity','rejected: mixed managed and generic writes','rejected: idempotency key conflict','rejected: stale SQL snapshot','rejected: temporal SQL schema or constraint violation','rejected: use temporal SQL for managed relations','rejected: missing item or quantity out of range','rejected: invalid transfer')")||
+    db.scalar("SELECT COUNT(*) FROM local_receipts r LEFT JOIN temporal_transactions t ON t.tx=r.log_index AND t.request_id=r.request_id WHERE t.tx IS NULL OR r.outcome NOT IN ('applied','rejected: authorization denied','rejected: security already initialized','rejected: temporal referential integrity','rejected: mixed managed and generic writes','rejected: idempotency key conflict','rejected: stale SQL snapshot','rejected: temporal SQL schema or constraint violation','rejected: use temporal SQL for managed relations','rejected: missing item or quantity out of range','rejected: invalid transfer','workflow-duplicate','workflow-conflict','workflow-invalid','workflow-missing','workflow-finished')")||
     db.scalar("SELECT COUNT(*) FROM temporal_transactions t LEFT JOIN local_receipts r ON r.log_index=t.tx AND r.request_id=t.request_id WHERE r.request_id IS NULL")||
     db.scalar("SELECT COUNT(*) FROM temporal_versions v LEFT JOIN temporal_transactions a ON a.tx=v.tx_from LEFT JOIN temporal_transactions b ON b.tx=v.tx_to WHERE a.tx IS NULL OR (v.tx_to IS NOT NULL AND b.tx IS NULL) OR v.valid_from NOT BETWEEN -8640000000000000 AND 8640000000000000 OR (v.valid_to IS NOT NULL AND v.valid_to NOT BETWEEN -8640000000000000 AND 8640000000000000) OR NOT json_valid(v.value_json)")||
     db.scalar("SELECT COUNT(*) FROM temporal_versions WHERE json_type(value_json)!='object'"))
    throw std::runtime_error("Invalid snapshot application history");
+ db.exec(raftdb::workflow::storage::migrate_operator_rows);
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
  for(const auto& [index,intent]:localCompletions)
   if(identity_authorization(db,index)!=intent)throw std::runtime_error("Identity snapshot changes committed authorization");
@@ -785,8 +786,27 @@ extern "C" int host_snapshot_receive(int sender,int leaderTerm,int index,int ter
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
 extern "C" int host_snapshot_membership(int field){return membership_snapshot(node->snapshot.bytes,node->snapshot.index).at(field);}
 #endif
-// Only a single validated temporal set/delete per Raft entry is enabled.
-static Host parse(Db& db,int request,const std::string& raw){return parse_command(db,request,raw,true);}
+// A zero index validates a submission. Only an applied Raft entry supplies a revision.
+static void process_raft_command(Db& db,int request,const std::string& raw,int revision=0){
+ native_query::require(!raw.empty()&&raw.size()<PAYLOAD_BYTES,"Command size invalid");
+ const auto body=native_query::parse(raw);
+ const auto& op=body.at("op");
+ if(op=="workflow"){
+  if(revision)workflow_replication::apply(db,request,revision,raw);
+  else workflow_replication::parse(db,raw);
+ }else if(op=="activity"){
+  if(revision)workflow_replication::apply_activity(db,request,revision,raw);
+  else workflow_replication::parse_activity(db,raw);
+ }else{
+  auto command=parse_decoded_command(db,request,raw,true,body);
+  if(revision){
+   command.forcedRevision=revision;
+   mutate(db,command,false);
+   if(command.revision!=revision&&command.outcome=="rejected: idempotency key conflict")
+    throw std::runtime_error("Replicated request conflict");
+  }
+ }
+}
 extern "C" void host_event(int kind,int who,int index,int value,int request){
 #if defined(RAFTDB_BROWSER)
  browser_event(kind,who,index,value,request);
@@ -821,8 +841,7 @@ extern "C" void host_event(int kind,int who,int index,int value,int request){
  if(kind!=10||request==0)return;
  const auto* p=reinterpret_cast<const char*>(payload_ptr(index));if(!p)throw std::runtime_error("Missing committed command");
  std::size_t len=0;while(len<PAYLOAD_BYTES&&p[len])++len;if(len==0||len>=PAYLOAD_BYTES)throw std::runtime_error("Invalid committed command");
- auto c=parse(node->db,request,std::string(p,len));c.forcedRevision=index;mutate(node->db,c,false);
- if(c.revision!=index) {if(c.outcome=="rejected: idempotency key conflict")throw std::runtime_error("Replicated request conflict");}
+ process_raft_command(node->db,request,std::string(p,len),index);
 }
 #if !defined(RAFTDB_WASI_PIPE)
 static void receive_frames(){
@@ -1072,7 +1091,9 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
    b=membership_intent(b);reading=true;cmd["op"]="secFence";cmd["membershipIntent"]=b;
   }else
 #endif
-  if(reading){
+  if(op=="workflowState"||op=="workflowDefinition"){
+   secured_workflow::validate_lookup(b);reading=true;cmd["op"]="secFence";
+  }else if(reading){
    cmd["op"]="secFence";
    if(b.contains("view")){
     const bool snapshot=b.size()==4&&b.contains("at");
@@ -1083,10 +1104,10 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
    }else if(b.contains("plan")==b.contains("select"))throw std::runtime_error("Choose plan or SELECT");
    if(b.contains("select"))b["plan"]=native_select::compile(b.at("select").get<std::string>(),b.value("params",J::array()));
   }else{
-   if(op!="secWrite"&&op!="secIdentity"&&op!="secPolicy"&&op!="secConstraint")throw std::runtime_error("Unsupported operation");
+   if(op!="secWrite"&&op!="secIdentity"&&op!="secPolicy"&&op!="secConstraint"&&!secured_workflow::mutation(op))throw std::runtime_error("Unsupported operation");
    cmd=b;cmd["actor"]=actor;cmd["ts"]=ts;if(!cmd.contains("ik"))throw std::runtime_error("Idempotency key required");
   }
-  auto raw=cmd.dump();int id=client_id();parse(node->db,id,raw);
+  auto raw=cmd.dump();int id=client_id();process_raft_command(node->db,id,raw);
   std::memcpy(reinterpret_cast<void*>(command_ptr()),raw.data(),raw.size());
   int term=get(2,0);if(submit_command(id,int(raw.size()))!=id)return client_error(503,"Leader/quorum unavailable");
   pending.push_back({id,term,reading,actor,std::move(b)});return J{{"pending",id}};
@@ -1158,6 +1179,9 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
  }
 #endif
  auto p=std::move(*it);pending.erase(it);
+ if(secured_workflow::mutation(p.body.at("op").get<std::string>())&&
+    (outcome=="applied"||outcome.compare(0,9,"workflow-")==0))
+  return client_result(outcome=="applied"?200:409,secured_workflow::receipt(node->db,p.actor,p.body));
  if(outcome!="applied")return client_result(outcome=="rejected: authorization denied"?403:409,J{{"requestId",id},{"revision",rev},{"outcome",outcome}});
  if(!p.reading)return client_result(200,J{{"requestId",id},{"revision",rev},{"outcome",outcome}});
  try{
@@ -1165,6 +1189,19 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
   auto& b=p.body;bool historical=b.contains("revision")||b.contains("at")||b.contains("from")||b.contains("to");
   if(b.contains("revision")&&!b.at("revision").is_number_integer())throw std::runtime_error("Invalid revision");
   I dataRev=b.contains("revision")?b.at("revision").get<I>():rev;if(dataRev<0||dataRev>rev)throw std::runtime_error("Unavailable revision");
+  if(b.at("op")=="workflowDefinition"){
+   if(!policy.tenant_is(b.at("tenant").get<std::string>()))return client_error(403,"Authorization denied");
+   auto record=secured_workflow::publication(node->db,b,dataRev);
+   if(!record.is_null())record=policy.read("WorkflowDefinition",record,historical);
+   return record.is_null()?client_error(404,"Workflow definition unavailable"):client_result(200,std::move(record));
+  }
+  if(b.at("op")=="workflowState"){
+   if(!policy.tenant_is(b.at("tenant").get<std::string>()))return client_error(403,"Authorization denied");
+   auto state=secured_workflow::case_state(node->db,b,dataRev,b.contains("at")?native_query::instant(b.at("at")):at);
+   auto visible=state.is_null()?J(nullptr):policy.read("WorkflowCase",state,historical);
+   if(visible.is_null())return client_error(404,"Workflow case unavailable");
+   return client_result(200,J{{"state",std::move(visible)},{"asOfRevision",dataRev}});
+  }
   bool snapshot=!b.contains("from");if(b.contains("to")&&snapshot)throw std::runtime_error("Invalid interval");
   double from=snapshot?(b.contains("at")?double(native_query::instant(b["at"])):double(at)):double(native_query::instant(b["from"]));
   double to=snapshot?from+1:b.contains("to")&&!b["to"].is_null()?double(native_query::instant(b["to"])):INF;
@@ -1200,6 +1237,9 @@ static void service_api(){
 }
 
 #endif
+#include "workflow/native_scheduler.inc"
+#include "workflow/native_metrics.inc"
+static bool automatic_scheduler=false;
 static void command_line(const std::string& line){
  try{
   std::istringstream input(line);std::string op;input>>op;
@@ -1243,12 +1283,37 @@ static void command_line(const std::string& line){
    std::cout<<native_query::J{{"index",index}}.dump()<<"\n";
   }
 #endif
-  else if(op=="compact"){
+  else if(op=="workflow-simulate"){
+   std::string instance,rev,at,event;input>>instance>>rev>>at;std::vector<std::string> events;
+   while(input>>event){
+    if(events.size()>=100)throw std::runtime_error("Simulation event limit");
+    workflow_replication::name(event);events.push_back(event);
+   }
+   workflow_simulate(node->db,instance,integer(rev,0,SAFE),integer(at,-TIME,TIME),events);
+  }else if(op=="workflow-metrics"){
+   std::string id,version,rev,at;input>>id>>version>>rev>>at;
+   workflow_metrics(node->db,id,version,integer(rev,0,SAFE),integer(at,-TIME,TIME));
+  }else if(op=="scheduler-tick"){
+   std::string now;input>>now;int id=scheduler_tick(integer(now,-TIME,TIME));
+   std::cout<<native_query::J{{"accepted",id}}.dump()<<"\n";
+  }else if(op=="scheduler-on"||op=="scheduler-off"){
+#if defined(RAFTDB_WASI_PIPE)
+   throw std::runtime_error("Use scheduler-tick with trusted host time");
+#else
+   automatic_scheduler=op=="scheduler-on";
+   std::cout<<native_query::J{{"enabled",automatic_scheduler}}.dump()<<"\n";
+#endif
+  }else if(op=="ready-activities"||op=="due-timers"){
+   std::string rawAt,rawLimit;input>>rawAt>>rawLimit;
+   I at=integer(rawAt,-TIME,TIME),limit=integer(rawLimit,1,100);
+   if(op=="ready-activities")workflow_replication::ready_activities(node->db,at,limit);
+   else workflow_replication::due_timers(node->db,at,limit);
+  }else if(op=="compact"){
    const int ok=compact_log();std::cout<<"{\"compacted\":"<<(ok?"true":"false")<<",\"base\":"<<get(16,0)<<"}\n";
   }else if(op=="submit"){
    std::string id,raw;input>>id;std::getline(input,raw);auto first=raw.find_first_not_of(" \t");if(first==std::string::npos)throw std::runtime_error("Missing command");raw.erase(0,first);
    int request=static_cast<int>(integer(id,1,node->operator_max()));if(get(1,0)!=2)throw std::runtime_error("Not leader");
-   auto validated=parse(node->db,request,raw);
+   process_raft_command(node->db,request,raw);
    std::string existing=receipt(request);
    if(!existing.empty()&&existing!=raw)throw std::runtime_error("Idempotency key conflict");
    if(existing.empty())for(int k=get(16,0)+1;k<=get(4,0);++k)if(get(13,k)==request){
@@ -1420,7 +1485,7 @@ int main(int argc,char** argv){
 #endif
   if(argc==18)host.api=std::make_unique<NativeClientGateway>(int(integer(argv[11],1024,65535)),argv[12],argv[13],argv[14],argv[15],argv[16],argv[17]);
   std::cout<<"{\"ready\":"<<id<<"}\n"<<std::flush;
-  std::string pending;bool running=true;
+  std::string pending;bool running=true;int next_schedule=0;
   while(running){
    pollfd fds[2]={{host.fd,POLLIN,0},{STDIN_FILENO,POLLIN,0}};
    int rc=poll(fds,2,10);if(rc<0&&errno!=EINTR)throw std::runtime_error("poll failed");
@@ -1430,6 +1495,11 @@ int main(int argc,char** argv){
    if(allow_tick())
 #endif
    tick(host.now());if(host.api)service_api();
+   if(automatic_scheduler&&host.now()>=next_schedule){
+    next_schedule=host.now()+250;
+    auto now=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    scheduler_tick(now);
+   }
    if(rc>0&&fds[1].revents&(POLLIN|POLLHUP)){
     char bytes[2048];auto count=::read(STDIN_FILENO,bytes,sizeof bytes);
     if(count==0){running=false;continue;}if(count<0){if(errno==EINTR)continue;throw std::runtime_error("stdin failed");}

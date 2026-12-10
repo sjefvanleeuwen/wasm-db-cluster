@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  xmlns:exchange="urn:raftdb:shipment" xmlns:notes="urn:raftdb:shipment:notes"
+                  targetNamespace="urn:raftdb:shipment" id="ShipmentDefinitions">
+  <bpmn:message id="ShippingRequest" name="Shipping request"/>
+  <bpmn:message id="ShippingQuote" name="Shipping quote"/>
+  <bpmn:message id="OrderConfirmation" name="Order confirmation"/>
+  <bpmn:choreography id="ShipmentExchange" name="Shipment exchange">
+    <bpmn:participant id="Customer" name="Customer"/>
+    <bpmn:participant id="Carrier" name="Carrier"/>
+    <bpmn:messageFlow id="RequestFlow" sourceRef="Customer" targetRef="Carrier" messageRef="ShippingRequest"/>
+    <bpmn:messageFlow id="ReturnFlow" sourceRef="Carrier" targetRef="Customer" messageRef="ShippingQuote"/>
+    <bpmn:messageFlow id="ConfirmFlow" sourceRef="Carrier" targetRef="Customer" messageRef="OrderConfirmation"/>
+    <bpmn:startEvent id="Start"/>
+    <bpmn:choreographyTask id="QuoteTask" name="Quote shipment" initiatingParticipantRef="Customer">
+      <bpmn:extensionElements><notes:annotation notes:audit="retain">Shipment contract</notes:annotation></bpmn:extensionElements>
+      <bpmn:participantRef>Customer</bpmn:participantRef>
+      <bpmn:participantRef>Carrier</bpmn:participantRef>
+      <bpmn:messageFlowRef>RequestFlow</bpmn:messageFlowRef>
+      <bpmn:messageFlowRef>ReturnFlow</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:choreographyTask id="ConfirmTask" name="Confirm shipment" initiatingParticipantRef="Carrier">
+      <bpmn:participantRef>Customer</bpmn:participantRef>
+      <bpmn:participantRef>Carrier</bpmn:participantRef>
+      <bpmn:messageFlowRef>ConfirmFlow</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:endEvent id="End"/>
+    <bpmn:sequenceFlow id="BeginQuotation" sourceRef="Start" targetRef="QuoteTask"/>
+    <bpmn:sequenceFlow id="ContinueShipment" sourceRef="QuoteTask" targetRef="ConfirmTask"/>
+    <bpmn:sequenceFlow id="FinishShipment" sourceRef="ConfirmTask" targetRef="End"/>
+  </bpmn:choreography>
+  <bpmndi:BPMNDiagram id="ShipmentDiagram">
+    <bpmndi:BPMNPlane id="ShipmentPlane" bpmnElement="ShipmentExchange">
+      <bpmndi:BPMNShape id="StartShape" bpmnElement="Start"><dc:Bounds x="30" y="135" width="30" height="30"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="QuoteShape" bpmnElement="QuoteTask"><dc:Bounds x="100" y="100" width="170" height="100"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="QuoteCustomerBand" bpmnElement="Customer" choreographyActivityShape="QuoteShape"
+                       participantBandKind="top_initiating" isMessageVisible="true">
+        <dc:Bounds x="100" y="100" width="170" height="22"/>
+        <bpmndi:BPMNLabel><dc:Bounds x="110" y="102" width="150" height="18"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="QuoteCarrierBand" bpmnElement="Carrier" choreographyActivityShape="QuoteShape"
+                       participantBandKind="bottom_non_initiating" isMessageVisible="true">
+        <dc:Bounds x="100" y="178" width="170" height="22"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ConfirmShape" bpmnElement="ConfirmTask"><dc:Bounds x="340" y="100" width="170" height="100"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ConfirmCustomerBand" bpmnElement="Customer" choreographyActivityShape="ConfirmShape"
+                       participantBandKind="top_non_initiating" isMessageVisible="false">
+        <dc:Bounds x="340" y="100" width="170" height="22"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ConfirmCarrierBand" bpmnElement="Carrier" choreographyActivityShape="ConfirmShape"
+                       participantBandKind="bottom_initiating" isMessageVisible="true">
+        <dc:Bounds x="340" y="178" width="170" height="22"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="EndShape" bpmnElement="End"><dc:Bounds x="560" y="135" width="30" height="30"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="BeginEdge" bpmnElement="BeginQuotation"><di:waypoint x="60" y="150"/><di:waypoint x="100" y="150"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="ContinueEdge" bpmnElement="ContinueShipment"><di:waypoint x="270" y="150"/><di:waypoint x="340" y="150"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="FinishEdge" bpmnElement="FinishShipment"><di:waypoint x="510" y="150"/><di:waypoint x="560" y="150"/></bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

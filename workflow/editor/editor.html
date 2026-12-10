@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>RaftDB BPMN Editor</title>
+  <link rel="stylesheet" href="editor.css">
+  <script defer src="document.js"></script>
+  <script defer src="events.js"></script>
+  <script defer src="executable.js"></script>
+  <script defer src="choreography.js"></script>
+  <script defer src="authoring.js"></script>
+  <script defer src="conversations.js"></script>
+  <script defer src="editor.js"></script>
+</head>
+<body>
+  <header>
+    <h1>RaftDB BPMN Editor</h1>
+    <div class="toolbar">
+      <label>New <select id="new-type"><option value="process">Process</option><option value="collaboration">Collaboration</option>
+        <option value="globalConversation">Global conversation</option><option value="choreography">Choreography</option></select></label>
+      <button id="new-model" type="button">Create BPMN</button>
+      <label class="button">Open BPMN<input id="open-file" type="file" accept=".bpmn,.xml,application/xml,text/xml"></label>
+      <label class="button">Open folder<input id="open-folder" type="file" webkitdirectory multiple></label>
+      <button id="save-file" type="button" disabled>Save BPMN</button>
+      <button id="save-folder" type="button" disabled>Export folder</button>
+    </div>
+  </header>
+  <main>
+    <section class="workspace" aria-label="Diagram workspace">
+      <div class="selectors">
+        <label>Document <select id="document" disabled></select></label>
+        <label>Diagram <select id="diagram" disabled></select></label>
+      </div>
+      <p id="status" role="status">Open a BPMN diagram or select the folder that contains its imports.</p>
+      <svg id="canvas" aria-label="BPMN diagram">
+        <defs>
+          <marker id="arrow" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+            <path d="M 0 0 L 8 4 L 0 8 Z"></path>
+          </marker>
+          <marker id="open-arrow" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto-start-reverse" markerUnits="userSpaceOnUse">
+            <path d="M 1 1 L 9 5 L 1 9 Z"></path>
+          </marker>
+          <marker id="open-circle" markerWidth="9" markerHeight="9" refX="1" refY="4.5" orient="auto" markerUnits="userSpaceOnUse">
+            <circle cx="4.5" cy="4.5" r="3.5"></circle>
+          </marker>
+        </defs>
+        <g id="drawing"></g>
+      </svg>
+    </section>
+    <aside aria-label="Element properties">
+      <section id="authoring" hidden aria-label="Authoring">
+        <h2>Authoring</h2>
+        <details id="collaboration-choreography" hidden>
+          <summary>Choreography in collaboration</summary>
+          <form id="attach-choreography">
+            <label>Choreography <select id="collaboration-choreography-choice"></select></label>
+            <button type="submit" id="attach-choreography-button">Include choreography</button>
+          </form>
+          <form id="map-choreography" hidden>
+            <label>Mapping <select id="choreography-mapping-kind"><option value="participant">Participant</option>
+              <option value="message">Message flow</option></select></label>
+            <label>Choreography element <select id="choreography-mapping-inner"></select></label>
+            <label>Collaboration element <select id="choreography-mapping-outer"></select></label>
+            <button type="submit" id="map-choreography-button">Apply mapping</button>
+          </form>
+        </details>
+        <details open>
+          <summary>Add element</summary>
+          <form id="shape-maker">
+            <label>Type <select id="shape-kind"></select></label>
+            <label id="scope-field"><span id="scope-caption">In</span> <select id="shape-scope"></select></label>
+            <button type="submit" class="primary">Add element</button>
+          </form>
+        </details>
+        <details>
+          <summary>Connect elements</summary>
+          <form id="edge-maker">
+            <label>Connection <select id="edge-kind">
+              <option value="sequenceFlow">Sequence flow</option>
+              <option value="messageFlow">Message flow</option>
+              <option value="association">Association</option>
+              <option value="dataInputAssociation">Data input association</option>
+              <option value="dataOutputAssociation">Data output association</option>
+              <option value="conversationLink">Conversation link</option>
+            </select></label>
+            <label>Source <select id="edge-source"></select></label>
+            <label>Target <select id="edge-target"></select></label>
+            <button type="submit" class="primary">Add connection</button>
+          </form>
+        </details>
+      </section>
+      <h2>Properties</h2>
+      <label>Element <select id="element" disabled></select></label>
+      <p id="empty">Select a shape or sequence flow.</p>
+      <form id="properties" hidden>
+        <label id="name-field">Label <input name="label" maxlength="1024"></label>
+        <label id="annotation-field" hidden>Annotation text <textarea name="annotation" rows="3" maxlength="1024"></textarea></label>
+        <label id="process-link" hidden>Pool process <select name="process"></select></label>
+        <label id="orientation" hidden>Pool or lane orientation <select name="orientation">
+          <option value="true">Horizontal</option><option value="false">Vertical</option>
+        </select></label>
+        <label id="lane-membership" hidden>Lane membership <select name="lane-membership" multiple></select></label>
+        <label id="call-link" hidden>Called element <input name="called-element"></label>
+        <fieldset id="choreography-fields" hidden>
+          <legend>Choreography interaction</legend>
+          <label>Top participant <select name="choreography-top"></select></label>
+          <label>Top participant name <input name="choreography-top-name" maxlength="1024"></label>
+          <label>Bottom participant <select name="choreography-bottom"></select></label>
+          <label>Bottom participant name <input name="choreography-bottom-name" maxlength="1024"></label>
+          <details>
+            <summary>Participant multiplicity</summary>
+            <label>Top minimum <input inputmode="numeric" maxlength="11" name="choreography-top-minimum"></label>
+            <label>Top maximum <input inputmode="numeric" maxlength="11" name="choreography-top-maximum"></label>
+            <label>Bottom minimum <input inputmode="numeric" maxlength="11" name="choreography-bottom-minimum"></label>
+            <label>Bottom maximum <input inputmode="numeric" maxlength="11" name="choreography-bottom-maximum"></label>
+            <small>A blank maximum has no limit.</small>
+          </details>
+          <label>Initiating participant <select name="choreography-initiator">
+            <option value="top">Top participant</option><option value="bottom">Bottom participant</option>
+          </select></label>
+          <label>Initiating message name <input name="choreography-request" maxlength="1024"></label>
+          <label class="toggle"><input name="choreography-request-visible" type="checkbox"> Show initiating message</label>
+          <label class="toggle"><input name="choreography-reply-present" type="checkbox"> Include return message</label>
+          <label>Return message name <input name="choreography-reply" maxlength="1024"></label>
+          <label class="toggle"><input name="choreography-reply-visible" type="checkbox"> Show return message</label>
+          <label>Choreography loop <select name="choreography-loop">
+            <option value="None">None</option><option value="Standard">Standard loop</option>
+            <option value="MultiInstanceParallel">Parallel multi-instance</option>
+            <option value="MultiInstanceSequential">Sequential multi-instance</option>
+          </select></label>
+        </fieldset>
+        <fieldset id="subchoreography-fields" hidden>
+          <legend id="subchoreography-legend">Sub-choreography participants</legend>
+          <label id="subchoreography-expand" class="toggle"><input name="subchoreography-expanded" type="checkbox"> Expand in this diagram</label>
+          <div id="subchoreography-members"></div>
+          <button type="button" id="add-choreography-band">Add participant band</button>
+          <label>Sub-choreography loop <select name="subchoreography-loop">
+            <option value="None">None</option><option value="Standard">Standard loop</option>
+            <option value="MultiInstanceParallel">Parallel multi-instance</option>
+            <option value="MultiInstanceSequential">Sequential multi-instance</option>
+          </select></label>
+        </fieldset>
+        <fieldset id="call-choreography-fields" hidden>
+          <legend>Called choreography</legend>
+          <label>Choreography definition <select name="called-choreography"></select></label>
+          <div id="call-choreography-mappings"></div>
+          <label class="toggle" id="edit-global-choreography"><input name="edit-global-choreography" type="checkbox"> Edit reusable task definition</label>
+          <div id="global-choreography-fields" hidden>
+            <label>Reusable task name <input name="global-choreography-title" maxlength="1024"></label>
+            <label>Initiating message <input name="global-choreography-request" maxlength="1024"></label>
+            <label>Return message <input name="global-choreography-response" maxlength="1024"></label>
+          </div>
+          <div id="call-choreography-messages" hidden>
+            <label class="toggle"><input name="call-choreography-request" type="checkbox"> Show initiating message</label>
+            <label class="toggle"><input name="call-choreography-response" type="checkbox"> Show return message</label>
+          </div>
+        </fieldset>
+        <label id="call-conversation" hidden>Called collaboration <input name="called-collaboration"></label>
+        <label id="conversation-messages" hidden>Grouped message flows <select multiple name="conversation-messages"></select></label>
+        <fieldset id="conversation-participants" hidden>
+          <legend>Participant mappings</legend>
+          <ul id="participant-mappings"></ul>
+          <label>Called participant <select name="inner-participant"></select></label>
+          <label>Local participant <select name="outer-participant"></select></label>
+          <button type="button" id="add-participant-mapping">Add participant mapping</button>
+        </fieldset>
+        <fieldset id="conversation-correlation" hidden>
+          <legend>Correlation keys</legend>
+          <ul id="correlation-keys"></ul>
+          <label>Key name <input name="correlation-name"></label>
+          <label>XPath for grouped messages <textarea name="correlation-xpath" rows="2"></textarea></label>
+          <button type="button" id="add-correlation">Add correlation key</button>
+        </fieldset>
+        <label id="object-name" hidden>Data object name <input name="object-name"></label>
+        <label id="schema-type" hidden>XML Schema type or element QName <input name="schema-type"></label>
+        <label id="service-operation" hidden>Service operation <input name="service-operation"></label>
+        <p id="service-binding" class="under-field" hidden></p>
+        <label id="wsdl-operation" hidden>Bind from local WSDL 2.0 <select name="wsdl-operation"></select></label>
+        <label id="store-link" hidden>Data store <select name="store"></select></label>
+        <label id="message-link" hidden>Message <select name="message"></select></label>
+        <label id="message-name" hidden>Message name <input name="message-name"></label>
+        <label id="association-direction" hidden>Direction <select name="association-direction">
+          <option value="None">None</option><option value="One">One-way</option><option value="Both">Two-way</option>
+        </select></label>
+        <label id="sequence-kind" hidden>Sequence flow <select name="sequence-kind">
+          <option value="unconditional">Unconditional</option><option value="conditional">Conditional</option>
+          <option value="default">Default</option>
+        </select></label>
+        <label id="condition" hidden>Condition <textarea name="condition" rows="2"></textarea></label>
+        <label id="event-gateway-type" hidden>Gateway event type <select name="event-gateway-type">
+          <option value="Exclusive">Exclusive</option><option value="Parallel">Parallel</option>
+        </select></label>
+        <label id="gateway-direction" hidden>Gateway direction <select name="gateway-direction">
+          <option value="Unspecified">Unspecified</option><option value="Converging">Converging</option>
+          <option value="Diverging">Diverging</option><option value="Mixed">Mixed</option>
+        </select></label>
+        <label id="exclusive-marker" class="toggle" hidden><input name="exclusive-marker" type="checkbox">
+          Show exclusive gateway marker</label>
+        <label id="gateway-instantiation" class="toggle" hidden><input name="gateway-instantiation" type="checkbox">
+          Instantiate the process</label>
+        <label id="loop-kind" hidden>Loop marker <select name="loop-kind">
+          <option value="none">None</option><option value="standard">Standard loop</option>
+          <option value="parallel">Parallel multi-instance</option><option value="sequential">Sequential multi-instance</option>
+        </select></label>
+        <label id="loop-condition" hidden>XPath loop condition <textarea name="loop-condition" rows="2"></textarea></label>
+        <label id="loop-cardinality" hidden>XPath loop cardinality <textarea name="loop-cardinality" rows="2"></textarea></label>
+        <label id="loop-completion" hidden>XPath completion condition <textarea name="loop-completion" rows="2"></textarea></label>
+        <label id="task-implementation" hidden>Task implementation <input name="task-implementation"></label>
+        <fieldset id="script-task" hidden>
+          <legend>Script definition</legend>
+          <label>Script format <input name="script-format"></label>
+          <label>Script <textarea name="script-body" rows="3"></textarea></label>
+        </fieldset>
+        <label id="complex-activation" hidden>XPath gateway activation <textarea name="complex-activation" rows="2"></textarea></label>
+        <fieldset id="ad-hoc" hidden>
+          <legend>Ad-hoc subprocess</legend>
+          <label>Ordering <select name="ad-hoc-ordering"><option value="Parallel">Parallel</option>
+            <option value="Sequential">Sequential</option></select></label>
+          <label>XPath completion <textarea name="ad-hoc-completion" rows="2"></textarea></label>
+        </fieldset>
+        <label id="transaction-method" hidden>Transaction method <input name="transaction-method"></label>
+        <label id="trigger-timer-kind" hidden>Timer kind <select name="trigger-timer-kind">
+          <option value="">Unspecified</option><option value="timeDate">Date</option>
+          <option value="timeDuration">Duration</option><option value="timeCycle">Cycle</option>
+        </select></label>
+        <label id="trigger-expression" hidden>Trigger expression <textarea name="trigger-expression" rows="2"></textarea></label>
+        <label id="trigger-reference" hidden>Event reference <input name="trigger-reference"></label>
+        <label id="trigger-link" hidden>Link name <input name="trigger-link"></label>
+        <details>
+          <summary>Documentation</summary>
+          <label>Documentation text <textarea name="documentation" rows="2"></textarea></label>
+        </details>
+        <fieldset id="shape-fields" hidden>
+          <legend>Shape bounds</legend>
+          <div class="coordinates">
+            <label>X <input name="shape-x" type="number" step="any"></label>
+            <label>Y <input name="shape-y" type="number" step="any"></label>
+            <label>Width <input name="shape-width" type="number" min="0.01" step="any"></label>
+            <label>Height <input name="shape-height" type="number" min="0.01" step="any"></label>
+          </div>
+        </fieldset>
+        <fieldset id="route-fields" hidden>
+          <legend>Route waypoints</legend>
+          <div id="waypoints"></div>
+          <button type="button" id="add-waypoint">Add bend</button>
+        </fieldset>
+        <fieldset id="xpath-fields" hidden>
+          <legend>XPath data mapping</legend>
+          <label>Transformation <textarea name="xpath-transformation" rows="2"></textarea></label>
+          <div id="xpath-assignments"></div>
+          <button type="button" id="add-xpath-assignment">Add assignment</button>
+        </fieldset>
+        <fieldset>
+          <legend>Label bounds</legend>
+          <label class="toggle"><input id="position-label" type="checkbox"> Use explicit label bounds</label>
+          <div id="label-fields" class="coordinates" hidden>
+            <label>X <input name="label-x" type="number" step="any"></label>
+            <label>Y <input name="label-y" type="number" step="any"></label>
+            <label>Width <input name="label-width" type="number" min="0.01" step="any"></label>
+            <label>Height <input name="label-height" type="number" min="0.01" step="any"></label>
+          </div>
+        </fieldset>
+        <button type="submit" class="primary">Apply changes</button>
+        <button type="button" id="delete-element">Delete element</button>
+      </form>
+    </aside>
+  </main>
+</body>
+</html>
