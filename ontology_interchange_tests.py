@@ -566,6 +566,7 @@ def verify_object_targets(request, write, draft, publish):
     shape, = preview["shapes"]
     assert (shape["targetPredicate"], shape["targetEndpoint"], shape["class"], shape["predicate"]) == (
         "review-of", "object", "order", "approved-by")
+    assert shape["severity"] == SH + "Violation"
     published = publish("order-review-objects")
     spec_export = {"op": "ontologyExport", **scope, "format": "nquads-v1", "revision": published}
     nquads = request(spec_export)["document"]
