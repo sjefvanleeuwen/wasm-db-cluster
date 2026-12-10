@@ -479,8 +479,8 @@ def verify_subject_targets(request, write, draft, publish):
         issue, = result["results"]
         assert issue == {"shape": shape["id"], "shapeIri": shape["shapeIri"], "focus": subject,
                          "predicate": "approved-by", "targetPredicate": "needs-review",
-                         "component": SH + "MinCountConstraintComponent", "observed": 0, "minCount": 1,
-                         "messages": shape["messages"]}
+                         "component": SH + "MinCountConstraintComponent", "severity": SH + "Warning",
+                         "observed": 0, "minCount": 1, "messages": shape["messages"]}
 
     def named(id_, predicate, subject, object_, start, stop):
         return write("ontologyAssert", **scope, assertion=id_, predicate=predicate, subject=subject, object=object_,
