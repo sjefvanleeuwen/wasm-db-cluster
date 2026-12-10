@@ -127,7 +127,7 @@ class Translator {
   std::string name;
   std::map<std::string,xmlNode*> paths;
  };
- std::string catch_,set_name_,binding_namespace_;
+ std::string continuation_receive_,set_name_,binding_namespace_;
  std::vector<CorrelationProperty> properties_;
  std::set<std::string> correlation_messages_;
  std::set<QName> mapped_correlation_types_;
@@ -236,7 +236,7 @@ class Translator {
     if(!start_.empty())unsupported(element,"Only one Message Start Event is supported");
     start_=id;
    }else if(is(element,"endEvent"))++ends;
-   else if(!is(element,"task")&&!is(element,"sendTask")&&!is(element,"serviceTask")&&
+   else if(!is(element,"task")&&!is(element,"sendTask")&&!is(element,"receiveTask")&&!is(element,"serviceTask")&&
            !is(element,"intermediateCatchEvent")&&!gateway(element))
     unsupported(element,"Flow node is outside this BPEL profile");
    if(!graph_.emplace(id,Node{element,{},{}}).second)unsupported(element,"Duplicate flow node");
@@ -310,10 +310,11 @@ class Translator {
     unsupported(flow,"Expected two addressed incoming messages from the conversation participant");
    if(!correlation_messages_.insert(message).second)unsupported(flow,"The two conversation messages need distinct declarations");
    if(target!=start_){
-    if(!catch_.empty()||!is(graph_.at(target).xml,"intermediateCatchEvent")||
-       !one(graph_.at(target).xml,model,"messageEventDefinition",false))
-     unsupported(flow,"Expected a Message Catch after the Message Start");
-    catch_=target;
+    auto* receiver=graph_.at(target).xml;
+    const bool message_catch=is(receiver,"intermediateCatchEvent")&&one(receiver,model,"messageEventDefinition",false);
+    if(!continuation_receive_.empty()||(!message_catch&&!is(receiver,"receiveTask")))
+     unsupported(flow,"Expected a Message Catch or Receive Task after the Message Start");
+    continuation_receive_=target;
    }
   }
   auto* key=one(conversation,model,"correlationKey");
@@ -534,9 +535,12 @@ class Translator {
    unsupported(binding,"Message does not match the BPMN operation input");
   const auto partner_id=partner(owner,interface,ws.port,inbound,receiving,response);
 
-  auto* io=receiving?owner:one(owner,model,"ioSpecification");
+  auto* io=event?owner:one(owner,model,"ioSpecification");
   if(service)element_kinds(io,model,{"documentation","dataInput","dataOutput","inputSet","outputSet"});
-  else if(!receiving)element_kinds(io,model,{"documentation","dataInput","inputSet","outputSet"});
+  else if(!event&&receiving){
+   element_kinds(io,model,{"documentation","dataOutput","inputSet","outputSet"});
+   element_kinds(one(io,model,"inputSet"),model,{"documentation"});
+  }else if(!receiving)element_kinds(io,model,{"documentation","dataInput","inputSet","outputSet"});
   const auto data=message_port_binding(owner,io,ws.input,receiving);
   const auto variable=message_variable(owner,ws.input,"_message");
   if(!receiving)copy(parent,data,variable,ws.input.part,false);
@@ -569,8 +573,8 @@ class Translator {
 
  void correlate(xmlNode* activity,xmlNode* owner,const Message& message,const std::string& id,bool start) {
   if(start&&set_name_.empty())return;
-  if(set_name_.empty()||(!start&&checked_id(owner)!=catch_))
-   unsupported(owner,"An intermediate message requires the mapped BPMN correlation conversation");
+  if(set_name_.empty()||(!start&&checked_id(owner)!=continuation_receive_))
+   unsupported(owner,"A non-instantiating receive requires the mapped BPMN correlation conversation");
   if(!mapped_correlation_types_.insert(message.message).second)
    unsupported(owner,"The conversation requires separate WSDL message types");
   for(const auto& property:properties_){
@@ -625,6 +629,13 @@ class Translator {
    element_kinds(node,model,{"documentation","incoming","outgoing","messageEventDefinition",
                               "dataOutput","dataOutputAssociation","outputSet"});
    emit_message(node,parent,one(node,model,"messageEventDefinition"),true);
+  }else if(is(node,"receiveTask")){
+   const auto technology=attr(node,"implementation");
+   if(!technology.empty()&&technology!="##WebService")unsupported(node,"Message tasks require the WSDL implementation");
+   const auto instantiate=attr(node,"instantiate");
+   if(!instantiate.empty()&&instantiate!="false"&&instantiate!="0")unsupported(node,"Only non-instantiating Receive Tasks are supported");
+   element_kinds(node,model,{"documentation","incoming","outgoing","ioSpecification","dataOutputAssociation"});
+   emit_message(node,parent,nullptr,true);
   }else if(is(node,"sendTask")||is(node,"serviceTask")){
    const auto technology=attr(node,"implementation");
    if(!technology.empty()&&technology!="##WebService")unsupported(node,"Message tasks require the WSDL implementation");
@@ -738,7 +749,7 @@ class Translator {
     current=close.outgoing.front().target;
    }else{
     if(is(node.xml,"serviceTask")&&!stop.empty())unsupported(node.xml,"Service Task response writes require a sequential path");
-    if(current==catch_&&!stop.empty())unsupported(node.xml,"Correlated receives require a sequential path");
+    if(current==continuation_receive_&&!stop.empty())unsupported(node.xml,"Correlated receives require a sequential path");
     leaf(node.xml,sequence);
     if(node.outgoing.empty()){
      if(!stop.empty())unsupported(node.xml,"Gateway branch ended before its matching merge");

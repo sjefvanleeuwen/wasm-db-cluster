@@ -322,6 +322,38 @@ def check_correlation(mapper, fixture, work):
     return artifact, bindings
 
 
+def check_receive_task(mapper, fixture, work, process, bindings):
+    model = (fixture / 'intake.bpmn').read_text(encoding='utf-8')
+    first = model.index('<bpmn:intermediateCatchEvent id="catchNotice"')
+    close = '</bpmn:intermediateCatchEvent>'
+    last = model.index(close, first) + len(close)
+    task = '''<bpmn:receiveTask id="catchNotice" instantiate="false" operationRef="tns:followUpOperation" messageRef="tns:Notice">
+      <bpmn:ioSpecification>
+        <bpmn:dataOutput id="noticeOut" itemSubjectRef="tns:NoticeItem"/>
+        <bpmn:inputSet/>
+        <bpmn:outputSet><bpmn:dataOutputRefs>noticeOut</bpmn:dataOutputRefs></bpmn:outputSet>
+      </bpmn:ioSpecification>
+      <bpmn:dataOutputAssociation><bpmn:sourceRef>noticeOut</bpmn:sourceRef><bpmn:targetRef>noticeData</bpmn:targetRef></bpmn:dataOutputAssociation>
+    </bpmn:receiveTask>'''
+    variant = model[:first] + task + model[last:]
+    directory = work / 'receive-task'
+    directory.mkdir()
+    shutil.copyfile(fixture / 'contract.wsdl', directory / 'contract.wsdl')
+    source = directory / 'intake.bpmn'
+    source.write_text(variant, encoding='utf-8')
+    companion = directory / bindings.name
+    assert convert(mapper, source, '--bindings', companion) == process.read_bytes()
+    assert companion.read_bytes() == bindings.read_bytes()
+    reject_models(mapper, directory, [
+        (variant.replace('instantiate="false"', 'instantiate="true"'), 'Only non-instantiating Receive Tasks'),
+        (variant.replace('instantiate="false"', 'implementation="urn:not-wsdl"'), 'Message tasks require the WSDL implementation'),
+        (variant.replace('itemSubjectRef="tns:NoticeItem"/>\n        <bpmn:inputSet',
+                         'itemSubjectRef="tns:OrderItem"/>\n        <bpmn:inputSet'), 'must match the WSDL message part'),
+    ], '--bindings', directory / 'invalid.wsdl')
+    print('PASS: correlated non-instantiating Receive Task produces the same BPEL and WSDL as the Message Catch')
+    return source
+
+
 def validate_schema(document, schema_path):
     lib = ctypes.CDLL(ctypes.util.find_library('xml2'))
     pointer = ctypes.c_void_p
@@ -619,12 +651,14 @@ def main():
         service_source, service_output = check_service(args.mapper, args.fixture, work)
         correlated_fixture = args.fixture / 'correlated'
         correlated_output, bindings = check_correlation(args.mapper, correlated_fixture, work)
+        receive_source = check_receive_task(args.mapper, correlated_fixture, work, correlated_output, bindings)
         if args.bpmn_schema:
             validate_schema(args.fixture / 'intake.bpmn', args.bpmn_schema)
             validate_schema(exclusive_source, args.bpmn_schema)
             validate_schema(timer_source, args.bpmn_schema)
             validate_schema(service_source, args.bpmn_schema)
             validate_schema(correlated_fixture / 'intake.bpmn', args.bpmn_schema)
+            validate_schema(receive_source, args.bpmn_schema)
             print('PASS: all source fixtures conform to the BPMN XML schema')
         if args.schema:
             assert args.xml_schema
