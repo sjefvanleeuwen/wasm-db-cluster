@@ -34,6 +34,7 @@ if [[ "$mode" == wasi ]]; then
       RANLIB="$WASI_SDK_PATH/bin/llvm-ranlib" \
       ./configure \
       --host=wasm32-wasi --prefix="$iconv_prefix" --enable-static --disable-shared --disable-nls
+    cp libcharset/include/localcharset.h include/localcharset.h
     make -C lib --jobs=2 libiconv.la
     mkdir -p "$iconv_prefix/lib" "$iconv_prefix/include"
     cp lib/.libs/libiconv.a "$iconv_prefix/lib/libiconv.a"
