@@ -62,6 +62,8 @@
               <option value="sequenceFlow">Sequence flow</option>
               <option value="messageFlow">Message flow</option>
               <option value="association">Association</option>
+              <option value="dataInputAssociation">Data input association</option>
+              <option value="dataOutputAssociation">Data output association</option>
             </select></label>
             <label>Source <select id="edge-source"></select></label>
             <label>Target <select id="edge-target"></select></label>
@@ -77,6 +79,8 @@
         <label id="annotation-field" hidden>Annotation text <textarea name="annotation" rows="3" maxlength="1024"></textarea></label>
         <label id="process-link" hidden>Pool process <select name="process"></select></label>
         <label id="call-link" hidden>Called element <input name="called-element"></label>
+        <label id="object-name" hidden>Data object name <input name="object-name"></label>
+        <label id="store-link" hidden>Data store <select name="store"></select></label>
         <label id="association-direction" hidden>Direction <select name="association-direction">
           <option value="None">None</option><option value="One">One-way</option><option value="Both">Two-way</option>
         </select></label>

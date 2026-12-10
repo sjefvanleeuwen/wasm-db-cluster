@@ -2,7 +2,7 @@
 
 const BpmnEditorAuthoring = (() => {
   const { MODEL, BPMNDI, DI, DC, attribute, bounds, child, children, create, parse, resolve,
-    reindex, setNumbers } = BpmnEditorDocument;
+    reindex, setNumbers, isDataAssociation, routeEndpoints } = BpmnEditorDocument;
   const types = {
     startEvent: ['Start event', 36, 36],
     task: ['Task', 108, 72],
@@ -15,11 +15,15 @@ const BpmnEditorAuthoring = (() => {
     parallelGateway: ['Parallel gateway', 48, 48],
     endEvent: ['End event', 36, 36],
     participant: ['Pool', 680, 180],
+    lane: ['Lane', 650, 124],
+    dataObjectReference: ['Data object', 43, 58],
+    dataStoreReference: ['Data store', 62, 54],
     textAnnotation: ['Text annotation', 150, 68]
   };
   const activities = new Set(['task', 'userTask', 'serviceTask', 'callActivity', 'subProcess']);
   const flowNodes = new Set([...activities, 'startEvent', 'endEvent', 'exclusiveGateway', 'parallelGateway']);
   const artifacts = new Set(['association', 'textAnnotation', 'group']);
+  const dataShapes = new Set(['dataObjectReference', 'dataStoreReference']);
   const afterFlow = new Set(['resourceRole', 'performer', 'humanPerformer', 'potentialOwner', 'correlationSubscription', 'supports']);
   const removableReferences = new Set(['incoming', 'outgoing', 'flowNodeRef']);
   const dependentReferences = new Set(['attachedToRef', 'calledElement', 'dataObjectRef', 'dataStoreRef',
@@ -74,6 +78,7 @@ const BpmnEditorAuthoring = (() => {
     model.setAttribute('id', makeId(document, type));
     for (const [key, value] of Object.entries(attributes)) model.setAttribute(key, value);
     const before = Array.from(parent.children).find(child => {
+      if (local(parent, 'definitions')) return child.namespaceURI === BPMNDI || local(child, 'relationship');
       if (child.namespaceURI !== MODEL) return false;
       if (local(parent, 'collaboration')) {
         if (type === 'participant') return !['documentation', 'extensionElements', 'participant'].includes(child.localName);
@@ -120,6 +125,21 @@ const BpmnEditorAuthoring = (() => {
     return null;
   }
 
+  function flowScope(node) {
+    for (let parent = node; parent; parent = parent.parentElement) {
+      if (local(parent, 'process') || local(parent, 'subProcess')) return parent;
+    }
+    return null;
+  }
+
+  function directLaneIds(lane) {
+    return children(lane, MODEL, 'flowNodeRef').map(ref => ref.textContent.trim());
+  }
+
+  function isHorizontal(shape) {
+    return !['0', 'false'].includes(attribute(shape?.element, 'isHorizontal'));
+  }
+
   function scopes(document, diagramIndex, entries, shapeKind = '') {
     const { scope } = diagramScope(document, diagramIndex);
     const choices = [];
@@ -130,6 +150,8 @@ const BpmnEditorAuthoring = (() => {
         const process = participantProcess(document, entry.model);
         if (process) choices.push([indexId(process), semanticName(entry.model)]);
       } else if (local(entry.model, 'subProcess') && ['true', '1'].includes(attribute(entry.element, 'isExpanded'))) {
+        choices.push([entry.id, semanticName(entry.model)]);
+      } else if (local(entry.model, 'lane') && (shapeKind === 'lane' || flowNodes.has(types[shapeKind]?.[3] ?? shapeKind))) {
         choices.push([entry.id, semanticName(entry.model)]);
       }
     }
@@ -147,10 +169,11 @@ const BpmnEditorAuthoring = (() => {
     const containerBounds = container ? bounds(container.geometry) : null;
     const parentModel = container && (container.model.localName === 'participant'
       ? participantProcess(container.document, container.model) : container.model);
+    const laneMembers = local(parentModel, 'lane') ? new Set(directLaneIds(parentModel)) : null;
     const occupied = entries.filter(entry => entry.kind === 'shape' &&
-      (!container || entry.model.parentElement === parentModel)).map(entry => bounds(entry.geometry));
-    const x0 = containerBounds ? containerBounds.x + 54 : 50;
-    const y0 = containerBounds ? containerBounds.y + 24 : 70;
+      (!container || entry.model.parentElement === parentModel || laneMembers?.has(entry.id))).map(entry => bounds(entry.geometry));
+    const x0 = containerBounds ? containerBounds.x + (isHorizontal(container) ? 54 : 24) : 50;
+    const y0 = containerBounds ? containerBounds.y + (isHorizontal(container) ? 24 : 54) : 70;
     const columns = containerBounds ? Math.max(1, Math.floor((containerBounds.width - 56) / 145)) : 5;
     for (let i = 0; ; i += 1) {
       const x = x0 + (i % columns) * 145;
@@ -179,6 +202,59 @@ const BpmnEditorAuthoring = (() => {
     plane.setAttribute('bpmnElement', indexId(model));
   }
 
+  function laneSet(document, parent) {
+    const name = local(parent, 'lane') ? 'childLaneSet' : 'laneSet';
+    const existing = child(parent, MODEL, name);
+    if (existing) return existing;
+    const node = create(parent, MODEL, 'bpmn', name);
+    node.setAttribute('id', makeId(document, name));
+    const before = !local(parent, 'lane') && Array.from(parent.children).find(child =>
+      child.namespaceURI === MODEL && ![
+        'documentation', 'extensionElements', 'supportedInterfaceRef', 'ioSpecification', 'ioBinding', 'incoming',
+        'outgoing', 'auditing', 'monitoring', 'property', 'dataInputAssociation', 'dataOutputAssociation',
+        'resourceRole', 'performer', 'humanPerformer', 'potentialOwner', 'standardLoopCharacteristics',
+        'multiInstanceLoopCharacteristics', 'laneSet'
+      ].includes(child.localName));
+    parent.insertBefore(node, before || null);
+    return node;
+  }
+
+  function addLane(document, plane, parent, container, entries) {
+    const set = laneSet(document, parent);
+    const area = container ? bounds(container.geometry) : { x: 42, y: 42, width: 680, height: 140 };
+    const horizontal = isHorizontal(container);
+    const axis = horizontal ? 'y' : 'x';
+    const size = horizontal ? 'height' : 'width';
+    const siblings = entries.filter(entry => local(entry.model, 'lane') && entry.model.parentElement === set);
+    const offset = siblings.reduce((end, entry) => {
+      const box = bounds(entry.geometry);
+      return Math.max(end, box[axis] + box[size]);
+    }, area[axis]);
+    const box = horizontal ? { x: area.x + (container ? 30 : 0), y: offset, width: area.width - (container ? 30 : 0),
+      height: siblings.length ? 124 : area.height } : {
+      x: offset, y: area.y + (container ? 30 : 0), width: siblings.length ? 124 : area.width, height: area.height - (container ? 30 : 0)
+    };
+    if (container && box[axis] + box[size] > area[axis] + area[size])
+      setNumbers(container.geometry, { [size]: box[axis] + box[size] - area[axis] });
+    const model = addModel(document, set, 'lane', { name: 'Lane' });
+    const before = Array.from(plane.children).find(element => {
+      const ref = readRef(document, element, 'bpmnElement');
+      return !local(ref, 'participant') && !(local(parent, 'lane') && ref === parent) &&
+        !(local(parent, 'subProcess') && ref === parent) && !siblings.some(entry => entry.model === ref);
+    });
+    const shape = addDi(document, plane, model, 'BPMNShape', before ?? null);
+    shape.setAttribute('isHorizontal', String(horizontal));
+    setNumbers(shape.appendChild(create(shape, DC, 'dc', 'Bounds')), box);
+    changed(document);
+    return indexId(model);
+  }
+
+  function addLaneMember(lane, node) {
+    const reference = create(lane, MODEL, 'bpmn', 'flowNodeRef');
+    reference.textContent = indexId(node);
+    lane.insertBefore(reference, child(lane, MODEL, 'childLaneSet') || null);
+  }
+
   function addShape(document, diagramIndex, entries, type, scopeId) {
     const { plane, scope } = diagramScope(document, diagramIndex);
     if (!plane || !palette(document, diagramIndex).some(([kind]) => kind === type)) throw new Error('Choose a supported element type.');
@@ -201,7 +277,15 @@ const BpmnEditorAuthoring = (() => {
       throw new Error('Choose a process or link a pool to a process first.');
     const container = entries.find(entry => entry.model === parent ||
       local(entry.model, 'participant') && participantProcess(document, entry.model) === parent);
-    const model = addModel(document, parent, modelType, type === 'textAnnotation' ? {} : { name: label });
+    if (type === 'lane') return addLane(document, plane, parent, container, entries);
+    const isLane = local(parent, 'lane');
+    const modelParent = isLane ? flowScope(parent) : parent;
+    const attributes = type === 'textAnnotation' ? {} : { name: label };
+    if (type === 'dataObjectReference') attributes.dataObjectRef = indexId(addModel(document, modelParent, 'dataObject', { name: label }));
+    if (type === 'dataStoreReference') attributes.dataStoreRef =
+      indexId(addModel(document, document.xml.documentElement, 'dataStore', { name: label }));
+    const model = addModel(document, modelParent, modelType, attributes);
+    if (isLane) addLaneMember(parent, model);
     if (type === 'textAnnotation') model.appendChild(create(model, MODEL, 'bpmn', 'text')).textContent = label;
     const shape = addDi(document, plane, model, 'BPMNShape');
     if (modelType === 'subProcess') {
@@ -277,14 +361,17 @@ const BpmnEditorAuthoring = (() => {
     const dy = value.y - previous.y;
     const container = local(entry.model, 'participant') ? participantProcess(document, entry.model)
       : local(entry.model, 'subProcess') ? entry.model : null;
-    const members = container ? entries.filter(candidate => candidate !== entry && candidate.kind === 'shape' &&
-      container.contains(candidate.model)) : [];
+    const laneMembers = local(entry.model, 'lane') ? new Set([entry.model, ...entry.model.querySelectorAll('*')]
+      .filter(model => local(model, 'lane')).flatMap(directLaneIds)) : null;
+    const members = entries.filter(candidate => candidate !== entry && candidate.kind === 'shape' &&
+      (container?.contains(candidate.model) || (laneMembers && (laneMembers.has(candidate.id) || entry.model.contains(candidate.model)))));
     if ((value.width < previous.width || value.height < previous.height) && members.some(member => {
       const box = bounds(member.geometry);
       return box.x - previous.x + box.width > value.width || box.y - previous.y + box.height > value.height;
     })) throw new Error('Pool bounds must contain its visible process elements.');
     const owner = processOf(entry.model);
-    const containingShape = entries.find(candidate => local(candidate.model, 'subProcess') &&
+    const lane = entries.find(candidate => local(candidate.model, 'lane') && directLaneIds(candidate.model).includes(entry.id));
+    const containingShape = lane ?? entries.find(candidate => local(candidate.model, 'subProcess') &&
       candidate.model === entry.model.parentElement) ?? (owner && entries.find(candidate => local(candidate.model, 'participant') &&
       participantProcess(document, candidate.model) === owner));
     if (containingShape && (dx || dy || value.width !== previous.width || value.height !== previous.height)) {
@@ -299,8 +386,7 @@ const BpmnEditorAuthoring = (() => {
         BpmnEditorDocument.moveShape(member, { ...box, x: box.x + dx, y: box.y + dy }, entries);
       }
       for (const edge of entries) {
-        if (edge.kind !== 'edge' || !memberIds.has(attribute(edge.model, 'sourceRef')) ||
-            !memberIds.has(attribute(edge.model, 'targetRef'))) continue;
+        if (edge.kind !== 'edge' || !routeEndpoints(edge.model).every(id => memberIds.has(id))) continue;
         for (const node of edge.geometry.slice(1, -1)) {
           const point = BpmnEditorDocument.point(node);
           setNumbers(node, { x: point.x + dx, y: point.y + dy });
@@ -312,11 +398,60 @@ const BpmnEditorAuthoring = (() => {
     BpmnEditorDocument.moveShape(entry, value, entries);
   }
 
+  function insertBeforeKinds(parent, node, permittedBefore) {
+    const before = Array.from(parent.children).find(child =>
+      child.namespaceURI === MODEL && !permittedBefore.includes(child.localName));
+    parent.insertBefore(node, before ?? null);
+    return node;
+  }
+
+  function semanticChild(parent, type, value) {
+    const node = create(parent, MODEL, 'bpmn', type);
+    node.textContent = value;
+    return node;
+  }
+
+  function dataPort(document, activity, output) {
+    const flowNodeChildren = ['documentation', 'extensionElements', 'auditing', 'monitoring', 'categoryValueRef', 'incoming', 'outgoing'];
+    const io = child(activity, MODEL, 'ioSpecification') ??
+      insertBeforeKinds(activity, create(activity, MODEL, 'bpmn', 'ioSpecification'), flowNodeChildren);
+    const ioChildren = ['documentation', 'extensionElements', 'dataInput'];
+    if (output) ioChildren.push('dataOutput');
+    const kind = output ? 'dataOutput' : 'dataInput';
+    const port = insertBeforeKinds(io, create(io, MODEL, 'bpmn', kind), ioChildren);
+    port.setAttribute('id', makeId(document, kind));
+    port.setAttribute('name', output ? 'Output' : 'Input');
+    const inputSet = child(io, MODEL, 'inputSet') ??
+      insertBeforeKinds(io, create(io, MODEL, 'bpmn', 'inputSet'), ['documentation', 'extensionElements', 'dataInput', 'dataOutput', 'inputSet']);
+    const outputSet = child(io, MODEL, 'outputSet') ?? io.appendChild(create(io, MODEL, 'bpmn', 'outputSet'));
+    const set = output ? outputSet : inputSet;
+    const ref = `${kind}Refs`;
+    insertBeforeKinds(set, semanticChild(set, ref, indexId(port)), ['documentation', 'extensionElements', ref]);
+    return { port, flowNodeChildren };
+  }
+
+  function addDataAssociation(document, source, target, type) {
+    const output = type === 'dataOutputAssociation';
+    const activity = output ? source.model : target.model;
+    const data = output ? target.model : source.model;
+    if (!activities.has(activity.localName) || !dataShapes.has(data.localName) || activity.parentElement !== data.parentElement)
+      throw new Error('A data association joins an activity and a data object or store in the same scope.');
+    const { port, flowNodeChildren } = dataPort(document, activity, output);
+    const permitted = [...flowNodeChildren, 'ioSpecification', 'property', 'dataInputAssociation'];
+    if (output) permitted.push('dataOutputAssociation');
+    const association = insertBeforeKinds(activity, create(activity, MODEL, 'bpmn', type), permitted);
+    association.setAttribute('id', makeId(document, type));
+    association.append(semanticChild(association, 'sourceRef', indexId(output ? port : data)),
+      semanticChild(association, 'targetRef', indexId(output ? data : port)));
+    return association;
+  }
+
   function addConnection(document, diagramIndex, type, source, target) {
     const { scope, plane } = diagramScope(document, diagramIndex);
     if (!source || !target || source.kind !== 'shape' || target.kind !== 'shape')
       throw new Error('Select two diagram shapes.');
     let parent;
+    let model;
     if (type === 'sequenceFlow') {
       if (![source, target].every(entry => flowNodes.has(entry.model.localName)) ||
           local(source.model, 'endEvent') || local(target.model, 'startEvent'))
@@ -338,10 +473,12 @@ const BpmnEditorAuthoring = (() => {
       parent = source.model.parentElement === target.model.parentElement ? source.model.parentElement : scope;
       if (!['process', 'subProcess', 'collaboration'].includes(parent?.localName))
         throw new Error('Add the association to a process, subprocess or collaboration.');
+    } else if (['dataInputAssociation', 'dataOutputAssociation'].includes(type)) {
+      model = addDataAssociation(document, source, target, type);
     } else {
       throw new Error('Choose a supported connection type.');
     }
-    const model = addModel(document, parent, type, { sourceRef: source.id, targetRef: target.id });
+    model ??= addModel(document, parent, type, { sourceRef: source.id, targetRef: target.id });
     const edge = addDi(document, plane, model, 'BPMNEdge');
     for (const point of route(source, target)) setNumbers(edge.appendChild(create(edge, DI, 'di', 'waypoint')), point);
     changed(document);
@@ -349,7 +486,8 @@ const BpmnEditorAuthoring = (() => {
   }
 
   function isFlow(node) {
-    return ['sequenceFlow', 'messageFlow', 'association'].includes(node?.localName) && node.namespaceURI === MODEL;
+    return ['sequenceFlow', 'messageFlow', 'association', 'dataInputAssociation', 'dataOutputAssociation'].includes(node?.localName) &&
+      node.namespaceURI === MODEL;
   }
 
   function deletion(document, entry, entries) {
@@ -357,7 +495,9 @@ const BpmnEditorAuthoring = (() => {
     const removed = new Set([entry.model]);
     for (const node of entry.model.querySelectorAll('[id]')) if (node.namespaceURI === MODEL) removed.add(node);
     for (const node of document.index.values()) {
-      if (isFlow(node) && (removed.has(readRef(document, node, 'sourceRef')) || removed.has(readRef(document, node, 'targetRef'))))
+      if (isFlow(node) && (isDataAssociation(node)
+        ? routeEndpoints(node).some(ref => removed.has(document.index.get(ref)))
+        : removed.has(readRef(document, node, 'sourceRef')) || removed.has(readRef(document, node, 'targetRef'))))
         removed.add(node);
     }
     const cleanup = [];
@@ -392,6 +532,17 @@ const BpmnEditorAuthoring = (() => {
     return normalized;
   }
 
+  function dataStores(document) {
+    return rootNodes(document, 'dataStore');
+  }
+
+  function setDataStore(document, reference, value, name) {
+    if (value === '?new') value = indexId(addModel(document, document.xml.documentElement, 'dataStore', { name }));
+    if (value) reference.setAttribute('dataStoreRef', value);
+    else reference.removeAttribute('dataStoreRef');
+    changed(document);
+  }
+
   return { newDocument, palette, scopes, addShape, moveShape, addConnection, availableProcesses, participantProcess,
-    verifyPoolChange, setPool, deletion, verifyCalledElement };
+    verifyPoolChange, setPool, deletion, verifyCalledElement, dataStores, setDataStore };
 })();

@@ -6,7 +6,8 @@ const BpmnEditorDocument = (() => {
   const DI = 'http://www.omg.org/spec/DD/20100524/DI';
   const DC = 'http://www.omg.org/spec/DD/20100524/DC';
   const SHAPES = new Set(['startEvent', 'endEvent', 'task', 'userTask', 'serviceTask', 'callActivity',
-    'exclusiveGateway', 'parallelGateway', 'participant', 'subProcess', 'textAnnotation']);
+    'exclusiveGateway', 'parallelGateway', 'participant', 'subProcess', 'textAnnotation', 'lane',
+    'dataObjectReference', 'dataStoreReference']);
   const BOUNDS = ['x', 'y', 'width', 'height'];
 
   function children(node, ns, name) {
@@ -109,6 +110,18 @@ const BpmnEditorDocument = (() => {
     return target;
   }
 
+  function isDataAssociation(model) {
+    return ['dataInputAssociation', 'dataOutputAssociation'].includes(model?.localName);
+  }
+
+  function routeEndpoints(model) {
+    if (model.localName === 'dataInputAssociation')
+      return [child(model, MODEL, 'sourceRef')?.textContent.trim(), attribute(model.parentElement, 'id')];
+    if (model.localName === 'dataOutputAssociation')
+      return [attribute(model.parentElement, 'id'), child(model, MODEL, 'targetRef')?.textContent.trim()];
+    return [attribute(model, 'sourceRef').trim(), attribute(model, 'targetRef').trim()];
+  }
+
   function diagram(document, index) {
     const node = document.diagrams[index];
     const plane = child(node, BPMNDI, 'BPMNPlane');
@@ -134,7 +147,8 @@ const BpmnEditorDocument = (() => {
         const source = document.index.get(attribute(model, 'sourceRef').trim());
         const plainFlow = model?.localName === 'sequenceFlow' && !child(model, MODEL, 'conditionExpression') &&
           attribute(source, 'default') !== id;
-        if ((plainFlow || ['messageFlow', 'association'].includes(model?.localName)) && geometry.length >= 2 && geometry.every(point)) {
+        if ((plainFlow || isDataAssociation(model) || ['messageFlow', 'association'].includes(model?.localName)) &&
+            geometry.length >= 2 && geometry.every(point)) {
           entries.push({ ...base, geometry, kind: 'edge' });
           continue;
         }
@@ -151,8 +165,9 @@ const BpmnEditorDocument = (() => {
     const dy = value.y - previous.y;
     for (const edge of entries) {
       if (edge.kind !== 'edge') continue;
-      for (const [ref, waypoint] of [['sourceRef', edge.geometry[0]], ['targetRef', edge.geometry.at(-1)]]) {
-        if (attribute(edge.model, ref).trim() !== entry.id) continue;
+      const [source, target] = routeEndpoints(edge.model);
+      for (const [ref, waypoint] of [[source, edge.geometry[0]], [target, edge.geometry.at(-1)]]) {
+        if (ref !== entry.id) continue;
         const endpoint = point(waypoint);
         setNumbers(waypoint, {
           x: value.x + (endpoint.x - previous.x) * value.width / previous.width,
@@ -191,7 +206,8 @@ const BpmnEditorDocument = (() => {
     if (entry.model.localName === 'textAnnotation') {
       const text = child(entry.model, MODEL, 'text') ?? entry.model.appendChild(create(entry.model, MODEL, 'bpmn', 'text'));
       if (text.textContent !== name) text.textContent = name;
-    } else if (attribute(entry.model, 'name') !== name) entry.model.setAttribute('name', name);
+    } else if (!isDataAssociation(entry.model) && attribute(entry.model, 'name') !== name)
+      entry.model.setAttribute('name', name);
     if (geometry) {
       entry.label ??= entry.element.appendChild(create(entry.element, BPMNDI, 'bpmndi', 'BPMNLabel'));
       entry.labelBounds ??= entry.label.appendChild(create(entry.label, DC, 'dc', 'Bounds'));
@@ -244,6 +260,7 @@ const BpmnEditorDocument = (() => {
   }
 
   return { MODEL, BPMNDI, DI, DC, children, child, attribute, bounds, point, create, setNumbers,
-    parse, resolve, resolveImported, reindex, diagram, moveShape, moveWaypoint, insertWaypoint, removeWaypoint,
+    parse, resolve, resolveImported, reindex, diagram, isDataAssociation, routeEndpoints,
+    moveShape, moveWaypoint, insertWaypoint, removeWaypoint,
     setLabel, missingImports, exportFile };
 })();

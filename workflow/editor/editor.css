@@ -79,6 +79,7 @@ fieldset { margin: 12px 0; padding: 8px; border: 1px solid #d6deea; border-radiu
 #open-arrow path, #open-circle circle { stroke: #34425a; fill: #fff; }
 .shape { fill: #fff; stroke: #34425a; stroke-width: 1.7; cursor: move; }
 .pool { fill: #f7f9fc; }
+.lane { fill: #fff; }
 .subprocess { fill: #f7f9fc; }
 .annotation { fill: #fff; fill-opacity: .03; stroke-linecap: square; }
 .end-event { stroke-width: 4; }
