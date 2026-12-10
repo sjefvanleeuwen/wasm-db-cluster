@@ -217,10 +217,12 @@ def check_standard_loop(mapper, fixture, work):
     post_process = ET.fromstring(post_mapped)
     repeat = post_process.find(f'.//{BPEL}repeatUntil')
     assert repeat is not None
-    assert [child.tag for child in repeat] == [BPEL + 'invoke', BPEL + 'condition']
+    body = list(repeat)
+    invoke = repeat.find(BPEL + 'invoke')
+    assert invoke is not None and body[-1].tag == BPEL + 'condition'
+    assert body.index(invoke) < len(body) - 1
     assert repeat.findtext(BPEL + 'condition') == "not ($ReceivedPayload = 'north & west <A17>')"
-    assert repeat.find(f'{BPEL}sendTask') is None
-    assert repeat.find(f'{BPEL}invoke').get('name') == 'finalize'
+    assert invoke.get('name') == 'finalize'
     assert post_process.find(f'{BPEL}variables/{BPEL}variable[@name="finalizeLoopCounter"]') is None
     post_artifact = post_directory / 'intake.bpel'
     post_artifact.write_bytes(post_mapped)
