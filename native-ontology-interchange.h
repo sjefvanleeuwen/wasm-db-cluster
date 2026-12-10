@@ -488,6 +488,17 @@ static J messages(ModelGraph& graph,const std::string& shape,const std::string& 
  }
  return result;
 }
+static std::string severity(ModelGraph& graph,const std::string& shape,const std::string& shape_graph){
+ const auto entries=graph.values(shape,iri(shacl,"severity"));
+ require(entries.size()<=1&&(entries.empty()||(!entries.front()->literal&&entries.front()->graph==shape_graph)),
+         "SHACL severity must be a single IRI in its shape graph");
+ if(entries.empty())return iri(shacl,"Violation");
+ const auto& value=entries.front()->object;
+ require(value==iri(shacl,"Info")||value==iri(shacl,"Warning")||value==iri(shacl,"Violation"),
+         "SHACL profile supports only sh:Info, sh:Warning, and sh:Violation severities");
+ return value;
+}
+
 static const Quad* shape_parameter(ModelGraph& graph,const std::string& node,const std::string& predicate,
                                    const std::string& shape_graph){
  const auto values=graph.values(node,predicate);
@@ -609,6 +620,8 @@ static Model compile(const Dataset& data){
   (void)display_label(graph,term,"");
   require(graph.values(term,iri(shacl,"message")).empty(),
           "SHACL messages on NodeShape are unsupported; declare them on PropertyShape");
+  require(graph.values(term,iri(shacl,"severity")).empty(),
+          "SHACL severity on NodeShape is unsupported; declare it on PropertyShape");
   auto fields=graph.values(term,iri(shacl,"property"));
   require(!fields.empty(),"SHACL node shape needs a property shape");
   for(const auto* field:fields){
@@ -627,6 +640,7 @@ static Model compile(const Dataset& data){
             {"class",focus_class},{"predicate",relationships.at(path->object)}};
    if(!target_class)shape["targetPredicate"]=target_predicate;
    if(object_target)shape["targetEndpoint"]="object";
+   shape["severity"]=severity(graph,property_shape,field->graph);
    auto shape_messages=messages(graph,property_shape,field->graph);
    if(!shape_messages.empty())shape["messages"]=std::move(shape_messages);
    if(auto constraint=graph.one(property_shape,iri(shacl,"class"))){
