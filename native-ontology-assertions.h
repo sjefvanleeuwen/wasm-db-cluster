@@ -277,6 +277,12 @@ static void validate_references(Host& host){
   }
  }
 }
+static J visible_assertion(const Policy& policy,const J& value,bool historical){
+ auto visible=policy.read(assertion_policy,value,historical);
+ for(const char* field:{"assertion","subject","predicate","object","direction","asserted"})
+  if(!visible.contains(field))return nullptr;
+ return visible;
+}
 static J read(Db& db,const J& body,const Policy& policy,I rev,double from,double to,bool historical){
  require(from<to,"Invalid assertion lookup interval");
  require(policy.tenant_is(body.at("tenant").get<std::string>()),"Assertion lookup denied");
@@ -290,11 +296,8 @@ static J read(Db& db,const J& body,const Policy& policy,I rev,double from,double
  for(const auto& row:data){
   const auto& value=row.stored.at("value");
   if(value.at("asserted")==false&&!include_retracted)continue;
-  auto visible=policy.read(assertion_policy,value,historical);
-  bool traversable=true;
-  for(const char* field:{"assertion","subject","predicate","object","direction","asserted"})
-   if(!visible.contains(field))traversable=false;
-  if(!traversable)continue;
+  auto visible=visible_assertion(policy,value,historical);
+  if(visible.is_null())continue;
   const double start=std::max(row.from,from),end=std::min(row.to,to);
   const auto endpoint_revision=value.at("asserted")==true?rev:value.at("recordingRevision").get<I>();
   const auto subjects=endpoint_spans(db,value,rel.subject_relation,"subject",endpoint_revision,start,end,&policy,historical,work);

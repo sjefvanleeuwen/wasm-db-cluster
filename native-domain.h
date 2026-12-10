@@ -228,6 +228,7 @@ static i32 sql_execute(Host&,bool);static int sql_managed(Host&,const std::strin
 #include "native-ontology-schema.h"
 #include "native-ontology-assertions.h"
 #include "native-ontology-dependencies.h"
+#include "native-ontology-reasoning.h"
 static Host parse_command(Db& db,I request,const std::string& raw,bool replicated){
  using namespace native_query;using namespace native_domain;
  require(raw.size()<(replicated?512u:65537u),"Command size invalid");auto j=parse(raw);auto op=j.at("op").get<std::string>();
@@ -295,7 +296,11 @@ static i32 domain_execute(Host& c,i32 op){
  if(op==1)return sql_execute(c,false);if(op!=0)return -1;
  if(c.securityOp==native_ontology::security_operation)return guard([&]{return native_ontology::execute(c);});
  if(c.securityOp==native_ontology_schema::security_operation)return guard([&]{return native_ontology_schema::execute(c);});
- if(c.securityOp==native_ontology_assertions::security_operation)return guard([&]{return native_ontology_assertions::execute(c);});
+ if(c.securityOp==native_ontology_assertions::security_operation)return guard([&]{
+  const int result=native_ontology_assertions::execute(c);
+  if(result==0)native_ontology_reasoning::refresh(c);
+  return result;
+ });
  if(c.securityOp==native_ontology_dependencies::security_operation)return guard([&]{return native_ontology_dependencies::execute(c);});
  SecContext context{c};if(sec)return -1;sec=&context;
  try{int rc=state_security(c.securityOp);sec=nullptr;return rc;}catch(...){sec=nullptr;throw;}

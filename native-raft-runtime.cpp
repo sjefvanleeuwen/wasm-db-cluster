@@ -269,7 +269,7 @@ static void install_application(Db& db,const Snapshot& snap){
  if(db.scalar("SELECT COALESCE(MAX(tx),0) FROM temporal_transactions")>snap.index||
     db.scalar("SELECT COUNT(*) FROM temporal_transactions WHERE tx<1 OR request_id<1 OR recorded_at NOT BETWEEN -8640000000000000 AND 8640000000000000 OR logical>9007199254740991")||
     db.scalar("SELECT COUNT(*) FROM local_receipts r LEFT JOIN temporal_transactions t ON t.tx=r.log_index AND t.request_id=r.request_id WHERE t.tx IS NULL OR r.outcome NOT IN ('applied','rejected: authorization denied','rejected: security already initialized','rejected: temporal referential integrity','rejected: mixed managed and generic writes','rejected: idempotency key conflict','rejected: stale SQL snapshot','rejected: temporal SQL schema or constraint violation','rejected: use temporal SQL for managed relations','rejected: missing item or quantity out of range','rejected: invalid transfer',"
-      "'rejected: ontology catalog conflict','rejected: ontology draft not validated','rejected: ontology draft not reviewed','rejected: incomplete ontology draft','rejected: invalid ontology definition',"
+      "'rejected: ontology catalog conflict','rejected: ontology draft not validated','rejected: ontology draft not reviewed','rejected: incomplete ontology draft','rejected: invalid ontology definition','rejected: minimum relationship cardinality unsupported',"
       "'rejected: ontology schema conflict','rejected: invalid ontology schema','rejected: ontology schema constraint',"
       "'rejected: ontology dependency conflict','rejected: ontology dependency limit')")||
     db.scalar("SELECT COUNT(*) FROM temporal_transactions t LEFT JOIN local_receipts r ON r.log_index=t.tx AND r.request_id=t.request_id WHERE r.request_id IS NULL")||
@@ -1067,7 +1067,8 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
   const bool schemaLookup=native_ontology_schema::lookup(op);
   const bool assertionLookup=native_ontology_assertions::lookup(op);
   const bool dependencyLookup=native_ontology_dependencies::lookup(op);
-  bool reading=op=="query"||op=="export"||catalogLookup||schemaLookup||assertionLookup||dependencyLookup;
+  const bool inferenceLookup=native_ontology_reasoning::lookup(op);
+  bool reading=op=="query"||op=="export"||catalogLookup||schemaLookup||assertionLookup||dependencyLookup||inferenceLookup;
   if(b.contains("actor")||b.contains("ts")||b.contains("lc"))throw std::runtime_error("Reserved field");
   J cmd={{"actor",actor},{"ts",ts}};
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
@@ -1086,6 +1087,7 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
    else if(schemaLookup)b=native_ontology_schema::lookup_body(b);
    else if(assertionLookup)b=native_ontology_assertions::lookup_body(b);
    else if(dependencyLookup)b=native_ontology_dependencies::lookup_body(b);
+   else if(inferenceLookup)b=native_ontology_reasoning::lookup_body(b);
    else if(b.contains("view")){
     const bool snapshot=b.size()==4&&b.contains("at");
     const bool interval=b.size()==5&&b.contains("from")&&b.contains("to");
@@ -1214,6 +1216,10 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
   if(native_ontology_assertions::lookup(b.at("op").get<std::string>())){
    if(!policy.tenant_is(b.at("tenant").get<std::string>()))return client_error(403,"Authorization denied");
    return client_result(200,native_ontology_assertions::read(node->db,b,policy,dataRev,from,to,historical));
+  }
+  if(native_ontology_reasoning::lookup(b.at("op").get<std::string>())){
+   if(!policy.tenant_is(b.at("tenant").get<std::string>()))return client_error(403,"Authorization denied");
+   return client_result(200,native_ontology_reasoning::read(node->db,b,policy,dataRev,from,to,historical));
   }
   if(b.contains("view"))return client_materialized_view(b,{dataRev,from,to,snapshot},policy);
   bool exporting=b.at("op")=="export";

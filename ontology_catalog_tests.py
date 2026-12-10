@@ -8,7 +8,7 @@ def encoded_parts(model):
     return [data[i:i+96].hex() for i in range(0, len(data), 96)]
 
 
-def verify_catalog(api, token, leader, until, call, start, stop):
+def verify_catalog(api, token, leader, until, call, start, stop, temporal_record):
     root = token("root")
     sequence = 0
 
@@ -184,6 +184,9 @@ def verify_catalog(api, token, leader, until, call, start, stop):
     assert tenant_b["tenant"] == "B" and tenant_b["author"] == "tenant-b-author"
     assert version(reader, "v1") == v1
 
+    from ontology_reasoning_tests import verify_reasoning
+    verify_after_snapshot = verify_reasoning(request, token, temporal_record)
+
     leader_before = until(leader)
     compacted = call(leader_before, "compact")
     assert compacted["base"] >= v2["publicationRevision"], compacted
@@ -191,6 +194,7 @@ def verify_catalog(api, token, leader, until, call, start, stop):
     until(lambda: True if call(lagging, "status")["base"] >= compacted["base"] else None)
     stop(leader_before)
     assert version(reader, "v1") == v1 and version(reader, "v2") == v2
+    verify_after_snapshot()
     start(leader_before)
 
     write("secIdentity", root, subject="model-reader", value=None)

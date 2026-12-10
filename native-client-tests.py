@@ -1,5 +1,5 @@
 # Authenticated native HTTPS client integration, real Raft processes.
-import base64,http.client,json,select,socket,ssl,subprocess,sys,tempfile,time
+import base64,http.client,json,select,socket,sqlite3,ssl,subprocess,sys,tempfile,time
 from pathlib import Path
 exe=str(Path(sys.argv[1]).resolve())
 def b64(b):return base64.urlsafe_b64encode(b).rstrip(b'=').decode()
@@ -82,7 +82,17 @@ with tempfile.TemporaryDirectory() as d:
         submit('secPolicy',actor='root',key='deny-secret',value={'effect':'deny','action':'read','role':'writer','table':'records','columns':['secret']})
         if '--ontology-catalog' in sys.argv[2:]:
             from ontology_catalog_tests import verify_catalog
-            verify_catalog(api,token,leader,until,call,start,stop)
+            def temporal_record(relation, key, revision):
+                db=p/f'node{until(leader)}.sqlite'
+                with sqlite3.connect(db.as_uri()+'?mode=ro', uri=True) as conn:
+                    rows=conn.execute(
+                        'SELECT value_json FROM temporal_versions WHERE relation=? AND entity_key=? '
+                        'AND tx_from<=? AND (tx_to IS NULL OR tx_to>?)',
+                        (relation,key,revision,revision),
+                    ).fetchall()
+                assert len(rows)==1,(relation,key,revision,rows)
+                return json.loads(rows[0][0])
+            verify_catalog(api,token,leader,until,call,start,stop,temporal_record)
             sys.exit(0)
         if '--ontology-schema' in sys.argv[2:]:
             from ontology_schema_tests import verify_schema

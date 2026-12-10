@@ -137,6 +137,47 @@ struct Definition {
  J terms;
  std::map<std::string,J> stable;
 };
+struct UnsupportedMinimumCardinality {};
+
+static J rule_binding(const J& term,const std::map<std::string,J>& terms){
+ require(term.is_object(),"Invalid rule");
+ const auto kind=sec_name(term.at("kind"));
+ J identity={{"kind","rule"},{"rule",kind}};
+ const auto reference=[&](const char* field,const char* target)->const J&{
+  const auto id=sec_name(term.at(field));
+  auto found=terms.find(id);
+  require(found!=terms.end()&&found->second.at("kind")==target,"Invalid ontology rule reference");
+  identity[field]=id;
+  return found->second;
+ };
+ if(kind=="subclass"||kind=="subproperty"){
+  require(term.size()==4,"Invalid hierarchy rule fields");
+  const char* type=kind=="subclass"?"class":"relationship";
+  reference("child",type);
+  reference("parent",type);
+ }else if(kind=="inverse"){
+  require(term.size()==4,"Invalid inverse rule fields");
+  const auto& original=reference("relationship","relationship");
+  const auto& inverse=reference("inverse","relationship");
+  require(original.at("source")==inverse.at("target")&&original.at("target")==inverse.at("source"),
+          "Inverse relationships must have reversed endpoint classes");
+ }else if(kind=="symmetric"||kind=="transitive"){
+  require(term.size()==3,"Invalid relationship rule fields");
+  const auto& relation=reference("relationship","relationship");
+  require(relation.at("source")==relation.at("target"),"Relationship rule requires one endpoint class");
+ }else if(kind=="compose"){
+  require(term.size()==5,"Invalid composition rule fields");
+  const auto& left=reference("left","relationship");
+  const auto& right=reference("right","relationship");
+  const auto& output=reference("result","relationship");
+  require(left.at("target")==right.at("source")&&left.at("source")==output.at("source")&&
+          right.at("target")==output.at("target"),"Composition relationships must have compatible endpoint classes");
+ }else{
+  require(false,"Unsupported ontology rule kind");
+ }
+ return identity;
+}
+
 static Definition definition(const std::string& source){
  auto contents=native_query::parse(source);
  require(contents.is_object()&&contents.size()==4,"Invalid ontology definition fields");
@@ -169,6 +210,7 @@ static Definition definition(const std::string& source){
   text(term.at("name"),120);
  }
  for(const auto& term:contents.at("relationships")){
+  if(term.contains("minTargets"))throw UnsupportedMinimumCardinality{};
   require(term.is_object()&&term.size()==4+term.contains("maxTargets"),"Invalid relationship fields");
   auto from=sec_name(term.at("source")),to=sec_name(term.at("target"));
   require(refers(from,"class")&&refers(to,"class"),"Invalid relationship endpoints");
@@ -178,12 +220,7 @@ static Definition definition(const std::string& source){
   text(term.at("name"),120);
  }
  for(const auto& term:contents.at("rules")){
-  require(term.is_object()&&term.size()==4,"Invalid rule fields");
-  auto rule=sec_name(term.at("kind")),child=sec_name(term.at("child")),parent=sec_name(term.at("parent"));
-  require(rule=="subclass"||rule=="subproperty","Invalid hierarchy rule");
-  auto target_kind=rule=="subclass"?"class":"relationship";
-  require(refers(child,target_kind)&&refers(parent,target_kind),"Invalid hierarchy rule terms");
-  add(sec_name(term.at("id")),J{{"kind","rule"},{"rule",rule},{"child",child},{"parent",parent}});
+  add(sec_name(term.at("id")),rule_binding(term,result.stable));
  }
  for(const auto* group:groups){
   auto& terms=contents.at(group);
@@ -243,6 +280,7 @@ static int execute(Host& host){
  if(source.empty())return reject(host,"rejected: incomplete ontology draft");
  Definition catalog;
  try{catalog=definition(source);}
+ catch(const UnsupportedMinimumCardinality&){return reject(host,"rejected: minimum relationship cardinality unsupported");}
  catch(const std::exception&){return reject(host,"rejected: invalid ontology definition");}
  const auto prefix=key(draft,"catalog")+":";
  std::vector<std::pair<std::string,J>> new_terms;
