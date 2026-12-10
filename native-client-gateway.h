@@ -11,6 +11,9 @@
 #include <sstream>
 #include <charconv>
 #include <nlohmann/json.hpp>
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+#include "native-identity-dashboard.h"
+#endif
 class NativeClientGateway {
 public:
  using J=nlohmann::json;using Clock=std::chrono::steady_clock;
@@ -44,13 +47,18 @@ private:
   while(Clock::now()<deadline){pollfd p{fd,events,0};int n=poll(&p,1,50);if(n>0)return bool(p.revents&events);if(n<0&&errno!=EINTR)return false;}return false;
  }
  static bool sslwait(SSL* s,int rc,int fd,Clock::time_point deadline){int e=SSL_get_error(s,rc);return e==SSL_ERROR_WANT_READ?waitfd(fd,POLLIN,deadline):e==SSL_ERROR_WANT_WRITE?waitfd(fd,POLLOUT,deadline):false;}
- static void send_response(SSL* s,int fd,int status,const J& response){
-  auto body=response.dump();if(body.size()>4*1024*1024){status=413;body="{\"error\":\"Response limit\"}";}
-  std::string message="HTTP/1.1 "+std::to_string(status)+(status==200?" OK":status==202?" Accepted":" Error")+"\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: "+std::to_string(body.size())+"\r\n\r\n"+body;
+ static void send_http(SSL* s,int fd,int status,const char* contentType,const std::string& body,const char* extra=""){
+  std::string message="HTTP/1.1 "+std::to_string(status)+(status==200?" OK":status==202?" Accepted":" Error")+
+   "\r\nContent-Type: "+contentType+"\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"+extra+
+   "Connection: close\r\nContent-Length: "+std::to_string(body.size())+"\r\n\r\n"+body;
   auto deadline=Clock::now()+std::chrono::seconds(2);
   for(size_t offset=0;offset<message.size()&&Clock::now()<deadline;){int rc=SSL_write(s,message.data()+offset,int(message.size()-offset));if(rc>0)offset+=rc;else if(!sslwait(s,rc,fd,deadline))break;}
   // Signal the end of the response before closing the TCP socket.
   for(;;){int rc=SSL_shutdown(s);if(rc>=0||!sslwait(s,rc,fd,deadline))break;}
+ }
+ static void send_response(SSL* s,int fd,int status,const J& response){
+  auto body=response.dump();if(body.size()>4*1024*1024){status=413;body="{\"error\":\"Response limit\"}";}
+  send_http(s,fd,status,"application/json",body);
  }
  void serve(int fd){
   struct Close{int fd;~Close(){::close(fd);}}close{fd};
@@ -65,16 +73,38 @@ private:
   try{
    if(end>12288)throw std::runtime_error("Header limit");
    std::istringstream input(bytes.substr(0,end));std::string line;std::getline(input,line);
-   if(line!="POST /v1/execute HTTP/1.1\r")throw std::runtime_error("Unsupported endpoint");
+   const bool execute=line=="POST /v1/execute HTTP/1.1\r";
+   bool membership=false,html=false,script=false;
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+   membership=line=="GET /v1/membership HTTP/1.1\r";
+   html=line=="GET /identity HTTP/1.1\r";
+   script=line=="GET /identity.js HTTP/1.1\r";
+#endif
+   if(!execute&&!membership&&!html&&!script)throw std::runtime_error("Unsupported endpoint");
    std::map<std::string,std::string> headers;
    while(std::getline(input,line)){if(!line.empty()&&line.back()=='\r')line.pop_back();auto pos=line.find(':');if(pos==std::string::npos||!pos)throw std::runtime_error("Invalid header");auto name=line.substr(0,pos);for(char& c:name)c=char(std::tolower(static_cast<unsigned char>(c)));auto value=line.substr(pos+1);auto first=value.find_first_not_of(" \t");if(first==std::string::npos)throw std::runtime_error("Empty header");if(!headers.emplace(name,value.substr(first)).second)throw std::runtime_error("Duplicate header");}
-   if(headers.count("transfer-encoding")||!headers.count("content-length"))throw std::runtime_error("Invalid framing");
-   size_t len=0;auto l=headers.at("content-length");auto r=std::from_chars(l.data(),l.data()+l.size(),len);if(r.ec!=std::errc()||r.ptr!=l.data()+l.size()||len>65536)throw std::runtime_error("Body limit");
+   if(headers.count("transfer-encoding")||(execute&&!headers.count("content-length")))throw std::runtime_error("Invalid framing");
+   size_t len=0;
+   if(auto found=headers.find("content-length");found!=headers.end()){
+    auto& length=found->second;auto parsed=std::from_chars(length.data(),length.data()+length.size(),len);
+    if(parsed.ec!=std::errc()||parsed.ptr!=length.data()+length.size()||len>65536||(!execute&&len))
+     throw std::runtime_error("Body limit");
+   }
    while(bytes.size()<end+4+len)if(!more(end+4+len))return;
    if(bytes.size()!=end+4+len)throw std::runtime_error("Invalid body framing");
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+   if(html||script){
+    constexpr char policy[]="Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; "
+     "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\nReferrer-Policy: no-referrer\r\n";
+    send_http(s.get(),fd,200,html?"text/html; charset=utf-8":"text/javascript; charset=utf-8",
+              html?raftdb_identity_dashboard::html:raftdb_identity_dashboard::script,policy);
+    return;
+   }
+#endif
    auto a=headers.find("authorization");if(a==headers.end()||a->second.rfind("Bearer ",0)!=0){send_response(s.get(),fd,401,{{"error","Unauthorized"}});return;}
    std::string token=a->second.substr(7),actor;try{actor=verify(token);}catch(...){send_response(s.get(),fd,401,{{"error","Unauthorized"}});return;}
-   auto body=gateway_parse(bytes.substr(end+4));if(!body.is_object())throw std::runtime_error("Invalid request");
+   auto body=membership?J{{"op","membershipStatus"}}:gateway_parse(bytes.substr(end+4));
+   if(!body.is_object())throw std::runtime_error("Invalid request");
    auto q=std::make_shared<Request>();q->actor=actor;q->token=token;q->body=std::move(body);q->deadline=Clock::now()+std::chrono::seconds(4);
    {std::lock_guard<std::mutex> g(mutex);queued=q;}
    std::unique_lock<std::mutex> g(q->mutex);q->cv.wait_until(g,q->deadline,[&]{return q->done||stop;});

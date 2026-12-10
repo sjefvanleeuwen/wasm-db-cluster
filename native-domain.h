@@ -68,6 +68,7 @@ public:
   if(!ident.is_null()){auto fs=facts(db,POLICIES,revision,at,double(at)+1);require(fs.size()<=10000,"Policy count limit");for(auto& r:fs)rules.push_back(policy_value(r.value));}
  }
  bool present()const{return !ident.is_null();}
+ J read_context()const{return J::array({subject,ident,rules});}
  bool admin()const{if(!present())return false;for(const auto& r:ident.at("roles"))if(r=="security-admin")return true;return false;}
  std::set<std::string> columns(const std::string& table,const std::string& action,const J& row)const{
   std::set<std::string> out;if(!present()||!row.is_object()||!row.contains("tenant")||row["tenant"]!=ident["tenant"])return out;
@@ -153,6 +154,9 @@ static J security_body(const J& j){
    const auto& m=j.at("membershipIntent");require(m.is_object(),"Invalid membership intent");
    auto op=m.at("op").get<std::string>();
    if(op=="membershipStatus")require(m.size()==1,"Invalid membership status intent");
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+   else if(op=="identityOperationStatus"){require(m.size()==2,"Invalid identity status intent");count(m.at("proposalIndex"),2,2147483646);}
+#endif
    else {require(op=="membershipPropose"&&m.size()==4,"Invalid membership proposal intent");count(m.at("targetMask"),1,127);count(m.at("expectedMask"),1,127);count(m.at("expectedConfigIndex"),0,2147483646);}
    body["membershipIntent"]=m;
   }
@@ -167,8 +171,8 @@ static J security_body(const J& j){
     const auto v=m.at(field).get<std::string>();
     require(v.size()==64&&v.find_first_not_of("0123456789abcdef")==std::string::npos&&v.find_first_not_of('0')!=std::string::npos,"Invalid identity fingerprint");
    };
-   if(op=="identityChallenge"||op=="identityStage"){
-    require(m.size()==(op=="identityStage"?6:5),"Invalid credential intent");count(m.at("slot"),0,6);
+   if(op=="identityChallenge"||op=="identityStage"||op=="identityEnroll"){
+    require(m.size()==(op=="identityChallenge"?5:6),"Invalid credential intent");count(m.at("slot"),0,6);
     auto epoch=m.at("expectedEpoch").get<std::string>();
     require(!epoch.empty()&&epoch.size()<=20&&epoch.find_first_not_of("0123456789")==std::string::npos&&(epoch.size()==1||epoch[0]!='0')&&(epoch.size()<20||epoch<="18446744073709551615"),"Invalid identity epoch");
     if(op=="identityChallenge"){

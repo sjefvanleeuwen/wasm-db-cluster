@@ -109,6 +109,8 @@ M3 state ABI v4: C++ typed structural command checks, recursive cascade control 
 
 ### Standalone native local runtime (M4 initial)
 
+See [Preview packages](PREVIEW.md) for the Linux native and Wasmer archives, a bitemporal quickstart, and local package verification.
+
 Build independently of Node.js with a C++17 compiler and SQLite development headers:
 
 ```sh
@@ -187,6 +189,10 @@ Build `core-dist/raftdb-raft-dynamic` or `wasi-dist/raftdb-wasi-dynamic-sidecar`
 ### Required local identity registry for dynamic hosts (R4b.1)
 
 Create a private persistent directory (chmod 700) outside the database volume, shared by the slots of this local cluster. Set `RAFTDB_IDENTITY_DIR=/absolute/path/to/identity-registry` for every dynamic native/Wasmer invocation. Only for the first start of an unused slot with no database, set `RAFTDB_IDENTITY_MODE=new`. Subsequent starts use the default `resume` (unset the variable or set it to resume). For a planned one-time upgrade of an intact R4a journal, use `adopt` instead of new; do not adopt backups or lost-disk replacements. Keep the same registry, canonical DB path, initial voter count, port and pins. Registry files are private and durable; a slot lease prevents duplicate processes on this host. Existing token, journal and identity binding must all match before voting. Do not delete or regenerate registry records to bypass a failure. The Wasmer dynamic launcher now receives the mode and token from its sidecar, not directly from an operator. This is not a distributed epoch fence and does not detect stale backups or stolen certificates. CI pending.
+
+### Read-only cluster identity dashboard (R4b.3)
+
+For the experimental native gateway or Wasmer sidecar, open `/identity` on the current leader's loopback HTTPS API port. Use the hostname on the gateway certificate and a browser that trusts its issuer. Enter a `security-admin` Bearer token to read committed membership, credential epochs, active and staged fingerprints, and transport policy. The page clears the token field after submission and requests a fresh authorized snapshot each time. The dedicated `GET /v1/membership` endpoint uses the same quorum and authorization checks as `membershipStatus`. See [RECOVERY.md](RECOVERY.md) for enrollment, rotation, and recovery procedures.
 
 ### Authenticated dynamic membership administration (R4b.2)
 

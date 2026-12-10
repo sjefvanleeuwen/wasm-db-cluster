@@ -74,6 +74,41 @@ with tempfile.TemporaryDirectory() as d:
         for action in ['read','write']:
             submit('secPolicy',actor='root',key=action,value={'effect':'allow','action':action,'role':'writer','table':'records','columns':'*'})
         submit('secPolicy',actor='root',key='deny-secret',value={'effect':'deny','action':'read','role':'writer','table':'records','columns':['secret']})
+        if '--profile-analytics' in sys.argv[2:]:
+            from analytics_profile import profile, workload
+            fixture=workload()
+            for action in ('read','history'):
+                submit('secPolicy',actor='root',key='analytics-'+action,
+                       value={'effect':'allow','action':action,'role':'writer','table':'analyticsSamples','columns':'*'})
+            size=fixture['batchSize']
+            for start in range(0,len(fixture['changes']),size):
+                revision=submit('temporal',changes=fixture['changes'][start:start+size])
+            auth=token()
+            def distributed_profile():
+                current=l
+                quorum_retries=0
+                def query(coordinates,plan):
+                    body={'op':'query','revision':revision,**coordinates,'plan':plan}
+                    def attempt():
+                        nonlocal current,quorum_retries
+                        if current is None:current=leader()
+                        if current is None:return None
+                        code,result=api(current,body,auth)
+                        if code==200:return result
+                        if code!=503 or not isinstance(result,dict) or result.get('error') not in (
+                                'Leader/quorum unavailable','Quorum unavailable; retry with same idempotency key'):
+                            raise RuntimeError((code,result))
+                        quorum_retries+=1
+                        current=None
+                        return None
+                    # Measure the complete successful read, including any
+                    # quorum retry, against the same pinned revision.
+                    return until(attempt)
+                report=profile(fixture,query,'three-native-raft-processes-https')
+                report['quorumRetries']=quorum_retries
+                return report
+            print(json.dumps(distributed_profile(),indent=2))
+            sys.exit(0)
         def change(k,tenant,v):return {'op':'set','table':'records','key':k,'from':0,'value':{'tenant':tenant,'v':v,'secret':99}}
         rev=submit('temporal',changes=[change('a','A',1),change('b','B',2)])
         tok=token();q={'op':'query','plan':{'op':'scan','table':'records'}}
@@ -89,6 +124,11 @@ with tempfile.TemporaryDirectory() as d:
         code,r=api(l,{**q,'plan':window},tok)
         assert code==200 and [x['values'] for x in r['rows']]==[{'tenant':'A','v':1,'n':1,'total':1}],(code,r)
         assert api(l,{**q,'plan':{**window,'orderBy':[{'field':'secret'}]}},tok)[0]==400
+        framed={**window,'frame':{'unit':'rows','start':1,'end':'unboundedFollowing'}}
+        code,r=api(l,{**q,'plan':framed},tok)
+        assert code==200 and len(r['rows'])==1 and r['rows'][0]['values']['total'] is None,(code,r)
+        hidden_frame={**framed,'measures':[{'fn':'sum','field':'secret','as':'hidden'}]}
+        assert api(l,{**q,'plan':hidden_frame},tok)[0]==400
         compiled={'op':'query','select':'SELECT v FROM records WHERE v >= ?','params':[1]}
         code,r=api(l,compiled,tok)
         assert code==200 and [x['values'] for x in r['rows']]==[{'v':1}],(code,r)
@@ -104,6 +144,47 @@ with tempfile.TemporaryDirectory() as d:
         submit('secPolicy',actor='root',key='history',value={'effect':'allow','action':'history','role':'writer','table':'records','columns':'*'})
         code,r=api(l,{**q,'plan':analytics,'revision':rev,'from':0,'to':100},tok)
         assert code==200 and r['rows']==[{'values':{'n':1,'total':1},'validFrom':0,'validTo':100}],(code,r)
+        submit('secIdentity',actor='root',subject='bob',value={'tenant':'B','roles':['writer']})
+        submit('secIdentity',actor='root',subject='carol',value={'tenant':'A','roles':['writer']})
+        for action in ['read','history','write']:
+            submit('secPolicy',actor='root',key='view-'+action,value={
+                'effect':'allow','action':action,'role':'writer','table':'MaterializedView','columns':'*'})
+        view_change={'op':'set','table':'MaterializedView','key':'sales','from':0,
+                     'value':{'tenant':'A','select':'SELECT COUNT(*) AS n, SUM(v) AS total FROM records'}}
+        code,published=api(l,{'op':'secWrite','ik':'views-0001','changes':[view_change]},tok)
+        assert code==200,(code,published)
+        view={'op':'query','view':'sales','revision':published['revision'],'at':50}
+        expected=[{'values':{'n':1,'total':1},'validFrom':50,'validTo':51}]
+        assert api(l,{'op':'query','view':'sales','at':50},tok)[0]==400
+        assert api(l,{**view,'plan':q['plan']},tok)[0]==400
+        assert api(l,{**view,'op':'export'},tok)[0]==400
+        for cache_hit in [False,True]:
+            code,r=api(l,view,tok)
+            assert code==200 and r['view']=='sales' and r['rows']==expected and r['cacheHit']==cache_hit,(code,r)
+        view_interval={'op':'query','view':'sales','revision':published['revision'],'from':0,'to':100}
+        for cache_hit in [False,True]:
+            code,r=api(l,view_interval,tok)
+            assert code==200 and r['cacheHit']==cache_hit and r['rows']==[
+                {'values':{'n':1,'total':1},'validFrom':0,'validTo':100}],(code,r)
+        code,r=api(l,view,token('carol'))
+        assert code==200 and r['rows']==expected and not r['cacheHit'],(code,r)
+        assert api(l,view,token('bob'))[0]==400
+        for table,field in [('records','v'),('MaterializedView','select')]:
+            submit('secPolicy',actor='root',key='view-deny',value={
+                'effect':'deny','action':'read','role':'writer','table':table,'columns':[field]})
+            assert api(l,view,tok)[0]==400
+            submit('secPolicy',actor='root',key='view-deny',value=None)
+        assert api(l,view,tok)[1]['rows']==expected
+        submit('secIdentity',actor='root',subject='carol',value=None)
+        assert api(l,view,token('carol'))[0]==403
+        updated={**view_change,'from':25,'to':75,'value':{'tenant':'A','select':'SELECT COUNT(*) AS n FROM records'}}
+        code,new_definition=api(l,{'op':'secWrite','ik':'views-0002','changes':[updated]},tok)
+        assert code==200,(code,new_definition)
+        code,r=api(l,{**view,'revision':new_definition['revision']},tok)
+        assert code==200 and r['rows']==[{'values':{'n':1},'validFrom':50,'validTo':51}],(code,r)
+        assert api(l,{**view_interval,'revision':new_definition['revision']},tok)[0]==400
+        code,r=api(l,{**view_interval,'revision':new_definition['revision'],'from':25,'to':75},tok)
+        assert code==200 and r['rows']==[{'values':{'n':1},'validFrom':25,'validTo':75}],(code,r)
         w={'op':'secWrite','ik':'client-0001','changes':[change('a','A',3)]}
         assert api(l,w,tok)[0]==200
         assert api(l,w,tok)[0]==200
@@ -131,8 +212,13 @@ with tempfile.TemporaryDirectory() as d:
         assert api(l,{'op':'query','plan':ontology},tok)[0]==400
         assert api(next(i for i in nodes if i!=l),q,tok)[0]==503
         stop(l);l=until(leader);assert api(l,q,tok)[0]==200
+        code,r=api(l,view,tok)
+        assert code==200 and r['rows']==expected and not r['cacheHit'],(code,r)
+        assert api(l,view,tok)[1]['cacheHit']
         other=next(i for i in nodes if i!=l);stop(other)
         assert api(l,q,tok)[0]==503
+        assert api(l,view,tok)[0]==503
+        print('PASS: authenticated materialized views, revision pinning, tenant isolation, policy revocation and leader failover')
         print('PASS: native HTTPS JWT RS256, tenant/column authorization, temporal history denial, idempotency, leader failover and fresh quorum read fence')
     finally:
         for i in list(nodes):stop(i)

@@ -20,6 +20,7 @@ on:
       - 'wasmer-local.sh'
       - 'wasmer-raft-guest.sh'
       - '.github/workflows/wasi.yml'
+      - '.github/actions/wasmer/**'
       - 'native-query.h'
       - 'native-materialized-view.h'
       - 'native-select.h'
@@ -28,6 +29,7 @@ on:
       - 'native-sql-tests.py'
       - 'native-domain-tests.py'
       - 'native-query-tests.py'
+      - 'analytics_profile.py'
       - 'native-raft-runtime.cpp'
       - 'native-client-gateway.h'
       - 'native-client-tests.py'
@@ -120,6 +122,7 @@ on:
       - 'native-sql-tests.py'
       - 'native-domain-tests.py'
       - 'native-query-tests.py'
+      - 'analytics_profile.py'
       - 'native-raft-runtime.cpp'
       - 'native-client-gateway.h'
       - 'native-client-tests.py'
@@ -203,6 +206,10 @@ jobs:
         uses: ./.github/actions/core
         with:
           force-tests: 'true'
+      - name: Profile standalone and distributed analytical queries
+        run: |
+          python3 analytics_profile.py core-dist/raftdb-local
+          python3 native-client-tests.py core-dist/raftdb-raft-local --profile-analytics
       - name: Publish versioned core build artifact
         uses: actions/upload-artifact@v4
         with:

@@ -57,6 +57,8 @@ int main(){
  assert(!identity_recovery_journal(seeded.data(),int(seeded.size()),3,10,4,0,15,9,5,4,1,8));
  assert(!identity_recovery_journal(seeded.data(),int(seeded.size()),3,7,4,0,7,6,5,4,1,8));
  assert(!identity_recovery_journal(seeded.data(),int(seeded.size()),3,10,4,0,7,9,3,4,1,8));
+ assert(!identity_recovery_journal(seeded.data(),int(seeded.size()),4,10,4,17,15,0,5,5,2,8));
+ assert(identity_recovery_journal(seeded.data(),int(seeded.size()),3,10,4,17,7,0,5,5,2,8));
  int length=identity_recovery_journal(seeded.data(),int(seeded.size()),3,10,4,17,7,9,5,5,2,8);
  assert(length>0&&journal==before); // offline serializer does not mutate or persist
  init(3,7,43);std::memcpy(reinterpret_cast<void*>(state_ptr()),seeded.data(),length);

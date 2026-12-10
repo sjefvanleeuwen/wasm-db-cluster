@@ -116,6 +116,21 @@ int main(){
  std::vector<unsigned char> authoritySig;assert(sign_recovery_message(authority.get(),wire,authoritySig));
  std::vector<RecoveryEndorsement> signedExports={{0,certificates[0].get(),endorsement},{1,certificates[1].get(),secondSig}};
  assert(verify(fromExport,floor,registry,checkpoint.snapshot,authority.get(),authoritySig,signedExports,now));
+ for(auto key:{"identityCompletions","replicatedIdentityCompletions"}){
+  payload[key]={2,10};
+  exported["snapshot"]=payload.dump();
+  assert(parse_recovery_checkpoint(exported.dump(),second));
+  assert(checkpoint_manifest(second,3,nonce,now,now+120,decoded)&&decoded.snapshotDigest!=fromExport.snapshotDigest);
+  for(const auto& invalid:{J{{"index",2}},J{2,11},J{2,2},J{3,2},J{2.0}}){
+   payload[key]=invalid;
+   exported["snapshot"]=payload.dump();
+   assert(!parse_recovery_checkpoint(exported.dump(),second));
+  }
+  payload.erase(key);
+ }
+ payload["identityCompletions"]={2};payload["replicatedIdentityCompletions"]={10};
+ exported["snapshot"]=payload.dump();assert(parse_recovery_checkpoint(exported.dump(),second));
+ payload.erase("identityCompletions");payload.erase("replicatedIdentityCompletions");
  payload["state"]=1;exported["snapshot"]=payload.dump();assert(parse_recovery_checkpoint(exported.dump(),second));
  assert(!endorse_recovery_checkpoint(second,fromExport,certificates[1].get(),keys[1].get(),now,secondSig));
  payload["membership"]={7,15,9};exported["snapshot"]=payload.dump();assert(!parse_recovery_checkpoint(exported.dump(),second));

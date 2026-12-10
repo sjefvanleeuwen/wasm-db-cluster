@@ -28,6 +28,10 @@ int main(){
   assert(!catchup_outbound(true,true,kind,4,7));
   assert(!catchup_inbound(false,false,kind,0,7));
   assert(!catchup_outbound(false,false,kind,0,7));
+  assert(admitted_learner_frame(24,7,kind,3,5,5)==(kind==4||kind==6));
+  assert(!admitted_learner_frame(24,7,kind,3,6,5));
+  assert(admitted_learner_frame(24,15,kind,3,6,5));
+  assert(admitted_learner_frame(24,7,kind,0,6,5));
  }
  assert(!registry.apply({3,2,Action::activate,candidate},15));
  assert(registry.apply({3,2,Action::activate,candidate},7));

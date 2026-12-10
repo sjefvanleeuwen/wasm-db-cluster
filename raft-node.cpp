@@ -169,7 +169,12 @@ static void receive(Msg m){
  else if(m.kind==2){if(m.term==s.term&&s.role==1&&m.a){s.ballots|=1<<j;event(4,i,j,count(s.ballots),s.term);if(quorum(configAt(s.len),s.ballots))win(i);}}
  else if(m.kind==3){
   if(m.term<s.term){send(4,i,j,s.term,0,m.a);return;}if(s.role!=0)follower(i,m.term);timer(i);
-  if(m.a<s.base||m.a>s.len||termAt(m.a)!=m.b){event(8,i,j,m.a);send(4,i,j,s.term,0,m.a,m.a<s.base?s.base+1:0);return;}
+  if(m.a<s.base||m.a>s.len||termAt(m.a)!=m.b){
+   event(8,i,j,m.a);
+   // Advertise the compacted boundary or the end of a missing suffix.
+   int retry=m.a<s.base?s.base+1:m.a>s.len?s.len+1:0;
+   send(4,i,j,s.term,0,m.a,retry);return;
+  }
   int k=m.a;bool dirty=false;
   if(m.d){if(k==2147483647)return;k++;if(k-s.base>L){send(4,i,j,s.term,0,m.a);return;}
    if(k<=s.len&&termAt(k)!=m.d){if(k<=s.commit){bad(4,i,k);return;}event(11,i,k,s.len,j);s.len=k-1;dirty=true;}
@@ -186,7 +191,11 @@ static void receive(Msg m){
  }
  else if(m.kind==4&&m.term==s.term&&s.role==2){
   if(m.a&&m.b<=s.len){s.match[j]=max(s.match[j],m.b);s.next[j]=max(s.next[j],s.match[j]+1);advance(i);}
-  else if(!m.a&&m.b==s.next[j]-1&&s.next[j]>s.match[j]+1){if(m.c>s.next[j]&&m.c<=s.len+1)s.next[j]=m.c;else s.next[j]--;}
+  else if(!m.a&&m.b==s.next[j]-1&&s.next[j]>s.match[j]+1){
+   if(m.c>s.next[j]&&m.c<=s.len+1)s.next[j]=m.c;
+   else if(m.c>0&&m.c<s.next[j])s.next[j]=max(s.match[j]+1,m.c);
+   else --s.next[j];
+  }
  }
  else if(m.kind==5){
   if(m.term<s.term)return;if(s.role!=0)follower(i,m.term);timer(i);
@@ -273,7 +282,7 @@ API int identity_recovery_journal(void* out,int capacity,int slot,int checkpoint
  if(!out||capacity<sizeFor(0)||slot<0||slot>=N||!validMask(voters)||(voters&(1<<slot))||
     checkpoint<=0||checkpoint>=2147483647||checkpointTerm<=0||term<checkpointTerm||term<floorTerm||
     floorTerm<0||floorVote< -1||floorVote>=N||(!floorTerm&&floorVote!=-1)||floorCommit<0||checkpoint<floorCommit||
-    configIndex<=0||configIndex>checkpoint)return 0;
+    configIndex<0||configIndex>checkpoint||(!configIndex&&voters!=initialMask))return 0;
  Node recovered{};recovered.magic=DYNAMIC_MAGIC;recovered.nodeId=slot;recovered.peers=N;recovered.up=1;
  recovered.role=0;recovered.term=term;recovered.vote=term==floorTerm?floorVote:-1;
  recovered.base=recovered.len=recovered.commit=recovered.applied=checkpoint;

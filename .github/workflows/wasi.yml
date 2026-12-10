@@ -5,13 +5,20 @@ on:
     branches: [main]
     paths:
       - 'native-query.h'
+      - 'native-domain.h'
+      - 'native-sql.h'
+      - 'native-raft-runtime.cpp'
+      - 'native-client-tests.py'
       - 'native-materialized-view.h'
       - 'native-query-tests.py'
+      - 'native-sql-tests.py'
+      - 'analytics_profile.py'
       - 'query-aggregate.h'
       - '.github/workflows/wasi.yml'
+      - '.github/actions/wasmer/**'
   workflow_run:
     workflows: ["RaftDB Core CI"]
-    types: [completed]
+    types: [in_progress]
     branches: [main]
   workflow_dispatch:
 permissions:
@@ -21,7 +28,10 @@ concurrency:
   cancel-in-progress: true
 jobs:
   wasi:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.head_repository.full_name == github.repository &&
+       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch'))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -45,10 +55,7 @@ jobs:
       - name: Build C++ and SQLite together for WASI
         run: bash build-wasi.sh
       - name: Install pinned Wasmer release
-        run: |
-          curl -fsSL --retry 3 https://get.wasmer.io -o "$RUNNER_TEMP/install-wasmer.sh"
-          bash "$RUNNER_TEMP/install-wasmer.sh" v7.5.0
-          echo "$HOME/.wasmer/bin" >> "$GITHUB_PATH"
+        uses: ./.github/actions/wasmer
       - name: Verify native kernel suite in Wasmer
         run: |
           wasmer --version
@@ -60,6 +67,8 @@ jobs:
           RAFTDB_SKIP_NATIVE_SPILL_TEST=1 python3 native-query-tests.py ./wasmer-local.sh
           python3 native-domain-tests.py ./wasmer-local.sh
           python3 native-sql-tests.py ./wasmer-local.sh
+      - name: Profile standalone Wasmer analytical queries
+        run: python3 analytics_profile.py --runtime wasmer ./wasmer-local.sh
       - uses: actions/setup-node@v4
         with:
           node-version: '22'

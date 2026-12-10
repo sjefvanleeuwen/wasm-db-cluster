@@ -1,11 +1,20 @@
 # Shared real-process test for the native dynamic host and Wasmer sidecar.
-# All seven TLS identities are pinned before bootstrap; only the initial
-# three voters are running. No JavaScript or simulated transport.
-import json, os, random, select, socket, subprocess, sys, tempfile, time, sqlite3, shutil, ssl as tls_ssl, http.client, base64
+# Only the initial three voters are running at bootstrap. The enrollment
+# scenario provisions the remaining slots with an explicit sparse genesis.
+import hashlib, json, os, random, select, socket, subprocess, sys, tempfile, time, sqlite3, shutil, ssl as tls_ssl, http.client, base64
 from pathlib import Path
-exe=str(Path(sys.argv[1]).resolve())
+current_exe=str(Path(sys.argv[1]).resolve())
+previous_exe=os.getenv('RAFTDB_PREVIOUS_IDENTITY_HOST')
+if previous_exe:previous_exe=str(Path(previous_exe).resolve())
+previous_module=os.getenv('RAFTDB_PREVIOUS_WASI_RAFT_MODULE')
+exe=previous_exe or current_exe
 experimental="--identity-experiment" in sys.argv[2:]
 rotation=experimental and "--rotation-experiment" in sys.argv[2:]
+enrollment=rotation and "--enrollment" in sys.argv[2:]
+preview_smoke="--preview-smoke" in sys.argv[2:]
+if preview_smoke and not enrollment:raise ValueError('Preview verification requires the enrollment scenario')
+if previous_exe and (not rotation or enrollment or previous_exe==current_exe):
+    raise ValueError('Upgrade verification requires two hosts and the retained-journal rotation scenario')
 cluster_id="1"*64
 def choose_port():
     slots=14
@@ -34,12 +43,22 @@ def choose_port():
 with tempfile.TemporaryDirectory() as d:
     root=Path(d);certs=root/'certs';certs.mkdir();port=choose_port()
     identity=root/'identities';identity.mkdir(mode=0o700)
-    enrolled=set()
-    def env(mode='resume',directory=identity):
+    floor_mirror=root/'floor-mirror'
+    enrolled=set();mirrored=set()
+    if previous_exe:
+        floor_mirror.mkdir(mode=0o700)
+        mirrored.add(0)
+    def env(mode='resume',directory=identity,slot=None):
         result=dict(os.environ,RAFTDB_IDENTITY_DIR=str(directory),RAFTDB_IDENTITY_MODE=mode)
+        if slot in mirrored:result['RAFTDB_IDENTITY_FLOOR_MIRROR_DIR']=str(floor_mirror)
         if experimental:result['RAFTDB_CLUSTER_ID']=cluster_id
         if rotation:result['RAFTDB_ROTATION_EXPERIMENT']='1'
+        if enrollment:result['RAFTDB_GENESIS_EMPTY_MASK']='24'
+        if previous_module and previous_exe and exe==previous_exe:
+            result['RAFTDB_WASI_RAFT_MODULE']=str(Path(previous_module).resolve())
         return result
+    def read_mirrored_registry(slot,directory=identity):
+        return json.loads((directory/f'node{slot}.identity').read_text())
     def ssl(*args):
         subprocess.run(['openssl',*map(str,args)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     ssl('req','-x509','-newkey','rsa:2048','-nodes','-days','2','-subj','/CN=Dynamic Raft CA','-keyout',certs/'ca.key','-out',certs/'ca.pem')
@@ -47,9 +66,15 @@ with tempfile.TemporaryDirectory() as d:
         name=f'node{i}'
         ssl('req','-newkey','rsa:2048','-nodes','-subj','/CN='+name,'-keyout',certs/(name+'.key'),'-out',certs/(name+'.csr'))
         ssl('x509','-req','-in',certs/(name+'.csr'),'-CA',certs/'ca.pem','-CAkey',certs/'ca.key','-CAcreateserial','-days','2','-out',certs/(name+'.pem'))
+    pins=certs
+    if enrollment:
+        pins=root/'genesis'
+        pins.mkdir()
+        for i in (0,1,2,5,6):
+            shutil.copyfile(certs/f'node{i}.pem',pins/f'node{i}.pem')
     if experimental and os.getenv('RAFTDB_IDENTITY_TRANSPORT_TEST'):
         ssl('req','-newkey','rsa:2048','-nodes','-subj','/CN=Transport replacement','-keyout',certs/'transport-candidate.key','-out',certs/'transport-candidate.csr')
-        ssl('x509','-req','-in',certs/'transport-candidate.csr','-CA',certs/'ca.pem','-CAkey',certs/'ca.key','-CAcreateserial','-days','2','-out',certs/'transport-candidate.pem')
+        ssl('x509','-req','-in',certs/'transport-candidate.csr','-CA',certs/'ca.pem','-CAkey',certs/'ca.key','-CAcreateserial','-days','1','-out',certs/'transport-candidate.pem')
         subprocess.run([os.environ['RAFTDB_IDENTITY_TRANSPORT_TEST'],str(certs),str(port)],check=True,timeout=45)
     ssl('genpkey','-algorithm','RSA','-pkeyopt','rsa_keygen_bits:2048','-out',certs/'jwt.key')
     ssl('pkey','-in',certs/'jwt.key','-pubout','-out',certs/'jwt.pem')
@@ -65,17 +90,26 @@ with tempfile.TemporaryDirectory() as d:
             c.request('POST','/v1/execute',json.dumps(body),{'Authorization':'Bearer '+tok,'Content-Type':'application/json'})
             r=c.getresponse();return r.status,json.loads(r.read())
         finally:c.close()
+    def dashboard_get(i,path,token=None,headers=None):
+        c=http.client.HTTPSConnection('127.0.0.1',port+7+i,context=context,timeout=10)
+        try:
+            request_headers={} if headers is None else dict(headers)
+            if token is not None:request_headers['Authorization']='Bearer '+token
+            c.request('GET',path,headers=request_headers)
+            response=c.getresponse()
+            return response.status,dict((k.lower(),v) for k,v in response.getheaders()),response.read().decode()
+        finally:c.close()
     nodes={};peer_certificates={}
     def args(i,initial=3):
         name=peer_certificates.get(i,f'node{i}')
-        return [exe,str(root/f'node{i}.sqlite'),str(i),str(initial),str(port),'--tls',str(certs/'ca.pem'),str(certs/(name+'.pem')),str(certs/(name+'.key')),str(certs),'--api',str(port+7+i),str(certs/f'node{i}.pem'),str(certs/f'node{i}.key'),str(certs/'jwt.pem'),'membership-test','raftdb','membership']
+        return [exe,str(root/f'node{i}.sqlite'),str(i),str(initial),str(port),'--tls',str(certs/'ca.pem'),str(certs/(name+'.pem')),str(certs/(name+'.key')),str(pins),'--api',str(port+7+i),str(certs/f'node{i}.pem'),str(certs/f'node{i}.key'),str(certs/'jwt.pem'),'membership-test','raftdb','membership']
     def read(p,timeout=25):
         if not select.select([p.stdout],[],[],timeout)[0]:raise RuntimeError('Process response timeout')
         line=p.stdout.readline()
         assert line,(p.poll(),p.stderr.read() if p.poll() is not None else '')
         return json.loads(line)
     def start(i):
-        p=subprocess.Popen(args(i),stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1,env=env('resume' if i in enrolled else 'new'))
+        p=subprocess.Popen(args(i),stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1,env=env('resume' if i in enrolled else 'new',slot=i))
         nodes[i]=p;assert read(p)=={'ready':i};enrolled.add(i)
     def stop(i):
         p=nodes.pop(i)
@@ -86,7 +120,7 @@ with tempfile.TemporaryDirectory() as d:
         except subprocess.TimeoutExpired:p.kill();p.wait(timeout=5)
         p.stdout.close();p.stderr.close()
     def reject(command,fragment,mode='resume',directory=identity):
-        p=subprocess.run(command,input='',capture_output=True,text=True,timeout=30,env=env(mode,directory))
+        p=subprocess.run(command,input='',capture_output=True,text=True,timeout=30,env=env(mode,directory,slot=int(command[2])))
         assert p.returncode!=0 and fragment.lower() in p.stderr.lower(),(p.returncode,p.stdout,p.stderr,fragment)
     def call(i,line):
         p=nodes[i];p.stdin.write(line+'\n');p.stdin.flush();return read(p)
@@ -171,6 +205,31 @@ with tempfile.TemporaryDirectory() as d:
         admin_command(94,'secIdentity',actor='root',subject='delegate',value=None)
         root_token=token('root');alice_token=token('alice');revoked_token=token('delegate')
         status_request={'op':'membershipStatus'}
+        def completion_request(index):
+            return {'op':'identityOperationStatus','proposalIndex':index}
+        def read_completion(index, expected=200):
+            def attempt():
+                current=leader()
+                if current is None:return None
+                code,body=api(current,completion_request(index),root_token)
+                if code==503:return None
+                assert code==expected,(code,body,index)
+                return body
+            return until(attempt)
+        def applied_completion(acceptance, operation):
+            receipt=read_completion(acceptance['proposalIndex'])
+            assert receipt['proposalIndex']==acceptance['proposalIndex']
+            assert receipt['authorizationRevision']==acceptance['authorizationRevision']
+            assert receipt['actor']=='root' and receipt['committed'] is True
+            assert receipt['resultingEpoch']==str(int(operation['expectedEpoch'])+1)
+            assert set(receipt).isdisjoint({'certificateDer','signature','nonce'})
+            assert all(receipt[k]==v for k,v in operation.items()
+                       if k not in ('certificateDer','signature','nonce'))
+            return receipt
+        def completion_replication(slot,index):
+            with sqlite3.connect(root/f'node{slot}.sqlite') as conn:
+                row=conn.execute('SELECT replicated FROM identity_operation_completions WHERE proposal_index=?',(index,)).fetchone()
+                return row[0] if row else None
         l=until(leader)
         denied_on_leader(status_request,alice_token,403)
         denied_on_leader(status_request,revoked_token,403)
@@ -179,15 +238,427 @@ with tempfile.TemporaryDirectory() as d:
         assert api(next(i for i in nodes if i!=l),status_request,root_token)[0]==503
         code,config=api(l,status_request,root_token);assert code==200 and config['committedVoters']==7,(code,config)
         if experimental:
+            code,headers,page=dashboard_get(l,'/identity')
+            assert code==200 and headers['content-type'].startswith('text/html') and 'RaftDB cluster identity' in page
+            assert headers['cache-control']=='no-store' and "frame-ancestors 'none'" in headers['content-security-policy']
+            code,headers,script=dashboard_get(l,'/identity.js')
+            assert code==200 and headers['content-type'].startswith('text/javascript') and '/v1/membership' in script
+            assert headers['x-content-type-options']=='nosniff' and 'access-control-allow-origin' not in headers
+            assert dashboard_get(l,'/v1/membership')[0]==401
+            # The gateway must reject the declared body without waiting for it.
+            assert dashboard_get(l,'/v1/membership',root_token,headers={'Content-Length':'2'})[0]==400
+            assert dashboard_get(l,'/identity?token=example')[0]==400
+            def read_dashboard_status(tok,expected):
+                def attempt():
+                    current=leader()
+                    if current is None:return None
+                    status,headers,body=dashboard_get(current,'/v1/membership',tok)
+                    if status==503:return None
+                    assert status==expected,(status,body)
+                    assert headers['cache-control']=='no-store'
+                    return json.loads(body)
+                return until(attempt)
+            read_dashboard_status(alice_token,403)
+            read_dashboard_status(revoked_token,403)
+            status=read_dashboard_status(root_token,200)
+            assert status['identityRegistry']['records']==config['identityRegistry']['records']
+            assert status['committedConfigIndex']==config['committedConfigIndex']
+            print('PASS: read-only identity dashboard routes and authenticated status')
+        else:
+            assert dashboard_get(l,'/identity')[0]==400
+            assert dashboard_get(l,'/v1/membership',root_token)[0]==400
+            assert api(l,completion_request(2),root_token)[0]==400
+        if enrollment:
+            target=3
+            slot=1<<target
             registry=config['identityRegistry']
-            assert registry['clusterId']==cluster_id and registry['experimental'] and not registry['transportEnforced']
+            assert registry['emptyGenesisMask']==24 and registry['activeAllowedMask']==103,registry
+            assert registry['records'][target]['epoch']=='0'
+            assert registry['records'][target]['activeFingerprint']=='0'*64
+            assert not (pins/'node3.pem').exists()
+            reject(args(target),'local certificate pin mismatch',mode='new')
+            assert not (root/'node3.sqlite').exists()
+            promotion={'op':'membershipPropose','targetMask':7|slot,'expectedMask':7,
+                       'expectedConfigIndex':config['committedConfigIndex']}
+            denied_on_leader(promotion,root_token,409)
+            name=f'node{target}'
+            def sign_enrollment(name,message):
+                return subprocess.run(['openssl','dgst','-sha256','-sign',str(certs/(name+'.key')),
+                                       '-sigopt','rsa_padding_mode:pss','-sigopt','rsa_pss_saltlen:digest'],
+                                      input=message,capture_output=True,check=True).stdout.hex()
+            der=subprocess.run(['openssl','x509','-in',str(certs/(name+'.pem')),'-outform','DER'],
+                               capture_output=True,check=True).stdout
+            fingerprint=hashlib.sha256(der).hexdigest()
+            request={'op':'identityChallenge','slot':target,'expectedEpoch':'0','action':'enroll',
+                     'certificateFingerprint':fingerprint}
+            def identity_request(body, expected):
+                def attempt():
+                    l=leader()
+                    if l is None:return None
+                    code,reply=api(l,body,root_token)
+                    if code==503:return None
+                    assert code==expected,(code,reply,body['op'])
+                    return reply
+                return until(attempt)
+            def signed_challenge(op, key=name):
+                challenge=identity_request(request,200)
+                signature=sign_enrollment(key,bytes.fromhex(challenge['message']))
+                return {'op':op,'nonce':challenge['nonce'],'certificateDer':der.hex(),'signature':signature}
+            denied_on_leader(request,alice_token,403)
+            denied_on_leader({**request,'slot':0},root_token,409)
+            verified=identity_request(signed_challenge('identityVerify'),200)
+            assert verified['proofVerified'] and not verified['admissionEnabled']
+            credential={'slot':target,'expectedEpoch':'0','certificateFingerprint':fingerprint,
+                        'publicKeyFingerprint':verified['publicKeyFingerprint']}
+            denied_on_leader({**signed_challenge('identityEnroll','node4'),**credential},root_token,403)
+            denied_on_leader({**signed_challenge('identityStage'),**credential},root_token,409)
+            enroll={**signed_challenge('identityEnroll'),**credential}
+            accepted=identity_request(enroll,202)
+            assert not accepted['committed'] and not accepted['admissionEnabled']
+            until(lambda:all(call(i,'membership')['identityRegistry']['records'][target]['activeFingerprint']==fingerprint
+                             for i in nodes))
+            enroll_receipt=applied_completion(accepted,enroll)
+            if os.getenv('RAFTDB_IDENTITY_DASHBOARD_TEST'):
+                current=until(leader)
+                browser_input={'origin':f'https://127.0.0.1:{port+7+current}',
+                               'admin':root_token,'unprivileged':alice_token,'revoked':revoked_token,
+                               'clusterId':cluster_id,'fingerprint':fingerprint}
+                subprocess.run(['node',os.environ['RAFTDB_IDENTITY_DASHBOARD_TEST']],
+                               input=json.dumps(browser_input),text=True,check=True,timeout=60)
+            denied_on_leader(request,root_token,409)
+            denied_on_leader(enroll,root_token,403)
+            denied_on_leader({**request,'slot':4},root_token,409)
+            reject(args(target),'slot not enrolled')
+            assert not (root/'node3.sqlite').exists()
+            db=root/'node3.sqlite'
+            importer=os.environ['RAFTDB_RECOVERY_IMPORTER']
+            runtime=os.getenv('RAFTDB_RECOVERY_RUNTIME','native')
+            offline_args=[db,target,3,port,runtime,pins]
+            floor_mirror.mkdir(mode=0o700)
+            mirrored.add(target)
+            def offline(op,*args,expected=0,interrupt=None,now=None,clock_step=None):
+                settings=env(slot=target)
+                if interrupt:settings['RAFTDB_TEST_RECOVERY_INTERRUPT']=interrupt
+                if now is not None:settings['RAFTDB_TEST_RECOVERY_TIME']=str(now)
+                if clock_step:settings['RAFTDB_TEST_RECOVERY_CLOCK_STEP']=clock_step
+                p=subprocess.run([importer,op,*map(str,args)],env=settings,capture_output=True,text=True,timeout=30)
+                assert p.returncode==expected,(op,p.returncode,p.stdout,p.stderr)
+                return json.loads(p.stdout) if expected==0 else p.stderr
+            challenge=offline('--enrollment-challenge',*offline_args)
+            assert 'outstanding' in offline('--enrollment-challenge',*offline_args,expected=1)
+            reject(args(target),'enrolled database missing')
+            assert not db.exists()
+            def matching_checkpoints():
+                exports=[call(i,'recovery-checkpoint') for i in range(3)]
+                if any('snapshot' not in e for e in exports):return None
+                if len({(e['snapshot'],e['currentTerm'],e['genesisBinding']) for e in exports})!=1:return None
+                return exports
+            older_exports=until(matching_checkpoints)
+            commit(95,5)
+            exports=until(matching_checkpoints)
+            checkpoint_paths=[]
+            for e in exports:
+                assert enroll_receipt['proposalIndex'] in json.loads(e['snapshot'])['replicatedIdentityCompletions']
+                path=root/f"enrollment-checkpoint-{e['sourceSlot']}.json"
+                path.touch(mode=0o600)
+                path.write_text(json.dumps(e))
+                checkpoint_paths.append(path)
+            generated=offline('--enrollment-manifest',checkpoint_paths[0],target,challenge['nonce'],
+                              challenge['issued'],challenge['expires'])
+            manifest=generated['manifest']
+            ssl('genpkey','-algorithm','RSA','-pkeyopt','rsa_keygen_bits:2048','-out',certs/'authority.key')
+            ssl('pkey','-in',certs/'authority.key','-pubout','-out',certs/'authority.pem')
+            endorsements=[offline('--recovery-endorse',checkpoint_paths[i],manifest,certs/f'node{i}.pem',certs/f'node{i}.key')
+                          for i in range(2)]
+            bundle={'checkpoint':exports[0],'manifest':manifest,'endorsements':endorsements,
+                    'authoritySignature':sign_enrollment('authority',bytes.fromhex(manifest))}
+            bundle_path=root/'enrollment.json'
+            bundle_path.touch(mode=0o600)
+            def write_enrollment(**changes):
+                bundle_path.write_text(json.dumps({**bundle,**changes}))
+            extra=[certs/'ca.pem',certs/'node3.pem',certs/'node3.key',certs/'authority.pem',bundle_path]
+            write_enrollment(endorsements=endorsements[:1])
+            assert 'authorization rejected' in offline('--enrollment-import',*offline_args,*extra,expected=1)
+            binding=exports[0]['genesisBinding']
+            wrong_genesis={**exports[0],'genesisBinding':binding[:-2]+('0' if binding[-2]!='0' else '1')+':'}
+            write_enrollment(checkpoint=wrong_genesis)
+            assert 'authorization rejected' in offline('--enrollment-import',*offline_args,*extra,expected=1)
+            write_enrollment()
+            wrong_key=[*extra[:2],certs/'node4.key',*extra[3:]]
+            assert 'authorization rejected' in offline('--enrollment-import',*offline_args,*wrong_key,expected=1)
+            assert not db.exists()
+            def verify_enrolled_node(published,checkpoint_index,recovered_requests):
+                assert published=={'published':True,'slot':target,'checkpointIndex':checkpoint_index,
+                                   'voting':False,'networkStarted':False},published
+                assert 'absent database' in offline('--enrollment-import',*offline_args,*extra,expected=1)
+                enrolled.add(target)
+                start(target)
+                state=call(target,'membership')
+                assert not state['voting'] and state['identityRegistry']['catchupOnly'],state
+                assert completion_replication(target,enroll_receipt['proposalIndex'])==1
+                assert api(target,status_request,root_token)[0]==503
+                for request in recovered_requests:
+                    assert call(target,f'receipt {request}')['outcome']=='applied'
+                commit(97,7)
+                current=until(leader)
+                assert 'authenticated membership promotion' in call(current,'membership-propose 15')['error']
+                identity_request(promotion,202)
+                until(lambda:stable(15))
+                assert call(target,'membership')['voting']
+                assert not call(target,'membership')['identityRegistry']['catchupOnly']
+                commit(98,8)
+                stop(target)
+                saved=root/'enrolled.backup'
+                db.rename(saved)
+                assert 'prior floors' in offline('--enrollment-challenge',*offline_args,expected=1)
+                reject(args(target),'enrolled database missing')
+                saved.rename(db)
+                start(target)
+                until(lambda:stable(15))
+                assert call(target,'receipt 98')['outcome']=='applied'
+            if preview_smoke:
+                # The packaged importer must ignore the fault-test environment.
+                published=offline('--enrollment-import',*offline_args,*extra,interrupt='after-marker',now=1)
+                verify_enrolled_node(published,generated['checkpointIndex'],[95])
+                print('PASS: packaged identity host enrolled, promoted and restarted a new node')
+                sys.exit(0)
+            offline('--enrollment-import',*offline_args,*extra,expected=86,interrupt='after-marker')
+            binding_name=f'node{target}.identity'
+            before_floors=(identity/binding_name).read_bytes()
+            (identity/binding_name).unlink()
+            reject(args(target),'pending recovery publication')
+            assert (identity/binding_name).read_bytes()==before_floors
+            expired=challenge['expires']
+            assert 'authorization expired' in offline('--recovery-resume',*offline_args,expected=1,now=expired-1,
+                                                       clock_step=f'after-file-verification:{expired}')
+            assert not db.exists() and not read_mirrored_registry(target)['challenge']['consumed']
+            assert (identity/binding_name).read_bytes()==before_floors
+            offline('--recovery-resume',*offline_args,expected=86,interrupt='after-floors')
+            # A crash can leave the primary one generation behind the mirror.
+            # The next start must preserve the newer, consumed challenge.
+            (identity/binding_name).write_bytes(before_floors)
+            reject(args(target),'pending recovery publication')
+            assert read_mirrored_registry(target)['challenge']['consumed']
+            assert read_mirrored_registry(target)==read_mirrored_registry(target,floor_mirror)
+            assert 'Only expired' in offline('--recovery-renew-challenge',*offline_args,expected=1,now=expired-1)
+            assert not db.exists()
+            pending=read_mirrored_registry(target)['pending']
+            staged_db=Path(pending['scratch'])
+            staged_digest=hashlib.sha256(staged_db.read_bytes()).hexdigest()
+            assert 'authorization expired' in offline('--recovery-resume',*offline_args,expected=1,now=expired-1,
+                                                       clock_step=f'after-floors:{expired}')
+            assert not db.exists() and hashlib.sha256(staged_db.read_bytes()).hexdigest()==staged_digest
+            assert read_mirrored_registry(target)['pending']==pending
+            reject(args(target),'pending recovery publication')
+            print('PASS: expiry after file verification or floor sync keeps the exact scratch file fenced')
+            assert 'authorization expired' in offline('--recovery-resume',*offline_args,expected=1,now=expired)
+            renewal=offline('--recovery-renew-challenge',*offline_args,now=expired)
+            assert renewal['firstEnrollment'] and renewal['nonce']!=challenge['nonce']
+            assert 'outstanding' in offline('--recovery-renew-challenge',*offline_args,expected=1,now=expired)
+            assert 'outside local challenge' in offline('--recovery-renew',*offline_args,*extra,expected=1,now=expired)
+            renewed=offline('--enrollment-manifest',checkpoint_paths[0],target,renewal['nonce'],
+                            renewal['issued'],renewal['expires'],now=expired)['manifest']
+            fresh_votes=[offline('--recovery-endorse',checkpoint_paths[i],renewed,certs/f'node{i}.pem',certs/f'node{i}.key',
+                                 now=expired) for i in range(2)]
+            old_bundle=bundle
+            bundle={**bundle,'manifest':renewed,'endorsements':fresh_votes,
+                    'authoritySignature':sign_enrollment('authority',bytes.fromhex(renewed))}
+            floors={name:(identity/('node3.'+name)).read_bytes() for name in ('hard-state','security-floor')}
+            write_enrollment(endorsements=fresh_votes[:1])
+            assert 'renewal authorization rejected' in offline('--recovery-renew',*offline_args,*extra,expected=1,now=expired)
+            altered={**exports[0],'snapshot':exports[0]['snapshot']+' '}
+            write_enrollment(checkpoint=altered)
+            assert 'renewal authorization rejected' in offline('--recovery-renew',*offline_args,*extra,expected=1,now=expired)
+            assert all((identity/('node3.'+name)).read_bytes()==data for name,data in floors.items())
+            write_enrollment()
+            offline('--recovery-renew',*offline_args,*extra,expected=86,interrupt='after-renewal',now=expired)
+            (floor_mirror/binding_name).unlink()
+            reject(args(target),'pending recovery publication')
+            rebuild_time=renewal['expires']
+            damaged_scratch=Path(read_mirrored_registry(target)['pending']['scratch'])
+            with damaged_scratch.open('r+b') as f:
+                f.seek(100);original=f.read(1);f.seek(100);f.write(bytes([original[0]^1]))
+            damaged_bytes=damaged_scratch.read_bytes()
+            reject(args(target),'pending recovery publication')
+            assert 'Pending recovery file missing, ambiguous or changed' in offline('--recovery-resume',*offline_args,expected=1,now=expired)
+            assert 'challenge is for a different operation' in offline('--recovery-rebuild',*offline_args,*extra,expected=1,now=rebuild_time)
+            rebuild=offline('--recovery-rebuild-challenge',*offline_args,now=rebuild_time)
+            assert rebuild['firstEnrollment'] and rebuild['nonce']!=renewal['nonce']
+            assert rebuild['retainedPath']==str(damaged_scratch)
+            assert 'outside local challenge' in offline('--recovery-rebuild',*offline_args,*extra,expected=1,now=rebuild_time)
+            for path,export in zip(checkpoint_paths,older_exports):path.write_text(json.dumps(export))
+            stale=offline('--enrollment-manifest',checkpoint_paths[0],target,rebuild['nonce'],
+                          rebuild['issued'],rebuild['expires'],now=rebuild_time)['manifest']
+            stale_votes=[offline('--recovery-endorse',checkpoint_paths[i],stale,certs/f'node{i}.pem',certs/f'node{i}.key',
+                                 now=rebuild_time) for i in range(2)]
+            write_enrollment(checkpoint=older_exports[0],manifest=stale,endorsements=stale_votes,
+                             authoritySignature=sign_enrollment('authority',bytes.fromhex(stale)))
+            assert 'regresses the pending publication' in offline('--recovery-rebuild',*offline_args,*extra,expected=1,now=rebuild_time)
+            commit(96,6)
+            latest=until(matching_checkpoints)
+            for path,export in zip(checkpoint_paths,latest):path.write_text(json.dumps(export))
+            replacement=offline('--enrollment-manifest',checkpoint_paths[0],target,rebuild['nonce'],
+                                rebuild['issued'],rebuild['expires'],now=rebuild_time)
+            assert replacement['checkpointIndex']>generated['checkpointIndex']
+            new_proof=replacement['manifest']
+            fresh_votes=[offline('--recovery-endorse',checkpoint_paths[i],new_proof,certs/f'node{i}.pem',certs/f'node{i}.key',
+                                 now=rebuild_time) for i in range(2)]
+            bundle={'checkpoint':latest[0],'manifest':new_proof,'endorsements':fresh_votes,
+                    'authoritySignature':sign_enrollment('authority',bytes.fromhex(new_proof))}
+            write_enrollment(endorsements=fresh_votes[:1])
+            assert 'authorization rejected' in offline('--recovery-rebuild',*offline_args,*extra,expected=1,now=rebuild_time)
+            write_enrollment()
+            offline('--recovery-rebuild',*offline_args,*extra,expected=86,interrupt='after-marker',now=rebuild_time)
+            assert read_mirrored_registry(target)['pending']['scratch']!=str(damaged_scratch)
+            reject(args(target),'pending recovery publication')
+            published=offline('--recovery-resume',*offline_args,now=rebuild_time)
+            assert damaged_scratch.read_bytes()==damaged_bytes
+            for suffix in ('hard-state','security-floor'):
+                floor=f'node{target}.{suffix}'
+                assert (identity/floor).read_bytes()==(floor_mirror/floor).read_bytes()
+            bundle=old_bundle
+            write_enrollment()
+            verify_enrolled_node(published,replacement['checkpointIndex'],[95,96])
+            print('PASS: preserved damaged scratch and rebuilt learner provisioning from a newer checkpoint')
+            sys.exit(0)
+        if experimental:
+            registry=config['identityRegistry']
+            assert registry['clusterId']==cluster_id and registry['experimental'] and registry['transportEnforced']
+            assert registry['transportPolicy']==('committed-credentials' if rotation else 'genesis-pins')
             assert len(registry['records'])==7
             for i,record in enumerate(registry['records']):
                 fingerprint=subprocess.run(['openssl','x509','-in',str(certs/f'node{i}.pem'),'-outform','DER'],capture_output=True,check=True).stdout
-                import hashlib
                 assert record['slot']==i and record['epoch']=='1' and not record['revoked']
                 assert record['activeFingerprint']==hashlib.sha256(fingerprint).hexdigest()
         if experimental:
+            def transient_proof_response(code, reply):
+                return code==503 and reply.get('error') in (
+                    'Leader/quorum unavailable',
+                    'Quorum unavailable; retry with same idempotency key',
+                )
+            def signed_identity_proof(current,challenge_request,der,key,op):
+                code,challenge=api(current,challenge_request,root_token)
+                if transient_proof_response(code,challenge):return None
+                assert code==200,(code,challenge,challenge_request)
+                signature=subprocess.run(['openssl','dgst','-sha256','-sign',str(certs/key),
+                                          '-sigopt','rsa_padding_mode:pss','-sigopt','rsa_pss_saltlen:digest'],
+                                         input=bytes.fromhex(challenge['message']),capture_output=True,check=True).stdout
+                proof={'op':op,'nonce':challenge['nonce'],'certificateDer':der.hex(),'signature':signature.hex()}
+                return challenge,proof
+            def verify_identity(challenge_request,der,key,expected=200,denied_token=None):
+                def attempt():
+                    current=leader()
+                    if current is None:return None
+                    signed=signed_identity_proof(current,challenge_request,der,key,'identityVerify')
+                    if signed is None:return None
+                    challenge,proof=signed
+                    if denied_token is not None:denied_on_leader(proof,denied_token,403)
+                    code,reply=api(current,proof,root_token)
+                    if transient_proof_response(code,reply):return None
+                    assert code==expected,(code,reply,challenge_request)
+                    return current,challenge,proof,reply
+                return until(attempt)
+
+            def observed_membership():
+                current=leader()
+                if current is None:return None
+                before=call(current,'status')
+                membership=call(current,'membership')
+                status=call(current,'status')
+                term=status['term']
+                if status['role']!=2 or before['term']!=term:return None
+                return current,term,membership
+            def acknowledged_proposal(current,term,reply):
+                index=reply['proposalIndex']
+                assert index==reply['authorizationRevision']+1,(index,reply)
+                # The term can change between the status sample and acknowledgement.
+                return index,term,call(current,'status')['term'],current
+            def superseded_proposal(proposal,current,term,membership,operation):
+                index,earliest_term,latest_term,proposer=proposal
+                if membership['identityRegistry']['appliedIndex']<index:return False
+                assert not (earliest_term==latest_term==term),(
+                    f'Same-term {operation} did not apply at acknowledged index',proposal,membership)
+                # A different leader in the post-acknowledgement term proves
+                # the original proposer accepted in an earlier term.
+                successor=earliest_term<latest_term==term and current!=proposer
+                return term>latest_term or successor
+            def activate_recovery(operation,staged,activated,mask):
+                proposal=None
+                reply_lost=False
+                def attempt():
+                    nonlocal proposal,reply_lost
+                    observed=observed_membership()
+                    if observed is None:return None
+                    current,term,membership=observed
+                    if (membership['jointVoters'] or membership['committedJoint'] or
+                            membership['configIndex']!=membership['committedConfigIndex']):return None
+                    assert membership['committedVoters']==mask,membership
+                    registry=membership['identityRegistry']
+                    actual=registry['records'][operation['slot']]
+                    applied=registry['appliedIndex']
+                    if actual==activated:
+                        assert proposal is not None or reply_lost,actual
+                        if proposal is not None:assert applied>=proposal[0],(proposal,applied)
+                        return True
+                    assert actual==staged,(actual,staged)
+                    if proposal is not None and not superseded_proposal(proposal,current,term,membership,'activation'):return None
+                    if membership['last']!=membership['commit'] or applied!=membership['commit']:return None
+                    proposal=None
+                    code,reply=api(current,operation,root_token)
+                    if transient_proof_response(code,reply):
+                        reply_lost=True
+                        return None
+                    assert code==202 and reply['accepted'] and not reply['committed'],(code,reply)
+                    proposal=acknowledged_proposal(current,term,reply)
+                    return None
+                until(attempt)
+
+            def promote_recovery(learner,old,target,config_index):
+                assert not (old&(1<<learner)) and target==(old|(1<<learner))
+                operation={'op':'membershipPropose','targetMask':target,'expectedMask':old,'expectedConfigIndex':config_index}
+                proposal=None
+                reply_lost=False
+                predecessor=(old,0,old,0)
+                transitions=((old,target,old,0),(old,target,old,target),(target,0,old,target))
+                def attempt():
+                    nonlocal proposal,reply_lost
+                    observed=observed_membership()
+                    if observed is None:return None
+                    current,term,membership=observed
+                    shape=tuple(membership[key] for key in ('voters','jointVoters','committedVoters','committedJoint'))
+                    latest=membership['configIndex']
+                    committed=membership['committedConfigIndex']
+                    if shape==(target,0,target,0):
+                        assert proposal is not None or reply_lost,membership
+                        assert latest==committed>config_index,membership
+                        if proposal is not None:assert committed>proposal[0],(proposal,membership)
+                        return stable(target)
+                    if shape in transitions:
+                        assert proposal is not None or reply_lost,membership
+                        if membership['committedJoint']:
+                            assert committed>config_index,membership
+                            assert (latest==committed if membership['jointVoters'] else latest>committed),membership
+                            joint_index=committed
+                        else:
+                            assert latest>committed==config_index,membership
+                            joint_index=latest
+                        if proposal is not None:assert joint_index==proposal[0],(proposal,membership)
+                        return None
+                    assert shape==predecessor and latest==committed==config_index,membership
+                    if proposal is not None and not superseded_proposal(proposal,current,term,membership,'promotion'):return None
+                    commit=membership['commit']
+                    if (membership['last']!=commit or membership['identityRegistry']['appliedIndex']!=commit or
+                            membership['match'][learner]<commit):return None
+                    proposal=None
+                    code,reply=api(current,operation,root_token)
+                    if transient_proof_response(code,reply):
+                        reply_lost=True
+                        return None
+                    assert code==202 and reply['accepted'] and not reply['committed'] and reply['targetMask']==target,(code,reply)
+                    proposal=acknowledged_proposal(current,term,reply)
+                    return None
+                until(attempt)
+
             ssl('req','-newkey','rsa:2048','-nodes','-subj','/CN=Candidate node3','-keyout',certs/'candidate.key','-out',certs/'candidate.csr')
             ssl('x509','-req','-in',certs/'candidate.csr','-CA',certs/'ca.pem','-CAkey',certs/'ca.key','-CAcreateserial','-days','2','-out',certs/'candidate.pem')
             der=subprocess.run(['openssl','x509','-in',str(certs/'candidate.pem'),'-outform','DER'],capture_output=True,check=True).stdout
@@ -208,13 +679,9 @@ with tempfile.TemporaryDirectory() as d:
             denied_on_leader(request,revoked_token,403)
             assert api(l,request,token('root',exp=1))[0]==401
             denied_on_leader({**request,'expectedEpoch':'0'},root_token,409)
-            code,challenge=api(l,request,root_token)
-            assert code==200 and challenge['proofOnly'] and not challenge['admissionEnabled'],(code,challenge)
-            signature=subprocess.run(['openssl','dgst','-sha256','-sign',str(certs/'candidate.key'),'-sigopt','rsa_padding_mode:pss','-sigopt','rsa_pss_saltlen:digest'],input=bytes.fromhex(challenge['message']),capture_output=True,check=True).stdout
-            verify={'op':'identityVerify','nonce':challenge['nonce'],'certificateDer':der.hex(),'signature':signature.hex()}
-            denied_on_leader(verify,alice_token,403)
-            code,verified=api(l,verify,root_token)
-            assert code==200 and verified['proofVerified'] and not verified['committed'] and not verified['admissionEnabled'],(code,verified)
+            proof_leader,challenge,verify,verified=verify_identity(request,der,'candidate.key',denied_token=alice_token)
+            assert challenge['proofOnly'] and not challenge['admissionEnabled'],challenge
+            assert verified['proofVerified'] and not verified['committed'] and not verified['admissionEnabled'],verified
             assert verified['certificateFingerprint']==fingerprint
             denied_on_leader(verify,root_token,403)
             # A different certificate with an already registered public key
@@ -223,30 +690,31 @@ with tempfile.TemporaryDirectory() as d:
             reused_der=subprocess.run(['openssl','x509','-in',str(certs/'reissued.pem'),'-outform','DER'],capture_output=True,check=True).stdout
             reused_fp=hashlib.sha256(reused_der).hexdigest()
             assert reused_fp!=registry['records'][3]['activeFingerprint']
-            code,reused_challenge=api(l,{**request,'certificateFingerprint':reused_fp},root_token)
-            assert code==200,(code,reused_challenge)
-            reused_sig=subprocess.run(['openssl','dgst','-sha256','-sign',str(certs/'node3.key'),'-sigopt','rsa_padding_mode:pss','-sigopt','rsa_pss_saltlen:digest'],input=bytes.fromhex(reused_challenge['message']),capture_output=True,check=True).stdout
-            code,reused_result=api(l,{'op':'identityVerify','nonce':reused_challenge['nonce'],'certificateDer':reused_der.hex(),'signature':reused_sig.hex()},root_token)
-            assert code==409,(code,reused_result)
+            l,_,_,_=verify_identity({**request,'certificateFingerprint':reused_fp},reused_der,'node3.key',409)
             assert registry['records'][3]['activePublicKeyFingerprint']!='0'*64
             assert call(l,'membership')['identityRegistry']['records']==registry['records']
-            with sqlite3.connect(root/f'node{l}.sqlite') as conn:
+            with sqlite3.connect(root/f'node{proof_leader}.sqlite') as conn:
                 raw=conn.execute('SELECT command FROM local_receipts WHERE log_index=?',(verified['authorizationRevision'],)).fetchone()[0]
                 record=json.loads(raw)
                 assert record['actor']=='root' and record['identityIntent']=={'op':'identityVerify','nonce':challenge['nonce']}
                 assert 'signature' not in record and 'certificateDer' not in record
             print('PASS: authenticated proof-only enrollment API, RSA-PSS signature, stale epoch, replay and durable authorization intent')
             def stage_request():
-                code,ticket=api(l,request,root_token)
-                assert code==200,(code,ticket)
-                sig=subprocess.run(['openssl','dgst','-sha256','-sign',str(certs/'candidate.key'),'-sigopt','rsa_padding_mode:pss','-sigopt','rsa_pss_saltlen:digest'],input=bytes.fromhex(ticket['message']),capture_output=True,check=True).stdout
-                return {'op':'identityStage','nonce':ticket['nonce'],'certificateDer':der.hex(),'signature':sig.hex(),'slot':3,'expectedEpoch':'1','certificateFingerprint':fingerprint,'publicKeyFingerprint':verified['publicKeyFingerprint']}
+                def attempt():
+                    current=leader()
+                    if current is None:return None
+                    signed=signed_identity_proof(current,request,der,'candidate.key','identityStage')
+                    if signed is None:return None
+                    _,proof=signed
+                    return current,{**proof,'slot':3,'expectedEpoch':'1','certificateFingerprint':fingerprint,
+                                    'publicKeyFingerprint':verified['publicKeyFingerprint']}
+                return until(attempt)
             # The signed challenge, the committed audit intent and the proposal
             # must agree. A mismatched intent consumes proof but changes nothing.
-            mismatched=stage_request();mismatched['slot']=4
+            l,mismatched=stage_request();mismatched['slot']=4
             denied_on_leader(mismatched,root_token,403)
             assert call(l,'membership')['identityRegistry']['records']==registry['records']
-            stage=stage_request()
+            l,stage=stage_request()
             denied_on_leader(stage,alice_token,403)
             denied_on_leader(stage,revoked_token,403)
             code,staged=api(l,stage,root_token)
@@ -257,6 +725,96 @@ with tempfile.TemporaryDirectory() as d:
             def all_staged():
                 return all(call(i,'membership')['identityRegistry']['records']==expected_records for i in nodes)
             until(all_staged)
+            if previous_exe:
+                first=commit(101,1)['revision']
+                second=commit(102,2)['revision']
+                def snapshot_on_disk(slot):
+                    with sqlite3.connect(root/f'node{slot}.sqlite') as conn:
+                        payload=conn.execute('SELECT payload FROM native_raft_snapshot').fetchone()[0]
+                        return json.loads(payload)
+                for i in nodes:
+                    call(i,'compact')
+                    assert call(i,'status')['base']>=staged['proposalIndex']
+                    assert 'identityCompletions' not in snapshot_on_disk(i)
+                cancel={'op':'identityCancelStage','slot':3,'expectedEpoch':'2','stagedFingerprint':fingerprint}
+                l=until(leader)
+                code,cancelled=api(l,cancel,root_token)
+                assert code==202,(code,cancelled)
+                legacy_index=cancelled['proposalIndex']
+                expected_records[3].update(epoch='3',stagedFingerprint='0'*64,stagedPublicKeyFingerprint='0'*64)
+                until(all_staged)
+
+                # The previous release compacted identity mutations without writing receipts.
+                # Select a quorum with compacted logs and leave one voter with retained evidence.
+                for i in (0,1):
+                    assert call(i,'compact')['base']>=legacy_index
+                    assert 'identityCompletions' not in snapshot_on_disk(i)
+                retained=call(2,'status')
+                assert retained['base']<legacy_index<=retained['applied']
+
+                # Coordinated upgrade with the original journals, pins and independent records.
+                for i in list(nodes):stop(i)
+                hard_floors=[json.loads((identity/f'node{i}.hard-state').read_text()) for i in range(3)]
+                exe=current_exe
+                for i in (0,1):start(i)
+                until(leader);until(lambda:stable(7));until(all_staged)
+                read_completion(staged['proposalIndex'],404)
+                read_completion(legacy_index,404)
+
+                # Commit a new receipt before restarting voter 2, then require snapshot catch-up.
+                retire={'op':'identityRetire','slot':4,'expectedEpoch':'1',
+                        'activeFingerprint':expected_records[4]['activeFingerprint']}
+                code,retirement=api(until(leader),retire,root_token)
+                assert code==202,(code,retirement)
+                expected_records[4].update(epoch='2',revoked=True)
+                until(all_staged)
+                new_receipt=applied_completion(retirement,retire)
+                replicated_index=new_receipt['proposalIndex']
+                commit(103,3)
+                for i in nodes:
+                    assert call(i,'compact')['base']>retained['last']
+                    assert completion_replication(i,legacy_index) is None
+                    assert completion_replication(i,replicated_index)==1
+                    assert snapshot_on_disk(i)['replicatedIdentityCompletions']==[replicated_index]
+
+                start(2)
+                until(lambda:receipt_all(103));until(lambda:stable(7));until(all_staged)
+                assert call(2,'status')['base']>retained['last']
+                assert completion_replication(2,legacy_index)==0
+                assert completion_replication(2,replicated_index)==1
+                assert snapshot_on_disk(2)['replicatedIdentityCompletions']==[replicated_index]
+                # A fresh snapshot captured by the voter with extra legacy evidence must
+                # still match the snapshots captured by the other voters at the same index.
+                commit(104,4)
+                def matching_upgrade_snapshots():
+                    for i in nodes:call(i,'compact')
+                    snapshots=[snapshot_on_disk(i) for i in nodes]
+                    return snapshots[0] if all(s==snapshots[0] for s in snapshots) else None
+                snapshot=until(matching_upgrade_snapshots)
+                assert snapshot['replicatedIdentityCompletions']==[replicated_index]
+                assert 'identityCompletions' not in snapshot
+                for i in nodes:
+                    assert call(i,f'get membershipFacts A {first} 50')[0]['value']=={'v':1}
+                    assert call(i,f'get membershipFacts A {second} 50')[0]['value']=={'v':2}
+                    floor=json.loads((identity/f'node{i}.hard-state').read_text())
+                    assert floor['token']==hard_floors[i]['token']
+                    assert floor['term']>=hard_floors[i]['term'] and floor['commit']>=hard_floors[i]['commit']
+                for i in list(nodes):stop(i)
+                for suffix in ('identity','hard-state','security-floor'):
+                    record=f'node0.{suffix}'
+                    assert (identity/record).read_bytes()==(floor_mirror/record).read_bytes()
+                for i in range(3):start(i)
+                until(leader);until(lambda:stable(7))
+                assert read_completion(replicated_index)==new_receipt
+                assert completion_replication(2,legacy_index)==0
+                assert until(lambda:receipt_all(104))['outcome']=='applied'
+                print('PASS: coordinated upgrade across different compaction points, local legacy receipts and replicated receipts survive snapshot catch-up and restart')
+                sys.exit(0)
+            stage_request_body=completion_request(staged['proposalIndex'])
+            denied_on_leader(stage_request_body,alice_token,403)
+            denied_on_leader(stage_request_body,revoked_token,403)
+            stage_receipt=applied_completion(staged,stage)
+            read_completion(staged['authorizationRevision'],404)
             denied_on_leader(stage,root_token,403)
             denied_on_leader(request,root_token,409)
             with sqlite3.connect(root/f'node{l}.sqlite') as conn:
@@ -301,7 +859,9 @@ with tempfile.TemporaryDirectory() as d:
             record=json.loads(raw);assert record['actor']=='root' and record['membershipIntent']==proposal
         print('PASS: authenticated admin membership status and CAS proposal, reader/revoked/expired rejection, stale request rejection, 202 acceptance and durable intent provenance')
         assert call(3,'membership')['voting'] and call(3,'status')['base']>0
-        if experimental:assert call(3,'membership')['identityRegistry']['records']==registry['records']
+        if experimental:
+            assert call(3,'membership')['identityRegistry']['records']==registry['records']
+            assert completion_replication(3,stage_receipt['proposalIndex'])==1
         assert call(3,f'get membershipFacts A {first} 50')[0]['value']=={'v':1}
         # In a four-member configuration, two remaining voters cannot commit.
         l=until(leader);stopped=[i for i in nodes if i!=l][:2]
@@ -354,6 +914,8 @@ with tempfile.TemporaryDirectory() as d:
             assert call(i,f'get membershipFacts A {first} 50')[0]['value']=={'v':1}
             assert call(i,'status')['transport']=='mtls13'
         if experimental:
+            assert read_completion(stage_receipt['proposalIndex'])==stage_receipt
+            print('PASS: authenticated identity completion survived follower snapshot installation and cluster restart')
             stale=root/'node0-before-cancel.sqlite'
             with sqlite3.connect(root/'node0.sqlite') as src, sqlite3.connect(stale) as dst:src.backup(dst)
             l=until(leader)
@@ -365,9 +927,10 @@ with tempfile.TemporaryDirectory() as d:
             assert code==202 and cancelled['accepted'] and not cancelled['committed'],(code,cancelled)
             expected_records[3].update(epoch='3',stagedFingerprint='0'*64,stagedPublicKeyFingerprint='0'*64)
             until(lambda:all(call(i,'membership')['identityRegistry']['records']==expected_records for i in nodes))
+            applied_completion(cancelled,cancel)
             denied_on_leader(cancel,root_token,409)
             denied_on_leader({**request,'expectedEpoch':'3'},root_token,409)
-            assert all(call(i,'membership')['identityRegistry']['fixedPinPolicyEnforced'] for i in nodes)
+            assert all(call(i,'membership')['identityRegistry']['fixedPinPolicyEnforced']==(not rotation) for i in nodes)
             print('PASS: authorized stage cancellation, historical credential retained, active transport unchanged')
             # The independent floor must reject a genuine earlier database
             # backup, even though its original identity token is intact.
@@ -419,7 +982,20 @@ with tempfile.TemporaryDirectory() as d:
                     'activeFingerprint':expected_records[retired]['activeFingerprint']}
             denied_on_leader(retire,alice_token,403)
             denied_on_leader(retire,root_token,409) # still a voter
-            stop(retired);change(mask) # remove an offline voter via the surviving quorum
+            stop(retired)
+            # Simulate the loss of the database and independent registry.
+            # Retain files only to exercise the stale-process case below.
+            lost_records=root/'lost-slot-records'
+            lost_records.mkdir(mode=0o700)
+            saved=[]
+            lost_paths=[*root.glob(f'node{retired}.sqlite*'),*identity.glob(f'node{retired}.*')]
+            for path in lost_paths:
+                if path.suffix=='.lock':continue
+                saved_path=lost_records/path.name
+                path.rename(saved_path)
+                saved.append((path,saved_path))
+            reject(args(retired),'slot not enrolled')
+            change(mask) # remove an offline voter via the surviving quorum
             l=until(leader)
             denied_on_leader({**retire,'expectedEpoch':'0'},root_token,409)
             code,retirement=api(l,retire,root_token)
@@ -432,6 +1008,7 @@ with tempfile.TemporaryDirectory() as d:
                     if state['records']!=expected_records or state['fixedAllowedMask']!=allowed:return False
                 return True
             until(all_retired)
+            applied_completion(retirement,retire)
             l=until(leader)
             current=call(l,'membership')
             promote={'op':'membershipPropose','targetMask':31,'expectedMask':mask,'expectedConfigIndex':current['committedConfigIndex']}
@@ -439,6 +1016,8 @@ with tempfile.TemporaryDirectory() as d:
             assert 'error' in call(l,'membership-propose 31')
             # Old process has not observed retirement. Up-to-date peers deny
             # its original pin; it must not receive fresh writes or rejoin.
+            for path,saved_path in saved:
+                saved_path.rename(path)
             start(retired)
             old_status=call(retired,'status')
             assert call(retired,'membership')['voting'] # stale old configuration, no current quorum
@@ -457,7 +1036,7 @@ with tempfile.TemporaryDirectory() as d:
             start(5);change(mask|(1<<5),5)
             until(lambda:receipt_all(105))
             until(all_retired)
-            print('PASS: removed-slot retirement, stale process isolation, forbidden re-promotion and replacement through a distinct pre-pinned learner')
+            print('PASS: full local record loss, removed-slot retirement, stale process isolation and replacement through a distinct pre-pinned learner')
             if rotation:
                 l=until(leader)
                 rotating=next(i for i in (3,5,2,4,1,0) if i in nodes and i!=l)
@@ -467,19 +1046,42 @@ with tempfile.TemporaryDirectory() as d:
                 ssl('x509','-req','-in',certs/'rotated.csr','-CA',certs/'ca.pem','-CAkey',certs/'ca.key','-CAcreateserial','-days','2','-out',certs/'rotated.pem')
                 new_der=subprocess.run(['openssl','x509','-in',str(certs/'rotated.pem'),'-outform','DER'],capture_output=True,check=True).stdout
                 new_fp=hashlib.sha256(new_der).hexdigest()
-                epoch=expected_records[rotating]['epoch']
+                previous_record=expected_records[rotating]
+                epoch=previous_record['epoch']
                 challenge_request={'op':'identityChallenge','slot':rotating,'expectedEpoch':epoch,'action':'stage','certificateFingerprint':new_fp}
-                def proof(op):
-                    code,c=api(l,challenge_request,root_token);assert code==200,(code,c)
-                    sig=subprocess.run(['openssl','dgst','-sha256','-sign',str(certs/'rotated.key'),'-sigopt','rsa_padding_mode:pss','-sigopt','rsa_pss_saltlen:digest'],input=bytes.fromhex(c['message']),capture_output=True,check=True).stdout
-                    return {'op':op,'nonce':c['nonce'],'certificateDer':new_der.hex(),'signature':sig.hex()}
-                code,p=api(l,proof('identityVerify'),root_token);assert code==200,(code,p)
+                _,_,_,p=verify_identity(challenge_request,new_der,'rotated.key')
                 new_key=p['publicKeyFingerprint']
-                stage=proof('identityStage')
-                stage.update(slot=rotating,expectedEpoch=epoch,certificateFingerprint=new_fp,publicKeyFingerprint=new_key)
-                code,p=api(l,stage,root_token);assert code==202,(code,p)
                 staged_epoch=str(int(epoch)+1)
-                expected_records[rotating].update(epoch=staged_epoch,stagedFingerprint=new_fp,stagedPublicKeyFingerprint=new_key)
+                staged_record={**previous_record,'epoch':staged_epoch,'stagedFingerprint':new_fp,
+                               'stagedPublicKeyFingerprint':new_key}
+                def stage_rotation():
+                    reply_lost=False
+                    def attempt():
+                        nonlocal reply_lost
+                        current=leader()
+                        if current is None:return None
+                        status=call(current,'membership')
+                        if status['last']!=status['commit'] or status['jointVoters'] or status['committedJoint']:return None
+                        assert status['committedVoters']==full,status
+                        actual=status['identityRegistry']['records'][rotating]
+                        # A lost response can race with a committed stage. Only
+                        # accept the exact expected credential and epoch in that case.
+                        if reply_lost and actual==staged_record:return True
+                        assert actual==previous_record,actual
+                        signed=signed_identity_proof(current,challenge_request,new_der,'rotated.key','identityStage')
+                        if signed is None:return None
+                        _,proof=signed
+                        stage={**proof,'slot':rotating,'expectedEpoch':epoch,'certificateFingerprint':new_fp,
+                               'publicKeyFingerprint':new_key}
+                        code,reply=api(current,stage,root_token)
+                        if transient_proof_response(code,reply):
+                            reply_lost=True
+                            return None
+                        assert code==202,(code,reply)
+                        return True
+                    until(attempt)
+                stage_rotation()
+                expected_records[rotating]=staged_record
                 until(lambda:all(call(i,'membership')['identityRegistry']['records']==expected_records for i in nodes))
                 activate={'op':'identityActivate','slot':rotating,'expectedEpoch':staged_epoch,'stagedFingerprint':new_fp}
                 denied_on_leader(activate,alice_token,403)
@@ -494,6 +1096,7 @@ with tempfile.TemporaryDirectory() as d:
                 until(lambda:all(call(i,'membership')['identityRegistry']['records']==expected_records for i in nodes))
                 assert call(l,'membership')['identityRegistry']['activeAllowedMask']==allowed
                 assert call(l,'membership')['identityRegistry']['fixedAllowedMask']==allowed&~(1<<rotating)
+                applied_completion(p,activate)
                 denied_on_leader(activate,root_token,409)
                 def matching_exports():
                     exports=[call(i,'recovery-checkpoint') for i in nodes]
@@ -555,6 +1158,23 @@ with tempfile.TemporaryDirectory() as d:
                     import struct
                     l=until(leader)
                     lost=next(i for i in nodes if i!=l and expected_records[i]['epoch']=='1')
+                    floor_mirror.mkdir(mode=0o700)
+                    stop(lost)
+                    mirrored.add(lost)
+                    start(lost)
+                    floor_names=[f'node{lost}.{suffix}' for suffix in ('hard-state','security-floor')]
+                    stop(lost)
+                    # Check normal startup can repair a missing record from
+                    # the mirror when the database survives intact.
+                    (identity/floor_names[0]).unlink()
+                    start(lost)
+                    assert all((identity/name).is_file() for name in floor_names)
+                    recovery_time=None
+                    def offline_env(now=None):
+                        settings=env(slot=lost)
+                        clock=recovery_time if now is None else now
+                        if clock is not None:settings['RAFTDB_TEST_RECOVERY_TIME']=str(clock)
+                        return settings
                     for cycle in range(2):
                         previous_epoch=expected_records[lost]['epoch']
                         previous_cert=expected_records[lost]['activeFingerprint']
@@ -562,10 +1182,14 @@ with tempfile.TemporaryDirectory() as d:
                         previous_name=peer_certificates.get(lost,f'node{lost}')
                         replacement=f'recovered-{cycle}'
                         lost_mask=full&~(1<<lost)
-                        # Preserve the independent floor, deliberately remove the
-                        # entire enrolled DB volume and keep an old backup only
-                        # for the negative rollback test.
+                        # Lose the database and one complete set of slot
+                        # records. Keep an old DB to test rollback.
                         stop(lost)
+                        lost_registry_dir=identity if cycle==0 else floor_mirror
+                        binding_name=f'node{lost}.identity'
+                        for name in [binding_name,*floor_names]:
+                            assert (identity/name).read_bytes()==(floor_mirror/name).read_bytes()
+                            (lost_registry_dir/name).unlink()
                         lost_db=root/f'node{lost}.sqlite'
                         lost_backup=root/f'lost-{lost}.backup'
                         with sqlite3.connect(lost_db) as src, sqlite3.connect(lost_backup) as dst:src.backup(dst)
@@ -575,8 +1199,10 @@ with tempfile.TemporaryDirectory() as d:
                         reject(args(lost),'enrolled database missing')
                         runtime=os.getenv('RAFTDB_RECOVERY_RUNTIME','native')
                         recovery_args=[str(lost_db),str(lost),'3',str(port),runtime,str(certs)]
-                        def offline(op,extra=(),ok=True):
-                            p=subprocess.run([importer,op,*recovery_args,*map(str,extra)],env=env(),capture_output=True,text=True,timeout=30)
+                        def offline(op,extra=(),ok=True,now=None,clock_step=None):
+                            settings=offline_env(now)
+                            if clock_step:settings['RAFTDB_TEST_RECOVERY_CLOCK_STEP']=clock_step
+                            p=subprocess.run([importer,op,*recovery_args,*map(str,extra)],env=settings,capture_output=True,text=True,timeout=30)
                             if ok:
                                 assert p.returncode==0,(p.returncode,p.stdout,p.stderr)
                                 return json.loads(p.stdout)
@@ -603,10 +1229,13 @@ with tempfile.TemporaryDirectory() as d:
                         code,p=api(l,stage,root_token);assert code==202,(code,p)
                         expected_records[lost].update(epoch=str(int(previous_epoch)+1),stagedFingerprint=recover_fp,stagedPublicKeyFingerprint=recover_key)
                         until(lambda:all(call(i,'membership')['identityRegistry']['records']==expected_records for i in nodes))
-                        l=until(leader)
-                        code,p=api(l,{'op':'identityActivate','slot':lost,'expectedEpoch':str(int(previous_epoch)+1),'stagedFingerprint':recover_fp},root_token)
-                        assert code==202,(code,p)
-                        expected_records[lost].update(epoch=str(int(previous_epoch)+2),activeFingerprint=recover_fp,activePublicKeyFingerprint=recover_key,stagedFingerprint='0'*64,stagedPublicKeyFingerprint='0'*64)
+                        staged=expected_records[lost]
+                        operation={'op':'identityActivate','slot':lost,'expectedEpoch':staged['epoch'],'stagedFingerprint':recover_fp}
+                        activated={**staged,'epoch':str(int(previous_epoch)+2),'activeFingerprint':recover_fp,
+                                   'activePublicKeyFingerprint':recover_key,'stagedFingerprint':'0'*64,
+                                   'stagedPublicKeyFingerprint':'0'*64}
+                        activate_recovery(operation,staged,activated,lost_mask)
+                        expected_records[lost]=activated
                         until(lambda:all(call(i,'membership')['identityRegistry']['records']==expected_records for i in nodes))
                         challenge=offline('--recovery-challenge')
                         assert challenge['slot']==lost and challenge['floors']['security']['epochs'][lost]==previous_epoch
@@ -619,8 +1248,8 @@ with tempfile.TemporaryDirectory() as d:
                                   hashlib.sha256(checkpoint['snapshot'].encode()).digest()+hashlib.sha256(bytes(snap['identityRegistry'])).digest()+
                                   bytes.fromhex(recover_fp)+bytes.fromhex(recover_key)+struct.pack('>QQQIIII',int(previous_epoch)+2,challenge['issued'],challenge['expires'],snap['membership'][2],snap['index'],snap['term'],checkpoint['currentTerm']))
                         assert len(manifest)==238
-                        def offline_tool(*args):
-                            p=subprocess.run([importer,*map(str,args)],env=env(),capture_output=True,text=True,timeout=30)
+                        def offline_tool(*args,now=None):
+                            p=subprocess.run([importer,*map(str,args)],env=offline_env(now),capture_output=True,text=True,timeout=30)
                             assert p.returncode==0,(p.returncode,p.stdout,p.stderr)
                             return json.loads(p.stdout)
                         def private_checkpoint(e):
@@ -651,34 +1280,88 @@ with tempfile.TemporaryDirectory() as d:
                         assert 'authorization rejected' in offline('--recovery-import',wrong_key,False)
                         assert not lost_db.exists()
                         boundary='after-marker' if cycle==0 else 'after-rename'
-                        interrupted_env=dict(env(),RAFTDB_TEST_RECOVERY_INTERRUPT=boundary)
+                        interrupted_env=dict(offline_env(),RAFTDB_TEST_RECOVERY_INTERRUPT=boundary)
                         interrupted=subprocess.run([importer,'--recovery-import',*recovery_args,*map(str,extra)],env=interrupted_env,capture_output=True,text=True,timeout=30)
                         assert interrupted.returncode==86,(boundary,interrupted.returncode,interrupted.stdout,interrupted.stderr)
                         assert lost_db.exists()==(cycle==1)
+                        if cycle==1:(identity/binding_name).unlink()
                         reject(args(lost),'pending recovery publication')
                         if cycle==0:
                             # The marker is durable but the authorization has
                             # not yet been consumed. Resume until the next
                             # interruption boundary, after floor fsync.
-                            challenge_record=identity/f'node{lost}.recovery-challenge'
-                            assert not json.loads(challenge_record.read_text())['consumed']
-                            interrupted=subprocess.run([importer,'--recovery-resume',*recovery_args],env=dict(env(),RAFTDB_TEST_RECOVERY_INTERRUPT='after-floors'),capture_output=True,text=True,timeout=30)
+                            assert not read_mirrored_registry(lost)['challenge']['consumed']
+                            interrupted=subprocess.run([importer,'--recovery-resume',*recovery_args],env=dict(offline_env(),RAFTDB_TEST_RECOVERY_INTERRUPT='after-floors'),capture_output=True,text=True,timeout=30)
                             assert interrupted.returncode==86,(interrupted.returncode,interrupted.stdout,interrupted.stderr)
-                            assert json.loads(challenge_record.read_text())['consumed']
+                            assert read_mirrored_registry(lost)['challenge']['consumed']
                             assert not lost_db.exists()
                             reject(args(lost),'pending recovery publication')
-                        pending_file=identity/f'node{lost}.recovery-pending'
-                        pending=json.loads(pending_file.read_text())
+                        pending=read_mirrored_registry(lost)['pending']
                         prepared=lost_db if lost_db.exists() else Path(pending['scratch'])
+                        rebuild_time=challenge['expires']
+                        saved_publication=prepared.read_bytes() if cycle==1 else None
                         # Alter one byte and confirm continuation rejects the
                         # changed file without removing the startup fence.
                         with prepared.open('r+b') as f:
                             f.seek(100);original_byte=f.read(1);f.seek(100);f.write(bytes([original_byte[0]^1]))
                         assert 'changed' in offline('--recovery-resume',ok=False)
+                        if cycle==1:
+                            damaged=lost_db.read_bytes()
+                            assert 'cannot move an ambiguous or changed destination' in offline('--recovery-rebuild-challenge',ok=False,now=rebuild_time)
+                            assert lost_db.read_bytes()==damaged and not Path(pending['scratch']).exists()
                         with prepared.open('r+b') as f:
                             f.seek(100);f.write(original_byte)
-                        result=offline('--recovery-resume')
-                        assert not pending_file.exists()
+                        if cycle==0:
+                            prepared.unlink()
+                        else:
+                            assert 'authorization expired' in offline('--recovery-resume',ok=False,now=rebuild_time-1,
+                                                                       clock_step=f'after-directory-sync:{rebuild_time}')
+                            assert lost_db.read_bytes()==saved_publication
+                            assert read_mirrored_registry(lost)['pending']==pending
+                            reject(args(lost),'pending recovery publication')
+                            print('PASS: expiry after destination sync keeps the installed database fenced')
+                        replacement_challenge=offline('--recovery-rebuild-challenge',now=rebuild_time)
+                        assert not replacement_challenge['firstEnrollment']
+                        fresh=offline_tool('--recovery-manifest',private_checkpoint(checkpoint),lost,
+                                           replacement_challenge['nonce'],replacement_challenge['issued'],
+                                           replacement_challenge['expires'],now=rebuild_time)['manifest']
+                        fresh_votes=[]
+                        for e in exports:
+                            signer=e['sourceSlot'];name=peer_certificates.get(signer,f'node{signer}')
+                            fresh_votes.append(offline_tool('--recovery-endorse',private_checkpoint(e),fresh,
+                                                             certs/(name+'.pem'),certs/(name+'.key'),now=rebuild_time))
+                        write_bundle({**bundle,'manifest':fresh,'endorsements':fresh_votes,
+                                      'authoritySignature':sign_bytes('recovery-authority',bytes.fromhex(fresh))})
+                        if cycle==1:
+                            retained=Path(pending['scratch'])
+                            assert replacement_challenge['retainedPath']==str(retained)
+                            retained.touch(mode=0o600)
+                            retained.write_bytes(saved_publication)
+                            # A new conflicting scratch path must stop even a
+                            # correctly signed rebuild without consuming it.
+                            assert 'cannot move an ambiguous or changed destination' in offline('--recovery-rebuild',extra,False,now=rebuild_time)
+                            assert retained.read_bytes()==lost_db.read_bytes()==saved_publication
+                            assert not read_mirrored_registry(lost)['challenge']['consumed']
+                            retained.unlink()
+                            interrupted=subprocess.run([importer,'--recovery-rebuild',*recovery_args,*map(str,extra)],
+                                                       env=dict(offline_env(rebuild_time),RAFTDB_TEST_RECOVERY_INTERRUPT='after-retain'),
+                                                       capture_output=True,text=True,timeout=30)
+                            assert interrupted.returncode==86,(interrupted.returncode,interrupted.stdout,interrupted.stderr)
+                            assert not lost_db.exists() and retained.read_bytes()==saved_publication
+                            assert read_mirrored_registry(lost)['pending']==pending
+                            assert not read_mirrored_registry(lost)['challenge']['consumed']
+                            reject(args(lost),'pending recovery publication')
+                        result=offline('--recovery-rebuild',extra,now=rebuild_time)
+                        recovery_time=rebuild_time
+                        if cycle==1:
+                            assert retained.read_bytes()==saved_publication
+                            print('PASS: retained an exact previously published file across an interrupted rebuild')
+                        else:
+                            assert 'retainedPath' not in replacement_challenge
+                            print('PASS: rebuilt an enrolled slot after its prepared database was lost')
+                        assert read_mirrored_registry(lost)['pending'] is None
+                        assert read_mirrored_registry(lost)==read_mirrored_registry(lost,floor_mirror)
+                        assert all((identity/name).read_bytes()==(floor_mirror/name).read_bytes() for name in floor_names)
                         assert result=={'published':True,'slot':lost,'checkpointIndex':snap['index'],'voting':False,'networkStarted':False},result
                         assert lost_db.exists() and not (lost_db.stat().st_mode&0o077)
                         assert 'absent database' in offline('--recovery-import',extra,False)
@@ -698,11 +1381,10 @@ with tempfile.TemporaryDirectory() as d:
                         assert call(lost,'membership')['identityRegistry']['records']==expected_records
                         commit(109+2*cycle,9+2*cycle)
                         l=until(leader);current=call(l,'membership')
-                        code,p=api(l,{'op':'membershipPropose','targetMask':full,'expectedMask':lost_mask,'expectedConfigIndex':current['committedConfigIndex']},root_token)
-                        assert code==202,(code,p)
-                        until(lambda:stable(full));commit(110+2*cycle,10+2*cycle)
+                        promote_recovery(lost,lost_mask,full,current['committedConfigIndex'])
+                        commit(110+2*cycle,10+2*cycle)
                         stop(lost);start(lost);until(lambda:receipt_all(110+2*cycle))
-                        print(f'PASS: missing-disk recovery cycle {cycle+1}, exact previous credential floor, signed import and authenticated promotion')
+                        print(f'PASS: missing database and all {lost_registry_dir.name} records, signed import and authenticated promotion')
 
 
 

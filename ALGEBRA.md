@@ -58,7 +58,15 @@ The shared C++ `window` operator appends fields to authorized snapshot rows. Giv
 }
 ```
 
-Ranking supports `row_number`, `rank` and `dense_rank`. Ties follow stable input order for `row_number`. `rank` and `dense_rank` give tied rows the same rank. Aggregate functions use the fixed frame from the first row in the partition through the current ordered row. Window ordering controls the calculation and the output retains input order. Use an outer `sort` to order the result. The operator accepts up to 10,000 input rows and 4 MiB of encoded distinct partition keys.
+Ranking supports `row_number`, `rank` and `dense_rank`. Ties follow stable input order for `row_number`. `rank` and `dense_rank` give tied rows the same rank. Aggregate frames leave ranking unchanged. Window ordering controls the calculation and the output retains input order. Use an outer `sort` to order the result.
+
+The default aggregate frame runs from the first row in the partition through the current row. An explicit `frame` has a `unit`, `start` and `end`. For example, `"frame": {"unit":"rows","start":-2,"end":1}` includes two preceding rows, the current row and one following row when those rows exist in the partition.
+
+- `rows` counts ordered rows. `groups` counts groups tied across the full `orderBy` list. Both use integer offsets from −10,000 to 10,000.
+- `range` uses numeric distance in the direction of the sort. A nonzero finite offset requires one numeric or nullable numeric order key. A zero offset includes the current peer group and supports multiple order keys. For a null current key, finite bounds use the null peer group.
+- All three units accept `"unboundedPreceding"` as the start and `"unboundedFollowing"` as the end. Both bounds are inclusive. Frames are clipped to the partition, and a frame can be empty. On an empty frame, `count` returns zero and other aggregates return null.
+
+The operator accepts up to 10,000 input rows and 4 MiB of encoded distinct partition keys. Framed aggregates combine bounded blocks of authorized input. The original running frame preserves left-to-right accumulation.
 
 ## Standalone analytical materialized views
 
@@ -72,6 +80,28 @@ The trusted standalone operator can persist a query result from an explicit revi
 | `view-drop NAME REV` | Remove the materialization when its source revision matches |
 
 Refresh keeps the plan and valid-time context fixed for a view name and atomically replaces the result at the same or a newer revision. A failed refresh preserves the previous result. To use a different definition, use a new name or drop the existing view explicitly. The database stores up to 128 views and 64 MiB of encoded definitions and results, with at most 4 MiB per result. The materialization does not advance the authoritative revision. Views are available through the standalone trusted operator, outside the browser and authenticated Raft query path.
+
+## Authenticated materialized views
+
+Publish a view definition as a temporal row in `MaterializedView` using the existing authenticated `secWrite` path. Its entity key is the view name. The row contains `tenant` and either a `plan` or a restricted `select` with optional `params`. Grant the intended principals read and history permissions on the definition and the data it queries.
+
+For example, the `sales` definition may have the value below.
+
+```json
+{"tenant":"A","select":"SELECT COUNT(*) AS n, SUM(amount) AS total FROM orders"}
+```
+
+Send a named snapshot query to `POST /v1/execute`. Both coordinates are explicit, so the definition and input data are read at the same transaction revision and valid-time instant.
+
+```json
+{"op":"query","view":"sales","revision":42,"at":1000}
+```
+
+For an interval, replace `at` with `from` and `to`. Use `null` for an open end. One definition must cover the entire requested interval. If the definition changes within that window, query each applicable interval explicitly.
+
+Every request commits the normal read fence. The leader checks current access to the definition and uses the caller's current identity and rules to scope result reuse. When a result is absent, it runs the plan with policies applied to each source scan. A result includes the view name, source revision, rows, and `cacheHit`.
+
+Definitions follow normal Raft replication and snapshots. Each leader holds up to 16 results and 4 MiB of encoded cache data in memory. A name resolves again at its requested revision after failover or restart, and a leader can recompute the result from committed data. Named views are available through the query operation.
 
 ## Temporal ontology inference
 

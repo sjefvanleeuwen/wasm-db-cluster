@@ -1,4 +1,5 @@
 import json,subprocess,sys,tempfile
+from contextlib import closing
 from pathlib import Path
 exe=str(Path(sys.argv[1]).resolve())
 with tempfile.TemporaryDirectory() as d:
@@ -103,7 +104,7 @@ with tempfile.TemporaryDirectory() as d:
     # per-row process overhead; all rows share the known committed revision.
     # This is deliberately not a public mutation path.
     import sqlite3
-    with sqlite3.connect(db) as fixture:
+    with closing(sqlite3.connect(db)) as fixture, fixture:
         fixture.executemany("INSERT INTO temporal_versions(relation,entity_key,valid_from,valid_to,tx_from,tx_to,value_json) VALUES('big',?,0,NULL,2,NULL,?)",
             [(f'{i:05}',json.dumps({'id':i,'v':i,'bucket':i%3})) for i in range(12000)])
         ranks=[('a','X',20),('b','X',10),('c','X',20),('d','Y',3),('e','X',None)]
@@ -146,7 +147,62 @@ with tempfile.TemporaryDirectory() as d:
         {**window,'measures':[{'fn':'rank','as':'r'},{'fn':'sum','field':'r','as':'running'}]},
     ]:
         run('snapshot',2,50,json.dumps(invalid),expected=1)
-    print('PASS: snapshot windows, stable ties, partitions, running aggregates, null ordering and validation')
+    framed_measures=[
+        {'fn':'rank','as':'ranking'},{'fn':'count','as':'rowsInFrame'},
+        {'fn':'count','field':'score','as':'scored'},
+        *({'fn':fn,'field':'score','as':fn+'Score'} for fn in ('sum','avg','min','max')),
+    ]
+    frame_cases=[
+        ('rows',-1,1,'1 PRECEDING AND 1 FOLLOWING'),
+        ('rows',-4,-2,'4 PRECEDING AND 2 PRECEDING'),
+        ('rows',1,'unboundedFollowing','1 FOLLOWING AND UNBOUNDED FOLLOWING'),
+        ('rows','unboundedPreceding',0,'UNBOUNDED PRECEDING AND CURRENT ROW'),
+        ('groups',-1,0,'1 PRECEDING AND CURRENT ROW'),
+        ('groups',0,1,'CURRENT ROW AND 1 FOLLOWING'),
+        ('groups',2,3,'2 FOLLOWING AND 3 FOLLOWING'),
+        ('range',0,0,'CURRENT ROW AND CURRENT ROW'),
+        ('range',-9.5,10.5,'9.5 PRECEDING AND 10.5 FOLLOWING'),
+        ('range','unboundedPreceding',0,'UNBOUNDED PRECEDING AND CURRENT ROW'),
+        ('range','unboundedPreceding','unboundedFollowing','UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING'),
+    ]
+    rows_fields=['id','ranking','rowsInFrame','scored','sumScore','avgScore','minScore','maxScore']
+    with closing(sqlite3.connect(":memory:")) as oracle:
+        oracle.execute("CREATE TEMP TABLE ranks (id TEXT, region TEXT, score REAL)")
+        oracle.executemany("INSERT INTO ranks VALUES(?,?,?)",ranks)
+        for direction,nulls in [('desc','last'),('asc','first')]:
+            for unit,start,end,sql_bounds in frame_cases:
+                frame={'unit':unit,'start':start,'end':end}
+                order=[{'field':'score','direction':direction,'nulls':nulls}]
+                sql_order=f'score {direction} NULLS {nulls}'
+                if unit=='rows':
+                    order.append({'field':'id'})
+                    sql_order+=', id'
+                actual=values(snap({**window,'orderBy':order,'frame':frame,'measures':framed_measures}))
+                sql=f"""
+                    SELECT id, rank() OVER w, count(*) OVER w, count(score) OVER w,
+                           sum(score) OVER w, avg(score) OVER w, min(score) OVER w, max(score) OVER w
+                    FROM ranks
+                    WINDOW w AS (PARTITION BY region ORDER BY {sql_order}
+                                 {unit} BETWEEN {sql_bounds})
+                    ORDER BY id
+                """
+                assert [tuple(row[f] for f in rows_fields) for row in actual]==list(oracle.execute(sql)),frame
+    assert snap({**window,'frame':{'unit':'range','start':0,'end':0},
+                 'orderBy':[{'field':'score'},{'field':'id'}]})
+    for invalid in [
+        {'unit':'unknown','start':0,'end':0},
+        {'unit':'rows','start':1,'end':-1},
+        {'unit':'rows','start':-1.5,'end':0},
+        {'unit':'groups','start':-10001,'end':0},
+        {'unit':'rows','start':'unboundedFollowing','end':'unboundedFollowing'},
+        {'unit':'range','start':0},
+        {'unit':'rows','start':0,'end':0,'exclude':'ties'},
+    ]:
+        run('snapshot',2,50,json.dumps({**window,'frame':invalid}),expected=1)
+    for ordering in [[{'field':'region'}],[{'field':'score'},{'field':'id'}]]:
+        run('snapshot',2,50,json.dumps({**window,'orderBy':ordering,
+            'frame':{'unit':'range','start':-1,'end':1}}),expected=1)
+    print('PASS: snapshot windows, stable ranks and ROWS, GROUPS, RANGE parity with SQLite')
 
     ontology_revision=apply(4,
         set_('assertedTypes','car',{'entity':'car','type':'ElectricVehicle'},0,100),
@@ -195,7 +251,7 @@ with tempfile.TemporaryDirectory() as d:
         print('PASS: native opt-in bounded SQLite scratch sort, indexed interval join and group')
 
         # 12,000 facts in one group, but only one active per segment.
-        with sqlite3.connect(db) as fixture:
+        with closing(sqlite3.connect(db)) as fixture, fixture:
             fixture.executemany("INSERT INTO temporal_versions(relation,entity_key,valid_from,valid_to,tx_from,tx_to,value_json) VALUES('events',?,?,?,2,NULL,?)",
               [(str(i),i,i+1,'{"v":1}') for i in range(12000)])
         eventplan={'op':'group','input':scan('events'),'by':[],'measures':[{'fn':'sum','field':'v','as':'sum'}]}

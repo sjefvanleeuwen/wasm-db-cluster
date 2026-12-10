@@ -18,7 +18,7 @@ inline std::vector<unsigned char> proof_bytes(const ProofJson& j,std::size_t lim
  for(std::size_t i=0;i<out.size();++i){int a=raft_pipe::nibble(text[i*2]),b=raft_pipe::nibble(text[i*2+1]);if(a<0||b<0)throw std::runtime_error("Invalid proof hex");out[i]=static_cast<unsigned char>(16*a+b);}
  return out;
 }
-struct ProofResult {int status;ProofJson body;Change change{};bool stage=false;};
+struct ProofResult {int status;ProofJson body;Change change{};bool propose=false;};
 class ProofService {
  Pin cluster_;
  ChallengeStore challenges_;
@@ -43,12 +43,13 @@ public:
    return {200,{{"nonce",raft_pipe::hex(issued.nonce.data(),32)},{"message",raft_pipe::hex(message.data(),message.size())},
     {"expires",issued.expires},{"authorizationRevision",revision},{"proofOnly",true},{"admissionEnabled",false}}};
   }
-  if(op!="identityVerify"&&op!="identityStage")return error(400,"Unsupported proof operation");
+  if(op!="identityVerify"&&op!="identityStage"&&op!="identityEnroll")return error(400,"Unsupported proof operation");
   auto certBytes=proof_bytes(b.at("certificateDer"),16384),signature=proof_bytes(b.at("signature"),8192);
   auto nonce=proof_pin(b.at("nonce").get<std::string>());
   EnrollmentChallenge consumed{};
   if(!challenges_.consume(actor,nonce,now,consumed))return error(403,"Challenge unavailable");
-  if(op=="identityStage"&&consumed.action!=Action::stage)return error(409,"Only staging is enabled");
+  if((op=="identityStage"&&consumed.action!=Action::stage)||(op=="identityEnroll"&&consumed.action!=Action::enroll))
+   return error(409,"Challenge action does not match the proposal");
   const unsigned char* cursor=certBytes.data();
   std::unique_ptr<X509,decltype(&X509_free)> cert(d2i_X509(nullptr,&cursor,static_cast<long>(certBytes.size())),X509_free);
   VerifiedCredential verified{};
@@ -58,7 +59,7 @@ public:
   return {200,{{"proofVerified",true},{"admissionEnabled",false},{"committed",false},
    {"certificateFingerprint",raft_pipe::hex(verified.certificate.data(),32)},
    {"publicKeyFingerprint",raft_pipe::hex(verified.publicKey.data(),32)},
-   {"authorizationRevision",revision}},change,op=="identityStage"};
+   {"authorizationRevision",revision}},change,op!="identityVerify"};
  }
 };
 }

@@ -1,0 +1,18 @@
+name: Install Wasmer
+description: Install the pinned Linux x86-64 Wasmer release from its verified archive
+runs:
+  using: composite
+  steps:
+    - name: Fetch and verify Wasmer 7.5.0
+      shell: bash
+      run: |
+        wasmer_dir=$(mktemp -d "$RUNNER_TEMP/raftdb-wasmer-7.5.0.XXXXXX")
+        archive="$wasmer_dir/wasmer-linux-amd64.tar.gz"
+        curl -fsSL --retry 3 --retry-connrefused \
+          https://github.com/wasmerio/wasmer/releases/download/v7.5.0/wasmer-linux-amd64.tar.gz -o "$archive"
+        printf '%s  %s\n' '23f99818deaad93859f8bb8292af81f0c39f25aea19eaccfb72fc7c9e8a3fae9' "$archive" | sha256sum --check
+        tar -xzf "$archive" -C "$wasmer_dir"
+        rm -f -- "$archive"
+        test "$(WASMER_DIR="$wasmer_dir" "$wasmer_dir/bin/wasmer" --version)" = "wasmer 7.5.0"
+        printf '%s\n' "$wasmer_dir/bin" >> "$GITHUB_PATH"
+        printf 'WASMER_DIR=%s\n' "$wasmer_dir" >> "$GITHUB_ENV"
