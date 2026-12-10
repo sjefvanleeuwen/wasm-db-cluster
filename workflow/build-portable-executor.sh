@@ -17,7 +17,7 @@ tar -xJf "$archive" -C "$build_root"
 cross_args=()
 if [[ "$mode" == wasi ]]; then
   : "${WASI_SDK_PATH:?WASI_SDK_PATH must point to the pinned wasi-sdk}"
-  toolchain="$WASI_SDK_PATH/share/cmake/wasi-sdk.cmake"
+  toolchain="$WASI_SDK_PATH/share/cmake/wasi-sdk-p1.cmake"
   cross_args+=("-DCMAKE_TOOLCHAIN_FILE=$toolchain")
   cpp_flags='-fwasm-exceptions -mllvm -wasm-use-legacy-eh=false'
   exe_flags='-fwasm-exceptions'
