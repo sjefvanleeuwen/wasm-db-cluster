@@ -2,10 +2,12 @@
 #include "bpmn_document.hpp"
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <limits>
 #include <libxml/xpathInternals.h>
 #include <openssl/evp.h>
+#include <regex>
 
 namespace raftdb::workflow::bpmn {
 namespace {
@@ -28,6 +30,7 @@ struct Node {
  std::map<std::string,std::string> input_map, output_map;
  std::string activation_condition, trigger;
  std::optional<Trigger> trigger_type;
+ std::optional<Instant> duration;
 };
 
 struct Flow {
@@ -50,6 +53,7 @@ struct Pending {
  std::size_t node;
  Values inputs;
  std::uint64_t race;
+ std::optional<Instant> due;
 };
 
 struct State {
@@ -100,6 +104,30 @@ std::vector<xmlNode*> elements(xmlNode* node) {
  const auto id = attr(node,"id");
  const std::string type(reinterpret_cast<const char*>(node->name));
  throw std::invalid_argument(type + (id.empty() ? "" : " " + id) + ": " + reason);
+}
+
+Instant timer_duration(xmlNode* definition) {
+ const auto children = elements(definition);
+ if (children.size() != 1 || !is(children.front(),"timeDuration") || !elements(children.front()).empty())
+  reject(definition,"only a literal timeDuration is supported for this timer");
+ const auto text = trim(xml::content(children.front()));
+ static const std::regex syntax(R"(^P(?:([0-9]+)D)?(?:T(?:([0-9]+)H)?(?:([0-9]+)M)?(?:([0-9]+)(?:\.([0-9]{1,3}))?S)?)?$)");
+ std::smatch parts;
+ if (text.size() > 64 || !std::regex_match(text,parts,syntax) || text.back()=='P' || text.back()=='T')
+  reject(definition,"invalid ISO 8601 day/time duration");
+ constexpr Instant units[] = {86400000,3600000,60000,1000,1};
+ Instant duration = 0;
+ for (std::size_t i = 1; i < parts.size(); ++i) {
+  if (!parts[i].matched) continue;
+  auto amount = parts[i].str();
+  if (i == 5) amount.append(3-amount.size(),'0');
+  Instant parsed = 0;
+  if (std::from_chars(amount.data(),amount.data()+amount.size(),parsed).ec != std::errc{} ||
+      parsed > (std::numeric_limits<Instant>::max()-duration)/units[i-1])
+   reject(definition,"BPMN timer duration is out of range");
+  duration += parsed*units[i-1];
+ }
+ return duration;
 }
 
 bool identifier(const std::string& id) {
@@ -311,7 +339,12 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
    node.activation_condition = expression(child,language);
    continue;
   }
-  if (node.kind == Kind::catch_event && node.trigger.empty() &&
+  if (node.kind == Kind::catch_event && node.trigger.empty() && !node.duration &&
+      is(child,"timerEventDefinition")) {
+   node.duration = timer_duration(child);
+   continue;
+  }
+  if (node.kind == Kind::catch_event && node.trigger.empty() && !node.duration &&
       (is(child,"messageEventDefinition") || is(child,"signalEventDefinition"))) {
    if (!elements(child).empty() || !attr(child,"operationRef").empty())
     reject(child,"only unbound message and signal events are supported");
@@ -329,8 +362,8 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
  }
  for (auto* association : associations)
   map_port(association,process,node,is(association,"dataInputAssociation") ? inputs : outputs);
- if (node.kind == Kind::catch_event && node.trigger.empty())
-  reject(element,"declare one in-process message or signal catch definition");
+ if (node.kind == Kind::catch_event && node.trigger.empty() && !node.duration)
+  reject(element,"declare one in-process message, signal or duration timer catch definition");
  if (node.kind == Kind::complex && node.activation_condition.empty())
   reject(element,"complex gateway needs an XPath activation condition");
 }
@@ -389,7 +422,7 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
    if (kind == Kind::end) ++ends;
    node_ids.emplace(id,nodes.size());
    nodes.push_back(child);
-   result.nodes.push_back({id,kind,{},{},{},{},{},{},{},{}});
+   result.nodes.push_back({id,kind,{},{},{},{},{},{},{},{},{}});
   }
  }
  if (nodes.size() > max_nodes || flows.size() > max_flows || result.aliases.size()+aliases.size() > max_nodes)
@@ -523,7 +556,7 @@ struct Execution::Impl {
   for (std::size_t flow = 0; flow < state.tokens.size(); ++flow)
    if (state.tokens[flow]) result.tokens.emplace(model.flows[flow].id,state.tokens[flow]);
   for (const auto& [activation,work] : state.work)
-   result.work.emplace(activation,CheckpointWork{model.nodes[work.node].id,work.inputs,work.race});
+   result.work.emplace(activation,CheckpointWork{model.nodes[work.node].id,work.inputs,work.race,work.due});
   for (const auto& [gateway,consumed] : state.resetting) {
    auto& marked = result.resetting[model.nodes[gateway].id];
    for (auto flow : consumed) marked.push_back(model.flows[flow].id);
@@ -591,7 +624,8 @@ struct Execution::Impl {
    if (activation < 2 || activation >= loaded.next || at == model.node_ids.end())
     throw std::invalid_argument("invalid work activation in BPMN checkpoint");
    const auto& node = model.nodes[at->second];
-   if (!external(node.kind) || work.inputs.size() != node.input_map.size())
+   if (!external(node.kind) || work.inputs.size() != node.input_map.size() ||
+       work.due.has_value() != node.duration.has_value())
     throw std::invalid_argument("invalid work inputs in BPMN checkpoint");
    for (const auto& [key,value] : work.inputs) {
     if (!node.input_map.count(key)) throw std::invalid_argument("unknown work input in BPMN checkpoint");
@@ -603,7 +637,7 @@ struct Execution::Impl {
        (work.race >= activation || !loaded.races.count(work.race) || loaded.races.at(work.race) != origin ||
         !alternatives[work.race].insert(at->second).second)))
     throw std::invalid_argument("invalid pending event alternative in BPMN checkpoint");
-   loaded.work.emplace(activation,Pending{at->second,work.inputs,work.race});
+   loaded.work.emplace(activation,Pending{at->second,work.inputs,work.race,work.due});
   }
   for (const auto& [activation,gateway] : loaded.races)
    if (alternatives[activation].size() != model.nodes[gateway].outgoing.size())
@@ -618,7 +652,7 @@ struct Execution::Impl {
   for (std::size_t i = 0; i < current.tokens.size(); ++i)
    if (current.tokens[i]) result.tokens.emplace(model.flows[i].id,current.tokens[i]);
   for (const auto& [activation, work] : current.work)
-   result.work.push_back({activation,model.nodes[work.node].id,work.inputs,model.nodes[work.node].trigger});
+   result.work.push_back({activation,model.nodes[work.node].id,work.inputs,model.nodes[work.node].trigger,work.due});
   for (const auto& [index,consumed] : current.resetting) {
    auto& marked = result.complex_waiting_for_reset[model.nodes[index].id];
    for (auto flow : consumed) marked.push_back(model.flows[flow].id);
@@ -709,7 +743,7 @@ struct Execution::Impl {
   }
  }
 
- void enter(State& current, std::vector<TraceEvent>& trace, std::size_t index,
+ void enter(State& current, std::vector<TraceEvent>& trace, std::size_t index, Instant effective,
             std::uint64_t race = 0) const {
   const auto& node = model.nodes[index];
   const auto phase = current.resetting.find(index);
@@ -734,12 +768,18 @@ struct Execution::Impl {
     const auto& flow = model.flows[edge];
     ++current.tokens[edge];
     trace.push_back({"flow.take",flow.id,activation});
-    enter(current,trace,flow.target,activation);
+    enter(current,trace,flow.target,effective,activation);
    }
    return;
   }
   if (external(node.kind)) {
-   Pending work{index,{},race};
+   Pending work{index,{},race,{}};
+   if (node.duration) {
+    if (effective > std::numeric_limits<Instant>::max()-*node.duration)
+     throw std::invalid_argument("BPMN timer due time is out of range");
+    work.due = effective+*node.duration;
+    trace.push_back({"activity.timer",node.id,activation});
+   }
    for (const auto& [port,key] : node.input_map) {
     const auto found = current.data.find(key);
     if (found == current.data.end()) throw std::invalid_argument("missing task input " + node.id + "/" + port);
@@ -758,7 +798,7 @@ struct Execution::Impl {
   }
  }
 
- ExecutionStep settle(State next, std::vector<TraceEvent> trace) {
+ ExecutionStep settle(State next, std::vector<TraceEvent> trace, Instant effective) {
   for (std::size_t operations = 0; operations < max_dispatches; ++operations) {
    auto live = next.work.size();
    for (auto count : next.tokens) live += count;
@@ -770,9 +810,39 @@ struct Execution::Impl {
     state = std::move(next);
     return result;
    }
-   enter(next,trace,i);
+   enter(next,trace,i,effective);
   }
   throw std::invalid_argument("BPMN process did not settle within the immediate dispatch limit");
+ }
+
+ ExecutionStep resolve_event(std::uint64_t activation, Instant effective) {
+  auto next = state;
+  const auto work = next.work.find(activation);
+  const auto& node = model.nodes[work->second.node];
+  const auto race = work->second.race;
+  const bool timed = work->second.due.has_value();
+  next.work.erase(work);
+  std::vector<TraceEvent> trace{{timed ? "activity.timeout" : "activity.catch",node.id,activation}};
+  if (race) {
+   for (auto other = next.work.begin(); other != next.work.end();) {
+    if (other->second.race != race) {
+     ++other;
+     continue;
+    }
+    const auto& withdrawn = model.nodes[other->second.node].id;
+    trace.push_back({"activity.discard",withdrawn,other->first});
+    trace.push_back({"activity.leave",withdrawn,other->first});
+    other = next.work.erase(other);
+   }
+   const auto gateway = next.races.find(race);
+   const auto& id = model.nodes[gateway->second].id;
+   trace.push_back({"activity.end",id,race});
+   trace.push_back({"activity.leave",id,race});
+   next.races.erase(gateway);
+  }
+  trace.push_back({"activity.end",node.id,activation});
+  leave(next,trace,node,activation);
+  return settle(std::move(next),std::move(trace),effective);
  }
 };
 
@@ -797,7 +867,7 @@ const std::string& Execution::version() const { return impl_->model.version; }
 Checkpoint Execution::checkpoint() const { return impl_->checkpoint(); }
 ExecutionStep Execution::snapshot() const { return impl_->snapshot(impl_->state); }
 
-ExecutionStep Execution::start(const Values& input) {
+ExecutionStep Execution::start(const Values& input, Instant effective) {
  if (impl_->state.started) throw std::logic_error("BPMN process has already started");
  if (input.size() > max_nodes) throw std::invalid_argument("too many initial BPMN variables");
  auto next = impl_->state;
@@ -811,15 +881,16 @@ ExecutionStep Execution::start(const Values& input) {
  }
  std::vector<TraceEvent> trace;
  next.started = true;
- impl_->enter(next,trace,impl_->model.initial);
- return impl_->settle(std::move(next),std::move(trace));
+ impl_->enter(next,trace,impl_->model.initial,effective);
+ return impl_->settle(std::move(next),std::move(trace),effective);
 }
 
-ExecutionStep Execution::complete(std::uint64_t activation, const Values& output) {
+ExecutionStep Execution::complete(std::uint64_t activation, const Values& output, Instant effective) {
  auto next = impl_->state;
  const auto work = next.work.find(activation);
  if (work == next.work.end()) throw std::invalid_argument("unknown or completed BPMN activation");
  const auto& node = impl_->model.nodes[work->second.node];
+ if (work->second.due) throw std::invalid_argument("timer activation requires fire");
  if (!node.trigger.empty()) throw std::invalid_argument("use the expected trigger for " + node.id);
  if (output.size() != node.output_map.size())
   throw std::invalid_argument("completion must supply all mapped outputs for " + node.id);
@@ -832,39 +903,25 @@ ExecutionStep Execution::complete(std::uint64_t activation, const Values& output
  next.work.erase(work);
  std::vector<TraceEvent> trace{{"activity.end",node.id,activation}};
  impl_->leave(next,trace,node,activation);
- return impl_->settle(std::move(next),std::move(trace));
+ return impl_->settle(std::move(next),std::move(trace),effective);
 }
 
-ExecutionStep Execution::trigger(std::uint64_t activation, const std::string& reference) {
- auto next = impl_->state;
- const auto work = next.work.find(activation);
- if (work == next.work.end()) throw std::invalid_argument("unknown or withdrawn BPMN activation");
+ExecutionStep Execution::trigger(std::uint64_t activation, const std::string& reference, Instant effective) {
+ const auto work = impl_->state.work.find(activation);
+ if (work == impl_->state.work.end()) throw std::invalid_argument("unknown or withdrawn BPMN activation");
  const auto& node = impl_->model.nodes[work->second.node];
  if (node.trigger.empty() || node.trigger != reference)
   throw std::invalid_argument("unexpected trigger for " + node.id);
- const auto race = work->second.race;
- next.work.erase(work);
- std::vector<TraceEvent> trace{{"activity.catch",node.id,activation}};
- if (race) {
-  for (auto other = next.work.begin(); other != next.work.end();) {
-   if (other->second.race != race) {
-    ++other;
-    continue;
-   }
-   const auto& withdrawn = impl_->model.nodes[other->second.node].id;
-   trace.push_back({"activity.discard",withdrawn,other->first});
-   trace.push_back({"activity.leave",withdrawn,other->first});
-   other = next.work.erase(other);
-  }
-  const auto gateway = next.races.find(race);
-  const auto& id = impl_->model.nodes[gateway->second].id;
-  trace.push_back({"activity.end",id,race});
-  trace.push_back({"activity.leave",id,race});
-  next.races.erase(gateway);
- }
- trace.push_back({"activity.end",node.id,activation});
- impl_->leave(next,trace,node,activation);
- return impl_->settle(std::move(next),std::move(trace));
+ return impl_->resolve_event(activation,effective);
+}
+
+ExecutionStep Execution::fire_timer(std::uint64_t activation, Instant effective, Instant observed) {
+ const auto work = impl_->state.work.find(activation);
+ if (work == impl_->state.work.end() || !work->second.due)
+  throw std::invalid_argument("unknown or withdrawn BPMN timer");
+ if (effective < *work->second.due || observed < *work->second.due)
+  throw std::invalid_argument("BPMN timer is not due");
+ return impl_->resolve_event(activation,effective);
 }
 
 }

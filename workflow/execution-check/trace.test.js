@@ -11,7 +11,7 @@ import { Engine } from 'bpmn-engine';
 const fixtures = fileURLToPath(new URL('../fixtures/execution/', import.meta.url));
 const executable = JSON.parse(process.env.WORKFLOW_EXECUTE_COMMAND ?? '["workflow_bpmn_execute"]');
 const nativeFixtures = process.env.WORKFLOW_NATIVE_FIXTURES ?? fixtures;
-const monitored = new Set(['activity.wait', 'activity.end', 'flow.take']);
+const monitored = new Set(['activity.wait', 'activity.end', 'activity.timer', 'activity.timeout', 'flow.take']);
 
 const scenarios = [
   ...[91, 50, 49].map((score) => ({
@@ -36,6 +36,8 @@ const scenarios = [
     model: 'event-based',
     actions: [{ node, trigger }],
   })),
+  { name: 'duration timer wins the event race', model: 'timer', actions: [{ node: 'deadline', fire: 5250 }] },
+  { name: 'signal withdraws the duration timer', model: 'timer', actions: [{ node: 'reply', trigger: 'replySignal' }] },
 ];
 
 // bpmn-engine delegates formal expressions to callers. This resolver covers the four
@@ -85,7 +87,9 @@ async function* native(scenario) {
     for (const action of actions) {
       const work = step.work.find(({ element }) => element === action.node);
       assert(work, `no native pending work for ${action.node}`);
-      const command = action.trigger ? `trigger ${work.activation} ${action.trigger}`
+      if (action.fire) assert.equal(work.due, action.fire);
+      const command = action.fire ? `fire ${work.activation} ${action.fire}`
+        : action.trigger ? `trigger ${work.activation} ${action.trigger}`
         : [`complete ${work.activation}`, ...variableArguments(action.output)].join(' ');
       child.stdin.write(command + '\n');
       step = await next();
@@ -101,11 +105,12 @@ async function* native(scenario) {
 
 async function* reference({ model, inputs, actions }) {
   const source = await readFile(join(fixtures, `${model}.bpmn`), 'utf8');
-  const engine = new Engine({ source, expressions });
+  const engine = new Engine(model === 'timer' ? { source } : { source, expressions });
   const listener = new EventEmitter();
   const events = [];
   const waits = new Set();
   listener.on('activity.wait', ({ id }) => { waits.add(id); });
+  listener.on('activity.timer', ({ id }) => { waits.add(id); });
   for (const type of monitored) {
     listener.on(type, (api) => { events.push([type, api.id]); });
   }
@@ -124,7 +129,13 @@ async function* reference({ model, inputs, actions }) {
       const pending = execution.getPostponed().find(({ id }) => id === action.node);
       assert(pending, `no reference pending work for ${action.node}`);
       const dataOutputs = Object.entries(action.output ?? {}).map(([id, value]) => ({ id, value }));
-      if (action.trigger) pending.signal({ id: action.trigger });
+      if (model === 'timer') {
+        const [timer] = engine.environment.timers.executing;
+        assert(timer && Math.abs(timer.delay - 5250) < 250, 'reference schedules the fixture duration');
+        if (action.fire) timer.callback(...timer.args);
+        else pending.signal({ id: action.trigger });
+        assert.equal(engine.environment.timers.executing.length, 0, 'reference removes the timer when the race resolves');
+      } else if (action.trigger) pending.signal({ id: action.trigger });
       else pending.signal(dataOutputs.length ? { ioSpecification: { dataOutputs } } : {});
       yield snapshot();
     }
@@ -139,8 +150,10 @@ for (const scenario of scenarios) {
     for await (const step of reference(scenario)) expected.push(step);
     let count = 0;
     for await (const step of native(scenario)) {
+      const timerNodes = new Set(step.work.filter(({ due }) => due !== undefined).map(({ element }) => element));
       assert.deepEqual({
-        events: step.trace.filter(({ type }) => monitored.has(type)).map(({ type, element }) => [type, element]).sort(),
+        events: step.trace.filter(({ type, element }) => monitored.has(type) &&
+          (type !== 'activity.wait' || !timerNodes.has(element))).map(({ type, element }) => [type, element]).sort(),
         work: step.work.map(({ element, inputs }) => ({ element, inputs }))
           .sort((a, b) => a.element.localeCompare(b.element)),
         completed: step.state === 'completed',

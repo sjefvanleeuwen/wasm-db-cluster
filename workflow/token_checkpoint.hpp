@@ -2,6 +2,7 @@
 
 #include "bpmn_execution.hpp"
 #include <cmath>
+#include <limits>
 #include <nlohmann/json.hpp>
 
 namespace raftdb::workflow::bpmn {
@@ -14,6 +15,13 @@ inline std::uint64_t unsigned_number(const Json& value) {
  if (value.is_number_integer() && value.get<std::int64_t>() >= 0)
   return static_cast<std::uint64_t>(value.get<std::int64_t>());
  throw std::invalid_argument("expected nonnegative BPMN integer");
+}
+
+inline Instant instant(const Json& value) {
+ if (!value.is_number_integer() || (value.is_number_unsigned() &&
+     value.get<std::uint64_t>() > static_cast<std::uint64_t>(std::numeric_limits<Instant>::max())))
+  throw std::invalid_argument("expected BPMN instant");
+ return value.get<Instant>();
 }
 
 inline Values values(const Json& json) {
@@ -39,8 +47,11 @@ inline Json values(const Values& vars) {
 
 inline Json encode(const Checkpoint& saved) {
  auto work = Json::array(), races = Json::array();
- for (const auto& [id,task] : saved.work)
-  work.push_back({{"id",id},{"node",task.element},{"inputs",values(task.inputs)},{"race",task.race}});
+ for (const auto& [id,task] : saved.work) {
+  Json active = {{"id",id},{"node",task.element},{"inputs",values(task.inputs)},{"race",task.race}};
+  if (task.due) active["due"] = *task.due;
+  work.push_back(std::move(active));
+ }
  for (const auto& [id,gateway] : saved.races) races.push_back({{"id",id},{"node",gateway}});
  return {{"format",saved.format},{"program",saved.program},{"started",saved.started},
          {"next",saved.next_activation},{"tokens",saved.tokens},{"work",std::move(work)},
@@ -67,10 +78,12 @@ inline Checkpoint decode(const Json& json) {
   saved.tokens.emplace(token.key(),static_cast<std::size_t>(count));
  }
  for (const auto& task : work) {
-  if (!task.is_object() || task.size() != 4) throw std::invalid_argument("invalid BPMN checkpoint work");
+  if (!task.is_object() || task.size() != 4+task.contains("due"))
+   throw std::invalid_argument("invalid BPMN checkpoint work");
   const auto id = unsigned_number(task.at("id"));
+  const auto due = task.contains("due") ? std::optional<Instant>(instant(task.at("due"))) : std::nullopt;
   if (!saved.work.emplace(id,CheckpointWork{task.at("node").get<std::string>(),
-      values(task.at("inputs")),unsigned_number(task.at("race"))}).second)
+      values(task.at("inputs")),unsigned_number(task.at("race")),due}).second)
    throw std::invalid_argument("duplicate BPMN activation");
  }
  for (const auto& race : races) {
@@ -102,6 +115,7 @@ inline Json projection(const ExecutionStep& result) {
  for (const auto& task : result.work) {
   Json active = {{"activation",task.activation},{"element",task.element},{"inputs",values(task.inputs)}};
   if (!task.trigger.empty()) active["trigger"] = task.trigger;
+  if (task.due) active["due"] = *task.due;
   work.push_back(std::move(active));
  }
  for (const auto& event : result.trace)

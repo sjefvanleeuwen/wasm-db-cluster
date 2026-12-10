@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -13,6 +14,7 @@ namespace raftdb::workflow::bpmn {
 
 using Scalar = std::variant<bool, double, std::string>;
 using Values = std::map<std::string, Scalar>;
+using Instant = std::int64_t;
 
 class Program {
  struct Data;
@@ -41,6 +43,7 @@ struct Work {
  std::string element;
  Values inputs;
  std::string trigger;
+ std::optional<Instant> due;
 };
 
 enum class Status { ready, waiting, blocked, completed };
@@ -58,6 +61,7 @@ struct CheckpointWork {
  std::string element;
  Values inputs;
  std::uint64_t race;
+ std::optional<Instant> due;
 };
 
 struct Checkpoint {
@@ -91,9 +95,10 @@ public:
  const std::string& version() const;
  Checkpoint checkpoint() const;
  ExecutionStep snapshot() const;
- ExecutionStep start(const Values& input = {});
- ExecutionStep complete(std::uint64_t activation, const Values& output = {});
- ExecutionStep trigger(std::uint64_t activation, const std::string& reference);
+ ExecutionStep start(const Values& input = {}, Instant effective = 0);
+ ExecutionStep complete(std::uint64_t activation, const Values& output = {}, Instant effective = 0);
+ ExecutionStep trigger(std::uint64_t activation, const std::string& reference, Instant effective = 0);
+ ExecutionStep fire_timer(std::uint64_t activation, Instant effective, Instant observed);
 };
 
 }

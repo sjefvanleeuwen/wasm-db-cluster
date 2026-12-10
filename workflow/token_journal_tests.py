@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 import subprocess
+import time
 
 
 def verify_token_journal(executor, api, submit, token, leader, until, call, start, stop):
@@ -51,6 +52,7 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
 
     definition, publication = deploy('parallel.bpmn', 'parallel', 'parallel-package')
     race_definition, _ = deploy('event-based.bpmn', 'eventRace', 'event-package')
+    timer_definition, _ = deploy('timer.bpmn', 'timerRace', 'timer-package')
     graph = {'id': 'parallel', 'version': 'v1', 'initial': 'done', 'steps': {'done': {}}}
     collision = {'op': 'workflowPublish', 'tenant': 'A', 'ik': 'token-compact-collision', 'graph': graph}
     assert request(collision, 409)['outcome'] == 'workflow-conflict'
@@ -74,6 +76,23 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     request({'op': 'workflowTokenStart', **race_pin, 'at': 100, 'ik': 'event-start', 'values': {}})
     armed = request(race_query)['state']
     assert [task['trigger'] for task in armed['work']] == ['readySignal', 'cancelRequest']
+    timer_pin = {**timer_definition, 'instance': 'timer-case'}
+    timer_query = {'op': 'workflowState', 'tenant': 'A', 'instance': timer_pin['instance']}
+    timer_start = {'op': 'workflowTokenStart', **timer_pin, 'at': 100, 'ik': 'timer-start', 'values': {}}
+    request(timer_start)
+    timer_armed = request(timer_query)['state']
+    deadline = timer_armed['work'][1]
+    assert deadline['element'] == 'deadline' and deadline['due'] == 5350
+    fire = {'op': 'workflowTokenFire', **timer_pin, 'at': 5350, 'ik': 'timer-fire',
+            'expected': 1, 'activation': deadline['activation']}
+    assert request({**fire, 'at': 5349, 'ik': 'timer-too-early'}, 409)['outcome'] == 'workflow-invalid'
+    assert request(timer_query)['state'] == timer_armed
+    future = int(time.time() * 1000) + 60_000
+    request({**timer_start, 'instance': 'future-timer', 'at': future, 'ik': 'future-timer-start'})
+    future_query = {**timer_query, 'instance': 'future-timer', 'at': future}
+    future_work = request(future_query)['state']['work'][1]
+    assert request({**fire, 'instance': 'future-timer', 'activation': future_work['activation'],
+                    'at': future_work['due'], 'ik': 'future-timer-fire'}, 409)['outcome'] == 'workflow-invalid'
     first, second = [task['activation'] for task in active['work']]
     finish_first = {'op': 'workflowTokenComplete', **pin, 'at': 200, 'ik': 'token-first',
                     'expected': 1, 'activation': first, 'values': {}}
@@ -95,6 +114,7 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     stop(original_leader)
     assert request(query)['state'] == marked
     assert request(race_query)['state'] == armed
+    assert request(timer_query)['state'] == timer_armed
     assert request(finish_first) == partial_receipt
     stale = {**finish_first, 'activation': second, 'ik': 'token-stale'}
     assert request(stale, 409)['outcome'] == 'workflow-conflict'
@@ -107,6 +127,12 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     assert race_done['terminal'] and not race_done['work']
     race_trace = {(event['type'], event['element']) for event in race_done['trace']}
     assert ('activity.discard', 'ready') in race_trace and ('flow.take', 'cancelWork') in race_trace
+    timer_receipt = request(fire)
+    assert request(fire) == timer_receipt
+    timer_done = request(timer_query)['state']
+    timer_trace = {(event['type'], event['element']) for event in timer_done['trace']}
+    assert timer_done['terminal'] and not timer_done['work']
+    assert ('activity.timeout', 'deadline') in timer_trace and ('activity.discard', 'reply') in timer_trace
 
     finish_second = {**finish_first, 'at': 300, 'ik': 'token-second', 'expected': 2, 'activation': second}
     last = request(finish_second)

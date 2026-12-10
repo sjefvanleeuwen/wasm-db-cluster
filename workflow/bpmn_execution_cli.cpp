@@ -69,6 +69,7 @@ void print(const Execution& engine, const ExecutionStep& step) {
             << ",\"inputs\":";
   values(task.inputs);
   if (!task.trigger.empty()) std::cout << ",\"trigger\":" << json(task.trigger);
+  if (task.due) std::cout << ",\"due\":" << *task.due;
   std::cout << '}';
  }
  std::cout << "],\"complexWaitingForReset\":{";
@@ -124,6 +125,14 @@ std::uint64_t activation(const std::string& value) {
   throw std::invalid_argument("expected an activation number");
  return id;
 }
+Instant instant(const std::string& value) {
+ Instant time;
+ const auto* end = value.data()+value.size();
+ const auto result = std::from_chars(value.data(),end,time);
+ if (result.ec != std::errc{} || result.ptr != end)
+  throw std::invalid_argument("expected an integer time in milliseconds");
+ return time;
+}
 }
 
 int main(int argc, char** argv) {
@@ -159,14 +168,22 @@ int main(int argc, char** argv) {
     std::istringstream command(line);
     std::string verb, argument;
     if (!(command >> verb)) continue;
-    if ((verb != "complete" && verb != "trigger") || !(command >> argument))
-     throw std::invalid_argument("expected complete ACTIVATION [NAME=VALUE ...] or trigger ACTIVATION REF");
+    if ((verb != "complete" && verb != "trigger" && verb != "fire") || !(command >> argument))
+     throw std::invalid_argument("expected complete ACTIVATION [NAME=VALUE ...], trigger ACTIVATION REF, or fire ACTIVATION TIME");
     const auto id = activation(argument);
     if (verb == "trigger") {
      std::string extra;
      if (!(command >> argument) || command >> extra)
       throw std::invalid_argument("expected trigger ACTIVATION REF");
      print(engine,engine.trigger(id,argument));
+     continue;
+    }
+    if (verb == "fire") {
+     std::string extra;
+     if (!(command >> argument) || command >> extra)
+      throw std::invalid_argument("expected fire ACTIVATION TIME");
+     const auto effective = instant(argument);
+     print(engine,engine.fire_timer(id,effective,effective));
      continue;
     }
     Values outputs;

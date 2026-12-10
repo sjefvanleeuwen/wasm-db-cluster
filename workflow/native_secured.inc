@@ -22,7 +22,7 @@ static bool uploading(const std::string& op){
 
 static bool token_mutation(const std::string& op){
 #if defined(RAFTDB_BPMN_EXECUTION)
- return op=="workflowTokenStart"||op=="workflowTokenComplete"||op=="workflowTokenTrigger";
+ return op=="workflowTokenStart"||op=="workflowTokenComplete"||op=="workflowTokenTrigger"||op=="workflowTokenFire";
 #else
  (void)op;
  return false;
@@ -44,8 +44,8 @@ static J mutation_body(Db& db,J input){
 #if defined(RAFTDB_BPMN_EXECUTION)
  if(token_mutation(op)){
   namespace codec=raftdb::workflow::bpmn::checkpoint_json;
-  const bool starting=op=="workflowTokenStart",trigger=op=="workflowTokenTrigger";
-  require(input.is_object()&&input.size()==(starting?10u:12u),"Invalid BPMN token command fields");
+  const bool starting=op=="workflowTokenStart",trigger=op=="workflowTokenTrigger",fire=op=="workflowTokenFire";
+  require(input.is_object()&&input.size()==(starting?10u:fire?11u:12u),"Invalid BPMN token command fields");
   for(const char* item:{"actor","tenant","instance","definition","version"})sec_name(input.at(item));
   native_domain::client_key(input.at("ik"));
   native_query::instant(input.at("at"));native_query::instant(input.at("ts"));
@@ -55,7 +55,7 @@ static J mutation_body(Db& db,J input){
   }
   if(trigger)require(input.at("ref").is_string()&&!input.at("ref").get_ref<const std::string&>().empty()&&
                      input.at("ref").get_ref<const std::string&>().size()<=128,"Invalid BPMN trigger reference");
-  else (void)codec::values(input.at("values"));
+  else if(!fire)(void)codec::values(input.at("values"));
   input.erase("ts");
   return input;
  }

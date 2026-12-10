@@ -239,6 +239,31 @@ void checkpoints(const std::filesystem::path& fixtures) {
        event(reset,"flow.take","reviewed") && !event(reset,"flow.take","reached"),
        "checkpoint keeps consumed flows and the complex gateway phase");
 }
+
+void timer(const std::filesystem::path& fixture) {
+ const auto program = Program::load(fixture,"v1");
+ auto execution = Execution(program);
+ const auto armed = execution.start({},100);
+ check(armed.work.size()==2 && armed.work[0].trigger=="replySignal" &&
+       armed.work[1].due==5350 && event(armed,"activity.timer","deadline"),"absolute timer due is derived at activation");
+ const auto deadline = armed.work[1].activation;
+ const auto saved = execution.checkpoint();
+ auto reopened = Execution::restore(program,saved);
+ rejects([&] { reopened.complete(deadline); });
+ rejects([&] { reopened.fire_timer(deadline,5349,5350); });
+ rejects([&] { reopened.fire_timer(deadline,5350,5349); });
+ check(reopened.snapshot().work[1].due==5350,"bad fires leave the original deadline intact");
+ const auto elapsed = reopened.fire_timer(deadline,5350,5350);
+ check(elapsed.status==Status::completed && event(elapsed,"activity.timeout","deadline") &&
+       event(elapsed,"flow.take","expire") && event(elapsed,"activity.discard","reply"),
+       "a due timer resumes the deadline path and withdraws the reply");
+ rejects([&] { reopened.fire_timer(deadline,5350,5350); });
+ auto replied = Execution::restore(program,saved);
+ const auto signal = replied.trigger(armed.work[0].activation,"replySignal",200);
+ check(signal.status==Status::completed && event(signal,"activity.discard","deadline") &&
+       event(signal,"flow.take","fulfil"),"a reply removes the durable timer");
+ rejects([&] { replied.fire_timer(deadline,5350,5350); });
+}
 }
 
 int main(int argc, char** argv) {
@@ -252,6 +277,7 @@ int main(int argc, char** argv) {
   complex(fixtures/"complex.bpmn");
   complex_repeat(fixtures/"complex-repeat.bpmn");
   checkpoints(fixtures);
+  timer(fixtures/"timer.bpmn");
  } catch (const std::exception& failure) {
   std::cerr << failure.what() << '\n';
   return 1;

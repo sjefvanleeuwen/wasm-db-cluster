@@ -35,13 +35,16 @@ static int execute_token(Host& host,const J& definition,const native_domain::Pol
  }
  bpmn::ExecutionStep step;
  try{
-  if(starting)step=execution.start(codec::values(body.at("values")));
+  if(starting)step=execution.start(codec::values(body.at("values")),effective);
   else {
    const auto activation=codec::unsigned_number(body.at("activation"));
-   step=op=="workflowTokenComplete"?execution.complete(activation,codec::values(body.at("values"))):
-                                    execution.trigger(activation,body.at("ref").get<std::string>());
+   if(op=="workflowTokenComplete")step=execution.complete(activation,codec::values(body.at("values")),effective);
+   else if(op=="workflowTokenTrigger")step=execution.trigger(activation,body.at("ref").get<std::string>(),effective);
+   else step=execution.fire_timer(activation,effective,host.at);
   }
  }catch(const std::invalid_argument&){return reject(host,"workflow-invalid");}
+ for(const auto& work:step.work)
+  if(work.due&&(*work.due<-TIME||*work.due>TIME))return reject(host,"workflow-invalid");
 
  const auto next_revision=expected+1;
  auto scope=definition_scope(body);
