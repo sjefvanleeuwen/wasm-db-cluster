@@ -2,6 +2,12 @@
 <wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/" xmlns:xsd="http://www.w3.org/2001/XMLSchema"
   xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/" xmlns:tns="urn:raftdb:bpel:contract"
   xmlns:plnk="http://docs.oasis-open.org/wsbpel/2.0/plnktype" targetNamespace="urn:raftdb:bpel:contract">
+  <plnk:partnerLinkType name="IntakeLinkType">
+    <plnk:role name="intake" portType="tns:IntakePortType"/>
+  </plnk:partnerLinkType>
+  <plnk:partnerLinkType name="AuditLinkType">
+    <plnk:role name="audit" portType="tns:AuditPortType"/>
+  </plnk:partnerLinkType>
   <wsdl:types>
     <xsd:schema targetNamespace="urn:raftdb:bpel:contract" elementFormDefault="qualified">
       <xsd:element name="Order" type="xsd:string"/>
@@ -48,10 +54,4 @@
       <soap:address location="http://127.0.0.1:8081/audit"/>
     </wsdl:port>
   </wsdl:service>
-  <plnk:partnerLinkType name="IntakeLinkType">
-    <plnk:role name="intake" portType="tns:IntakePortType"/>
-  </plnk:partnerLinkType>
-  <plnk:partnerLinkType name="AuditLinkType">
-    <plnk:role name="audit" portType="tns:AuditPortType"/>
-  </plnk:partnerLinkType>
 </wsdl:definitions>

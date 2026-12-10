@@ -34,6 +34,7 @@ ODE_SHA256 = '176683123da69da750e687fce539dd0b94a8f0f262ccaf07861be2272f123294'
 XSD_SHA256 = 'e28692b17c13bf1532224041b70d92cff13b0c98b3e0b1aa61dbd87dd33a2240'
 VARPROP_SHA256 = 'ef572cc9731cd360e1cec8670a3e0b0be043344c4fee4514c38edfd9f90d3ad3'
 XML_SCHEMA_SHA256 = '61960fb3131e38022caad5360e2f33a3382578ab3c80cd58bd74320ede61b20c'
+WSDL_SCHEMA_SHA256 = '5ba4c0d0c2804572f1afca3ecda2e9c66b98601d781519e404136fdf766573e6'
 
 
 def convert(mapper, source, *args):
@@ -357,7 +358,7 @@ def check_error_end(mapper, fixture, work):
         (variant.replace('errorRef="tns:rejection"', 'errorRef="tns:missing"'), 'Unresolved error'),
         (variant.replace(f' errorCode="{ERROR_END}"', ''), 'Error End requires an Error code that is an XML NCName'),
         (variant.replace(f'errorCode="{ERROR_END}"', 'errorCode="bad code"'), 'Error End requires an Error code that is an XML NCName'),
-        (variant.replace(error, error[:-2] + ' structureRef="tns:PayloadItem"/>'), 'Error End fault data is outside'),
+        (variant.replace(error, error[:-2] + ' structureRef="tns:PayloadItem"/>'), 'Expected one dataInput'),
         (variant.replace('<bpmn:errorEventDefinition id="terminalError"', '<bpmn:dataInput id="details"/><bpmn:errorEventDefinition id="terminalError"'),
          'Unsupported content in endEvent'),
         (variant.replace('</bpmn:collaboration>', finish_flow.replace('tns:complete', 'tns:done') + '</bpmn:collaboration>'),
@@ -368,6 +369,97 @@ def check_error_end(mapper, fixture, work):
     artifact.write_bytes(process)
     print('PASS: data-free Error End emits the exact qualified fault and refuses unsupported profiles')
     return source, artifact
+
+
+def check_typed_error_end(mapper, untyped_source, fixture, work):
+    directory = work / 'typed-error-end'
+    directory.mkdir()
+    contract = directory / 'contract.wsdl'
+    shutil.copyfile(fixture / 'contract.wsdl', contract)
+    model = untyped_source.read_text(encoding='utf-8')
+    model = model.replace(f'errorCode="{ERROR_END}"', f'errorCode="{ERROR_END}" structureRef="tns:PayloadItem"')
+    end = '<bpmn:errorEventDefinition id="terminalError"'
+    association = ('<bpmn:dataInputAssociation><bpmn:sourceRef>localPayload</bpmn:sourceRef>'
+                   '<bpmn:targetRef>faultPayload</bpmn:targetRef></bpmn:dataInputAssociation>')
+    model = model.replace(end, f'''<bpmn:dataInput id="faultPayload" itemSubjectRef="tns:PayloadItem"/>
+      {association}
+      <bpmn:inputSet><bpmn:dataInputRefs>faultPayload</bpmn:dataInputRefs></bpmn:inputSet>
+      {end}''')
+    source = directory / 'intake.bpmn'
+    source.write_text(model, encoding='utf-8')
+    mapped = convert(mapper, source)
+    assert convert(mapper, source) == mapped
+    process = ET.fromstring(mapped)
+    sequence = process.find(BPEL + 'sequence')
+    initialized = sequence.find(f'{BPEL}assign/{BPEL}copy/{BPEL}to').get('variable')
+    activity = sequence[-1]
+    assert activity.tag == BPEL + 'throw' and activity.get('name') == 'Rejectorder'
+    assert expand_qname(mapped, activity.get('faultName')) == (PROCESS, ERROR_END)
+    assert activity.get('faultVariable') == initialized == 'ReceivedPayload'
+    variable = process.find(f'{BPEL}variables/{BPEL}variable[@name="{initialized}"]')
+    assert expand_qname(mapped, variable.get('element')) == (CONTRACT, 'Order') and not list(activity)
+
+    reject_models(mapper, directory, [
+        (model.replace(association, ''), 'Expected one dataInputAssociation'),
+        (model.replace('structureRef="tns:PayloadItem"', 'structureRef="tns:missing"'), 'Unresolved itemDefinition'),
+        (model.replace('structureRef="tns:PayloadItem"', 'structureRef="service:Order"'),
+         'Reference must resolve in this BPMN document'),
+        (model.replace('<bpmn:targetRef>faultPayload</bpmn:targetRef>',
+                       '<bpmn:targetRef>received</bpmn:targetRef>'), 'Data association must name the fault input'),
+        (model.replace('<bpmn:sourceRef>localPayload</bpmn:sourceRef><bpmn:targetRef>faultPayload',
+                       '<bpmn:sourceRef>localPayload</bpmn:sourceRef><bpmn:sourceRef>payload</bpmn:sourceRef>'
+                       '<bpmn:targetRef>faultPayload'), 'Expected one whole-element fault data source'),
+        (model.replace('<bpmn:targetRef>faultPayload</bpmn:targetRef>',
+                       '<bpmn:targetRef>faultPayload</bpmn:targetRef><bpmn:transformation/>'),
+         'Unsupported content in dataInputAssociation'),
+        (model.replace('id="faultPayload"', 'id="faultPayload" isCollection="true"'),
+         'Collection fault data is outside this BPEL profile'),
+        (model.replace('<bpmn:endEvent id="done"',
+                       '<bpmn:dataObject id="unusedPayload" itemSubjectRef="tns:PayloadItem"/><bpmn:endEvent id="done"')
+              .replace(association, association.replace('localPayload', 'unusedPayload')),
+         'A prior activity must initialize the fault input'),
+    ])
+    mismatched = directory / 'mismatched'
+    mismatched.mkdir()
+    (mismatched / contract.name).write_text(
+        contract.read_text(encoding='utf-8').replace('</xsd:schema>', '<xsd:element name="Other" type="xsd:string"/></xsd:schema>'),
+        encoding='utf-8')
+    other_item = model.replace('<bpmn:error id="rejection"',
+                               '<bpmn:itemDefinition id="OtherItem" structureRef="service:Other"/><bpmn:error id="rejection"')
+    reject_models(mapper, mismatched, [
+        (other_item.replace('id="faultPayload" itemSubjectRef="tns:PayloadItem"',
+                            'id="faultPayload" itemSubjectRef="tns:OtherItem"'),
+         "Data object and input types must match the Error's XML element"),
+        (other_item.replace('structureRef="tns:PayloadItem"', 'structureRef="tns:OtherItem"'),
+         "Data object and input types must match the Error's XML element"),
+    ])
+    artifact = directory / 'intake.bpel'
+    artifact.write_bytes(mapped)
+    print('PASS: typed Error End reuses the initialized element variable and rejects unsupported payloads')
+    return source, artifact
+
+
+def fault_observer(artifact, work):
+    """Instrument the mapped artifact to observe the fault variable accepted by a typed catch."""
+    mapped = artifact.read_text(encoding='utf-8')
+    root = ET.fromstring(mapped)
+    audit = root.find(f'{BPEL}partnerLinks/{BPEL}partnerLink[@partnerRole="audit"]').get('name')
+    instrumented = mapped.replace('</variables>', f'''  <variable name="faultAuditMessage" xmlns:c="{CONTRACT}" messageType="c:OrderMessage"/>
+  </variables>
+  <faultHandlers xmlns:p="{PROCESS}" xmlns:c="{CONTRACT}">
+    <catch faultName="p:{ERROR_END}" faultVariable="caughtOrder" faultElement="c:Order">
+      <sequence>
+        <assign><copy><from variable="caughtOrder"/><to variable="faultAuditMessage" part="payload"/></copy></assign>
+        <invoke name="observeFaultPayload" partnerLink="{audit}" portType="c:AuditPortType" operation="finish" inputVariable="faultAuditMessage"/>
+        <rethrow name="rethrowObservedFault"/>
+      </sequence>
+    </catch>
+  </faultHandlers>''', 1)
+    directory = work / 'typed-error-observer'
+    directory.mkdir()
+    observed = directory / artifact.name
+    observed.write_text(instrumented, encoding='utf-8')
+    return observed
 
 
 def check_terminate_end(mapper, fixture, work):
@@ -707,29 +799,39 @@ def instance_states(management):
     return states
 
 
-def verify_error_case(endpoint, management, traffic, log):
+def verify_error_case(endpoint, management, traffic, log, *, observe_payload=False):
     body = f'<m:Order xmlns:m="{CONTRACT}">{escape(SAMPLE)}</m:Order>'
     with soap(endpoint, body, 'urn:raftdb:bpel:submit') as accepted:
         assert accepted.status in (200, 202)
-    trace = {traffic.get(timeout=15)[:4] for _ in range(2)}
+    operations = ['sendWest', 'sendEast']
+    if observe_payload:
+        operations.append('finish')
+    trace = {traffic.get(timeout=15)[:4] for _ in operations}
     assert trace == {('/audit', 'urn:raftdb:bpel:' + operation, f'{{{CONTRACT}}}Order', SAMPLE)
-                     for operation in ('sendWest', 'sendEast')}, trace
+                     for operation in operations}, trace
 
     response, instance = terminal_instance(management, 'FAILED')
     ident = instance.findtext('{*}iid')
-    fault_name = instance.findtext('{*}fault-info/{*}name')
-    if not fault_name:
+    if not instance.findtext('{*}fault-info/{*}name'):
         request = f'<m:getInstanceInfo xmlns:m="http://www.apache.org/ode/pmapi"><iid>{int(ident)}</iid></m:getInstanceInfo>'
         with soap(management, request, '') as info:
             response = info.read()
-        fault_name = ET.fromstring(response).findtext('.//{*}fault-info/{*}name')
+    fault = ET.fromstring(response).find('.//{*}fault-info')
+    assert fault is not None, response
+    fault_name = fault.findtext('{*}name')
     assert fault_name and expand_qname(response, fault_name) == (PROCESS, ERROR_END), response
     events = activity_trace(log)
     throw = events.index(('ActivityExecStartEvent', 'Rejectorder', ident))
     for branch in ('west', 'east'):
         assert events.index(('ActivityExecEndEvent', branch, ident)) < throw, events
     assert traffic.empty()
-    print('PASS: Apache ODE recorded the qualified OrderRejected fault after both branches and no terminal SOAP message')
+    if observe_payload:
+        caught = events.index(('ActivityExecStartEvent', 'observeFaultPayload', ident))
+        rethrow = events.index(('ActivityExecStartEvent', 'rethrowObservedFault', ident))
+        assert throw < caught < rethrow, events
+        print('PASS: Apache ODE caught the exact typed Order element and rethrew the qualified OrderRejected fault')
+    else:
+        print('PASS: Apache ODE recorded the qualified OrderRejected fault after both branches')
 
 
 def terminal_instance(management, expected):
@@ -1026,6 +1128,7 @@ def main():
     parser.add_argument('fixture', type=Path)
     parser.add_argument('--schema', type=Path)
     parser.add_argument('--varprop-schema', type=Path)
+    parser.add_argument('--wsdl-schema', type=Path)
     parser.add_argument('--xml-schema', type=Path)
     parser.add_argument('--bpmn-schema', type=Path)
     parser.add_argument('--ode', type=Path)
@@ -1039,6 +1142,8 @@ def main():
         service_source, service_output = check_service(args.mapper, args.fixture, work)
         message_end_source, message_end_output = check_message_end(args.mapper, args.fixture, work)
         error_end_source, error_end_output = check_error_end(args.mapper, args.fixture, work)
+        typed_error_source, typed_error_output = check_typed_error_end(args.mapper, error_end_source, args.fixture, work)
+        fault_observer_output = fault_observer(typed_error_output, work) if args.schema or args.ode else None
         terminate_source, sole_terminate_source, terminate_output = check_terminate_end(args.mapper, args.fixture, work)
         correlated_fixture = args.fixture / 'correlated'
         correlated_output, bindings = check_correlation(args.mapper, correlated_fixture, work)
@@ -1051,6 +1156,7 @@ def main():
             validate_schema(service_source, args.bpmn_schema)
             validate_schema(message_end_source, args.bpmn_schema)
             validate_schema(error_end_source, args.bpmn_schema)
+            validate_schema(typed_error_source, args.bpmn_schema)
             validate_schema(terminate_source, args.bpmn_schema)
             validate_schema(sole_terminate_source, args.bpmn_schema)
             validate_schema(correlated_fixture / 'intake.bpmn', args.bpmn_schema)
@@ -1066,6 +1172,8 @@ def main():
             validate_schema(service_output, local)
             validate_schema(message_end_output, local)
             validate_schema(error_end_output, local)
+            validate_schema(typed_error_output, local)
+            validate_schema(fault_observer_output, local)
             validate_schema(terminate_output, local)
             validate_schema(correlated_output, local)
             validate_schema(event_output, local)
@@ -1076,10 +1184,18 @@ def main():
             validate_varprops(bindings, properties, work)
             validate_varprops(event_bindings, properties, work)
             print('PASS: generated WSDL properties and aliases conform to the OASIS variable-properties schema')
+        if args.wsdl_schema:
+            assert sha256(args.wsdl_schema.read_bytes()).hexdigest() == WSDL_SCHEMA_SHA256
+            validate_schema(typed_error_source.with_name('contract.wsdl'), args.wsdl_schema)
+            print('PASS: the typed fault fixture contract conforms to the WSDL 1.1 schema')
         if args.ode:
             assert args.catalina_home
             verify_ode(args.ode, args.catalina_home, args.fixture, terminate_output, work / 'terminal-exit', [], scenario=verify_terminate_case)
             verify_ode(args.ode, args.catalina_home, args.fixture, error_end_output, work / 'terminal-error', [], scenario=verify_error_case)
+            verify_ode(args.ode, args.catalina_home, args.fixture, typed_error_output, work / 'typed-terminal-error', [],
+                       scenario=verify_error_case)
+            verify_ode(args.ode, args.catalina_home, args.fixture, fault_observer_output, work / 'observed-terminal-error', [],
+                       scenario=lambda *case: verify_error_case(*case, observe_payload=True))
             verify_ode(args.ode, args.catalina_home, args.fixture, output, work / 'parallel', [
                 (SAMPLE, ['sendWest', 'sendEast', 'finish'], ['west', 'east']),
             ])

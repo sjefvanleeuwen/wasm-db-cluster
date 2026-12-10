@@ -23,6 +23,8 @@ struct Node {
  std::vector<Edge> outgoing;
 };
 
+enum class PayloadPort { message_input, message_output, fault_input };
+
 bool gateway(xmlNode* node) {
  return is(node,"parallelGateway")||is(node,"exclusiveGateway")||is(node,"eventBasedGateway");
 }
@@ -467,22 +469,36 @@ class Translator {
   return id;
  }
 
- std::string data_binding(xmlNode* owner,xmlNode* direction,xmlNode* port,const Message& message,bool receiving) {
+ std::string data_binding(xmlNode* owner,xmlNode* direction,xmlNode* port,const QName& element,PayloadPort use) {
+  const bool receiving=use==PayloadPort::message_output, fault=use==PayloadPort::fault_input;
   const auto sources=children(direction,model,"sourceRef");
-  if(sources.size()!=1)unsupported(direction,"Expected one whole-message data source");
+  if(sources.size()!=1)unsupported(direction,fault?"Expected one whole-element fault data source":"Expected one whole-message data source");
   const auto source=element_ref(sources.front(),content(sources.front()));
   auto* target=one(direction,model,"targetRef");
   const auto destination=element_ref(target,content(target));
   element_kinds(direction,model,{"documentation","sourceRef","targetRef"});
-  if((receiving?source:destination)!=checked_id(port))unsupported(direction,"Data association must name the message port");
+  if((receiving?source:destination)!=checked_id(port))
+   unsupported(direction,fault?"Data association must name the fault input":"Data association must name the message port");
   auto data=receiving?destination:source;
   const auto alias=aliases_.find(data);
   if(alias!=aliases_.end())data=alias->second;
-  if(!data_variables_.count(data))unsupported(owner,"Unresolved whole-message data object");
-  if(item_element(port,"itemSubjectRef")!=message.element||item_element(data_.at(data),"itemSubjectRef")!=message.element)
-   unsupported(direction,"Data object and port types must match the WSDL message part");
+  if(!data_variables_.count(data))
+   unsupported(owner,fault?"Unresolved fault data object":"Unresolved whole-message data object");
+  auto* object=data_.at(data);
+  if(fault){
+   element_kinds(port,model,{"documentation"});
+   for(auto* item:{port,object}){
+    const auto collection=attr(item,"isCollection");
+    if(!collection.empty()&&collection!="false"&&collection!="0")
+     unsupported(item,"Collection fault data is outside this BPEL profile");
+   }
+  }
+  if(item_element(port,"itemSubjectRef")!=element||item_element(object,"itemSubjectRef")!=element)
+   unsupported(direction,fault?"Data object and input types must match the Error's XML element":
+                               "Data object and port types must match the WSDL message part");
   if(receiving)ready_data_.insert(data);
-  else if(!ready_data_.count(data))unsupported(direction,"A prior activity must initialize the message input");
+  else if(!ready_data_.count(data))
+   unsupported(direction,fault?"A prior activity must initialize the fault input":"A prior activity must initialize the message input");
   return data_variables_.at(data);
  }
 
@@ -505,15 +521,17 @@ class Translator {
   return id;
  }
 
- std::string message_port_binding(xmlNode* owner,xmlNode* io,const Message& message,bool receiving) {
+ std::string payload_port_binding(xmlNode* owner,xmlNode* io,const QName& element,PayloadPort use) {
+  const bool receiving=use==PayloadPort::message_output;
   auto* port=one(io,model,receiving?"dataOutput":"dataInput");
   auto* set=one(io,model,receiving?"outputSet":"inputSet");
   const auto* ref_kind=receiving?"dataOutputRefs":"dataInputRefs";
   element_kinds(set,model,{"documentation",ref_kind});
   auto* ref=one(set,model,ref_kind);
-  if(element_ref(ref,content(ref))!=checked_id(port))unsupported(set,"Expected the single whole-message data port");
+  if(element_ref(ref,content(ref))!=checked_id(port))
+   unsupported(set,use==PayloadPort::fault_input?"Expected the single fault input":"Expected the single whole-message data port");
   auto* link=one(owner,model,receiving?"dataOutputAssociation":"dataInputAssociation");
-  return data_binding(owner,link,port,message,receiving);
+  return data_binding(owner,link,port,element,use);
  }
 
  std::string message_variable(xmlNode* owner,const Message& message,const char* suffix) {
@@ -559,7 +577,8 @@ class Translator {
    element_kinds(io,model,{"documentation","dataOutput","inputSet","outputSet"});
    element_kinds(one(io,model,"inputSet"),model,{"documentation"});
   }else if(!event)element_kinds(io,model,{"documentation","dataInput","inputSet","outputSet"});
-  const auto data=message_port_binding(owner,io,ws.input,receiving);
+  const auto data=payload_port_binding(owner,io,ws.input.element,
+                                       receiving?PayloadPort::message_output:PayloadPort::message_input);
   const auto variable=message_variable(owner,ws.input,"_message");
   if(!receiving)copy(parent,data,variable,ws.input.part,false);
   auto* activity=add(parent,picked?"onMessage":receiving?"receive":"invoke");
@@ -576,7 +595,7 @@ class Translator {
    if(picked)continuation=add(activity,"sequence");
    copy(continuation,variable,data,ws.input.part,true);
   }else if(service){
-   const auto output=message_port_binding(owner,io,*ws.output,true);
+   const auto output=payload_port_binding(owner,io,ws.output->element,PayloadPort::message_output);
    const auto result=message_variable(owner,*ws.output,"_response");
    prop(activity,"outputVariable",result);
    copy(parent,result,output,ws.output->part,true);
@@ -650,19 +669,26 @@ class Translator {
  }
 
  void emit_error_end(xmlNode* node,xmlNode* definition,xmlNode* parent) {
-  element_kinds(node,model,{"documentation","incoming","errorEventDefinition"});
   element_kinds(definition,model,{"documentation"});
   const auto reference=attr(definition,"errorRef");
   if(reference.empty())unsupported(definition,"Error End requires an explicit Error reference");
   auto* error=referenced(definition,root_ids_,element_ref(definition,reference),"error");
   element_kinds(error,model,{"documentation"});
-  if(!attr(error,"structureRef").empty())unsupported(definition,"Error End fault data is outside this BPEL profile");
+  std::string payload;
+  if(attr(error,"structureRef").empty()){
+   element_kinds(node,model,{"documentation","incoming","errorEventDefinition"});
+  }else{
+   element_kinds(node,model,{"documentation","incoming","dataInput","dataInputAssociation","inputSet","errorEventDefinition"});
+   const auto type=item_element(error,"structureRef");
+   payload=payload_port_binding(node,node,type,PayloadPort::fault_input);
+  }
   const auto code=attr(error,"errorCode");
   if(!name(code))unsupported(definition,"Error End requires an Error code that is an XML NCName");
   forbid_end_message(node,"An Error End cannot send or receive a message");
   auto* activity=add(parent,"throw");
   prop(activity,"name",activity_name(node));
   prop(activity,"faultName",prefix({target_,code}));
+  if(!payload.empty())prop(activity,"faultVariable",payload);
  }
 
  xmlNode* receive_event(xmlNode* node) {

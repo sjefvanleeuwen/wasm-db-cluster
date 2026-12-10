@@ -8,13 +8,14 @@ cmake --build build/workflow --target workflow_bpmn_bpel
 ctest --test-dir build/workflow --output-on-failure -R workflow_bpmn_bpel_mapping
 ```
 
-For schema and execution evidence, run the command below in a Linux container with only loopback networking. It uses Python's standard library, the local libxml2 shared library, Apache Tomcat 9.0.124 and Java 8. Provision the local inputs before starting the container. `BPMN20.xsd` needs the companion schemas from the same OMG release in its directory. The runner checks SHA-256 for the OASIS and W3C schemas and the ODE archive. [OMG machine-readable schemas](https://www.omg.org/spec/BPMN/machine-readable) · [OASIS executable schema](https://docs.oasis-open.org/wsbpel/2.0/OS/process/executable/ws-bpel_executable.xsd) · [OASIS variable-properties schema](https://docs.oasis-open.org/wsbpel/2.0/OS/varprop/ws-bpel_varprop.xsd) · [W3C XML namespace schema](https://www.w3.org/2001/xml.xsd) · [Apache ODE 1.3.8 archive](https://archive.apache.org/dist/ode/apache-ode-war-1.3.8.zip)
+For schema and execution evidence, run the command below in a Linux container with only loopback networking. It uses Python's standard library, the local libxml2 shared library, Apache Tomcat 9.0.124 and Java 8. Provision the local inputs before starting the container. `BPMN20.xsd` needs the companion schemas from the same OMG release in its directory. The runner checks SHA-256 for the OASIS, W3C and WSDL schemas and the ODE archive. [OMG machine-readable schemas](https://www.omg.org/spec/BPMN/machine-readable) · [OASIS executable schema](https://docs.oasis-open.org/wsbpel/2.0/OS/process/executable/ws-bpel_executable.xsd) · [OASIS variable-properties schema](https://docs.oasis-open.org/wsbpel/2.0/OS/varprop/ws-bpel_varprop.xsd) · [W3C XML namespace schema](https://www.w3.org/2001/xml.xsd) · [WSDL 1.1 schema](https://schemas.xmlsoap.org/wsdl/2003-02-11.xsd) · [Apache ODE 1.3.8 archive](https://archive.apache.org/dist/ode/apache-ode-war-1.3.8.zip)
 
 ```sh
 python3 workflow/bpel-check/verify.py build/workflow/workflow_bpmn_bpel workflow/fixtures/bpel \
   --bpmn-schema /inputs/bpmn/BPMN20.xsd \
   --schema /inputs/ws-bpel_executable.xsd --xml-schema /inputs/xml.xsd \
   --varprop-schema /inputs/ws-bpel_varprop.xsd \
+  --wsdl-schema /inputs/wsdl11.xsd \
   --ode /inputs/apache-ode-war-1.3.8.zip --catalina-home /usr/local/tomcat
 ```
 
@@ -23,3 +24,5 @@ The fixture uses isolated Tomcat and Derby storage in a temporary directory, wit
 The correlation fixture emits the process and a separate `correlation.wsdl`. Keep both beside `contract.wsdl` when deploying the process. The key maps `account` and `orderId` in the start payload to `customer` and `reference` in the notice payload. The test reorders responses across three active cases and verifies the completing instance ID and both payloads. [Correlation fixture](../fixtures/bpel/correlated/intake.bpmn)
 
 The event-decision fixture uses the same WSDL with a Message Catch and a Timer Catch in a `pick`. The reference run sends a notice before one instance's deadline, lets the other instance time out, and posts a late notice after that instance has completed. It checks which branch runs, the exact outbound XML, and the common path after the merge. [Event-decision regression](verify.py)
+
+The typed Error End fixture passes the received Order element to `throw` through the initialized Data Object. The reference run checks the fault name in Apache ODE's instance management API. A separate test artifact catches the typed fault, forwards its XML to the SOAP receiver, and rethrows it. The data-free fixture checks the same terminal fault without a payload. [Error End regression](verify.py) · [Apache ODE management API](https://ode.apache.org/management-api.html)
