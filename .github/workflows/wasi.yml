@@ -38,6 +38,10 @@ on:
       - 'native-sql.h'
       - 'native-raft-runtime.cpp'
       - 'native-client-tests.py'
+      - 'native-vault.h'
+      - 'vault-*.h'
+      - 'vault-*-test.cpp'
+      - 'vault_replication_tests.py'
       - 'native-materialized-view.h'
       - 'native-query-tests.py'
       - 'native-sql-tests.py'
@@ -68,7 +72,7 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       - name: Install build dependencies
-        run: sudo apt-get update && sudo apt-get install -y tcl-dev tcl unzip nlohmann-json3-dev libunwind8 libssl-dev openssl g++
+        run: sudo apt-get update && sudo apt-get install -y tcl-dev tcl unzip nlohmann-json3-dev libunwind8 libssl-dev libcurl4-openssl-dev openssl g++
       - name: Fetch pinned WASI SDK and SQLite source
         run: |
           mkdir -p "$RUNNER_TEMP/raftdb-wasi"
@@ -119,6 +123,8 @@ jobs:
           RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar --ontology-memory
           npm --prefix interfaces/graphql ci --ignore-scripts --no-audit --no-fund
           RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar --ontology-graphql
+          clang++ -O2 -std=c++17 vault-envelope-test.cpp -pthread -lcrypto -lcurl -o "$RUNNER_TEMP/vault-envelope-test"
+          RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar --vault-fixture "$RUNNER_TEMP/vault-envelope-test"
       - name: Verify dynamic authenticated Wasmer membership
         run: |
           chmod +x wasmer-dynamic-guest.sh

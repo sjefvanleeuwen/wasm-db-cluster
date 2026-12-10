@@ -253,9 +253,18 @@ static i32 sql_execute(Host&,bool);static int sql_managed(Host&,const std::strin
 #include "native-ontology-read.h"
 #include "native-ontology-graph-write.h"
 #include "native-ontology-assertion-import.h"
+#include "native-vault.h"
+static_assert(native_vault::security_operation>native_ontology_assertion_import::security_operation,
+              "Vault security operation must not collide with ontology operations");
 static Host parse_command(Db& db,I request,const std::string& raw,bool replicated){
  using namespace native_query;using namespace native_domain;
  require(raw.size()<(replicated?512u:65537u),"Command size invalid");auto j=parse(raw);auto op=j.at("op").get<std::string>();
+ if(native_vault::mutation(op)){
+  Host c{db,request,0,instant(j.at("ts")),0,raw,"applied",{}};
+  c.body=native_vault::mutation_body(j);
+  c.operation=0;c.securityOp=native_vault::security_operation;
+  return c;
+ }
  if(native_ontology_memory::mutation(op)){
   Host c{db,request,0,instant(j.at("ts")),0,raw,"applied",{}};
   c.body=native_ontology_memory::mutation_body(j);
@@ -329,7 +338,8 @@ static i32 domain_replay(Host& c){
  auto actor=c.body["actor"].get<std::string>(),id=c.body["ik"].get<std::string>();
  Statement s(c.db.db,"SELECT command,outcome FROM local_receipts WHERE json_extract(command,'$.actor')=? AND json_extract(command,'$.ik')=? ORDER BY log_index LIMIT 1");s.text(1,actor);s.text(2,id);
  if(!s.row())return 0;Policy policy(c.db,c.previous,c.at,actor);
- const bool allowed=c.securityOp==native_ontology::security_operation?native_ontology::allowed(policy,c.body):
+ const bool allowed=c.securityOp==native_vault::security_operation?native_vault::authorized(c.db,policy,c.body,c.previous):
+  c.securityOp==native_ontology::security_operation?native_ontology::allowed(policy,c.body):
   c.securityOp==native_ontology_schema::security_operation?native_ontology_schema::allowed(policy,c.body):
   c.securityOp==native_ontology_dependencies::security_operation?native_ontology_dependencies::allowed(policy,c.body):
   c.securityOp==native_ontology_migration::security_operation?native_ontology_migration::allowed(policy,c.body):
@@ -347,6 +357,7 @@ static i32 domain_replay(Host& c){
 static i32 domain_execute(Host& c,i32 op){
  using namespace native_domain;
  if(op==1)return sql_execute(c,false);if(op!=0)return -1;
+ if(c.securityOp==native_vault::security_operation)return guard([&]{return native_vault::execute(c);});
  if(c.securityOp==native_ontology::security_operation)return guard([&]{return native_ontology::execute(c);});
  if(c.securityOp==native_ontology_schema::security_operation)return guard([&]{return native_ontology_schema::execute(c);});
  if(c.securityOp==native_ontology_assertions::security_operation)return guard([&]{
@@ -401,6 +412,7 @@ extern "C" i32 host_cascade_delete(i32 i){
 }
 static i32 domain_integrity(Host& c){
  using namespace native_domain;
+ if(c.securityOp==native_vault::security_operation)return 0;
  if(c.securityOp==native_ontology_assertion_import::security_operation)return c.outcome=="applied"?0:1;
  if(c.securityOp==native_ontology_graph_write::security_operation&&c.outcome!="applied")return 1;
  // Public temporal constraints cannot name private ontology relations.
