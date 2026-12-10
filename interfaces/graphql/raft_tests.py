@@ -10,7 +10,7 @@ import subprocess
 from ontology_catalog_tests import encoded_parts
 
 
-def verify_graphql(api, token, leader, until, ca, first_gateway_port):
+def verify_graphql(api, token, leader, until, ca, first_gateway_port, *, test_mcp=False):
     scope = {'tenant': 'A', 'catalog': 'trade', 'version': 'v1'}
     root = token('root')
     reader = token('alice')
@@ -88,6 +88,12 @@ def verify_graphql(api, token, leader, until, ca, first_gateway_port):
     script = Path(__file__).with_name('server.mjs')
     origin = f'https://127.0.0.1:{first_gateway_port + node}'
     env = {**os.environ, 'RAFTDB_HTTPS_ORIGIN': origin, 'RAFTDB_HTTPS_CA': str(ca), 'RAFTDB_GRAPHQL_PORT': '0'}
+    mcp = Path(__file__).parent.parent / 'mcp' / 'raft-test.mjs'
+
+    def verify_mcp(mode):
+        if test_mcp:
+            subprocess.run(['node', mcp, mode], env={**env, 'RAFTDB_ACCESS_TOKEN': reader}, check=True, timeout=30)
+
     server = subprocess.Popen(['node', script], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         assert select.select([server.stdout], [], [], 8)[0], 'GraphQL server did not start'
@@ -122,10 +128,12 @@ def verify_graphql(api, token, leader, until, ca, first_gateway_port):
             'order': {'total': '0.10', 'delivery': '2026-03-04T11:00:00.123456789Z',
                       'supplier_hlink': {'label': 'Acme'}},
         }}, result
+        verify_mcp('visible')
         write('secPolicy', key='hide-edge', value={'effect': 'deny', 'action': 'read', 'subject': 'alice',
               'table': 'OntologyAssertions', 'columns': ['object']})
         hidden = request(query)
         assert hidden['data']['order']['supplier_hlink'] is None, hidden
+        verify_mcp('masked')
         schedule = '''{
           _scheduledOccurrence(classId:"visit", key:"v1", dateProperty:"date", timeProperty:"time",
             zoneProperty:"zone", fold:LATER, rules:{
@@ -143,7 +151,10 @@ def verify_graphql(api, token, leader, until, ca, first_gateway_port):
         write('secIdentity', subject='alice', value={'tenant': 'A', 'roles': ['writer']})
         request(path=schema_path, expected=403)
         request(query, expected=403)
+        verify_mcp('revoked')
         print('PASS: GraphQL publication, exact scalars, pinned schedules, historical traversal and authorization over Raft HTTPS')
+        if test_mcp:
+            print('PASS: MCP scoped recall, named evidence, temporal history and live authorization over Raft HTTPS')
     finally:
         server.terminate()
         server.wait(timeout=5)

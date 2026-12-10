@@ -1,53 +1,9 @@
 import { createServer } from 'node:http';
-import { request as httpsRequest } from 'node:https';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { execute, GraphQLError, parse, printSchema, validate } from 'graphql';
 import { publishedSchema } from './schema.mjs';
-
-class GatewayError extends Error {
-  constructor(status) {
-    super(status === 503 ? 'RaftDB quorum unavailable' : 'RaftDB request unavailable');
-    this.status = status;
-  }
-}
-
-function gateway(origin, bearer, ca) {
-  const endpoint = new URL('/v1/execute', origin);
-  let requests = 0;
-  return command => new Promise((resolve, reject) => {
-    if (++requests > 256) return reject(new Error('GraphQL request exceeds its RaftDB call budget'));
-    const body = JSON.stringify(command);
-    const req = httpsRequest(endpoint, {
-      ca, method: 'POST',
-      headers: { authorization: bearer, 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) },
-    }, async response => {
-      try {
-        if (response.statusCode !== 200) {
-          response.resume();
-          reject(new GatewayError(response.statusCode));
-          return;
-        }
-        resolve(JSON.parse(await readText(response, 4 * 1024 * 1024)));
-      } catch (error) {
-        reject(error);
-      }
-    });
-    req.on('error', () => reject(new GatewayError(503)));
-    req.setTimeout(8000, () => req.destroy());
-    req.end(body);
-  });
-}
-
-async function readText(stream, limit) {
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of stream) {
-    if ((size += chunk.length) > limit) throw new GatewayError(413);
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks).toString('utf8');
-}
+import { gateway, GatewayError, readText } from '../raftdb-https.mjs';
 
 function jsonResponse(res, status, value) {
   res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
@@ -66,7 +22,7 @@ export function createGraphQLServer({ origin, ca }) {
       return jsonResponse(res, 405, { error: 'Method unavailable' });
     }
     const bearer = req.headers.authorization;
-    if (!/^Bearer [A-Za-z0-9._-]+$/i.test(bearer ?? '')) {
+    if (!/^Bearer [A-Za-z0-9._-]{1,16384}$/i.test(bearer ?? '')) {
       return jsonResponse(res, 401, { error: 'Bearer credential required' });
     }
 
@@ -89,7 +45,7 @@ export function createGraphQLServer({ origin, ca }) {
           return jsonResponse(res, 400, { errors: [{ message: error instanceof GraphQLError ? error.message : 'Invalid JSON request' }] });
         }
       }
-      const run = gateway(origin, bearer, ca);
+      const run = gateway(origin, 'Bearer ' + bearer.slice(7), ca);
       const schema = await publishedSchema({ tenant, catalog, version }, run);
       if (sdl) {
         res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });

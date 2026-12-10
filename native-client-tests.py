@@ -104,7 +104,7 @@ with tempfile.TemporaryDirectory() as d:
             sys.exit(0)
         if graphql_test:
             from interfaces.graphql.raft_tests import verify_graphql
-            verify_graphql(api, token, leader, until, p/'ca.pem', port+3)
+            verify_graphql(api, token, leader, until, p/'ca.pem', port+3, test_mcp='--mcp' in sys.argv[2:])
             sys.exit(0)
         if '--ontology-impact' in sys.argv[2:]:
             from ontology_impact_tests import verify_impact
