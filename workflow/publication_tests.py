@@ -83,15 +83,20 @@ def verify_publication(api, submit, token, leader, until, call, start, stop):
         request({'op': 'workflowDraft', **scope, **staged, 'ik': draft_id + '-draft', 'parts': len(chunks)}, actor)
         for index, chunk in enumerate(chunks):
             request({'op': 'workflowPart', **staged, 'ik': f'{draft_id}-part-{index}', 'index': index, 'hex': chunk}, actor)
-        return request({'op': 'workflowDeploy', **staged, 'ik': draft_id + '-deploy'}, actor, deploy_status)
+        deploy_body = {'op': 'workflowDeploy', **staged, 'ik': draft_id + '-deploy'}
+        result = request(deploy_body, actor, deploy_status)
+        if deploy_status == 409 and result.get('diagnostic'):
+            assert request(deploy_body, actor, deploy_status) == result
+        return result
 
-    def rejected_binding(draft_id, change):
+    def rejected_binding(draft_id, change, diagnostic):
         invalid = json.loads(json.dumps(manifest))
         invalid['graph']['id'] = 'SupplierApproval' + draft_id
         invalid['graph']['version'] = 'v1'
         change(invalid['bindings'])
         result = candidate(invalid, draft_id)
         assert result.get('outcome') == 'workflow-invalid', (draft_id, result)
+        assert result.get('diagnostic') == diagnostic, (draft_id, result)
 
     manifest, xml, steps, transitions = package()
     graph = manifest['graph']
@@ -116,10 +121,16 @@ def verify_publication(api, submit, token, leader, until, call, start, stop):
     catalog_request({'op': 'ontologyValidate', 'tenant': 'A', 'draft': 'procurement-v1'})
     catalog_request({'op': 'ontologyReview', 'tenant': 'A', 'draft': 'procurement-v1'})
     catalog_published = catalog_request({'op': 'ontologyPublish', 'tenant': 'A', 'draft': 'procurement-v1'})
-    rejected_binding('missing-version', lambda bindings: bindings['ontology'].update(version='missing'))
-    rejected_binding('missing-rule', lambda bindings: bindings['tasks'][0].update(rule='unknown-rule'))
-    rejected_binding('missing-property', lambda bindings: bindings['tasks'][0]['inputs']['orderTotal'].update(property='unknown-property'))
-    rejected_binding('wrong-property-type', lambda bindings: bindings['tasks'][0]['inputs']['orderTotal'].update(type='string'))
+    rejected_binding('missing-version', lambda bindings: bindings['ontology'].update(version='missing'),
+                     'ontology-version-missing')
+    rejected_binding('missing-task', lambda bindings: bindings['tasks'][0].update(element='unknown-task'),
+                     'task-reference-unresolved')
+    rejected_binding('missing-rule', lambda bindings: bindings['tasks'][0].update(rule='unknown-rule'),
+                     'rule-reference-unresolved')
+    rejected_binding('missing-property', lambda bindings: bindings['tasks'][0]['inputs']['orderTotal'].update(property='unknown-property'),
+                     'property-reference-unresolved')
+    rejected_binding('wrong-property-type', lambda bindings: bindings['tasks'][0]['inputs']['orderTotal'].update(type='string'),
+                     'property-type-mismatch')
 
     # A same-named version published only in tenant B cannot satisfy tenant A's pin.
     submit('secIdentity', actor='root', subject='ontology-b-admin', value={
@@ -135,12 +146,17 @@ def verify_publication(api, submit, token, leader, until, call, start, stop):
         catalog_request({'op': 'ontologyPart', 'tenant': 'B', 'draft': 'foreign-v2', 'index': index, 'hex': chunk}, tenant_b)
     for op in ('ontologyValidate', 'ontologyReview', 'ontologyPublish'):
         catalog_request({'op': op, 'tenant': 'B', 'draft': 'foreign-v2'}, tenant_b)
-    rejected_binding('cross-tenant-version', lambda bindings: bindings['ontology'].update(version='v2'))
+    rejected_binding('cross-tenant-version', lambda bindings: bindings['ontology'].update(version='v2'),
+                     'ontology-version-missing')
     hidden = json.loads(json.dumps(manifest))
     hidden['graph']['id'] = 'HiddenCatalogWorkflow'
     hidden['graph']['version'] = 'v1'
     hidden_status = candidate(hidden, 'hidden-catalog', colleague, 403)
     assert hidden_status.get('outcome') == 'rejected: authorization denied', hidden_status
+    hidden_invalid = json.loads(json.dumps(hidden))
+    hidden_invalid['bindings']['ontology']['version'] = 'v2'
+    hidden_status = candidate(hidden_invalid, 'hidden-invalid-catalog', colleague, 403)
+    assert hidden_status.get('outcome') == 'rejected: authorization denied' and 'diagnostic' not in hidden_status, hidden_status
     scope = {'tenant': 'A', 'definition': graph['id'], 'version': graph['version']}
     read = {'op': 'workflowDefinition', **scope}
     staged = {'tenant': 'A', 'draft': 'large-approval'}

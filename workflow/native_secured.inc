@@ -153,6 +153,9 @@ static J publication(Db& db,const J& body,I revision){
  return value;
 }
 
+struct BindingError {const char* category;};
+static void binding_require(bool valid,const char* category){if(!valid)throw BindingError{category};}
+
 static J ontology_bindings(Db& db,const J& raw,const J& graph,const J& draft,I revision){
  require(raw.is_object()&&raw.size()==2&&raw.at("ontology").is_object()&&raw.at("tasks").is_array(),
          "Invalid workflow ontology bindings");
@@ -162,7 +165,7 @@ static J ontology_bindings(Db& db,const J& raw,const J& graph,const J& draft,I r
           {"version",sec_name(pin.at("version"))}};
  const auto version=native_ontology::record(db,native_ontology::versions,
                         native_ontology::version_key(scope),revision);
- require(!version.is_null(),"Workflow binding references an unpublished ontology version");
+ binding_require(!version.is_null(),"ontology-version-missing");
  const auto& definition=version.at("definition");
  require(definition.is_object()&&definition.size()==4,"Invalid published ontology definition");
  std::map<std::string,std::string> properties,rules;
@@ -178,9 +181,9 @@ static J ontology_bindings(Db& db,const J& raw,const J& graph,const J& draft,I r
  for(const auto& task:raw.at("tasks")){
   require(task.is_object()&&task.size()==4,"Invalid workflow task binding");
   const auto element=sec_name(task.at("element")),rule=sec_name(task.at("rule"));
-  require(steps.is_object()&&steps.contains(element),"Workflow binding references an unknown task");
-  require(elements.insert(element).second,"Duplicate workflow task binding");
-  require(rules.count(rule),"Workflow binding references an unknown ontology rule");
+  binding_require(steps.is_object()&&steps.contains(element),"task-reference-unresolved");
+  binding_require(elements.insert(element).second,"duplicate-task-binding");
+  binding_require(rules.count(rule),"rule-reference-unresolved");
   J mapped={{"element",element},{"rule",rule}};
   for(const char* direction:{"inputs","outputs"}){
    const auto& mappings=task.at(direction);
@@ -192,10 +195,9 @@ static J ontology_bindings(Db& db,const J& raw,const J& graph,const J& draft,I r
     const auto property=sec_name(item.value().at("property"));
     const auto type=sec_name(item.value().at("type"));
     const auto found=properties.find(property);
-    require(found!=properties.end(),"Workflow binding references an unknown ontology property");
+    binding_require(found!=properties.end(),"property-reference-unresolved");
     const auto colon=found->second.find(':');
-    require(colon!=std::string::npos&&found->second.substr(colon+1)==type,
-            "Workflow property mapping type does not match ontology");
+    binding_require(colon!=std::string::npos&&found->second.substr(colon+1)==type,"property-type-mismatch");
     result[item.key()]={{"property",property},{"class",found->second.substr(0,colon)},{"type",type}};
    }
    mapped[direction]=std::move(result);
@@ -205,7 +207,7 @@ static J ontology_bindings(Db& db,const J& raw,const J& graph,const J& draft,I r
  return canonical;
 }
 
-static J assembled(Db& db,const J& draft,I revision){
+static J assembled(Db& db,const J& draft,I revision,J* bindingLookup=nullptr){
  const auto id=draft_id(draft);
  const int count=native_query::count(draft.at("parts"),1,bundle::max_parts);
  std::vector<std::string> chunks(count);
@@ -225,6 +227,13 @@ static J assembled(Db& db,const J& draft,I revision){
  }
  auto package=native_query::parse(raw,bundle::max_bytes);
  require(package.is_object(),"Invalid workflow package");
+ if(bindingLookup&&package.contains("bindings")&&package.at("bindings").is_object()&&
+    package.at("bindings").contains("ontology")&&package.at("bindings").at("ontology").is_object()){
+  const auto& pin=package.at("bindings").at("ontology");
+  if(pin.contains("catalog")&&pin.at("catalog").is_string()&&pin.contains("version")&&pin.at("version").is_string())
+   *bindingLookup={{"op","ontologyGet"},{"tenant",draft.at("tenant")},
+                   {"catalog",pin.at("catalog")},{"version",pin.at("version")}};
+ }
  bool token=false;
 #if defined(RAFTDB_BPMN_EXECUTION)
  token=package.at("format")==bundle::token_format;
@@ -282,7 +291,8 @@ static J case_state(Db& db,const J& body,I revision,I at){
 }
 
 struct Upload {
- J draft,package;
+ J draft,package,bindingLookup;
+ std::string diagnostic;
 };
 static Upload upload(Host& host){
  const auto& body=host.body;
@@ -294,8 +304,10 @@ static Upload upload(Host& host){
   context.draft=record(host.db,drafts,draft_id(body),host.previous);
   if(context.draft.is_null()||context.draft.at("actor")!=body.at("actor")){context.draft=nullptr;return context;}
   if(body.at("op")=="workflowDeploy")try{
-   context.package=assembled(host.db,context.draft,host.previous);
-  }catch(const std::exception&){context.package=nullptr;}
+   context.package=assembled(host.db,context.draft,host.previous,&context.bindingLookup);
+  }catch(const BindingError& error){context.package=nullptr;context.diagnostic=error.category;}
+   catch(const std::exception&){context.package=nullptr;
+    if(!context.bindingLookup.is_null())context.diagnostic="binding-manifest-invalid";}
  }
  return context;
 }
@@ -304,6 +316,7 @@ static bool allowed_upload(const J& body,const Upload& context,const native_doma
  auto scope=definition_scope(context.draft);
  if(body.at("op")=="workflowDeploy"){
   const bool ready=context.package.is_object();
+  if(!ready&&!context.bindingLookup.is_null()&&!native_ontology::allowed(policy,context.bindingLookup))return false;
   scope["graph"]=ready?context.package.value("graph",J()):J();
   scope["bundle"]=ready?context.package.at("source"):J();
   if(ready&&context.package.contains("bindings")){
@@ -342,7 +355,11 @@ static int execute_upload(Host& host,const native_domain::Policy& policy){
   if(!prior.is_null())return prior==next?0:reject(host,"workflow-conflict");
   store(host,parts,key,next);return 0;
  }
- if(context.package.is_null())return reject(host,"workflow-invalid");
+ if(context.package.is_null()){
+  if(!context.diagnostic.empty()&&!context.bindingLookup.is_null())
+   return reject(host,(std::string("workflow-invalid: ")+context.diagnostic).c_str());
+  return reject(host,"workflow-invalid");
+ }
  const auto key=definition_id(context.draft);
  const auto previous=record(host.db,definitions,key,host.previous);
  const auto& source=context.package.at("source");
@@ -436,7 +453,11 @@ static J receipt(Db& db,const std::string& actor,const J& body){
   "WHERE json_extract(command,'$.actor')=? AND json_extract(command,'$.ik')=? ORDER BY log_index LIMIT 1");
  s.text(1,actor);s.text(2,body.at("ik").get<std::string>());
  require(s.row(),"Missing committed workflow receipt");
- J receipt={{"requestId",s.number(0)},{"revision",s.number(1)},{"outcome",s.str(2)}};
+ const auto outcome=s.str(2);
+ J receipt={{"requestId",s.number(0)},{"revision",s.number(1)},
+            {"outcome",outcome.rfind("workflow-invalid: ",0)==0?"workflow-invalid":outcome}};
+ if(outcome.rfind("workflow-invalid: ",0)==0)
+  receipt["diagnostic"]=outcome.substr(std::string("workflow-invalid: ").size());
  if(body.at("op")=="workflowDeploy"&&receipt.at("outcome")=="applied"){
   const auto draft=record(db,drafts,draft_id(body),s.number(1));
   receipt["publicationRevision"]=record(db,definitions,definition_id(draft),s.number(1)).at("revision");
