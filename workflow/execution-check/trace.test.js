@@ -180,6 +180,8 @@ async function* reference({ model, inputs, actions }) {
     if (model === 'standard-loop' && /^review/.test(id)) return 'review';
     if (model === 'standard-loop-subprocess' && /^review/.test(id)) return 'review';
     if (model === 'standard-loop-subprocess' && /^repeat/.test(id)) return 'repeat';
+    if (model === 'standard-loop-subprocess' && /^loopStart/.test(id)) return 'loopStart';
+    if (model === 'standard-loop-subprocess' && /^loopEnd/.test(id)) return 'loopEnd';
     return id;
   };
   const snapshot = () => ({
