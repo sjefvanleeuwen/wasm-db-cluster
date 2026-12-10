@@ -559,18 +559,37 @@ with tempfile.TemporaryDirectory() as d:
                     return current,challenge,proof,reply
                 return until(attempt)
 
+            def observed_membership():
+                current=leader()
+                if current is None:return None
+                before=call(current,'status')
+                membership=call(current,'membership')
+                status=call(current,'status')
+                term=status['term']
+                if status['role']!=2 or before['term']!=term:return None
+                return current,term,membership
+            def acknowledged_proposal(current,term,reply):
+                index=reply['proposalIndex']
+                assert index==reply['authorizationRevision']+1,(index,reply)
+                # The term can change between the status sample and acknowledgement.
+                return index,term,call(current,'status')['term'],current
+            def superseded_proposal(proposal,current,term,membership,operation):
+                index,earliest_term,latest_term,proposer=proposal
+                if membership['identityRegistry']['appliedIndex']<index:return False
+                assert not (earliest_term==latest_term==term),(
+                    f'Same-term {operation} did not apply at acknowledged index',proposal,membership)
+                # A different leader in the post-acknowledgement term proves
+                # the original proposer accepted in an earlier term.
+                successor=earliest_term<latest_term==term and current!=proposer
+                return term>latest_term or successor
             def activate_recovery(operation,staged,activated,mask):
                 proposal=None
                 reply_lost=False
                 def attempt():
                     nonlocal proposal,reply_lost
-                    current=leader()
-                    if current is None:return None
-                    before=call(current,'status')
-                    membership=call(current,'membership')
-                    status=call(current,'status')
-                    term=status['term']
-                    if status['role']!=2 or before['term']!=term:return None
+                    observed=observed_membership()
+                    if observed is None:return None
+                    current,term,membership=observed
                     if (membership['jointVoters'] or membership['committedJoint'] or
                             membership['configIndex']!=membership['committedConfigIndex']):return None
                     assert membership['committedVoters']==mask,membership
@@ -582,16 +601,7 @@ with tempfile.TemporaryDirectory() as d:
                         if proposal is not None:assert applied>=proposal[0],(proposal,applied)
                         return True
                     assert actual==staged,(actual,staged)
-                    if proposal is not None:
-                        index,earliest_term,latest_term,proposer=proposal
-                        if applied<index:return None
-                        assert not (earliest_term==latest_term==term),(
-                            'Same-term activation did not apply at acknowledged index',proposal,actual,membership)
-                        # The post-acknowledgement sample can already see a
-                        # successor term. A different leader in that term
-                        # proves the original proposer accepted earlier.
-                        successor=earliest_term<latest_term==term and current!=proposer
-                        if term<=latest_term and not successor:return None
+                    if proposal is not None and not superseded_proposal(proposal,current,term,membership,'activation'):return None
                     if membership['last']!=membership['commit'] or applied!=membership['commit']:return None
                     proposal=None
                     code,reply=api(current,operation,root_token)
@@ -599,11 +609,53 @@ with tempfile.TemporaryDirectory() as d:
                         reply_lost=True
                         return None
                     assert code==202 and reply['accepted'] and not reply['committed'],(code,reply)
-                    index=reply['proposalIndex']
-                    assert index==reply['authorizationRevision']+1,(index,reply)
-                    # Bracket the term because a leader can change between
-                    # the status sample and the acknowledged proposal.
-                    proposal=(index,term,call(current,'status')['term'],current)
+                    proposal=acknowledged_proposal(current,term,reply)
+                    return None
+                until(attempt)
+
+            def promote_recovery(learner,old,target,config_index):
+                assert not (old&(1<<learner)) and target==(old|(1<<learner))
+                operation={'op':'membershipPropose','targetMask':target,'expectedMask':old,'expectedConfigIndex':config_index}
+                proposal=None
+                reply_lost=False
+                predecessor=(old,0,old,0)
+                transitions=((old,target,old,0),(old,target,old,target),(target,0,old,target))
+                def attempt():
+                    nonlocal proposal,reply_lost
+                    observed=observed_membership()
+                    if observed is None:return None
+                    current,term,membership=observed
+                    shape=tuple(membership[key] for key in ('voters','jointVoters','committedVoters','committedJoint'))
+                    latest=membership['configIndex']
+                    committed=membership['committedConfigIndex']
+                    if shape==(target,0,target,0):
+                        assert proposal is not None or reply_lost,membership
+                        assert latest==committed>config_index,membership
+                        if proposal is not None:assert committed>proposal[0],(proposal,membership)
+                        return stable(target)
+                    if shape in transitions:
+                        assert proposal is not None or reply_lost,membership
+                        if membership['committedJoint']:
+                            assert committed>config_index,membership
+                            assert (latest==committed if membership['jointVoters'] else latest>committed),membership
+                            joint_index=committed
+                        else:
+                            assert latest>committed==config_index,membership
+                            joint_index=latest
+                        if proposal is not None:assert joint_index==proposal[0],(proposal,membership)
+                        return None
+                    assert shape==predecessor and latest==committed==config_index,membership
+                    if proposal is not None and not superseded_proposal(proposal,current,term,membership,'promotion'):return None
+                    commit=membership['commit']
+                    if (membership['last']!=commit or membership['identityRegistry']['appliedIndex']!=commit or
+                            membership['match'][learner]<commit):return None
+                    proposal=None
+                    code,reply=api(current,operation,root_token)
+                    if transient_proof_response(code,reply):
+                        reply_lost=True
+                        return None
+                    assert code==202 and reply['accepted'] and not reply['committed'] and reply['targetMask']==target,(code,reply)
+                    proposal=acknowledged_proposal(current,term,reply)
                     return None
                 until(attempt)
 
@@ -1329,9 +1381,8 @@ with tempfile.TemporaryDirectory() as d:
                         assert call(lost,'membership')['identityRegistry']['records']==expected_records
                         commit(109+2*cycle,9+2*cycle)
                         l=until(leader);current=call(l,'membership')
-                        code,p=api(l,{'op':'membershipPropose','targetMask':full,'expectedMask':lost_mask,'expectedConfigIndex':current['committedConfigIndex']},root_token)
-                        assert code==202,(code,p)
-                        until(lambda:stable(full));commit(110+2*cycle,10+2*cycle)
+                        promote_recovery(lost,lost_mask,full,current['committedConfigIndex'])
+                        commit(110+2*cycle,10+2*cycle)
                         stop(lost);start(lost);until(lambda:receipt_all(110+2*cycle))
                         print(f'PASS: missing database and all {lost_registry_dir.name} records, signed import and authenticated promotion')
 
