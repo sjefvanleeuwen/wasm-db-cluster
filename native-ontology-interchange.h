@@ -573,9 +573,17 @@ static Model compile(const Dataset& data){
  for(const auto& term:subjects){
   if(qualifiers.count(term))continue;
   const bool declared=graph.declaration(term,iri(shacl,"NodeShape"));
-  auto target=graph.one(term,iri(shacl,"targetClass"),declared);
+  const auto* target_class=graph.one(term,iri(shacl,"targetClass"));
+  const auto subject_targets=graph.values(term,iri(shacl,"targetSubjectsOf"));
+  require(subject_targets.size()<=1&&(!target_class||subject_targets.empty()),
+           "SHACL profile requires one target selector per node shape");
+  const auto* target_subjects=subject_targets.empty()?nullptr:subject_targets.front();
+  const auto* target=target_class?target_class:target_subjects;
+  require(target||!declared,"SHACL node shape requires a supported target");
   if(!target)continue;
-  require(!target->literal,"SHACL target class must be a named class");
+  require(!target->literal,"SHACL target must name a class or object property");
+  const auto target_predicate=target_subjects?relationships.at(target->object):std::string{};
+  const auto& focus_class=target_subjects?endpoint_types.at(target_predicate).first:classes.at(target->object);
   term_id(term,false);
   metadata(graph,term);
   (void)display_label(graph,term,"");
@@ -587,13 +595,14 @@ static Model compile(const Dataset& data){
    (void)graph.declaration(property_shape,iri(shacl,"PropertyShape"));
    const auto* path=graph.one(property_shape,iri(shacl,"path"),true);
    require(path->graph==field->graph&&!path->literal,"SHACL path must be a named relationship in the shape graph");
-   require(endpoint_types.at(relationships.at(path->object)).first==classes.at(target->object),
-           "SHACL target class must match the relationship's declared source class");
+   require(endpoint_types.at(relationships.at(path->object)).first==focus_class,
+           "SHACL target and path must share the declared source class");
    const auto id=generated_id("rdf-shape-",J::array({target->graph,term,property_shape}));
    if(!shape_ids.emplace(id).second)continue;
    J shape={{"id",id},{"shapeIri",term},{"propertyShape",property_shape},
             {"graph",target->graph.empty()?J(nullptr):J(target->graph)},
-            {"class",classes.at(target->object)},{"predicate",relationships.at(path->object)}};
+            {"class",focus_class},{"predicate",relationships.at(path->object)}};
+   if(target_subjects)shape["targetPredicate"]=target_predicate;
    if(auto constraint=graph.one(property_shape,iri(shacl,"class"))){
     require(constraint->graph==field->graph&&!constraint->literal,"Invalid SHACL value class");
     shape["valueClass"]=classes.at(constraint->object);
@@ -625,7 +634,9 @@ static Model compile(const Dataset& data){
     require(shape.value("qualifiedMinCount",0)<=shape.value("qualifiedMaxCount",64),
             "Invalid SHACL qualified count bounds");
    }
-   require(shape.size()>6&&shape.value("minCount",0)<=shape.value("maxCount",64),"Invalid SHACL relationship constraints");
+   require((shape.contains("valueClass")||shape.contains("minCount")||shape.contains("maxCount")||
+            shape.contains("qualifiedClass"))&&shape.value("minCount",0)<=shape.value("maxCount",64),
+           "Invalid SHACL relationship constraints");
    metadata(graph,property_shape);
    (void)display_label(graph,property_shape,"");
    result.shapes.push_back(std::move(shape));

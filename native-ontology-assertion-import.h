@@ -254,7 +254,7 @@ static int execute(Host& host){
    const auto relationships=native_ontology_reasoning::relationship_terms(publication);
    std::size_t work=0;
    for(const auto& slice:batch.slices)for(const auto& shape:publication.at("shapes")){
-    if(shape.at("predicate")!=slice.edge.at("predicate"))continue;
+    if(!native_ontology_graph_write::uses_predicate(shape,slice.edge.at("predicate")))continue;
     const auto range=relationships.at(shape.at("predicate").get<std::string>()).at("target").get<std::string>();
     native_ontology_graph_write::check_shape(host,draft,shape,classes,types,range,slice.edge.at("subject").get<std::string>(),slice.from,slice.to,work);
    }

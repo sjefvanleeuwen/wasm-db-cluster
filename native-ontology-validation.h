@@ -89,7 +89,10 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
   return found->second;
  };
  std::set<std::string> outputs;
- for(const auto& shape:published.at("shapes"))outputs.insert(shape.at("predicate").get<std::string>());
+ for(const auto& shape:published.at("shapes")){
+  outputs.insert(shape.at("predicate").get<std::string>());
+  if(shape.contains("targetPredicate"))outputs.insert(shape.at("targetPredicate").get<std::string>());
+ }
  native_ontology_reasoning::ProofInput input;
  if(entailed)native_ontology_reasoning::compile_rules(input,body,published,terms,nullptr,false);
  const auto needed=native_ontology_reasoning::reduce_to_outputs(input,outputs);
@@ -105,13 +108,23 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
   const auto target=shape.at("class").get<std::string>();
   const auto predicate=shape.at("predicate").get<std::string>();
   const auto range=terms.at(predicate).at("target").get<std::string>();
-  for(const auto& subject:members(target)){
+  std::set<std::string> linked_subjects;
+  if(shape.contains("targetPredicate")){
+   const auto& trigger=shape.at("targetPredicate").get_ref<const std::string&>();
+   for(auto item=objects.lower_bound({trigger,""});item!=objects.end()&&item->first.first==trigger;++item){
+    require(linked_subjects.size()<1000,"Ontology validation focus node limit");
+    linked_subjects.insert(item->first.second);
+   }
+  }
+  const auto& focused=shape.contains("targetPredicate")?linked_subjects:members(target);
+  for(const auto& subject:focused){
    require(++checks<=1000,"Ontology validation check limit");
    const auto values=objects.find({predicate,subject});
    const auto count=values==objects.end()?0:values->second.size();
    auto fail=[&](const std::string& component,J addition){
     J issue={{"shape",shape.at("id")},{"shapeIri",shape.at("shapeIri")},{"focus",subject},
              {"predicate",predicate},{"component",native_ontology_interchange::iri(native_ontology_interchange::shacl,component.c_str())}};
+    if(shape.contains("targetPredicate"))issue["targetPredicate"]=shape.at("targetPredicate");
     issue.update(addition);
     results.push_back(std::move(issue));
    };

@@ -169,10 +169,28 @@ static bool active(const Spans& spans,double at,std::size_t& work){
  }
  return false;
 }
+static bool uses_predicate(const J& shape,const J& predicate){
+ return shape.at("predicate")==predicate||
+        (shape.contains("targetPredicate")&&shape.at("targetPredicate")==predicate);
+}
+static Spans focus_spans(Host& host,const J& scope_body,const J& shape,const J& classes,const Classes& types,
+                          const std::string& subject,I from,double to,std::size_t& work){
+ if(!shape.contains("targetPredicate"))
+  return membership_spans(host,classes,types,shape.at("class").get<std::string>(),subject,from,to,work);
+ auto target=scope_body;
+ target["predicate"]=shape.at("targetPredicate");
+ const auto rows=native_ontology_assertions::predicate_rows(host.db,host.revision,target,"subject",subject,from,to,false);
+ Spans focused;
+ for(const auto& row:rows){
+  if(++work>100000)throw Reject{invalid_graph};
+  if(row.stored.at("value").at("asserted")==true)
+   focused.emplace_back(std::max(double(from),row.from),std::min(to,row.to));
+ }
+ return focused;
+}
 static void check_shape(Host& host,const J& scope_body,const J& shape,const J& classes,const Classes& types,
                         const std::string& range,const std::string& subject,I from,double to,std::size_t& work){
- const auto focus_class=shape.at("class").get<std::string>();
- const auto focused=membership_spans(host,classes,types,focus_class,subject,from,to,work);
+ const auto focused=focus_spans(host,scope_body,shape,classes,types,subject,from,to,work);
  if(focused.empty())return;
  J scope=scope_body;
  scope["predicate"]=shape.at("predicate");
@@ -252,7 +270,7 @@ static void check_imported_shapes(Host& host,const J& publication,const J& class
       if(value.at("asserted")==true)affected.insert(value.at("subject").get<std::string>());
      }
     }
-   }else if(edit.at(1)==predicate)affected.insert(edit.at(3).get<std::string>());
+   }else if(uses_predicate(shape,edit.at(1)))affected.insert(edit.at(3).get<std::string>());
   }
   for(const auto& subject:affected)check_shape(host,host.body,shape,classes,types,range,subject,from,to,work);
  }
