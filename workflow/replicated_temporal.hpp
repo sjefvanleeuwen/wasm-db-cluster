@@ -138,15 +138,17 @@ static void due_timers(Db& db,I now,I limit){
 }
 struct Journal : Store {
  Db& db;const Command& cmd;I index;std::string graph;
- Journal(Db& d,const Command& c,I rev):db(d),cmd(c),index(rev){}
+ const char* relation;std::string actor;
+ Journal(Db& d,const Command& c,I rev,const char* table="workflow_events",std::string writer={}):
+  db(d),cmd(c),index(rev),relation(table),actor(std::move(writer)){}
  std::vector<Record> load(const std::string& id) override {
    Statement s(db.db,R"SQL(SELECT json_extract(value_json,'$.instance'),json_extract(value_json,'$.definition'),
  json_extract(value_json,'$.version'),json_extract(value_json,'$.command'),json_extract(value_json,'$.event'),
  json_extract(value_json,'$.from'),json_extract(value_json,'$.to'),json_extract(value_json,'$.revision'),
  json_extract(value_json,'$.terminal') FROM temporal_versions
- WHERE relation='workflow_events' AND tx_to IS NULL AND json_extract(value_json,'$.instance')=?
+ WHERE relation=? AND tx_to IS NULL AND json_extract(value_json,'$.instance')=?
  ORDER BY CAST(json_extract(value_json,'$.revision') AS INTEGER))SQL");
-   s.text(1,id);std::vector<Record> out;
+   s.text(1,relation);s.text(2,id);std::vector<Record> out;
    while(s.row()){
      if(s.number(7)!=static_cast<I>(out.size()+1))throw std::runtime_error("Corrupt workflow history");
      out.push_back({s.str(0),s.str(1),s.str(2),s.str(3),s.str(4),s.str(5),s.str(6),
@@ -154,8 +156,8 @@ struct Journal : Store {
    }return out;
  }
  std::string pinned(){
-   Statement s(db.db,"SELECT json_extract(value_json,'$.graph') FROM temporal_versions WHERE relation='workflow_events' AND entity_key=? AND tx_to IS NULL");
-   s.text(1,cmd.instance+":1");return s.row()?s.str(0):"";
+   Statement s(db.db,"SELECT json_extract(value_json,'$.graph') FROM temporal_versions WHERE relation=? AND entity_key=? AND tx_to IS NULL");
+   s.text(1,relation);s.text(2,cmd.instance+":1");return s.row()?s.str(0):"";
  }
  Status commit(const Record& r,std::uint64_t expected) override {
    // Outer BEGIN IMMEDIATE and Raft serialization protect this check.
@@ -163,16 +165,18 @@ struct Journal : Store {
    for(const auto& row:old)if(row.command==r.command)return Status::duplicate;
    if(old.size()!=expected)return Status::conflict;
    if(!old.empty()){
-     Statement s(db.db,"SELECT valid_from FROM temporal_versions WHERE relation='workflow_events' AND entity_key=? AND tx_to IS NULL");
-     s.text(1,r.instance+":"+std::to_string(expected));
+     Statement s(db.db,"SELECT valid_from FROM temporal_versions WHERE relation=? AND entity_key=? AND tx_to IS NULL");
+     s.text(1,relation);s.text(2,r.instance+":"+std::to_string(expected));
      if(!s.row())throw std::runtime_error("Missing workflow revision");
      if(cmd.effective<s.number(0))return Status::conflict;
    }
    Statement s(db.db,R"SQL(INSERT INTO temporal_versions(relation,entity_key,valid_from,valid_to,tx_from,tx_to,value_json)
- VALUES('workflow_events',?,?,NULL,?,NULL,json_object('instance',?,'definition',?,'version',?,'command',?,'event',?,'from',?,'to',?,'revision',?,'terminal',?,'graph',json(?))))SQL");
-   s.text(1,r.instance+":"+std::to_string(r.revision));s.integer(2,cmd.effective);s.integer(3,index);
-   s.text(4,r.instance);s.text(5,r.definition);s.text(6,r.version);s.text(7,r.command);s.text(8,r.event);s.text(9,r.from);s.text(10,r.to);
-   s.integer(11,static_cast<I>(r.revision));s.integer(12,r.terminal?1:0);s.text(13,r.revision==1?graph:"null");s.done();
+ VALUES(?,?,?,NULL,?,NULL,json_patch(json_object('instance',?,'definition',?,'version',?,'command',?,'event',?,
+ 'from',?,'to',?,'revision',?,'terminal',?,'graph',json(?)),?)))SQL");
+   s.text(1,relation);s.text(2,r.instance+":"+std::to_string(r.revision));s.integer(3,cmd.effective);s.integer(4,index);
+   s.text(5,r.instance);s.text(6,r.definition);s.text(7,r.version);s.text(8,r.command);s.text(9,r.event);
+   s.text(10,r.from);s.text(11,r.to);s.integer(12,static_cast<I>(r.revision));s.integer(13,r.terminal?1:0);
+   s.text(14,r.revision==1?graph:"null");s.text(15,actor.empty()?"{}":native_query::J{{"actor",actor}}.dump());s.done();
    return Status::applied;
  }
 };

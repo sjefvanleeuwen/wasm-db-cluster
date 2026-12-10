@@ -15,6 +15,7 @@ on:
       - 'native-sql.h'
       - 'native-raft-runtime.cpp'
       - 'native-client-tests.py'
+      - 'workflow/secured_tests.py'
       - 'native-materialized-view.h'
       - 'native-query-tests.py'
       - 'native-sql-tests.py'

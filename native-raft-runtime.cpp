@@ -4,7 +4,6 @@
 #define main unused_local_main
 #include "native-runtime.cpp"
 #undef main
-#include "workflow/replicated_temporal.hpp"
 #include <sstream>
 #include <array>
 #include <deque>
@@ -1091,7 +1090,9 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
    b=membership_intent(b);reading=true;cmd["op"]="secFence";cmd["membershipIntent"]=b;
   }else
 #endif
-  if(reading){
+  if(op=="workflowState"){
+   secured_workflow::validate_lookup(b);reading=true;cmd["op"]="secFence";
+  }else if(reading){
    cmd["op"]="secFence";
    if(b.contains("view")){
     const bool snapshot=b.size()==4&&b.contains("at");
@@ -1102,7 +1103,7 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
    }else if(b.contains("plan")==b.contains("select"))throw std::runtime_error("Choose plan or SELECT");
    if(b.contains("select"))b["plan"]=native_select::compile(b.at("select").get<std::string>(),b.value("params",J::array()));
   }else{
-   if(op!="secWrite"&&op!="secIdentity"&&op!="secPolicy"&&op!="secConstraint")throw std::runtime_error("Unsupported operation");
+   if(op!="secWrite"&&op!="secIdentity"&&op!="secPolicy"&&op!="secConstraint"&&!secured_workflow::mutation(op))throw std::runtime_error("Unsupported operation");
    cmd=b;cmd["actor"]=actor;cmd["ts"]=ts;if(!cmd.contains("ik"))throw std::runtime_error("Idempotency key required");
   }
   auto raw=cmd.dump();int id=client_id();process_raft_command(node->db,id,raw);
@@ -1177,6 +1178,9 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
  }
 #endif
  auto p=std::move(*it);pending.erase(it);
+ if(secured_workflow::mutation(p.body.at("op").get<std::string>())&&
+    (outcome=="applied"||outcome.compare(0,9,"workflow-")==0))
+  return client_result(outcome=="applied"?200:409,secured_workflow::receipt(node->db,p.actor,p.body));
  if(outcome!="applied")return client_result(outcome=="rejected: authorization denied"?403:409,J{{"requestId",id},{"revision",rev},{"outcome",outcome}});
  if(!p.reading)return client_result(200,J{{"requestId",id},{"revision",rev},{"outcome",outcome}});
  try{
@@ -1184,6 +1188,13 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
   auto& b=p.body;bool historical=b.contains("revision")||b.contains("at")||b.contains("from")||b.contains("to");
   if(b.contains("revision")&&!b.at("revision").is_number_integer())throw std::runtime_error("Invalid revision");
   I dataRev=b.contains("revision")?b.at("revision").get<I>():rev;if(dataRev<0||dataRev>rev)throw std::runtime_error("Unavailable revision");
+  if(b.at("op")=="workflowState"){
+   if(!policy.tenant_is(b.at("tenant").get<std::string>()))return client_error(403,"Authorization denied");
+   auto state=secured_workflow::case_state(node->db,b,dataRev,b.contains("at")?native_query::instant(b.at("at")):at);
+   auto visible=state.is_null()?J(nullptr):policy.read("WorkflowCase",state,historical);
+   if(visible.is_null())return client_error(404,"Workflow case unavailable");
+   return client_result(200,J{{"state",std::move(visible)},{"asOfRevision",dataRev}});
+  }
   bool snapshot=!b.contains("from");if(b.contains("to")&&snapshot)throw std::runtime_error("Invalid interval");
   double from=snapshot?(b.contains("at")?double(native_query::instant(b["at"])):double(at)):double(native_query::instant(b["from"]));
   double to=snapshot?from+1:b.contains("to")&&!b["to"].is_null()?double(native_query::instant(b["to"])):INF;

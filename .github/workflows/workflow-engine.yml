@@ -51,6 +51,8 @@ jobs:
           cp workflow/browser_smoke.html build/workflow-web/
       - run: npm --prefix frontend install --no-audit --no-fund
       - run: npm --prefix frontend exec -- playwright install --with-deps chromium
+      - run: npm --prefix workflow/editor ci --ignore-scripts --no-audit --no-fund
+      - run: npm --prefix workflow/editor test
       - run: |
           python3 -m http.server 8765 --directory build/workflow-web > /tmp/workflow-http.log 2>&1 &
           trap 'kill $! || true' EXIT

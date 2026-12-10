@@ -192,7 +192,10 @@ with tempfile.TemporaryDirectory() as d:
         assert api(l,{'op':'secWrite','ik':'client-0002','changes':[change('b','A',4)]},tok)[0]==403
         assert api(l,q,tok)[1]['rows'][0]['values']['v']==3
         assert api(next(i for i in nodes if i!=l),q,tok)[0]==503
+        from workflow.secured_tests import exercise_cases
+        verify_workflow=exercise_cases(api,submit,token,l)
         stop(l);l=until(leader);assert api(l,q,tok)[0]==200
+        verify_workflow(l)
         code,r=api(l,view,tok)
         assert code==200 and r['rows']==expected and not r['cacheHit'],(code,r)
         assert api(l,view,tok)[1]['cacheHit']

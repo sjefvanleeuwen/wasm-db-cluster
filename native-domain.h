@@ -69,6 +69,7 @@ public:
  }
  bool present()const{return !ident.is_null();}
  J read_context()const{return J::array({subject,ident,rules});}
+ bool tenant_is(const std::string& tenant)const{return present()&&ident.at("tenant")==tenant;}
  bool admin()const{if(!present())return false;for(const auto& r:ident.at("roles"))if(r=="security-admin")return true;return false;}
  std::set<std::string> columns(const std::string& table,const std::string& action,const J& row)const{
   std::set<std::string> out;if(!present()||!row.is_object()||!row.contains("tenant")||row["tenant"]!=ident["tenant"])return out;
@@ -144,6 +145,13 @@ static std::vector<std::pair<double,double>> gaps(CascadeContext& c,const Facts&
  int count=qk_integrity_gaps(n,child.from,child.to,1000000-c.work);c.work+=qk_integrity_work();if(count<0)throw IntegrityReject("Cascade work limit");
  std::vector<std::pair<double,double>> out;for(int i=0;i<count;++i)out.emplace_back(qk_integrity_gap_from()[i],qk_integrity_gap_to()[i]);return out;
 }
+static std::string client_key(const J& value){
+ require(value.is_string(),"Invalid client key");
+ auto key=value.get<std::string>();
+ require(key.size()>=8&&key.size()<=64,"Invalid client key");
+ for(char c:key)require(letter(c)||(c>='0'&&c<='9')||c=='-'||c=='_',"Invalid client key");
+ return key;
+}
 static J security_body(const J& j){
  require(j.is_object()&&j.at("op").is_string(),"Invalid security command");std::string op=j["op"].get<std::string>();J body={{"op",op}};
  if(op=="secBootstrap"){body["subject"]=sec_name(j.at("subject"));body["tenant"]=sec_name(j.at("tenant"));require(!j.contains("ik"),"Invalid client key");return body;}
@@ -199,12 +207,15 @@ static J security_body(const J& j){
   body["value"]=value.is_null()?J():op=="secIdentity"?identity_value(value):op=="secPolicy"?policy_value(value):constraint_value(value);
   if(op!="secConstraint"){if(j.contains("from"))body["from"]=instant(j.at("from"));if(j.contains("to")&&!j["to"].is_null()){require(body.contains("from"),"Finite end requires start");body["to"]=instant(j.at("to"));require(body["from"].get<I>()<body["to"].get<I>(),"Invalid grant interval");}}
  }
- if(j.contains("ik")){
-  require(j["ik"].is_string(),"Invalid client key");auto k=j["ik"].get<std::string>();require(k.size()>=8&&k.size()<=64,"Invalid client key");for(char a:k)require(letter(a)||(a>='0'&&a<='9')||a=='-'||a=='_',"Invalid client key");body["ik"]=k;
- }return body;
+ if(j.contains("ik"))body["ik"]=client_key(j["ik"]);
+ return body;
 }
 static std::string replay_key(J body){body.erase("ik");return key(body);}
 }
+#if defined(RAFTDB_NATIVE_CLUSTER)
+#include "workflow/replicated_temporal.hpp"
+#include "workflow/native_secured.inc"
+#endif
 using native_domain::IntegrityReject;
 static Host parse_sql_command(Db&,I,const std::string&,bool,const native_query::J&);
 static i32 sql_execute(Host&,bool);static int sql_managed(Host&,const std::string&);static bool sql_is_managed(Db&,I,I,const std::string&);
@@ -213,6 +224,13 @@ static Host parse_decoded_command(Db& db,I request,const std::string& raw,bool r
  auto op=j.at("op").get<std::string>();
  if(op=="temporal")return parse_temporal(db,request,raw,replicated);
  if(op=="sqlSchema"||op=="sqlPatch")return parse_sql_command(db,request,raw,replicated,j);
+#if defined(RAFTDB_NATIVE_CLUSTER)
+ if(secured_workflow::mutation(op)){
+  Host c{db,request,0,instant(j.at("ts")),0,raw,"applied",{}};
+  c.body=secured_workflow::mutation_body(db,j);c.operation=0;c.securityOp=secured_workflow::security_operation;
+  return c;
+ }
+#endif
  const std::vector<std::string> inventory={"put","delete","adjust","transfer"};
  auto inv=std::find(inventory.begin(),inventory.end(),op);
  if(inv!=inventory.end()){
@@ -244,13 +262,21 @@ static i32 domain_replay(Host& c){
  auto actor=c.body["actor"].get<std::string>(),id=c.body["ik"].get<std::string>();
  Statement s(c.db.db,"SELECT command,outcome FROM local_receipts WHERE json_extract(command,'$.actor')=? AND json_extract(command,'$.ik')=? ORDER BY log_index LIMIT 1");s.text(1,actor);s.text(2,id);
  if(!s.row())return 0;Policy policy(c.db,c.previous,c.at,actor);
- if(c.securityOp==5?!policy.present():!policy.admin()){c.outcome="rejected: authorization denied";return 1;}
+ bool allowed=c.securityOp==5?policy.present():policy.admin();
+#if defined(RAFTDB_NATIVE_CLUSTER)
+ if(c.securityOp==secured_workflow::security_operation)allowed=secured_workflow::allowed(c,policy);
+#endif
+ if(!allowed){c.outcome="rejected: authorization denied";return 1;}
  auto old=parse_command(c.db,c.request,s.str(0),false);
  c.outcome=replay_key(old.body)!=replay_key(c.body)?"rejected: idempotency key conflict":s.str(1);return 1;
 }
 static i32 domain_execute(Host& c,i32 op){
  using namespace native_domain;
- if(op==1)return sql_execute(c,false);if(op!=0)return -1;SecContext context{c};if(sec)return -1;sec=&context;
+ if(op==1)return sql_execute(c,false);if(op!=0)return -1;
+#if defined(RAFTDB_NATIVE_CLUSTER)
+ if(c.securityOp==secured_workflow::security_operation)return guard([&]{return secured_workflow::execute(c);});
+#endif
+ SecContext context{c};if(sec)return -1;sec=&context;
  try{int rc=state_security(c.securityOp);sec=nullptr;return rc;}catch(...){sec=nullptr;throw;}
 }
 extern "C" i32 host_sec_bootstrapped(){return guard([]{Statement s(h().db.db,"SELECT 1 FROM temporal_versions WHERE relation='SecurityIdentity' LIMIT 1");return s.row()?1:0;});}
@@ -292,6 +318,9 @@ extern "C" i32 host_cascade_delete(i32 i){
 }
 static i32 domain_integrity(Host& c){
  using namespace native_domain;
+#if defined(RAFTDB_NATIVE_CLUSTER)
+ if(c.securityOp==secured_workflow::security_operation)return 0;
+#endif
  try{
   std::vector<Change> changes=c.changes;if(changes.empty()&&c.operation==2&&!c.change.relation.empty())changes.push_back(c.change);
   bool deleting=!changes.empty()&&(c.operation==2||c.securityOp==5)&&std::all_of(changes.begin(),changes.end(),[](const Change& x){return !x.set;});

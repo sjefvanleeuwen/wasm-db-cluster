@@ -21,6 +21,21 @@ This module is independent of database migration track M. The portable execution
 
 The kernel accepts explicit external events, never calls a clock or external system, and produces ordered revision records. Definition IDs and versions must be immutable in the future definition catalog. The current test store is single-threaded and in memory; reconstructing an Engine from that store is not a disk-crash recovery test.
 
+## Authenticated database adapter
+
+The database gateway accepts the following JSON commands at `POST /v1/execute`. Send a bearer token. A committed workflow definition has a tenant, an ID and an immutable version. A case pins all three when it starts.
+
+| Operation | Fields and result |
+|---|---|
+| `workflowPublish` | Send `tenant`, `ik` and a compact graph with `id`, `version`, `initial` and `steps`. An event maps to the name of its next step. An empty step is terminal. Publishing different contents for the same version returns a conflict. |
+| `workflowStart` | Send `tenant`, `instance`, `definition`, `version`, `at` and `ik`. The start creates instance revision 1. |
+| `workflowSignal` | Use the same coordinates and add `event` and `expected`, the current instance revision. A stale revision yields a committed rejection. A successful signal records the authenticated writer and the new instance revision. |
+| `workflowState` | Send `tenant` and `instance`. Optional `at` selects effective time in Unix milliseconds. Optional `revision` selects the database revision at which the state was known. The response includes the visible state and the database read revision. |
+
+For example, publish `{"id":"OrderApproval","version":"v1","initial":"review","steps":{"review":{"approve":"done"},"done":{}}}`. Start an instance with `definition: "OrderApproval"` and `version: "v1"`. Its first approval sends `event: "approve"` and `expected: 1`. The receipt's `revision` is a database coordinate. The case's `instanceRevision` counts its transitions.
+
+Grant publication through `WorkflowDefinition` write policy and case commands through `WorkflowCase` write policy. A state lookup requires a current read grant. A pinned time or revision also requires history access for each returned field. The gateway applies each caller's current identity and tenant when reading a case or retrying a command. An authorized retry with the same actor, exact command and `ik` retrieves its original applied or workflow-conflict receipt across leader changes. The enclosing Raft command supports up to 511 bytes including gateway fields. This adapter currently accepts compact executable graphs. BPMN document editing and exchange have their own acceptance tests.
+
 ## Database integration contract
 
 Use the authoritative replicated state machine, not direct writes to a follower's SQLite file. A single quorum-committed command must validate expected revision, enforce per-instance command uniqueness, persist transition history and current projection, and (when implemented) commit business mutations and outbox entries atomically. The database assigns transaction time; business valid time must be explicit and separate. Authorization must be evaluated using current policy before executing or inspecting a workflow. Never replay external effects when reconstructing historical state.
