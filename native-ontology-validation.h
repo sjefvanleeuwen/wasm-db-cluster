@@ -138,6 +138,7 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
              {"predicate",predicate},{"component",native_ontology_interchange::iri(native_ontology_interchange::shacl,component.c_str())}};
     if(shape.contains("targetPredicate"))issue["targetPredicate"]=shape.at("targetPredicate");
     if(selects_objects)issue["targetEndpoint"]="object";
+    if(shape.contains("messages"))issue["messages"]=shape.at("messages");
     issue.update(addition);
     results.push_back(std::move(issue));
    };
@@ -178,3 +179,4 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
          {"results",std::move(results)}};
 }
 }
+
