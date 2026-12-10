@@ -1,5 +1,6 @@
 #include "bpmn_document.hpp"
 #include <algorithm>
+#include <charconv>
 #include <fstream>
 #include <libxml/uri.h>
 
@@ -39,6 +40,20 @@ BpmnElement address(const std::string& file, xmlNode* node) {
 std::string trim_space(const std::string& value) {
  const auto first=value.find_first_not_of(" \t\r\n");
  return first==std::string::npos ? "" : value.substr(first,value.find_last_not_of(" \t\r\n")-first+1);
+}
+
+std::optional<int> nonnegative_integer(const std::string& source) {
+ auto value=trim_space(source);
+ const char* first=value.data();
+ const char* last=first+value.size();
+ if (first!=last && *first=='+') {
+  ++first;
+  if (first==last || *first<'0' || *first>'9') return {};
+ }
+ int parsed=0;
+ const auto result=std::from_chars(first,last,parsed);
+ if (result.ec!=std::errc{} || result.ptr!=last || parsed<0) return {};
+ return parsed;
 }
 
 template<class Fn>
@@ -299,6 +314,12 @@ BpmnInspection BpmnBundle::inspect() const {
    const auto choreography_activity=[](xmlNode* candidate) {
     return semantic(candidate,"choreographyTask") || semantic(candidate,"subChoreography") || semantic(candidate,"callChoreography");
    };
+   if (semantic(node,"participantMultiplicity")) {
+    const auto minimum=xmlHasProp(node,BAD_CAST "minimum") ? nonnegative_integer(property(node,"minimum")) : std::optional<int>{0};
+    const auto maximum=nonnegative_integer(property(node,"maximum"));
+    if (!minimum || (xmlHasProp(node,BAD_CAST "maximum") && (!maximum || *maximum<std::max(1,*minimum))))
+     issue("invalid-participant-multiplicity","Use a nonnegative minimum and a maximum at least as large as the minimum and at least one");
+   }
    if (choreography_activity(node)) {
     auto* scope=node->parent;
     while (semantic(scope,"subChoreography")) scope=scope->parent;

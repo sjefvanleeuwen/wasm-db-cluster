@@ -20,6 +20,29 @@ const BpmnEditorChoreography = (() => {
     return isSub(owner) ? refs(document, owner, 'participantRef').filter(node => local(node, 'participant')) : children(owner, MODEL, 'participant');
   }
 
+  function multiplicity(participant) {
+    const cardinality = child(participant, MODEL, 'participantMultiplicity');
+    return { minimum: attribute(cardinality, 'minimum').trim() || '0', maximum: cardinality ? attribute(cardinality, 'maximum').trim() : '1' };
+  }
+
+  function verifyMultiplicity(value) {
+    const integer = number => /^[+-]?[0-9]+$/.test(number) && Number(number) >= 0 && Number(number) <= 2147483647;
+    if (!integer(value.minimum) || value.maximum !== '' &&
+        (!integer(value.maximum) || Number(value.maximum) < Math.max(1, Number(value.minimum))))
+      throw new Error('Use a nonnegative minimum and a maximum at least as large as the minimum and at least one. Leave the maximum blank for no limit.');
+  }
+
+  function writeMultiplicity(participant, value) {
+    const previous = multiplicity(participant);
+    if (!value || Number(previous.minimum) === Number(value.minimum) &&
+        (previous.maximum === value.maximum || previous.maximum && value.maximum && Number(previous.maximum) === Number(value.maximum))) return;
+    const existing = child(participant, MODEL, 'participantMultiplicity');
+    const target = existing ?? participant.appendChild(create(participant, MODEL, 'bpmn', 'participantMultiplicity'));
+    if (Number(previous.minimum) !== Number(value.minimum)) target.setAttribute('minimum', String(Number(value.minimum)));
+    if (value.maximum === '') target.removeAttribute('maximum');
+    else target.setAttribute('maximum', String(Number(value.maximum)));
+  }
+
   function resolveCall(entry, node, value) {
     return entry.documents ? resolveImported(entry.document, entry.documents, node, value) : resolve(entry.document, node, value);
   }
@@ -86,6 +109,7 @@ const BpmnEditorChoreography = (() => {
       if ((!available.has(participant) && (participant !== '@new' || isSub(entry.model.parentElement))) || !label.trim())
         throw new Error('Choose a participant and enter a name for each band.');
     }
+    for (const value of Object.values(values.multiplicity)) verifyMultiplicity(value);
     if (values.top !== '@new' && values.top === values.bottom)
       throw new Error('A choreography task needs two distinct participants.');
     if (!['top', 'bottom'].includes(values.initiating))
@@ -169,7 +193,8 @@ const BpmnEditorChoreography = (() => {
       else if (!previous) band.setAttribute('isMessageVisible', 'false');
       if (!previous || current.length !== participants.length) {
         const geometry = previous?.geometry ?? band.appendChild(create(band, DC, 'dc', 'Bounds'));
-        const y = position === 'bottom' ? box.y + box.height - altitude : box.y + altitude * index;
+      const y = index < Math.ceil(participants.length / 2) ? box.y + altitude * index
+        : box.y + box.height - altitude * (participants.length - index);
         const before = bounds(previous?.geometry);
         const label = bounds(previous?.labelBounds);
         if (before && label) setNumbers(previous.labelBounds, { x: label.x + box.x - before.x, y: label.y + y - before.y });
@@ -186,13 +211,14 @@ const BpmnEditorChoreography = (() => {
     const owner = model.parentElement;
     let scope = owner;
     while (isSub(scope)) scope = scope.parentElement;
-    const find = (ref, label) => {
+    const find = (ref, label, cardinality) => {
       const participant = ref === '@new' ? callbacks.addModel(document, scope, 'participant', {}) : document.index.get(ref);
       if (attribute(participant, 'name') !== label.trim()) participant.setAttribute('name', label.trim());
+      writeMultiplicity(participant, cardinality);
       return participant;
     };
-    const top = find(values.top, values.topName);
-    const bottom = find(values.bottom, values.bottomName);
+    const top = find(values.top, values.topName, values.multiplicity?.top);
+    const bottom = find(values.bottom, values.bottomName, values.multiplicity?.bottom);
     const [initiating, receiver] = values.initiating === 'top' ? [top, bottom] : [bottom, top];
     const first = writeMessage(document, scope, model, current.first, initiating, receiver, values.request.trim(), callbacks.addModel);
     const second = values.responsePresent && writeMessage(document, scope, model, current.second, receiver, initiating,
@@ -227,7 +253,7 @@ const BpmnEditorChoreography = (() => {
     const state = taskState(entry);
     const ordered = state.bands.length === state.participants.length ? state.bands.map(band => band.model) : state.participants;
     return { available: membersFor(document, model.parentElement), newAllowed: !isSub(model.parentElement),
-      members: ordered.map(participant => ({ id: id(participant), name: name(participant) })),
+      members: ordered.map(participant => ({ id: id(participant), name: name(participant), multiplicity: multiplicity(participant) })),
       initiator: ordered.indexOf(state.initiating), loop: attribute(model, 'loopType') || 'None' };
   }
 
@@ -240,6 +266,7 @@ const BpmnEditorChoreography = (() => {
     if (members.length < 2 || !members[initiator] || names.size !== ids.filter(id => id !== '@new').length ||
         members.some(member => !member.name.trim() || (!available.has(member.id) && (member.id !== '@new' || !config.newAllowed))))
       throw new Error('Choose at least two distinct named participants and one initiator.');
+    for (const member of members) verifyMultiplicity(member.multiplicity);
     for (const child of entry.model.children) {
       if (isActivity(child) && refs(entry.document, child, 'participantRef').some(participant => !names.has(id(participant))))
         throw new Error('Retain the participants used by activities inside this sub-choreography.');
@@ -257,6 +284,7 @@ const BpmnEditorChoreography = (() => {
     const members = values.members.map(item => {
       const participant = item.id === '@new' ? callbacks.addModel(document, model.parentElement, 'participant', {}) : document.index.get(item.id);
       if (attribute(participant, 'name') !== item.name.trim()) participant.setAttribute('name', item.name.trim());
+      writeMultiplicity(participant, item.multiplicity);
       return participant;
     });
     const initiating = members[values.initiator];
@@ -449,7 +477,8 @@ const BpmnEditorChoreography = (() => {
     const inPool = children(band.collaboration, MODEL, 'participantAssociation').some(link =>
       participantLink(band, link, 'innerParticipantRef') === band.model && participantLink(band, link, 'outerParticipantRef'));
     if (!inPool) ink.append(centerText(svg, name(band.model), note, 'choreography-participant-label'));
-    if (Number(attribute(child(band.model, MODEL, 'participantMultiplicity'), 'maximum')) > 1) {
+    const { maximum } = multiplicity(band.model);
+    if (!maximum || Number(maximum) > 1) {
       const x = rect.x + rect.width / 2, y = rect.y + rect.height - 3;
       const path = [-3, 0, 3].map(dx => `M ${x + dx},${y - 5} v 5`).join(' ');
       ink.append(svg('path', { class: 'choreography-loop-marker choreography-multiplicity', d: path }));
@@ -511,6 +540,6 @@ const BpmnEditorChoreography = (() => {
     return points;
   }
 
-  return { isTask, isSub, isScope, isActivity, isCall, isGlobal, expanded, membersFor, initialize, verify, verifySub, apply, applySub,
+  return { isTask, isSub, isScope, isActivity, isCall, isGlobal, expanded, membersFor, multiplicity, initialize, verify, verifySub, apply, applySub,
     subFields, fields, callTargetChoices, callFields, verifyCall, applyCall, verifySequence, contentBounds, draw, decorations };
 })();

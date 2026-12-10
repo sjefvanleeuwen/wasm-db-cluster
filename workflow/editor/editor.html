@@ -109,6 +109,14 @@
           <label>Top participant name <input name="choreography-top-name" maxlength="1024"></label>
           <label>Bottom participant <select name="choreography-bottom"></select></label>
           <label>Bottom participant name <input name="choreography-bottom-name" maxlength="1024"></label>
+          <details>
+            <summary>Participant multiplicity</summary>
+            <label>Top minimum <input inputmode="numeric" maxlength="11" name="choreography-top-minimum"></label>
+            <label>Top maximum <input inputmode="numeric" maxlength="11" name="choreography-top-maximum"></label>
+            <label>Bottom minimum <input inputmode="numeric" maxlength="11" name="choreography-bottom-minimum"></label>
+            <label>Bottom maximum <input inputmode="numeric" maxlength="11" name="choreography-bottom-maximum"></label>
+            <small>A blank maximum has no limit.</small>
+          </details>
           <label>Initiating participant <select name="choreography-initiator">
             <option value="top">Top participant</option><option value="bottom">Bottom participant</option>
           </select></label>

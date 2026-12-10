@@ -264,6 +264,38 @@ test('import the independently authored chor-js choreography fixture', async t =
   assert.equal(profile.messages.length, 2);
 });
 
+test('edit finite and unbounded choreography participant multiplicity', async t => {
+  const page = await openEditor(t);
+  await page.locator('#open-file').setInputFiles(path.join(__dirname, 'fixtures', 'choreography.bpmn'));
+  await page.locator('#element').selectOption({ label: 'Quote shipment (choreographyTask)' });
+  await page.locator('#choreography-fields').getByText('Participant multiplicity', { exact: true }).click();
+  await page.getByLabel('Top minimum').fill('2');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('status').filter({ hasText: 'Use a nonnegative minimum' }).waitFor();
+  await page.getByLabel('Top maximum').fill('5');
+  await page.getByLabel('Bottom maximum').fill('');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  for (const id of ['QuoteTask', 'ConfirmTask'])
+    assert.equal(await page.locator(`[data-bpmn-id="${id}"] .choreography-multiplicity`).count(), 2);
+  const xml = await download(page);
+  assert.match(xml, /<bpmn:participant id="Customer"[^>]*>\s*<bpmn:participantMultiplicity minimum="2" maximum="5"/);
+  assert.match(xml, /<bpmn:participant id="Carrier"[^>]*>\s*<bpmn:participantMultiplicity\s*\/>/);
+  const { BpmnModdle } = await import('bpmn-moddle');
+  const moddle = new BpmnModdle();
+  const { rootElement, warnings } = await moddle.fromXML(xml);
+  assert.deepEqual(warnings, []);
+  const model = rootElement.rootElements.find(node => node.$type === 'bpmn:Choreography');
+  const [customer, carrier] = model.participants;
+  assert.equal(customer.participantMultiplicity.minimum, 2);
+  assert.equal(customer.participantMultiplicity.maximum, 5);
+  assert.equal(Object.hasOwn(carrier.participantMultiplicity, 'maximum'), false);
+  const independent = await moddle.toXML(rootElement, { format: true });
+  await page.locator('#open-file').setInputFiles({ name: 'multiplicity-roundtrip.bpmn', mimeType: 'application/xml', buffer: Buffer.from(independent.xml) });
+  await page.locator('#element').selectOption({ label: 'Quote shipment (choreographyTask)' });
+  assert.equal(await page.getByLabel('Bottom maximum').inputValue(), '');
+  assert.equal(await page.locator('[data-bpmn-id="QuoteTask"] .choreography-multiplicity').count(), 2);
+});
+
 test('create reusable choreography tasks and exchange linked calls with chor-js', async t => {
   const page = await openEditor(t);
   await page.locator('#new-type').selectOption('choreography');

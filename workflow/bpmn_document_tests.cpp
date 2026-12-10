@@ -1,6 +1,7 @@
 #include "bpmn_document.hpp"
 #include "analytics.hpp"
 #include <chrono>
+#include <fstream>
 #include <iostream>
 
 namespace {
@@ -182,6 +183,16 @@ int main(int argc,char** argv) {
   combined.set_reference(combined_file,"OuterRequest","targetRef","SenderPool");
   check(has_issue(combined.inspect().diagnostics,"DeliveryCollaboration","invalid-collaboration-message-mapping"),
         "A mapped message may not reverse the direction of its choreography exchange");
+  auto invalid_multiplicity=combined.xml_documents().at(combined_file);
+  const std::string finite="maximum=\"5\"";
+  const auto limit=invalid_multiplicity.find(finite);
+  check(limit!=std::string::npos,"Expected the finite multiplicity from the combined choreography fixture");
+  invalid_multiplicity.replace(limit,finite.size(),"maximum=\"1\"");
+  const auto multiplicity_file=scratch.directory/"invalid-multiplicity.bpmn";
+  std::ofstream(multiplicity_file,std::ios::binary)<<invalid_multiplicity;
+  const auto incorrect=BpmnBundle::read(multiplicity_file,"participant-multiplicity-draft");
+  check(has_issue(incorrect.inspect().diagnostics,"Senders","invalid-participant-multiplicity"),
+        "A participant maximum below the minimum must be diagnosed");
 
   std::cout<<"PASS: native BPMN document export, local imports, ID and QName resolution, DI and extensions, and draft versus deployment\n";
  } catch (const std::exception& e) {

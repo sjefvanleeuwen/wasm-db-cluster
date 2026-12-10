@@ -5,7 +5,9 @@
                   id="DeliveryDefinitions" targetNamespace="urn:raftdb:choreography:combined">
   <bpmn:message id="Request" name="Delivery request"/>
   <bpmn:choreography id="Delivery" name="Delivery choreography">
-    <bpmn:participant id="SenderRole" name="Sender"/>
+    <bpmn:participant id="SenderRole" name="Sender">
+      <bpmn:participantMultiplicity id="Senders" minimum="2" maximum="5"/>
+    </bpmn:participant>
     <bpmn:participant id="CarrierRole" name="Carrier"/>
     <bpmn:messageFlow id="InnerRequest" sourceRef="SenderRole" targetRef="CarrierRole" messageRef="Request"/>
     <bpmn:choreographyTask id="AskDelivery" name="Ask for delivery" initiatingParticipantRef="SenderRole">

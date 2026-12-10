@@ -590,6 +590,7 @@
       select.value = documentModel.attribute(config[side], 'id');
       field(`choreography-${side}-name`).value =
         documentModel.attribute(config[side], 'name') || documentModel.attribute(config[side], 'id');
+      fillBandMultiplicity(side, config[side]);
     }
     field('choreography-initiator').value = config.initiating === config.bottom ? 'bottom' : 'top';
     field('choreography-request').value = config.request;
@@ -600,9 +601,17 @@
     field('choreography-loop').value = config.loop;
   }
 
+  function fillBandMultiplicity(side, participant) {
+    const cardinality = choreography.multiplicity(participant);
+    for (const [key, value] of Object.entries(cardinality)) field(`choreography-${side}-${key}`).value = value;
+  }
+
   function readChoreography() {
     return { top: field('choreography-top').value, bottom: field('choreography-bottom').value,
       topName: field('choreography-top-name').value, bottomName: field('choreography-bottom-name').value,
+      multiplicity: Object.fromEntries(['top', 'bottom'].map(side => [side, {
+        minimum: field(`choreography-${side}-minimum`).value, maximum: field(`choreography-${side}-maximum`).value
+      }])),
       initiating: field('choreography-initiator').value, request: field('choreography-request').value,
       requestVisible: field('choreography-request-visible').checked, response: field('choreography-reply').value,
       responsePresent: field('choreography-reply-present').checked,
@@ -611,7 +620,9 @@
 
   function readSubChoreography() {
     const rows = [...control('subchoreography-members').children];
-    return { members: rows.map(row => ({ id: row.querySelector('select').value, name: row.querySelector('input[type="text"]').value })),
+    return { members: rows.map(row => ({ id: row.querySelector('select').value, name: row.querySelector('input[type="text"]').value,
+      multiplicity: { minimum: row.querySelector('[data-multiplicity="minimum"]').value,
+        maximum: row.querySelector('[data-multiplicity="maximum"]').value } })),
       initiator: rows.findIndex(row => row.querySelector('input[type="radio"]').checked),
       loop: field('subchoreography-loop').value, expanded: field('subchoreography-expanded').checked };
   }
@@ -639,9 +650,27 @@
       name.maxLength = 1024;
       name.value = member.name;
       nameLabel.append(name);
+      const multiplicity = document.createElement('details');
+      const summary = document.createElement('summary');
+      summary.textContent = 'Participant multiplicity';
+      multiplicity.append(summary);
+      const limits = Object.entries(member.multiplicity ?? choreography.multiplicity(current.index.get(member.id))).map(([key, value]) => {
+        const label = document.createElement('label');
+        label.textContent = key === 'minimum' ? 'Minimum' : 'Maximum (blank for no limit)';
+        const input = document.createElement('input');
+        input.inputMode = 'numeric';
+        input.maxLength = 11;
+        input.dataset.multiplicity = key;
+        input.value = value;
+        label.append(input);
+        multiplicity.append(label);
+        return input;
+      });
       choose.addEventListener('change', () => {
         const participant = current.index.get(choose.value);
         name.value = documentModel.attribute(participant, 'name') || documentModel.attribute(participant, 'id');
+        const cardinality = choreography.multiplicity(participant);
+        for (const limit of limits) limit.value = cardinality[limit.dataset.multiplicity];
         if (choreography.isCall(entry.model)) callChoreographyFields(entry, readCallChoreography());
       });
       name.addEventListener('change', () => {
@@ -670,7 +699,7 @@
           callChoreographyFields(entry, call);
         }
       });
-      row.append(chooseLabel, nameLabel, initiatingLabel, remove);
+      row.append(chooseLabel, nameLabel, multiplicity, initiatingLabel, remove);
       return row;
     }));
     field('subchoreography-loop').value = data.loop;
@@ -1122,6 +1151,7 @@
   for (const side of ['top', 'bottom']) field(`choreography-${side}`).addEventListener('change', event => {
     const participant = current.index.get(event.target.value);
     field(`choreography-${side}-name`).value = documentModel.attribute(participant, 'name') || documentModel.attribute(participant, 'id');
+    fillBandMultiplicity(side, participant);
   });
   control('add-choreography-band').addEventListener('click', () => {
     const entry = entries[selection];
