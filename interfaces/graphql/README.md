@@ -25,6 +25,6 @@ The sample uses class ID `order` and relationship ID `supplier-link`. Stable IDs
 
 `Revision` is a decimal string. `ValidTime` is a UTC timestamp with up to three fractional digits. Business properties use their own codecs, including nanosecond `Instant` and `LocalTime` and string-encoded `BigInt` and `Decimal`. The `_scheduledOccurrence` query resolves an authorized row's date, time and zone properties with explicit transition rules and an optional fold choice. It returns both the original named zone and the resolved instant with their original precision.
 
-Point reads accept a key and optional valid time and revision. Nested relationships use the parent point's coordinates and require history permission at each hop. Interval queries, pagination and atomic nested mutations are tracked in the Phase 6 roadmap.
+Point reads accept a key and optional valid time and revision. Entity roots in the same GraphQL operation share those coordinates and run with their nested relationships in one fenced Raft read. Current point reads use current read permissions. Supplying a historical coordinate applies history permission at each hop. The catalog's `shapes` field exposes imported SHACL metadata, including source graphs and declared cardinality. Interval queries, pagination and atomic nested mutations are tracked in the Phase 6 roadmap.
 
 Run `npm test` for scalar and schema tests. Run `python3 native-client-tests.py core-dist/raftdb-raft-local --ontology-graphql` from the repository root for the three-voter HTTPS test.

@@ -34,6 +34,10 @@ def verify_graphql(api, token, leader, until, ca, first_gateway_port, *, test_mc
         return until(attempt)
 
     write('secIdentity', subject='alice', value={'tenant': 'A', 'roles': ['ontology-author', 'writer']})
+    write('secIdentity', subject='live-reader', value={'tenant': 'A', 'roles': ['ontology-reader', 'live-query']})
+    live_reader = token('live-reader')
+    write('secPolicy', key='live-query-read', value={
+        'effect': 'allow', 'action': 'read', 'role': 'live-query', 'table': '*', 'columns': '*'})
     for action in ('read', 'write', 'history'):
         for role in ('security-admin', 'writer'):
             write('secPolicy', key=f'{role}-{action}', value={
@@ -145,6 +149,15 @@ def verify_graphql(api, token, leader, until, ca, first_gateway_port, *, test_mc
             'order': {'total': '0.10', 'delivery': '2026-03-04T11:00:00.123456789Z',
                       'supplier_hlink': {'label': 'Acme'}},
         }}, result
+        current = request('''{
+          order(key:"p1") { _revision ...Supplier }
+          supplier(key:"s1") { _revision }
+        } fragment Supplier on Entity_order { supplier_hlink {label _revision} }''', auth=live_reader)
+        live_order = current['data']['order']
+        assert live_order['supplier_hlink']['label'] == 'Acme', current
+        assert live_order['supplier_hlink']['_revision'] == current['data']['supplier']['_revision'] == live_order['_revision']
+        no_history = request(query, auth=live_reader)
+        assert no_history['data']['order'] is None, no_history
         verify_mcp('visible')
         if test_mcp:
             write('secPolicy', key='hide-contract-assertion', value={

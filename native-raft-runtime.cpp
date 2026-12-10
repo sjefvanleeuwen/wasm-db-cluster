@@ -1073,8 +1073,9 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
   const bool migrationLookup=native_ontology_migration::lookup(op);
   const bool validationLookup=native_ontology_validation::lookup(op);
   const bool memoryLookup=native_ontology_memory::lookup(op);
+  const bool entityLookup=native_ontology_read::lookup(op);
   bool reading=op=="query"||op=="export"||catalogLookup||schemaLookup||assertionLookup||dependencyLookup||
-               inferenceLookup||impactLookup||migrationLookup||validationLookup||memoryLookup;
+               inferenceLookup||impactLookup||migrationLookup||validationLookup||memoryLookup||entityLookup;
   if(b.contains("actor")||b.contains("ts")||b.contains("lc"))throw std::runtime_error("Reserved field");
   J cmd={{"actor",actor},{"ts",ts}};
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
@@ -1098,6 +1099,7 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
    else if(migrationLookup)b=native_ontology_migration::lookup_body(b);
    else if(validationLookup)b=native_ontology_validation::lookup_body(b);
    else if(memoryLookup)b=native_ontology_memory::lookup_body(b);
+   else if(entityLookup)b=native_ontology_read::lookup_body(b);
    else if(b.contains("view")){
     const bool snapshot=b.size()==4&&b.contains("at");
     const bool interval=b.size()==5&&b.contains("from")&&b.contains("to");
@@ -1206,6 +1208,10 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
    if(revision>rev)return client_error(400,"Unavailable revision");
    auto result=native_ontology_memory::read(node->db,b,policy,revision,b.value("at",at));
    return result.is_null()?client_error(404,"Memory record unavailable"):client_result(200,std::move(result));
+  }
+  if(native_ontology_read::lookup(b.at("op").get<std::string>())){
+   if(!native_ontology_read::allowed(policy,b))return client_error(403,"Authorization denied");
+   return client_result(200,native_ontology_read::read(node->db,policy,b,rev,at));
   }
   if(native_ontology_migration::lookup(b.at("op").get<std::string>())){
    if(!native_ontology_migration::allowed(policy,b))return client_error(403,"Authorization denied");

@@ -3,6 +3,7 @@ import {
   GraphQLList, GraphQLNonNull, GraphQLObjectType, GraphQLSchema, GraphQLString,
 } from 'graphql';
 import { decodeScalar, Revision, scalarByType, ValidTime } from './scalars.mjs';
+import { entityKey, entityPaths, loadEntities } from './selection.mjs';
 
 const required = type => new GraphQLNonNull(type);
 const list = type => new GraphQLList(required(type));
@@ -28,25 +29,10 @@ const coordinates = {
 };
 
 function pointQuery(binding, key, revision, at) {
-  if (typeof key !== 'string' || Buffer.byteLength(key) < 1 ||
-      Buffer.byteLength(key) > 100 || key.includes('\0')) throw new TypeError('Invalid entity key');
-  const command = { op: 'query', plan: { op: 'scan', table: binding.relation, key } };
+  const command = { op: 'query', plan: { op: 'scan', table: binding.relation, key: entityKey(key) } };
   if (revision != null) command.revision = Number(revision);
   if (at != null) command.at = at;
   return command;
-}
-
-async function loadRow(context, binding, key, revision, at) {
-  const result = await context.execute(pointQuery(binding, key, revision, at));
-  const row = result.rows[0];
-  if (result.rows.length > 1) throw new Error('Entity has overlapping facts');
-  if (!row) return null;
-  return {
-    key,
-    values: row.values,
-    revision: result.revision,
-    at: row.validFrom,
-  };
 }
 
 const textField = { type: required(GraphQLString) };
@@ -70,6 +56,14 @@ const relationshipType = new GraphQLObjectType({
     minTargets: { type: scalarByType.integer }, maxTargets: { type: scalarByType.integer },
   },
 });
+const shapeType = new GraphQLObjectType({
+  name: 'CatalogShape',
+  fields: {
+    id: { type: required(GraphQLID) }, shapeIri: textField, propertyShape: textField,
+    graph: { type: GraphQLString }, class: { type: required(GraphQLID) }, predicate: { type: required(GraphQLID) },
+    valueClass: { type: GraphQLID }, minCount: { type: GraphQLInt }, maxCount: { type: GraphQLInt },
+  },
+});
 const catalogType = new GraphQLObjectType({
   name: 'OntologyCatalog',
   fields: {
@@ -80,6 +74,7 @@ const catalogType = new GraphQLObjectType({
     classes: { type: required(list(classType)), resolve: item => item.definition.classes },
     properties: { type: required(list(scalarType)), resolve: item => item.definition.properties },
     relationships: { type: required(list(relationshipType)), resolve: item => item.definition.relationships },
+    shapes: { type: required(list(shapeType)), resolve: item => item.shapes ?? [] },
   },
 });
 
@@ -155,11 +150,16 @@ export async function publishedSchema(scope, execute) {
   }
   const terms = new Map(definition.properties.map(property => [property.id, property]));
   const types = new Map();
+  const typeName = id => 'Entity_' + identifier(id);
+  const relationships = new Map(definition.classes.map(cls => [cls.id, new Map()]));
+  for (const relationship of definition.relationships) {
+    relationships.get(relationship.source).set(identifier(relationship.id), relationship);
+  }
   for (const cls of definition.classes) {
     const binding = adoption.classes[cls.id];
     if (!binding) throw new Error('Missing class binding');
     types.set(cls.id, new GraphQLObjectType({
-      name: 'Entity_' + identifier(cls.id),
+      name: typeName(cls.id),
       description: cls.name,
       fields: () => {
         const fields = {
@@ -174,22 +174,15 @@ export async function publishedSchema(scope, execute) {
             resolve: row => decodeScalar(prop.type, row.values[prop.field]),
           };
         }
-        for (const relationship of definition.relationships.filter(rel => rel.source === cls.id)) {
+        for (const [field, relationship] of relationships.get(cls.id)) {
           const targetType = types.get(relationship.target);
           const singular = relationship.maxTargets === 1;
-          fields[identifier(relationship.id)] = {
+          fields[field] = {
             type: singular ? targetType : list(targetType),
             description: relationship.name,
-            async resolve(row, _, context) {
-              const { rows } = await context.execute({
-                op: 'ontologyAssertions', ...scope, predicate: relationship.id, entity: row.key,
-                direction: 'outgoing', revision: row.revision, at: row.at,
-              });
-              const keys = [...new Set(rows.map(edge => edge.values.object))];
-              if (singular && keys.length > 1) throw new Error('Relationship violates its published cardinality');
-              const targets = await Promise.all(keys.map(key =>
-                loadRow(context, adoption.classes[relationship.target], key, row.revision, row.at)));
-              return singular ? targets[0] ?? null : targets.filter(Boolean);
+            resolve(row) {
+              const targets = row.relationships[relationship.id];
+              return singular ? targets[0] ?? null : targets;
             },
           };
         }
@@ -208,8 +201,9 @@ export async function publishedSchema(scope, execute) {
     fields[identifier(cls.id)] = {
       type: types.get(cls.id),
       args: { key: { type: required(GraphQLID) }, ...coordinates },
-      resolve: (_, args, context) =>
-        loadRow(context, adoption.classes[cls.id], args.key, args.revision, args.at == null ? null : Date.parse(args.at)),
+      resolve: (_, args, context, info) => loadEntities(context, scope, {
+        classId: cls.id, key: entityKey(args.key), paths: entityPaths(info, cls.id, relationships, typeName),
+      }, args),
     };
   }
   return new GraphQLSchema({

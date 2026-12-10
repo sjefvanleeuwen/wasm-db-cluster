@@ -24,6 +24,7 @@ on:
       - 'native-ontology-validation.h'
       - 'native-ontology-memory.h'
       - 'ontology_memory_tests.py'
+      - 'native-ontology-read.h'
       - 'ontology_reasoning_tests.py'
       - 'ontology_impact_tests.py'
       - 'ontology_migration_tests.py'
