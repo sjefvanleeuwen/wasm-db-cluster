@@ -32,9 +32,9 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
 
     submit('secIdentity', actor='root', subject='alice', value={
         'tenant': 'A', 'roles': ['writer', 'ontology-author', 'ontology-reviewer', 'ontology-publisher']})
-    ontology = {'classes': [{'id': 'order', 'name': 'Purchase Order'}],
+    ontology = {'classes': [{'id': 'order', 'name': 'Purchase Order'}, {'id': 'organization', 'name': 'Organization'}],
                 'properties': [{'id': 'order-total', 'name': 'Order total', 'class': 'order', 'type': 'decimal'}],
-                'relationships': [], 'rules': [{'id': 'supplier-rule', 'kind': 'subclass', 'child': 'order', 'parent': 'order'}]}
+                'relationships': [], 'rules': [{'id': 'supplier-rule', 'kind': 'subclass', 'child': 'order', 'parent': 'organization'}]}
     ontology_data = json.dumps(ontology, separators=(',', ':')).encode()
     ontology_parts = [ontology_data[i:i+96].hex() for i in range(0, len(ontology_data), 96)]
     request({'op': 'ontologyDraft', 'tenant': 'A', 'catalog': 'impact-procurement', 'version': 'v1',
