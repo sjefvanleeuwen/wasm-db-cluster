@@ -58,6 +58,7 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     boundary_correlation, _ = deploy('boundary-correlation.bpmn', 'correlatedBoundary', 'boundary-message-package')
     receive_definition, _ = deploy('boundary-receive.bpmn', 'boundaryReceive', 'boundary-receive-package')
     embedded_definition, _ = deploy('subprocess.bpmn', 'embeddedReview', 'embedded-package')
+    scoped_data_definition, _ = deploy('subprocess-data.bpmn', 'scopedAssessment', 'scoped-data-package')
     graph = {'id': 'parallel', 'version': 'v1', 'initial': 'done', 'steps': {'done': {}}}
     collision = {'op': 'workflowPublish', 'tenant': 'A', 'ik': 'token-compact-collision', 'graph': graph}
     assert request(collision, 409)['outcome'] == 'workflow-conflict'
@@ -168,6 +169,28 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     assert len(abort_waiting['scopes']) == 2 and 'scope' not in observer
     assert abort_waiting['scopes'][0]['tokens'] == {'humanFinished': 1}
 
+    scoped_input = {'orderAmount': 125.5, 'decision': 'pending'}
+
+    def scoped_data_case(instance):
+        body, lookup, waiting = boundary_case(instance, scoped_data_definition, scoped_input)
+        assert waiting['stage']['inputs'] == {'amountInput': 125.5}
+        request({'op': 'workflowTokenComplete', **body, 'at': 200, 'ik': f'{instance}-stage',
+                 'expected': 1, 'activation': waiting['stage']['activation'], 'values': {'stagedOutput': 84}})
+        inspecting = request(lookup)['state']
+        inspector, = (task for task in inspecting['work'] if task['element'] == 'inspect')
+        outer, inner = inspecting['scopes']
+        assert inspecting['data'] == scoped_input and outer['data'] == {'draftScore': 84}
+        assert 'data' not in inner and inspector['inputs'] == {'candidateInput': 84}
+        check_score = {'op': 'workflowTokenComplete', **body, 'at': 300, 'ik': f'{instance}-inspect',
+                       'expected': 2, 'activation': inspector['activation'], 'values': {'checkedOutput': 92}}
+        return body, lookup, waiting['deadline'], check_score
+
+    data_pin, data_query, _, check_score = scoped_data_case('scoped-data-normal')
+    discard_pin, discard_query, discard_deadline, check_discard = scoped_data_case('scoped-data-cancel')
+    request(check_discard)
+    discard_waiting = request(discard_query)['state']
+    assert discard_waiting['scopes'][1]['data'] == {'checkedScore': 92}
+
     first, second = [task['activation'] for task in active['work']]
     finish_first = {'op': 'workflowTokenComplete', **pin, 'at': 200, 'ik': 'token-first',
                     'expected': 1, 'activation': first, 'values': {}}
@@ -180,6 +203,13 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     stop(lagging)
     partial_receipt = request(finish_first)
     embedded_receipt = request(finish_human)
+    score_receipt = request(check_score)
+    scoped_waiting = request(data_query)['state']
+    assert scoped_waiting['data'] == scoped_input
+    assert [scope['data'] for scope in scoped_waiting['scopes']] == [{'draftScore': 84}, {'checkedScore': 92}]
+    publisher, = (task for task in scoped_waiting['work'] if task['element'] == 'publish')
+    assert publisher['inputs'] == {'scoreInput': 92}
+    assert ('flow.take', 'priorityFlow') in {(event['type'], event['element']) for event in scoped_waiting['trace']}
     embedded_marked = request(embedded_query)['state']
     assert embedded_marked['scopes'] == [{**outer, 'tokens': {'humanFinished': 1}}, inner]
     assert not embedded_marked['tokens'] and not embedded_marked['terminal']
@@ -187,7 +217,7 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     assert marked['state'] == 'waiting' and marked['tokens'] == {'approved': 1}
     assert marked['work'] == [active['work'][1]]
     snapshot = call(original_leader, 'compact')['base']
-    assert snapshot >= embedded_receipt['revision'] > partial_receipt['revision']
+    assert snapshot >= score_receipt['revision'] > embedded_receipt['revision'] > partial_receipt['revision']
     start(lagging)
     until(lambda: True if call(lagging, 'status')['base'] >= snapshot else None)
     stop(original_leader)
@@ -201,6 +231,8 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     assert request(receive_query)['state'] == receive_armed
     assert request(embedded_query)['state'] == embedded_marked and request(finish_human) == embedded_receipt
     assert request(abort_query)['state'] == abort_waiting
+    assert request(data_query)['state'] == scoped_waiting and request(check_score) == score_receipt
+    assert request(discard_query)['state'] == discard_waiting
     assert request(finish_first) == partial_receipt
     stale = {**finish_first, 'activation': second, 'ik': 'token-stale'}
     assert request(stale, 409)['outcome'] == 'workflow-conflict'
@@ -303,6 +335,26 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     request({**finish_human, **abort_pin, 'at': 5200, 'ik': 'embedded-observer',
              'expected': 4, 'activation': observer['activation']})
     assert request(abort_query)['state']['terminal']
+
+    publish = {'op': 'workflowTokenComplete', **data_pin, 'at': 400, 'ik': 'scoped-data-publish',
+               'expected': 3, 'activation': publisher['activation'], 'values': {'decisionOutput': 'approved'}}
+    result = request(publish)
+    assert request(publish) == result
+    reporting = request(data_query)['state']
+    assert not reporting.get('scopes') and reporting['data'] == {**scoped_input, 'decision': 'approved'}
+    report, = reporting['work']
+    assert report['inputs'] == {'decisionInput': 'approved'}
+    request({**publish, 'at': 500, 'ik': 'scoped-data-report', 'expected': 4,
+             'activation': report['activation'], 'values': {}})
+    assert request(data_query)['state']['terminal']
+    assert request({**data_query, 'revision': score_receipt['revision']})['state'] == scoped_waiting
+    request(data_query, 403, outside)
+
+    request({'op': 'workflowTokenFire', **discard_pin, 'at': 5100, 'ik': 'scoped-data-discard',
+             'expected': 3, 'activation': discard_deadline['activation']})
+    discarded = request(discard_query)['state']
+    assert discarded['terminal'] and not discarded.get('scopes') and discarded['data'] == scoped_input
+    assert ('activity.discard', 'publish') in {(event['type'], event['element']) for event in discarded['trace']}
 
     finish_second = {**finish_first, 'at': 300, 'ik': 'token-second', 'expected': 2, 'activation': second}
     last = request(finish_second)

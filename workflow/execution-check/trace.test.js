@@ -55,10 +55,21 @@ const scenarios = [
     actions: [{ node: 'reply', trigger: 'replySignal' }, { node: 'human' }] },
   { name: 'interrupting embedded boundary preserves its started observation branch', model: 'subprocess',
     actions: [{ node: 'observe', fire: 2000 }, { node: 'deadline', fire: 5000 }, { node: 'observer' }] },
+  ...[92, 54].map((score) => ({
+    name: `nested data routes the checked score ${score} and supplies the report`,
+    model: 'subprocess-data',
+    inputs: { orderAmount: 125.5, decision: 'pending' },
+    actions: [
+      { node: 'stage', output: { stagedOutput: 84 } },
+      { node: 'inspect', output: { checkedOutput: score } },
+      { node: 'publish', output: { decisionOutput: 'approved' } },
+      { node: 'report' },
+    ],
+  })),
 ];
 
-// bpmn-engine delegates formal expressions to callers. This resolver covers the four
-// fixture expressions explicitly. The engines share neither an XPath implementation
+// bpmn-engine delegates formal expressions to callers. This resolver covers the
+// fixture expressions and passes through the literal duration. The engines share neither an XPath implementation
 // nor token routing and data mapping code.
 const expressions = {
   resolveExpression(expression, { environment }) {
@@ -68,13 +79,15 @@ const expressions = {
       case '$score >= 50': return data.score >= 50;
       case '$needLegal': return data.needLegal;
       case '$needFinance': return data.needFinance;
+      case '$checkedScore >= 90': return data.checkedScore >= 90;
+      case 'PT5S': return expression;
       default: throw new Error(`unrecognized fixture expression ${expression}`);
     }
   },
 };
 
 function variableArguments(values = {}) {
-  return Object.entries(values).map(([name, value]) => `${name}=${value}`);
+  return Object.entries(values).map(([name, value]) => `${name}=${typeof value === 'string' ? 's:' + value : value}`);
 }
 
 async function* native(scenario) {

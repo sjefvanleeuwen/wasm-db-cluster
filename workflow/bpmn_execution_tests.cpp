@@ -531,6 +531,99 @@ void concurrent_subprocesses(const std::filesystem::path& fixture) {
  check(finished.status==Status::completed && event(finished,"flow.take","accepted"),
        "the subprocess completes when its last branch reaches an end");
 }
+
+void replace_fixture_text(std::string& xml, const std::string& original, const std::string& changed) {
+ const auto start = xml.find(original);
+ check(start != std::string::npos,"expected lexical data fixture element");
+ xml.replace(start,original.size(),changed);
+}
+
+void scoped_data(const std::filesystem::path& fixture) {
+ const auto program = Program::load(fixture,"v1");
+ auto execution = Execution(program);
+ const Values input{{"orderAmount",125.5},{"decision",std::string("pending")}};
+ auto invalid = input;
+ invalid.emplace("draftCopy",90.0);
+ rejects([&] { execution.start(invalid); });
+ rejects([&] { execution.start(); });
+ check(execution.snapshot().status==Status::ready,"invalid start leaves the case unstarted");
+
+ const auto started = execution.start(input,100);
+ const auto stage = pending(started,"stage"), deadline = pending(started,"deadline");
+ check(stage.inputs==Values{{"amountInput",125.5}},"nested task captures its ancestor process input");
+ const auto staged = execution.complete(stage.activation,{{"stagedOutput",84.0}},200);
+ const auto inspect = pending(staged,"inspect");
+ check(staged.data==input && staged.scopes.at(stage.scope).data==Values{{"draftScore",84.0}} &&
+       staged.scopes.at(inspect.scope).data.empty() && inspect.inputs==Values{{"candidateInput",84.0}},
+       "a nested reference maps an ancestor object's value without copying its ownership");
+ auto resumed = Execution::restore(program,execution.checkpoint());
+ rejects([&] { resumed.complete(inspect.activation,{{"unexpected",90.0}},300); });
+ const auto checked = resumed.complete(inspect.activation,{{"checkedOutput",92.0}},300);
+ const auto publish = pending(checked,"publish");
+ check(publish.inputs==Values{{"scoreInput",92.0}} && checked.data==input &&
+       checked.scopes.at(inspect.scope).data==Values{{"checkedScore",92.0}} &&
+       event(checked,"flow.take","priorityFlow"),"a local object feeds the nested decision and task inputs");
+ const auto checkpoint = resumed.checkpoint();
+ auto corrupt = checkpoint;
+ corrupt.data.emplace("checkedScore",92.0);
+ rejects([&] { Execution::restore(program,corrupt); });
+ corrupt = checkpoint;
+ corrupt.scopes.at(stage.scope).data.emplace("draftCopy",84.0);
+ rejects([&] { Execution::restore(program,corrupt); });
+ corrupt = checkpoint;
+ corrupt.scopes.at(inspect.scope).data.emplace("orderAmount",125.5);
+ rejects([&] { Execution::restore(program,corrupt); });
+
+ auto recovered = Execution::restore(program,checkpoint);
+ const auto reported = recovered.complete(publish.activation,{{"decisionOutput",std::string("approved")}},400);
+ const auto report = pending(reported,"report");
+ check(reported.scopes.empty() && reported.data==Values{{"orderAmount",125.5},{"decision",std::string("approved")}} &&
+       report.inputs==Values{{"decisionInput",std::string("approved")}},
+       "normal completion disposes local values and delivers an explicit output to the ancestor object");
+ check(recovered.complete(report.activation,{},500).status==Status::completed,"report completes the process");
+ auto cancelled = Execution::restore(program,checkpoint);
+ const auto interrupted = cancelled.fire_timer(deadline.activation,5100,5100);
+ check(interrupted.status==Status::completed && interrupted.scopes.empty() && interrupted.data==input &&
+       event(interrupted,"activity.discard","publish") && event(interrupted,"flow.take","cancelAssessment"),
+       "interrupting the subprocess withdraws private values and the unfinished publisher");
+ rejects([&] { cancelled.complete(publish.activation,{{"decisionOutput",std::string("approved")}}); });
+
+ auto hidden = program.source();
+ replace_fixture_text(hidden,"<sourceRef>decision</sourceRef>","<sourceRef>checkedScore</sourceRef>");
+ rejects([&] { Program::compile(hidden,"hidden-task"); });
+ hidden = program.source();
+ replace_fixture_text(hidden,"id=\"draftCopy\" dataObjectRef=\"draftScore\"",
+                      "id=\"draftCopy\" dataObjectRef=\"checkedScore\"");
+ rejects([&] { Program::compile(hidden,"hidden-reference"); });
+
+ auto concurrent = program.source();
+ replace_fixture_text(concurrent,"<outgoing>startAssessment</outgoing>",
+                      "<outgoing>startAssessment</outgoing><outgoing>startAnother</outgoing>");
+ replace_fixture_text(concurrent,"<incoming>startAssessment</incoming>",
+                      "<incoming>startAssessment</incoming><incoming>startAnother</incoming>");
+ replace_fixture_text(concurrent,"</process>",
+                      "<sequenceFlow id=\"startAnother\" sourceRef=\"begin\" targetRef=\"assessment\"/></process>");
+ const auto double_program = Program::compile(concurrent,"parallel");
+ auto parallel = Execution(double_program);
+ const auto both = parallel.start(input,100);
+ std::vector<Work> stages;
+ for (const auto& task : both.work)
+  if (task.element=="stage") stages.push_back(task);
+ check(stages.size()==2 && stages[0].scope!=stages[1].scope,"simultaneous subprocess activations");
+ parallel.complete(stages[0].activation,{{"stagedOutput",10.0}},200);
+ const auto waiting = parallel.complete(stages[1].activation,{{"stagedOutput",20.0}},300);
+ auto parallel_recovered = Execution::restore(double_program,parallel.checkpoint());
+ const auto after_restore = parallel_recovered.snapshot();
+ check(after_restore.scopes.at(stages[0].scope).data==Values{{"draftScore",10.0}} &&
+       after_restore.scopes.at(stages[1].scope).data==Values{{"draftScore",20.0}},
+       "same-model subprocess activations preserve distinct private values");
+ for (const auto& task : after_restore.work) {
+  if (task.element!="inspect") continue;
+  const auto parent = after_restore.scopes.at(task.scope).parent;
+  const auto& own_draft = waiting.scopes.at(parent).data.at("draftScore");
+  check(task.inputs==Values{{"candidateInput",own_draft}},"each child captures its own ancestor's object");
+ }
+}
 }
 
 int main(int argc, char** argv) {
@@ -552,6 +645,7 @@ int main(int argc, char** argv) {
   receive_boundary(fixtures);
   subprocesses(fixtures/"subprocess.bpmn");
   concurrent_subprocesses(fixtures/"subprocess-concurrent.bpmn");
+  scoped_data(fixtures/"subprocess-data.bpmn");
  } catch (const std::exception& failure) {
   std::cerr << failure.what() << '\n';
   return 1;

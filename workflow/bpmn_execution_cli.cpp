@@ -112,6 +112,10 @@ void print(const Execution& engine, const ExecutionStep& step) {
    tokens(scope.marking.tokens);
    std::cout << ",\"resetting\":";
    resetting(scope.marking.resetting);
+   if (!scope.data.empty()) {
+    std::cout << ",\"data\":";
+    values(scope.data);
+   }
    std::cout << '}';
   }
   std::cout << ']';

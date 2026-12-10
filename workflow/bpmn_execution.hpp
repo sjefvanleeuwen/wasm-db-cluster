@@ -60,6 +60,7 @@ struct SubprocessScope {
  std::string element;
  std::uint64_t parent;
  ScopeMarking marking;
+ Values data;
 };
 
 struct ExecutionStep {

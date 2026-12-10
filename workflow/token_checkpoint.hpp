@@ -47,9 +47,12 @@ inline Json values(const Values& vars) {
 
 inline Json scopes(const std::map<std::uint64_t,SubprocessScope>& active) {
  auto encoded = Json::array();
- for (const auto& [id,scope] : active)
-  encoded.push_back({{"id",id},{"node",scope.element},{"parent",scope.parent},
-                     {"tokens",scope.marking.tokens},{"resetting",scope.marking.resetting}});
+ for (const auto& [id,scope] : active) {
+  Json saved = {{"id",id},{"node",scope.element},{"parent",scope.parent},
+                {"tokens",scope.marking.tokens},{"resetting",scope.marking.resetting}};
+  if (!scope.data.empty()) saved["data"] = values(scope.data);
+  encoded.push_back(std::move(saved));
+ }
  return encoded;
 }
 
@@ -118,10 +121,11 @@ inline Checkpoint decode(const Json& json) {
   if (!active.is_array() || active.empty() || active.size() > work.size())
    throw std::invalid_argument("invalid BPMN checkpoint scopes");
   for (const auto& scope : active) {
-   if (!scope.is_object() || scope.size() != 5)
+   if (!scope.is_object() || scope.size() != 5u+scope.contains("data"))
     throw std::invalid_argument("invalid BPMN checkpoint scope");
    SubprocessScope nested{scope.at("node").get<std::string>(),unsigned_number(scope.at("parent")),
-                          marking(scope.at("tokens"),scope.at("resetting"))};
+                          marking(scope.at("tokens"),scope.at("resetting")),
+                          scope.contains("data") ? values(scope.at("data")) : Values{}};
    if (!saved.scopes.emplace(unsigned_number(scope.at("id")),std::move(nested)).second)
     throw std::invalid_argument("duplicate BPMN scope");
   }

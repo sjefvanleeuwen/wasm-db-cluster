@@ -18,6 +18,7 @@ constexpr auto xpath_uri = "http://www.w3.org/1999/XPath";
 constexpr auto xsi_ns = "http://www.w3.org/2001/XMLSchema-instance";
 constexpr auto xsd_ns = "http://www.w3.org/2001/XMLSchema";
 constexpr std::size_t max_nodes = 256, max_flows = 512, max_live = 1024;
+constexpr std::size_t max_nested_values = 1024;
 constexpr std::size_t process_scope = max_nodes, max_scope_depth = 16;
 constexpr std::size_t max_dispatches = 4096;
 
@@ -56,12 +57,17 @@ struct ScopeDefinition {
  std::vector<std::size_t> nodes;
 };
 
+struct DataReference {
+ std::string object;
+ std::size_t container;
+};
+
 struct Process {
  std::string id, version;
  std::vector<Node> nodes;
  std::vector<Flow> flows;
  std::map<std::string,std::size_t> node_ids, flow_ids;
- std::map<std::string,std::string> aliases;
+ std::map<std::string,DataReference> data_refs;
  std::map<std::string,Trigger> triggers;
  std::map<std::string,std::vector<Binding>> message_keys;
  std::map<std::size_t,ScopeDefinition> scopes;
@@ -96,17 +102,46 @@ struct ActiveScope {
  std::size_t container;
  std::uint64_t parent;
  Marking marking;
+ Values data;
 };
 
 struct State {
  bool started = false;
  // Scope zero is the process. Every other scope is keyed by its owning activity activation.
- std::map<std::uint64_t,ActiveScope> scopes{{0,{process_scope,0,{}}}};
+ std::map<std::uint64_t,ActiveScope> scopes{{0,{process_scope,0,{},{}}}};
  std::map<std::uint64_t,Pending> work;
- Values data;
  std::uint64_t next = 1;
  std::map<std::uint64_t,Race> races;
 };
+
+bool visible(const Process& process, std::size_t container, std::size_t from) {
+ while (from != container && from != process_scope) from = process.nodes[from].container;
+ return from == container;
+}
+
+std::optional<std::uint64_t> enclosing_scope(const State& state, std::uint64_t id, std::size_t container) {
+ for (;;) {
+  const auto& scope = state.scopes.at(id);
+  if (scope.container == container) return id;
+  if (!id) return std::nullopt;
+  id = scope.parent;
+ }
+}
+
+const Scalar* data_value(const Process& process, const State& state, std::uint64_t scope, const std::string& key) {
+ const auto reference = process.data_refs.find(key);
+ const std::string* object = &key;
+ std::uint64_t owner = 0;
+ if (reference != process.data_refs.end()) {
+  const auto declared = enclosing_scope(state,scope,reference->second.container);
+  if (!declared) return nullptr;
+  object = &reference->second.object;
+  owner = enclosing_scope(state,*declared,process.data_refs.at(*object).container).value();
+ }
+ const auto& data = state.scopes.at(owner).data;
+ const auto found = data.find(*object);
+ return found == data.end() ? nullptr : &found->second;
+}
 
 bool in_ns(xmlNode* node, const char* uri) {
  return node->ns && xmlStrEqual(node->ns->href, BAD_CAST uri);
@@ -235,7 +270,8 @@ xmlXPathObject* xpath_value(const Scalar& value) {
 
 struct XPathValues {
  const Process& process;
- const Values& data;
+ const State& state;
+ std::uint64_t scope;
  const Values* local;
 
  static xmlXPathObject* lookup(void* context, const xmlChar* name, const xmlChar* ns) {
@@ -246,20 +282,18 @@ struct XPathValues {
    const auto found = variables.local->find(key);
    if (found != variables.local->end()) return xpath_value(found->second);
   }
-  const auto alias = variables.process.aliases.find(key);
-  const auto found = alias == variables.process.aliases.end()
-   ? variables.data.find(key) : variables.data.find(alias->second);
-  return found == variables.data.end() ? nullptr : xpath_value(found->second);
+  const auto* value = data_value(variables.process,variables.state,variables.scope,key);
+  return value ? xpath_value(*value) : nullptr;
  }
 };
 
-bool evaluate(const Process& process, const Values& data, const std::string& expression,
+bool evaluate(const Process& process, const State& state, std::uint64_t scope, const std::string& expression,
               const std::string& element, const Values* local = nullptr) {
  if (expression.empty()) return true;
  const std::unique_ptr<xmlXPathContext, decltype(&xmlXPathFreeContext)> context(
   xmlXPathNewContext(nullptr), xmlXPathFreeContext);
  if (!context) throw std::bad_alloc();
- XPathValues values{process,data,local};
+ XPathValues values{process,state,scope,local};
  xmlXPathRegisterVariableLookup(context.get(), XPathValues::lookup, &values);
  const std::unique_ptr<xmlXPathObject, decltype(&xmlXPathFreeObject)> result(
   xmlXPathEvalExpression(BAD_CAST expression.c_str(), context.get()), xmlXPathFreeObject);
@@ -356,23 +390,26 @@ void ports(xmlNode* definition, std::set<std::string>& inputs, std::set<std::str
 
 void map_port(xmlNode* association, const Process& process, Node& node,
               const std::set<std::string>& declared) {
- std::string source, target;
+ std::optional<std::string> source, target;
  for (auto* ref : elements(association)) {
-  if (is(ref,"sourceRef") && source.empty()) source = trim(xml::content(ref));
-  else if (is(ref,"targetRef") && target.empty()) target = trim(xml::content(ref));
+  if (is(ref,"sourceRef") && !source) source = trim(xml::content(ref));
+  else if (is(ref,"targetRef") && !target) target = trim(xml::content(ref));
   else reject(association,"only direct single-source data mappings are supported");
  }
+ if (!source || !target) reject(association,"mapping requires one source and one target");
  const bool input = is(association,"dataInputAssociation");
- const auto& port = input ? target : source;
- const auto& object = input ? source : target;
- const auto alias = process.aliases.find(object);
- if (!declared.count(port) || alias == process.aliases.end())
-  reject(association,"mapping requires a declared task port and a process data object");
+ const auto& port = input ? *target : *source;
+ const auto& object = input ? *source : *target;
+ const auto reference = process.data_refs.find(object);
+ if (!declared.count(port) || reference == process.data_refs.end() ||
+     !visible(process,reference->second.container,node.container))
+  reject(association,"mapping requires a declared task port and a visible data object or reference");
+ const auto& canonical = reference->second.object;
  auto& mapped = input ? node.input_map : node.output_map;
  if (mapped.count(port) || (!input && std::any_of(mapped.begin(),mapped.end(),
-     [&](const auto& entry) { return entry.second == alias->second; })))
+     [&](const auto& entry) { return entry.second == canonical; })))
   reject(association,"data mapping has more than one writer");
- mapped.emplace(port,alias->second);
+ mapped.emplace(port,canonical);
 }
 
 void node_details(xmlNode* element, const Process& process, Node& node, const std::string& language) {
@@ -413,9 +450,6 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
  bool has_ports = false;
  for (auto* child : elements(element)) {
   if (is(child,"incoming") || is(child,"outgoing")) continue;
-  if (node.container != process_scope &&
-      (is(child,"ioSpecification") || is(child,"dataInputAssociation") || is(child,"dataOutputAssociation")))
-   reject(child,"subprocess task data mappings require a scoped data profile");
   if (node.kind == Kind::complex && is(child,"activationCondition") && node.activation_condition.empty()) {
    node.activation_condition = expression(child,language);
    continue;
@@ -501,9 +535,10 @@ void load_correlation(Process& model, xmlNode* subscription, xmlNode* collaborat
   if (!is(binding,"correlationPropertyBinding")) reject(binding,"expected a correlation property binding");
   const auto id = local_reference(binding,attr(binding,"correlationPropertyRef"));
   const auto variable = variable_path(binding,"dataPath",language);
-  const auto alias = model.aliases.find(variable);
-  if (alias == model.aliases.end()) reject(binding,"correlation binding must address a process data object");
-  if (!context.emplace(id,alias->second).second) reject(binding,"duplicate correlation property binding");
+  const auto reference = model.data_refs.find(variable);
+  if (reference == model.data_refs.end() || reference->second.container != process_scope)
+   reject(binding,"correlation binding must address a process data object");
+  if (!context.emplace(id,reference->second.object).second) reject(binding,"duplicate correlation property binding");
  }
  std::set<std::string> members;
  for (auto* ref : elements(key)) {
@@ -538,7 +573,7 @@ void load_correlation(Process& model, xmlNode* subscription, xmlNode* collaborat
 
 void load_scope(Process& model, xmlNode* element, std::size_t container, std::size_t depth,
                 std::vector<xmlNode*>& nodes, std::vector<std::pair<xmlNode*,std::size_t>>& flows,
-                std::vector<xmlNode*>& aliases, xmlNode*& subscription) {
+                std::vector<std::pair<xmlNode*,std::size_t>>& aliases, xmlNode*& subscription) {
  if (depth > max_scope_depth) reject(element,"embedded subprocess nesting limit exceeded");
  auto& scope = model.scopes[container];
  std::size_t starts = 0, ends = 0;
@@ -549,23 +584,21 @@ void load_scope(Process& model, xmlNode* element, std::size_t container, std::si
    flows.emplace_back(child,container);
    continue;
   }
-  if (container == process_scope) {
-   if (is(child,"correlationSubscription") && !subscription) {
-    subscription = child;
-    continue;
-   }
-   if (is(child,"dataObjectReference")) {
-    aliases.push_back(child);
-    continue;
-   }
-   if (is(child,"dataObject")) {
-    const auto collection = attr(child,"isCollection");
-    if (!attr(child,"itemSubjectRef").empty() || (!collection.empty() && collection!="false" && collection!="0") ||
-        !elements(child).empty()) reject(child,"only untyped scalar data objects are supported");
-    const auto id = required_id(child);
-    model.aliases.emplace(id,id);
-    continue;
-   }
+  if (container == process_scope && is(child,"correlationSubscription") && !subscription) {
+   subscription = child;
+   continue;
+  }
+  if (is(child,"dataObjectReference")) {
+   aliases.emplace_back(child,container);
+   continue;
+  }
+  if (is(child,"dataObject")) {
+   const auto collection = attr(child,"isCollection");
+   if (!attr(child,"itemSubjectRef").empty() || (!collection.empty() && collection!="false" && collection!="0") ||
+       !elements(child).empty()) reject(child,"only untyped scalar data objects are supported");
+   const auto id = required_id(child);
+   model.data_refs.emplace(id,DataReference{id,container});
+   continue;
   }
   const auto id = required_id(child);
   const auto kind = node_kind(child);
@@ -621,20 +654,21 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
  result.version = bundle.version();
  auto language = attr(definitions,"expressionLanguage");
  if (language.empty()) language = xpath_uri;
- std::vector<xmlNode*> nodes, aliases;
- std::vector<std::pair<xmlNode*,std::size_t>> flows;
+ std::vector<xmlNode*> nodes;
+ std::vector<std::pair<xmlNode*,std::size_t>> flows, aliases;
  auto& node_ids = result.node_ids;
  auto& flow_ids = result.flow_ids;
  load_scope(result,process,process_scope,0,nodes,flows,aliases,subscription);
- if (result.aliases.size()+aliases.size() > max_nodes)
+ if (result.data_refs.size()+aliases.size() > max_nodes)
   reject(process,"executable model exceeds its data-object limit");
- for (auto* alias : aliases) {
+ for (const auto& [alias,container] : aliases) {
   const auto target = attr(alias,"dataObjectRef");
-  const auto found = result.aliases.find(target);
-  if (found == result.aliases.end() || found->first != found->second ||
+  const auto found = result.data_refs.find(target);
+  if (found == result.data_refs.end() || found->first != found->second.object ||
+      !visible(result,found->second.container,container) ||
       !attr(alias,"itemSubjectRef").empty() || !elements(alias).empty())
-   reject(alias,"data-object reference must address a scalar object in this process");
-  result.aliases.emplace(required_id(alias),target);
+   reject(alias,"data-object reference must address a visible scalar object");
+  result.data_refs.emplace(required_id(alias),DataReference{target,container});
  }
  for (std::size_t i = 0; i < nodes.size(); ++i) {
   auto& node = result.nodes[i];
@@ -771,18 +805,22 @@ struct Execution::Impl {
   return saved;
  }
 
+ SubprocessScope save_scope(const ActiveScope& scope) const {
+  return {model.nodes[scope.container].id,scope.parent,save_marking(scope.marking),scope.data};
+ }
+
  Checkpoint checkpoint() const {
   Checkpoint result;
   result.program = program->fingerprint;
   result.started = state.started;
   result.next_activation = state.next;
-  result.data = state.data;
-  auto root = save_marking(state.scopes.at(0).marking);
-  result.tokens = std::move(root.tokens);
-  result.resetting = std::move(root.resetting);
+  const auto& root = state.scopes.at(0);
+  result.data = root.data;
+  auto marking = save_marking(root.marking);
+  result.tokens = std::move(marking.tokens);
+  result.resetting = std::move(marking.resetting);
   for (const auto& [id,scope] : state.scopes)
-   if (id) result.scopes.emplace(id,SubprocessScope{model.nodes[scope.container].id,scope.parent,
-                                                    save_marking(scope.marking)});
+   if (id) result.scopes.emplace(id,save_scope(scope));
   for (const auto& [activation,work] : state.work) {
    CheckpointWork pending{model.nodes[work.node].id,work.inputs,work.race,work.due,work.attached_to,{},work.scope};
    for (auto boundary : work.fired_boundary_timers)
@@ -819,6 +857,19 @@ struct Execution::Impl {
   }
  }
 
+ void restore_data(ActiveScope& scope, const Values& data) const {
+  for (const auto& [key,value] : data) {
+   const auto reference = model.data_refs.find(key);
+   const bool canonical = reference != model.data_refs.end() && reference->second.object == key &&
+                          reference->second.container == scope.container;
+   const bool root_variable = scope.container == process_scope && reference == model.data_refs.end();
+   if (!identifier(key) || (!canonical && !root_variable))
+    throw std::invalid_argument("invalid data name for BPMN checkpoint scope");
+   check_value(value);
+  }
+  scope.data = data;
+ }
+
  bool in_scope(const State& current, std::uint64_t scope, std::uint64_t activation, const Node& node) const {
   const auto found = current.scopes.find(scope);
   return scope < activation && found != current.scopes.end() && found->second.container == node.container;
@@ -841,7 +892,10 @@ struct Execution::Impl {
   loaded.started = true;
   loaded.next = saved.next_activation;
   auto live = saved.work.size();
-  restore_marking(loaded.scopes.at(0),saved.tokens,saved.resetting,live);
+  auto& root = loaded.scopes.at(0);
+  restore_marking(root,saved.tokens,saved.resetting,live);
+  restore_data(root,saved.data);
+  std::size_t nested_values = 0;
   for (const auto& [id,scope] : saved.scopes) {
    const auto node = model.node_ids.find(scope.element);
    const auto owner = saved.work.find(id);
@@ -850,15 +904,12 @@ struct Execution::Impl {
        !in_scope(loaded,scope.parent,id,model.nodes[node->second]) ||
        owner == saved.work.end() || owner->second.element != scope.element || owner->second.scope != scope.parent)
     throw std::invalid_argument("invalid embedded subprocess in BPMN checkpoint");
-   auto& child = loaded.scopes.emplace(id,ActiveScope{node->second,scope.parent,{}}).first->second;
+   if (scope.data.size() > max_nested_values-nested_values)
+    throw std::invalid_argument("BPMN checkpoint exceeds nested data limit");
+   nested_values += scope.data.size();
+   auto& child = loaded.scopes.emplace(id,ActiveScope{node->second,scope.parent,{},{}}).first->second;
    restore_marking(child,scope.marking.tokens,scope.marking.resetting,live);
-  }
-  for (const auto& [key,value] : saved.data) {
-   const auto alias = model.aliases.find(key);
-   if (!identifier(key) || (alias != model.aliases.end() && alias->second != key))
-    throw std::invalid_argument("invalid data name in BPMN checkpoint");
-   check_value(value);
-   loaded.data.emplace(key,value);
+   restore_data(child,scope.data);
   }
   for (const auto& [activation,race] : saved.races) {
    const auto at = model.node_ids.find(race.element);
@@ -926,12 +977,12 @@ struct Execution::Impl {
  }
 
  ExecutionStep snapshot(const State& current, std::vector<TraceEvent> trace = {}) const {
-  auto root = save_marking(current.scopes.at(0).marking);
-  ExecutionStep result{Status::ready,std::move(trace),std::move(root.tokens),{},current.data,
-                       std::move(root.resetting),{}};
+  const auto& root = current.scopes.at(0);
+  auto marking = save_marking(root.marking);
+  ExecutionStep result{Status::ready,std::move(trace),std::move(marking.tokens),{},root.data,
+                       std::move(marking.resetting),{}};
   for (const auto& [id,scope] : current.scopes)
-   if (id) result.scopes.emplace(id,SubprocessScope{model.nodes[scope.container].id,scope.parent,
-                                                    save_marking(scope.marking)});
+   if (id) result.scopes.emplace(id,save_scope(scope));
   for (const auto& [activation, work] : current.work) {
    const auto& node = model.nodes[work.node];
    if (!external(node.kind)) continue;
@@ -995,7 +1046,7 @@ struct Execution::Impl {
    if (phase != marking.resetting.end()) return synchronized(current,scope,index,&phase->second);
    if (std::none_of(node.incoming.begin(),node.incoming.end(),has_token)) return false;
    const auto values = gateway_values(marking,node,false);
-   return evaluate(model,current.data,node.activation_condition,node.id,&values);
+   return evaluate(model,current,scope,node.activation_condition,node.id,&values);
   }
   if (std::none_of(node.incoming.begin(),node.incoming.end(),has_token)) return false;
   if (node.kind != Kind::inclusive || std::all_of(node.incoming.begin(),node.incoming.end(),has_token))
@@ -1013,7 +1064,7 @@ struct Execution::Impl {
   for (auto edge : node.outgoing) {
    if (edge == node.fallback) continue;
    const auto& flow = model.flows[edge];
-   if (choice && !evaluate(model,current.data,flow.condition,flow.id,local.empty() ? nullptr : &local)) continue;
+   if (choice && !evaluate(model,current,scope,flow.condition,flow.id,local.empty() ? nullptr : &local)) continue;
    outgoing.push_back(edge);
    if (node.kind == Kind::exclusive) break;
   }
@@ -1047,9 +1098,9 @@ struct Execution::Impl {
    trace.push_back({"activity.timer",node.id,activation});
   }
   for (const auto& [port,key] : node.input_map) {
-   const auto found = current.data.find(key);
-   if (found == current.data.end()) throw std::invalid_argument("missing task input " + node.id + "/" + port);
-   work.inputs.emplace(port,found->second);
+   const auto* value = data_value(model,current,scope,key);
+   if (!value) throw std::invalid_argument("missing task input " + node.id + "/" + port);
+   work.inputs.emplace(port,*value);
   }
   current.work.emplace(activation,std::move(work));
   trace.push_back({"activity.wait",node.id,activation});
@@ -1138,7 +1189,7 @@ struct Execution::Impl {
   }
   if (node.kind == Kind::subprocess) {
    current.work.emplace(activation,Pending{index,{},0,{},0,{},scope});
-   current.scopes.emplace(activation,ActiveScope{index,scope,{}});
+   current.scopes.emplace(activation,ActiveScope{index,scope,{},{}});
    for (const auto boundary : node.boundaries) arm_boundary(current,trace,boundary,activation,effective);
    enter(current,trace,model.scopes.at(index).initial,effective,activation);
    return;
@@ -1184,9 +1235,13 @@ struct Execution::Impl {
  ExecutionStep settle(State next, std::vector<TraceEvent> trace, Instant effective) {
   for (std::size_t operations = 0; operations < max_dispatches; ++operations) {
    auto live = next.work.size();
-   for (const auto& [id,scope] : next.scopes)
+   std::size_t nested_values = 0;
+   for (const auto& [id,scope] : next.scopes) {
     for (const auto& token : scope.marking.tokens) live += token.second;
+    if (id) nested_values += scope.data.size();
+   }
    if (live > max_live) throw std::invalid_argument("BPMN process exceeded its live token limit");
+   if (nested_values > max_nested_values) throw std::invalid_argument("BPMN process exceeded its nested data limit");
    if (const auto available = next_enabled(next)) {
     enter(next,trace,available->second,effective,available->first);
     continue;
@@ -1270,12 +1325,15 @@ ExecutionStep Execution::start(const Values& input, Instant effective) {
  if (impl_->state.started) throw std::logic_error("BPMN process has already started");
  if (input.size() > max_nodes) throw std::invalid_argument("too many initial BPMN variables");
  auto next = impl_->state;
+ auto& data = next.scopes.at(0).data;
  for (const auto& [key,value] : input) {
   if (!identifier(key)) throw std::invalid_argument("invalid BPMN variable name");
   check_value(value);
-  const auto alias = impl_->model.aliases.find(key);
-  const auto& canonical = alias == impl_->model.aliases.end() ? key : alias->second;
-  if (!next.data.emplace(canonical,value).second)
+  const auto reference = impl_->model.data_refs.find(key);
+  if (reference != impl_->model.data_refs.end() && reference->second.container != process_scope)
+   throw std::invalid_argument("initial BPMN variables cannot address a nested data object or reference");
+  const auto& canonical = reference == impl_->model.data_refs.end() ? key : reference->second.object;
+  if (!data.emplace(canonical,value).second)
    throw std::invalid_argument("BPMN variable supplied twice: " + canonical);
  }
  std::vector<TraceEvent> trace;
@@ -1294,14 +1352,15 @@ ExecutionStep Execution::complete(std::uint64_t activation, const Values& output
  if (!node.trigger.empty()) throw std::invalid_argument("use the expected trigger for " + node.id);
  if (output.size() != node.output_map.size())
   throw std::invalid_argument("completion must supply all mapped outputs for " + node.id);
+ const auto scope = work->second.scope;
  for (const auto& [port,key] : node.output_map) {
   const auto value = output.find(port);
   if (value == output.end()) throw std::invalid_argument("missing task output " + node.id + "/" + port);
   check_value(value->second);
-  next.data[key] = value->second;
+  const auto owner = enclosing_scope(next,scope,impl_->model.data_refs.at(key).container).value();
+  next.scopes.at(owner).data[key] = value->second;
  }
  std::vector<TraceEvent> trace;
- const auto scope = work->second.scope;
  if (!node.boundaries.empty()) impl_->withdraw_boundaries(next,trace,activation);
  next.work.erase(work);
  trace.push_back({"activity.end",node.id,activation});
@@ -1326,11 +1385,11 @@ ExecutionStep Execution::deliver(const std::string& message, const Values& paylo
   throw std::invalid_argument("no correlation key for this BPMN message");
  for (const auto& binding : key->second) {
   const auto incoming = payload.find(binding.payload_variable);
-  const auto expected = impl_->state.data.find(binding.context_variable);
-  if (incoming == payload.end() || expected == impl_->state.data.end())
+  const auto* expected = data_value(impl_->model,impl_->state,0,binding.context_variable);
+  if (incoming == payload.end() || !expected)
    throw std::invalid_argument("BPMN message correlation key is incomplete");
   check_value(incoming->second);
-  if (!matches_type(incoming->second,binding.type) || incoming->second != expected->second)
+  if (!matches_type(incoming->second,binding.type) || incoming->second != *expected)
    throw std::invalid_argument("BPMN message correlation key does not match");
  }
  std::uint64_t activation = 0;
