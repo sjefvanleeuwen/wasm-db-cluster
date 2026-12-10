@@ -65,11 +65,14 @@ const BpmnEditorExecutable = (() => {
     if (!match) return null;
     const { namespace, local } = match;
     if (namespace === XSD && BUILTINS.has(local)) return { local, namespace };
-    const declarations = explicitImports(model, files, namespace, ['xsd']).flatMap(asset =>
-      Array.from(asset.xml.documentElement.children).filter(node => node.namespaceURI === XSD &&
-        ['complexType', 'simpleType', 'element'].includes(node.localName) && attribute(node, 'name') === local)
-        .map(node => ({ local, namespace, asset, node })));
+    const declarations = declarationsIn(explicitImports(model, files, namespace, ['xsd']), namespace, local);
     return declarations.length === 1 ? declarations[0] : null;
+  }
+
+  function declarationsIn(assets, namespace, local, kinds = ['complexType', 'simpleType', 'element']) {
+    return assets.flatMap(asset => Array.from(asset.xml.documentElement.children).filter(node =>
+      node.namespaceURI === XSD && kinds.includes(node.localName) && attribute(node, 'name') === local)
+      .map(node => ({ local, namespace, asset, node })));
   }
 
   function wsdlInterface(model, files, scope, value) {
@@ -106,19 +109,23 @@ const BpmnEditorExecutable = (() => {
     return true;
   }
 
-  function freshRoot(model, kind, attributes) {
-    const parent = model.xml.documentElement;
+  function freshElement(model, parent, kind, attributes, before) {
     const created = create(parent, MODEL, 'bpmn', kind);
     const ids = new Set(Array.from(model.xml.querySelectorAll('[id]'), node => attribute(node, 'id')));
     let number = 1;
     while (ids.has(`${kind}_${number}`)) number += 1;
     created.setAttribute('id', `${kind}_${number}`);
     for (const [key, value] of Object.entries(attributes)) created.setAttribute(key, value);
-    const boundary = Array.from(parent.children).find(node => node.namespaceURI === BPMNDI ||
-      node.namespaceURI === MODEL && node.localName === 'relationship');
-    parent.insertBefore(created, boundary ?? null);
+    parent.insertBefore(created, before ?? null);
     reindex(model);
     return created;
+  }
+
+  function freshRoot(model, kind, attributes) {
+    const root = model.xml.documentElement;
+    const boundary = Array.from(root.children).find(node => node.namespaceURI === BPMNDI ||
+      node.namespaceURI === MODEL && node.localName === 'relationship');
+    return freshElement(model, root, kind, attributes, boundary);
   }
 
   function setType(model, node, value) {
@@ -167,6 +174,145 @@ const BpmnEditorExecutable = (() => {
     else task.removeAttribute('operationRef');
   }
 
+  function availableWsdlOperations(files) {
+    const operations = [];
+    for (const asset of files.values()) {
+      if (asset.kind !== 'wsdl20') continue;
+      const namespace = attribute(asset.xml.documentElement, 'targetNamespace');
+      if (!namespace) continue;
+      for (const iface of children(asset.xml.documentElement, WSDL20, 'interface')) {
+        const name = attribute(iface, 'name');
+        if (!NCNAME.test(name)) continue;
+        for (const operation of children(iface, WSDL20, 'operation')) {
+          const local = attribute(operation, 'name');
+          const inputs = children(operation, WSDL20, 'input');
+          const outputs = children(operation, WSDL20, 'output');
+          if (!NCNAME.test(local) || inputs.length !== 1 || outputs.length > 1) continue;
+          operations.push({ asset, iface, operation, name, local, namespace, input: inputs[0], output: outputs[0],
+            key: JSON.stringify([asset.path, name, local]), label: `${name} / ${local} · ${asset.path}` });
+        }
+      }
+    }
+    return operations;
+  }
+
+  function wsdlMessage(files, message, name) {
+    if (!message) return null;
+    const type = attribute(message, 'element');
+    if (!type || ['#any', '#none'].includes(type)) return { name };
+    const qualified = qname(message, type);
+    const schemas = qualified && Array.from(files.values()).filter(asset => asset.kind === 'xsd' &&
+      attribute(asset.xml.documentElement, 'targetNamespace') === qualified.namespace);
+    const matches = schemas ? declarationsIn(schemas, qualified.namespace, qualified.local, ['element']) : [];
+    if (matches.length !== 1) throw new Error(`The WSDL message element ${type} must resolve to one loaded XML Schema element.`);
+    return { name, structure: matches[0] };
+  }
+
+  function verifyNewService(files, key) {
+    const operation = availableWsdlOperations(files).find(entry => entry.key === key);
+    if (!operation) throw new Error('Choose a supported local WSDL 2.0 operation.');
+    return { ...operation, input: wsdlMessage(files, operation.input, `${operation.local} input`),
+      output: wsdlMessage(files, operation.output, `${operation.local} output`) };
+  }
+
+  function relativeLocation(model, asset) {
+    const source = model.path.split('/').slice(0, -1);
+    const target = asset.path.split('/');
+    while (source.length && source[0] === target[0]) {
+      source.shift();
+      target.shift();
+    }
+    return [...source.map(() => '..'), ...target.map(encodeURIComponent)].join('/');
+  }
+
+  function useImport(model, asset, namespace, type) {
+    const root = model.xml.documentElement;
+    const location = relativeLocation(model, asset);
+    for (const previous of children(root, MODEL, 'import')) {
+      if (attribute(previous, 'namespace') !== namespace || importKind(attribute(previous, 'importType')) !== asset.kind) continue;
+      try {
+        if (importPath(model.path, attribute(previous, 'location')) === asset.path) return;
+      } catch (error) {
+        if (!(error instanceof URIError)) throw error;
+      }
+    }
+    const declaration = create(root, MODEL, 'bpmn', 'import');
+    declaration.setAttribute('namespace', namespace);
+    declaration.setAttribute('location', location);
+    declaration.setAttribute('importType', type);
+    const before = Array.from(root.children).find(node => node.namespaceURI !== MODEL || node.localName !== 'import');
+    root.insertBefore(declaration, before ?? null);
+  }
+
+  function qualifiedName(model, namespace, local, stem, scope = model.xml.documentElement) {
+    const root = model.xml.documentElement;
+    let prefix = scope.lookupPrefix(namespace);
+    if (!prefix) {
+      let n = 1;
+      while (scope.lookupNamespaceURI(`${stem}${n}`) || root.lookupNamespaceURI(`${stem}${n}`)) n += 1;
+      prefix = `${stem}${n}`;
+      root.setAttributeNS('http://www.w3.org/2000/xmlns/', `xmlns:${prefix}`, namespace);
+    }
+    return `${prefix}:${local}`;
+  }
+
+  function createMessage(model, descriptor) {
+    const attributes = { name: descriptor.name };
+    if (descriptor.structure) {
+      const { asset, namespace, local } = descriptor.structure;
+      useImport(model, asset, namespace, XSD);
+      const structureRef = qualifiedName(model, namespace, local, 'types');
+      const root = model.xml.documentElement;
+      const prior = children(root, MODEL, 'itemDefinition').find(item => {
+        const ref = qname(item, attribute(item, 'structureRef'));
+        return ref?.namespace === namespace && ref.local === local;
+      });
+      attributes.itemRef = attribute(prior || freshRoot(model, 'itemDefinition', { structureRef }), 'id');
+    }
+    return freshRoot(model, 'message', attributes);
+  }
+
+  function createServiceBinding(model, files, task, binding) {
+    const { asset, namespace, name, local, input, output } = binding;
+    useImport(model, asset, namespace, 'http://www.w3.org/TR/wsdl20/');
+    const root = model.xml.documentElement;
+    const existing = children(root, MODEL, 'interface').find(current =>
+      wsdlInterface(model, files, current, attribute(current, 'implementationRef'))?.node === binding.iface);
+    const iface = existing ?? freshRoot(model, 'interface', {
+      name, implementationRef: qualifiedName(model, namespace, name, 'wsdl')
+    });
+    let operation = children(iface, MODEL, 'operation').find(node => {
+      if (wsdlOperation({ namespace, node: binding.iface }, node, attribute(node, 'implementationRef')) !== binding.operation) return false;
+      const current = child(node, MODEL, 'inMessageRef');
+      return current && resolveImported(model, files, current, current.textContent)?.localName === 'message';
+    });
+    if (!operation) {
+      const required = createMessage(model, input);
+      const response = output ? createMessage(model, output) : null;
+      operation = freshElement(model, iface, 'operation', { name: local,
+        implementationRef: qualifiedName(model, namespace, local, 'wsdl', iface) });
+      const incoming = operation.appendChild(create(operation, MODEL, 'bpmn', 'inMessageRef'));
+      incoming.textContent = attribute(required, 'id');
+      if (response) {
+        const outgoing = operation.appendChild(create(operation, MODEL, 'bpmn', 'outMessageRef'));
+        outgoing.textContent = attribute(response, 'id');
+      }
+    }
+    setService(task, attribute(operation, 'id'));
+    for (const [direction, output] of [['in', false], ['out', true]]) {
+      const ref = child(operation, MODEL, `${direction}MessageRef`);
+      const message = ref && resolveImported(model, files, ref, ref.textContent);
+      if (!message || children(child(task, MODEL, 'ioSpecification'), MODEL, output ? 'dataOutput' : 'dataInput').length)
+        continue;
+      const item = resolveImported(model, files, message, attribute(message, 'itemRef'));
+      const port = BpmnEditorAuthoring.addActivityPort(model, task, output);
+      const name = attribute(message, 'name');
+      if (name) port.setAttribute('name', name);
+      if (item?.ownerDocument === model.xml) port.setAttribute('itemSubjectRef', attribute(item, 'id'));
+    }
+    reindex(model);
+  }
+
   function assignment(association) {
     const data = child(association, MODEL, 'assignment');
     return {
@@ -212,5 +358,6 @@ const BpmnEditorExecutable = (() => {
   }
 
   return { importKind, parseAsset, schemaAsset, typeTarget, validateType, setType, describeService, validateService,
-    setService, assignment, validateAssignment, setAssignment, diagnostics };
+    setService, availableWsdlOperations, verifyNewService, createServiceBinding, assignment, validateAssignment, setAssignment,
+    diagnostics };
 })();

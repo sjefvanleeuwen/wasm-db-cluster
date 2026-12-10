@@ -997,3 +997,50 @@ test('exchange collaboration conversations, grouped messages and nested particip
   assert.deepEqual(rewrittenAtomic.participantRef.map(party => party.id), ['participant_2']);
   assert.deepEqual(rewrittenAtomic.messageFlowRef ?? [], []);
 });
+
+test('create reusable BPMN service, message and item bindings from a local WSDL 2.0 operation', async t => {
+  const page = await openEditor(t);
+  const fixture = path.join(__dirname, 'fixtures', 'typed-service');
+  await page.locator('#open-folder').setInputFiles(fixture);
+  await page.locator('#document option:checked').filter({ hasText: 'order.bpmn' }).waitFor({ state: 'attached' });
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await page.locator('#document option:checked').filter({ hasText: 'process.bpmn' }).waitFor({ state: 'attached' });
+  await addElement(page, 'serviceTask', 'Process_1');
+  const binding = page.locator('[name="wsdl-operation"]');
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    await binding.selectOption({ label: 'OrderOperations / amendOrder · services/order.wsdl' });
+    await page.getByRole('button', { name: 'Apply changes' }).click();
+    assert.equal(await page.locator('#service-binding').textContent(), 'services/order.wsdl · OrderOperations / amendOrder');
+  }
+  const xml = await download(page);
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent`);
+  const output = await independent.evaluate(async xml => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      const { warnings } = await viewer.importXML(xml);
+      const model = viewer.getDefinitions();
+      const task = viewer.get('elementRegistry').get('serviceTask_1').businessObject;
+      const operation = task.operationRef;
+      return {
+        warnings: warnings.map(warning => warning.message),
+        imports: model.imports.map(source => [source.importType, source.location]),
+        interface: [operation.$parent.implementationRef, operation.$parent.operations.length],
+        messaging: [operation.inMessageRef, operation.outMessageRef].map(message => message.itemRef.structureRef),
+        binding: [operation.implementationRef, operation.name],
+        ports: [task.ioSpecification.dataInputs, task.ioSpecification.dataOutputs]
+          .map(ports => ports.map(port => [port.name, port.itemSubjectRef.structureRef])),
+        sets: [task.ioSpecification.inputSets[0].dataInputRefs[0].id, task.ioSpecification.outputSets[0].dataOutputRefs[0].id]
+      };
+    } finally { viewer.destroy(); }
+  }, xml);
+  assert.deepEqual(output.warnings, []);
+  assert.deepEqual(output.imports, [
+    ['http://www.w3.org/TR/wsdl20/', 'services/order.wsdl'], ['http://www.w3.org/2001/XMLSchema', 'types/order.xsd']
+  ]);
+  assert.deepEqual(output.interface, ['wsdl1:OrderOperations', 1]);
+  assert.deepEqual(output.messaging, ['types1:Order', 'types1:ExpressOrder']);
+  assert.deepEqual(output.binding, ['wsdl1:amendOrder', 'amendOrder']);
+  assert.deepEqual(output.ports, [[['amendOrder input', 'types1:Order']], [['amendOrder output', 'types1:ExpressOrder']]]);
+  assert.deepEqual(output.sets, ['dataInput_1', 'dataOutput_1']);
+});
