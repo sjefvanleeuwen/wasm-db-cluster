@@ -4,8 +4,8 @@ The workflow branch targets **Complete BPMN Conformance** against OMG BPMN 2.0.2
 
 | OMG conformance class | Evidence on this branch today | Completion step |
 |---|---|---|
-| Process Modeling | The native document model can import, edit and export BPMN bundles. The standalone editor edits labels, shape geometry and routes, with Chromium interchange evidence on the first diagram profile. The broader modeling palette, collaborations and conversations are open. | W8.6 |
-| Process Execution | The versioned kernel, timers, worker leases and replicated transitions support selected workflows. The standalone BPMN executor has scalar data mappings and native traces for all five gateway types within its current execution profile. | W8.8 |
+| Process Modeling | Native and Chromium tests cover diagram editing, collaboration and conversation modeling, selected executable data mappings and local WSDL and schema references. The modeling matrix tracks the remaining elements, attributes and interchange evidence. | W8.6 |
+| Process Execution | The standalone BPMN executor has native traces for all five gateway types within its current profile. Native Raft tests recover parallel joins, event races, duration timers, case-scoped correlation and interrupting and non-interrupting boundary events. | W8.8 |
 | BPEL Process Execution | The native mapper covers one Message Start, one-way sends, typed whole-message copies and structured sequence and parallel routing. The remaining mappings and full Process Execution evidence are open. | W8.10 |
 | Choreography Modeling | Native validation and Chromium exchange cover standalone choreography tasks, sub-choreographies, participant bands, reusable tasks and calls. | W8.9 |
 
