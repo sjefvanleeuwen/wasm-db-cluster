@@ -1599,7 +1599,6 @@ test('exchange analytic flow conditions, loop markers and event-based gateway se
   await page.locator('[name="loop-cardinality"]').fill('3');
   await apply();
   await addElement(page, 'receiveTask', 'Process_1');
-  await addElement(page, 'receiveTask', 'Process_1');
   await addElement(page, 'eventBasedGateway', 'Process_1');
   await page.locator('[name="event-gateway-type"]').selectOption('Parallel');
   await apply();
