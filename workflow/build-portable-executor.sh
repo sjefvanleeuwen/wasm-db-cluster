@@ -62,6 +62,26 @@ EOF
       --host=wasm32-wasi --prefix="$iconv_prefix" --enable-static --disable-shared --disable-nls
     make -j2
     make install
+    cat > wasi_printf_compat.c <<'EOF'
+#include <stdarg.h>
+#include <stdio.h>
+int rpl_printf(const char *format, ...) {
+  va_list args;
+  va_start(args, format);
+  int result = vprintf(format, args);
+  va_end(args);
+  return result;
+}
+int rpl_fprintf(FILE *stream, const char *format, ...) {
+  va_list args;
+  va_start(args, format);
+  int result = vfprintf(stream, format, args);
+  va_end(args);
+  return result;
+}
+EOF
+    "$WASI_SDK_PATH/bin/clang" -c wasi_printf_compat.c -o wasi_printf_compat.o
+    "$WASI_SDK_PATH/bin/llvm-ar" rcs "$iconv_prefix/lib/libiconv.a" wasi_printf_compat.o
   )
 elif [[ "$mode" == emscripten ]]; then
   cpp_flags=''
