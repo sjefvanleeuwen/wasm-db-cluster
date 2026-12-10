@@ -378,15 +378,16 @@ def subject_target_fixture():
             {"@id": BASE + "approval-shape", "@type": [SH + "NodeShape"],
              SH + "targetSubjectsOf": [ref(BASE + "needs-review")], SH + "property": [ref("_:approval")]},
             {"@id": "_:approval", SH + "path": [ref(BASE + "approved-by")],
-             SH + "minCount": [literal("1", XSD + "integer")],
-             SH + "message": [literal("Approver required", XSD + "string"),
-                             {"@value": "An approver is required", "@language": "EN"}]},
+             SH + "minCount": [literal("1", XSD + "integer")]},
         ]},
     ]
 
 
 def verify_subject_targets(request, write, draft, publish):
     scope = {"tenant": "A", "catalog": "approval", "version": "v1"}
+    message_model = subject_target_fixture()
+    message_model[1]["@graph"][1][SH + "message"] = [
+        literal("Approver required", XSD + "string"), {"@value": "An approver is required", "@language": "EN"}]
     bad_location = subject_target_fixture()
     bad_location[1]["@graph"][0][SH + "message"] = [literal("Choose an approver", XSD + "string")]
     unsupported = draft("approval-node-message", "bad-node-message", bad_location, catalog=scope["catalog"])
@@ -423,7 +424,7 @@ def verify_subject_targets(request, write, draft, publish):
     unsupported = draft("approval-no-count", "bad-count", unconstrained, catalog=scope["catalog"])
     assert unsupported["supported"] is False and "relationship constraints" in unsupported["diagnostic"]
 
-    preview = draft("approval-subjects", "v1", subject_target_fixture(), catalog=scope["catalog"])
+    preview = draft("approval-subjects", "v1", message_model, catalog=scope["catalog"])
     shape, = preview["shapes"]
     assert (shape["targetPredicate"], shape["class"], shape["predicate"], shape["graph"]) == (
         "needs-review", "order", "approved-by", SHAPES)
