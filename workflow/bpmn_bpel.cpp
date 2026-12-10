@@ -531,7 +531,7 @@ class Translator {
   const auto inbound=message_id(operation,"inMessageRef",ws.input);
   const auto response=service?message_id(operation,"outMessageRef",*ws.output):std::string{};
   const auto message_attr=attr(binding,"messageRef");
-  if((receiving||!message_attr.empty())&&element_ref(binding,message_attr)!=inbound)
+  if((receiving||event||!message_attr.empty())&&element_ref(binding,message_attr)!=inbound)
    unsupported(binding,"Message does not match the BPMN operation input");
   const auto partner_id=partner(owner,interface,ws.port,inbound,receiving,response);
 
@@ -540,7 +540,7 @@ class Translator {
   else if(!event&&receiving){
    element_kinds(io,model,{"documentation","dataOutput","inputSet","outputSet"});
    element_kinds(one(io,model,"inputSet"),model,{"documentation"});
-  }else if(!receiving)element_kinds(io,model,{"documentation","dataInput","inputSet","outputSet"});
+  }else if(!event)element_kinds(io,model,{"documentation","dataInput","inputSet","outputSet"});
   const auto data=message_port_binding(owner,io,ws.input,receiving);
   const auto variable=message_variable(owner,ws.input,"_message");
   if(!receiving)copy(parent,data,variable,ws.input.part,false);
@@ -629,6 +629,10 @@ class Translator {
    element_kinds(node,model,{"documentation","incoming","outgoing","messageEventDefinition",
                               "dataOutput","dataOutputAssociation","outputSet"});
    emit_message(node,parent,one(node,model,"messageEventDefinition"),true);
+  }else if(is(node,"endEvent")&&one(node,model,"messageEventDefinition",false)){
+   element_kinds(node,model,{"documentation","incoming","messageEventDefinition",
+                              "dataInput","dataInputAssociation","inputSet"});
+   emit_message(node,parent,one(node,model,"messageEventDefinition"),false);
   }else if(is(node,"receiveTask")){
    const auto technology=attr(node,"implementation");
    if(!technology.empty()&&technology!="##WebService")unsupported(node,"Message tasks require the WSDL implementation");

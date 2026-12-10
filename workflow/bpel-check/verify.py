@@ -272,6 +272,51 @@ def check_service(mapper, fixture, work):
     return source, artifact
 
 
+def check_message_end(mapper, fixture, work):
+    model = (fixture / 'intake.bpmn').read_text(encoding='utf-8')
+    first = model.index('<bpmn:sendTask id="complete"')
+    close = '<bpmn:endEvent id="done" name="Done"/>'
+    last = model.index(close, first) + len(close)
+    ending = '''<bpmn:endEvent id="complete">
+      <bpmn:dataInput id="completePayload" itemSubjectRef="tns:PayloadItem"/>
+      <bpmn:dataInputAssociation><bpmn:sourceRef>localPayload</bpmn:sourceRef><bpmn:targetRef>completePayload</bpmn:targetRef></bpmn:dataInputAssociation>
+      <bpmn:inputSet><bpmn:dataInputRefs>completePayload</bpmn:dataInputRefs></bpmn:inputSet>
+      <bpmn:messageEventDefinition id="terminalMessage" messageRef="tns:IntakeMessage">
+        <bpmn:operationRef>tns:finishOperation</bpmn:operationRef>
+      </bpmn:messageEventDefinition>
+    </bpmn:endEvent>'''
+    variant = (model[:first] + ending + model[last:]).replace(
+        '<bpmn:sequenceFlow id="end" sourceRef="complete" targetRef="done"/>', '')
+    directory = work / 'message-end'
+    directory.mkdir()
+    shutil.copyfile(fixture / 'contract.wsdl', directory / 'contract.wsdl')
+    source = directory / 'intake.bpmn'
+    source.write_text(variant, encoding='utf-8')
+    mapped = convert(mapper, source)
+    sequence = ET.fromstring(mapped).find(BPEL + 'sequence')
+    assign, invoke = list(sequence)[-2:]
+    assert assign.tag == BPEL + 'assign' and invoke.tag == BPEL + 'invoke'
+    assert invoke.attrib == {'name': 'complete', 'partnerLink': 'Audit_AuditPortType',
+                             'portType': 'ns1:AuditPortType', 'operation': 'finish', 'inputVariable': 'complete_message'}
+    assert assign.find(f'{BPEL}copy/{BPEL}from').get('variable') == 'ReceivedPayload'
+    assert assign.find(f'{BPEL}copy/{BPEL}to').attrib == {'variable': 'complete_message', 'part': 'payload'}
+    reject_models(mapper, directory, [
+        (variant.replace('id="terminalMessage" messageRef="tns:IntakeMessage"', 'id="terminalMessage"'), 'Expected an XML qualified name'),
+        (variant.replace('<bpmn:operationRef>tns:finishOperation</bpmn:operationRef>', '<bpmn:operationRef>tns:missing</bpmn:operationRef>'),
+         'Unresolved operation'),
+        (variant.replace('<bpmn:messageFlow id="finishMessage" sourceRef="tns:complete" targetRef="tns:Audit"',
+                         '<bpmn:messageFlow id="finishMessage" sourceRef="tns:complete" targetRef="tns:Customer"'),
+         'participant must declare the operation interface'),
+        (variant.replace('<bpmn:sourceRef>localPayload</bpmn:sourceRef><bpmn:targetRef>completePayload',
+                         '<bpmn:sourceRef>unknownPayload</bpmn:sourceRef><bpmn:targetRef>completePayload'),
+         'Unresolved whole-message data object'),
+    ])
+    artifact = directory / 'intake.bpel'
+    artifact.write_bytes(mapped)
+    print('PASS: Message End maps to a final one-way invocation with the typed payload')
+    return source, artifact
+
+
 def check_correlation(mapper, fixture, work):
     source = fixture / 'intake.bpmn'
     directory = work / 'correlation'
@@ -649,6 +694,7 @@ def main():
         exclusive_source, exclusive_output = check_exclusive(args.mapper, args.fixture, work)
         timer_source, timer_output = check_timers(args.mapper, args.fixture, work)
         service_source, service_output = check_service(args.mapper, args.fixture, work)
+        message_end_source, message_end_output = check_message_end(args.mapper, args.fixture, work)
         correlated_fixture = args.fixture / 'correlated'
         correlated_output, bindings = check_correlation(args.mapper, correlated_fixture, work)
         receive_source = check_receive_task(args.mapper, correlated_fixture, work, correlated_output, bindings)
@@ -657,6 +703,7 @@ def main():
             validate_schema(exclusive_source, args.bpmn_schema)
             validate_schema(timer_source, args.bpmn_schema)
             validate_schema(service_source, args.bpmn_schema)
+            validate_schema(message_end_source, args.bpmn_schema)
             validate_schema(correlated_fixture / 'intake.bpmn', args.bpmn_schema)
             validate_schema(receive_source, args.bpmn_schema)
             print('PASS: all source fixtures conform to the BPMN XML schema')
@@ -667,6 +714,7 @@ def main():
             validate_schema(exclusive_output, local)
             validate_schema(timer_output, local)
             validate_schema(service_output, local)
+            validate_schema(message_end_output, local)
             validate_schema(correlated_output, local)
             print('PASS: all generated artifacts conform to the OASIS WS-BPEL 2.0 executable schema')
         if args.varprop_schema:
@@ -690,6 +738,9 @@ def main():
             verify_ode(args.ode, args.catalina_home, args.fixture, service_output, work / 'request-response', [
                 (SAMPLE, ['sendWest', 'sendEast', 'enrich', 'finish'], ['west', 'east', 'enrich']),
             ], service=True)
+            verify_ode(args.ode, args.catalina_home, args.fixture, message_end_output, work / 'terminal-message', [
+                (SAMPLE, ['sendWest', 'sendEast', 'finish'], ['west', 'east']),
+            ])
             verify_ode(args.ode, args.catalina_home, args.fixture, correlated_output, work / 'correlated-receive', [], bindings=bindings)
 
 
