@@ -6,6 +6,9 @@ using native_query::require;
 using native_domain::Policy;
 
 static bool lookup(const std::string& op){return op=="ontologyValidateSnapshot";}
+static bool object_target(const J& shape){
+ return shape.contains("targetEndpoint")&&shape.at("targetEndpoint")=="object";
+}
 
 static J lookup_body(const J& input){
  const bool pinned=input.contains("revision");
@@ -88,16 +91,26 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
   }
   return found->second;
  };
- std::set<std::string> outputs;
- for(const auto& shape:published.at("shapes"))outputs.insert(shape.at("predicate").get<std::string>());
+ std::set<std::string> outputs,object_target_predicates;
+ for(const auto& shape:published.at("shapes")){
+  outputs.insert(shape.at("predicate").get<std::string>());
+  if(shape.contains("targetPredicate")){
+   const auto& trigger=shape.at("targetPredicate").get_ref<const std::string&>();
+   outputs.insert(trigger);
+   if(object_target(shape))object_target_predicates.insert(trigger);
+  }
+ }
  native_ontology_reasoning::ProofInput input;
  if(entailed)native_ontology_reasoning::compile_rules(input,body,published,terms,nullptr,false);
  const auto needed=native_ontology_reasoning::reduce_to_outputs(input,outputs);
  if(!outputs.empty())native_ontology_reasoning::load_facts(input,db,body,nullptr,revision,double(at),double(at)+1,false,needed);
  const auto facts=entailed?native_ontology_reasoning::close(input):std::move(input.facts);
  std::map<std::pair<std::string,std::string>,std::set<std::string>> objects;
- for(const auto& fact:facts)
+ std::map<std::string,std::set<std::string>> linked_objects;
+ for(const auto& fact:facts){
   if(outputs.count(fact.predicate))objects[{fact.predicate,fact.subject}].insert(fact.object);
+  if(object_target_predicates.count(fact.predicate))linked_objects[fact.predicate].insert(fact.object);
+ }
 
  J results=J::array();
  std::size_t checks=0;
@@ -105,13 +118,26 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
   const auto target=shape.at("class").get<std::string>();
   const auto predicate=shape.at("predicate").get<std::string>();
   const auto range=terms.at(predicate).at("target").get<std::string>();
-  for(const auto& subject:members(target)){
+  std::set<std::string> linked_subjects;
+  const bool selects_objects=object_target(shape);
+  if(shape.contains("targetPredicate")&&!selects_objects){
+   const auto& trigger=shape.at("targetPredicate").get_ref<const std::string&>();
+   for(auto item=objects.lower_bound({trigger,""});item!=objects.end()&&item->first.first==trigger;++item){
+    require(linked_subjects.size()<1000,"Ontology validation focus node limit");
+    linked_subjects.insert(item->first.second);
+   }
+  }
+  const auto& focused=selects_objects?linked_objects[shape.at("targetPredicate").get<std::string>()]:
+   shape.contains("targetPredicate")?linked_subjects:members(target);
+  for(const auto& subject:focused){
    require(++checks<=1000,"Ontology validation check limit");
    const auto values=objects.find({predicate,subject});
    const auto count=values==objects.end()?0:values->second.size();
    auto fail=[&](const std::string& component,J addition){
     J issue={{"shape",shape.at("id")},{"shapeIri",shape.at("shapeIri")},{"focus",subject},
              {"predicate",predicate},{"component",native_ontology_interchange::iri(native_ontology_interchange::shacl,component.c_str())}};
+    if(shape.contains("targetPredicate"))issue["targetPredicate"]=shape.at("targetPredicate");
+    if(selects_objects)issue["targetEndpoint"]="object";
     issue.update(addition);
     results.push_back(std::move(issue));
    };
@@ -127,6 +153,22 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
      require(results.size()<4000,"Ontology validation result limit");
      fail("ClassConstraintComponent",{{"value",object},{"class",range},{"valueClass",shape.at("valueClass")}});
     }
+   }
+   if(shape.contains("qualifiedClass")){
+    const auto type=shape.at("qualifiedClass").get<std::string>();
+    std::size_t qualified_count=count;
+    if(count&&!classes_by_type.count({range,type})){
+     const auto& accepted=members(type);
+     qualified_count=std::count_if(values->second.begin(),values->second.end(),[&](const std::string& value){
+      return accepted.count(value)!=0;
+     });
+    }
+    if(shape.contains("qualifiedMinCount")&&qualified_count<shape.at("qualifiedMinCount").get<std::size_t>())
+     fail("QualifiedMinCountConstraintComponent",{{"observed",qualified_count},{"qualifiedClass",type},
+                                                {"qualifiedMinCount",shape.at("qualifiedMinCount")}});
+    if(shape.contains("qualifiedMaxCount")&&qualified_count>shape.at("qualifiedMaxCount").get<std::size_t>())
+     fail("QualifiedMaxCountConstraintComponent",{{"observed",qualified_count},{"qualifiedClass",type},
+                                                {"qualifiedMaxCount",shape.at("qualifiedMaxCount")}});
    }
   }
  }

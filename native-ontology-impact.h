@@ -70,7 +70,7 @@ static J constraints(const Term& term){
 }
 struct Delta {
  J changes=J::array(),checks=J::array(),migrations=J::array();
- std::vector<std::string> affected;
+ std::set<std::string> affected;
 };
 static Delta compare(const Terms& before,const Terms& after,const J& mapping){
  Delta delta;
@@ -92,7 +92,7 @@ static Delta compare(const Terms& before,const Terms& after,const J& mapping){
                            {"after",next?next->value:J()}});
   if(old_rules!=new_rules)delta.checks.push_back({{"id",id},{"before",std::move(old_rules)},{"after",std::move(new_rules)}});
   if(!contract||!mapped.empty())delta.migrations.push_back({{"from",id},{"candidates",mapped},{"reviewRequired",true}});
-  delta.affected.push_back(id);
+  delta.affected.insert(id);
  }
  for(const auto& [id,term]:after)if(!before.count(id)){
   delta.changes.push_back({{"id",id},{"kind",term.kind},{"status","added"},{"before",nullptr},{"after",term.value}});
@@ -100,6 +100,26 @@ static Delta compare(const Terms& before,const Terms& after,const J& mapping){
   if(!rules.is_null())delta.checks.push_back({{"id",id},{"before",nullptr},{"after",std::move(rules)}});
  }
  return delta;
+}
+
+static void compare_shapes(Delta& delta,const Terms& base_terms,const J& before,const J& after){
+ std::map<std::string,std::pair<const J*,const J*>> shapes;
+ for(const auto& shape:before)shapes[shape.at("id").get<std::string>()].first=&shape;
+ for(const auto& shape:after)shapes[shape.at("id").get<std::string>()].second=&shape;
+ for(const auto& [id,versions]:shapes){
+  const auto [old,next]=versions;
+  if(old&&next&&*old==*next)continue;
+  delta.checks.push_back({{"id",id},{"kind","shacl"},{"status",!old?"added":!next?"removed":"modified"},
+                          {"before",old?*old:J()},{"after",next?*next:J()}});
+  for(const auto* shape:{old,next}){
+   if(!shape)continue;
+   for(const char* field:{"class","predicate","valueClass","qualifiedClass","targetPredicate"}){
+    if(!shape->contains(field))continue;
+    const auto& term=shape->at(field).get_ref<const std::string&>();
+    if(base_terms.count(term))delta.affected.insert(term);
+   }
+  }
+ }
 }
 
 struct Evidence {
@@ -187,6 +207,7 @@ static J read(Db& db,const J& body,const std::string& actor,const Policy& policy
  }
  const auto before=terms(base.at("definition")),after=terms(candidate.terms);
  auto delta=compare(before,after,body.at("mapping"));
+ compare_shapes(delta,before,base.value("shapes",J::array()),candidate.shapes);
  const J scope={{"tenant",base.at("tenant")},{"catalog",base.at("catalog")},{"version",base.at("version")}};
  const auto version=scope.at("version").get<std::string>();
  const auto limit=body.at("limit").get<std::size_t>();
