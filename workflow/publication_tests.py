@@ -215,8 +215,19 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     signal = {'op': 'workflowSignal', **case, 'ik': 'pkg-first-step', 'at': 101, 'event': transitions[0], 'expected': 1}
     advanced = request(signal)
     state = {'op': 'workflowState', 'tenant': 'A', 'instance': case['instance']}
-    assert request(state)['state']['state'] == steps[1]
-    assert request({**state, 'revision': started['revision']})['state']['state'] == steps[0]
+    current_state = request(state)
+    assert current_state['state']['state'] == steps[1]
+    assert current_state['checkpoint']['kind'] == 'raft-journal'
+    assert current_state['checkpoint']['revision'] == current_state['freshness']['checkpointRevision']
+    assert current_state['freshness'] == {'status': 'current',
+                                          'checkpointRevision': current_state['asOfRevision'],
+                                          'dataRevision': current_state['asOfRevision']}
+    assert current_state['coverage'] == {'complete': True, 'scope': 'authorized-single-instance', 'issues': []}
+    historical_state = request({**state, 'revision': started['revision']})
+    assert historical_state['state']['state'] == steps[0]
+    assert historical_state['freshness']['status'] == 'historical'
+    assert historical_state['freshness']['dataRevision'] == started['revision']
+    assert historical_state['checkpoint']['revision'] >= historical_state['freshness']['dataRevision']
 
     # A registered deterministic DMN-style operation selects and journals a
     # transition in the same committed workflow command.
