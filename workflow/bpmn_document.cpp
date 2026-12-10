@@ -490,9 +490,9 @@ BpmnInspection BpmnBundle::inspect() const {
    if (semantic(node,"boundaryEvent") && (semantic(node->parent,"choreography") || semantic(node->parent,"subChoreography"))) {
     auto* host=target_of(node,property(node,"attachedToRef"));
     const bool message=event_definition(node,"messageEventDefinition"), timer=event_definition(node,"timerEventDefinition");
+    const bool cancel=event_definition(node,"cancelEventDefinition"), compensate=event_definition(node,"compensateEventDefinition");
     const bool supported=message || timer || event_definition(node,"signalEventDefinition") ||
-     event_definition(node,"conditionalEventDefinition") || event_definition(node,"cancelEventDefinition") ||
-     event_definition(node,"compensateEventDefinition");
+     event_definition(node,"conditionalEventDefinition") || cancel || compensate;
     if (!supported || !choreography_activity(host) || host->parent!=node->parent || (message && !semantic(host,"choreographyTask")))
      issue("invalid-choreography-boundary-attachment","Attach a compatible boundary event to an activity in its own choreography scope");
     else if (timer) {
@@ -506,6 +506,15 @@ BpmnInspection BpmnBundle::inspect() const {
        issue("invalid-choreography-boundary-timer","All participants of the timed activity must participate in the preceding choreography activity");
        break;
       }
+     }
+    }
+    const auto cancel_activity=trim_space(property(node,"cancelActivity"));
+    if (cancel && (cancel_activity=="false" || cancel_activity=="0"))
+     issue("invalid-choreography-cancel-mode","A choreography cancellation must interrupt its attached activity");
+    if (compensate) for (auto* flow=node->parent->children; flow; flow=flow->next) {
+     if (semantic(flow,"sequenceFlow") && target_of(flow,property(flow,"sourceRef"))==node) {
+      issue("invalid-choreography-compensation-flow","Use an association for a choreography compensation handler");
+      break;
      }
     }
    }

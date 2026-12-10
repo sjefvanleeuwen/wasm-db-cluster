@@ -513,6 +513,31 @@ test('attach choreography boundary events to the activity frame or a receiving b
   await page.locator('#open-file').setInputFiles({ name: 'boundary-roundtrip.bpmn', mimeType: 'application/xml', buffer: Buffer.from(independent) });
   await message.waitFor();
   assert.equal((await numeric(message, ['cy']))[0], y + height + 40);
+
+  await addElement(page, 'boundaryCancel', 'choreographyTask_1#participant_1');
+  const cancel = page.locator('[data-bpmn-id="boundaryEvent_4"] .shape');
+  assert.equal((await numeric(cancel, ['cy']))[0], y + 40);
+  assert.doesNotMatch(await cancel.getAttribute('class'), /non-interrupting/);
+  await addElement(page, 'expandedSubChoreography');
+  await page.getByRole('button', { name: 'Add participant band' }).click();
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  const middleBand = page.locator('[data-bpmn-id="subChoreography_1"] [data-participant-band="participant_2"] rect');
+  const [middleY, middleHeight] = await numeric(middleBand, ['y', 'height']);
+  await addElement(page, 'boundaryCompensation', 'subChoreography_1#participant_2');
+  const compensate = page.locator('[data-bpmn-id="boundaryEvent_5"] .shape');
+  assert.equal((await numeric(compensate, ['cy']))[0], middleY + middleHeight / 2);
+  await connect(page, 'sequenceFlow', 'boundaryEvent_5', 'choreographyTask_2');
+  await page.getByRole('status').filter({ hasText: 'Use an association for a choreography compensation handler.' }).waitFor();
+  await connect(page, 'association', 'boundaryEvent_5', 'choreographyTask_2');
+  const saved = await moddle.fromXML(await download(page));
+  assert.deepEqual(saved.warnings, []);
+  const model = saved.rootElement.rootElements.find(node => node.$type === 'bpmn:Choreography');
+  const cancellation = model.flowElements.find(node => node.id === 'boundaryEvent_4');
+  const compensation = model.flowElements.find(node => node.id === 'boundaryEvent_5');
+  assert.equal(cancellation.eventDefinitions[0].$type, 'bpmn:CancelEventDefinition');
+  assert.equal(compensation.eventDefinitions[0].$type, 'bpmn:CompensateEventDefinition');
+  assert.equal(Object.hasOwn(compensation, 'cancelActivity'), false);
+  assert.ok(model.artifacts.some(item => item.sourceRef === compensation && item.targetRef.id === 'choreographyTask_2'));
 });
 
 test('create reusable choreography tasks and exchange linked calls with chor-js', async t => {

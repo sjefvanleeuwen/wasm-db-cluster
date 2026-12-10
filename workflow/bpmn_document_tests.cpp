@@ -268,6 +268,10 @@ int main(int argc,char** argv) {
   check(has_issue(boundaries.inspect().diagnostics,"ExtraInformation","invalid-choreography-boundary-attachment"),
         "The message boundary must attach to a choreography task");
   boundaries.set_reference(boundary_file,"ExtraInformation","attachedToRef","BookShipment");
+  boundaries.set_reference(boundary_file,"ContinueToLoad","sourceRef","CompensateLoading");
+  check(has_issue(boundaries.inspect().diagnostics,"CompensateLoading","invalid-choreography-compensation-flow"),
+        "A compensation handler must be associated rather than wired into normal sequence flow");
+  boundaries.set_reference(boundary_file,"ContinueToLoad","sourceRef","BookShipment");
   boundaries.set_reference(boundary_file,"LoadingRequest","targetRef","Broker");
   auto new_recipient=boundaries.xml_documents().at(boundary_file);
   const auto loading_task=new_recipient.find("id=\"LoadShipment\"");
@@ -280,6 +284,14 @@ int main(int argc,char** argv) {
   const auto incompatible_boundary=BpmnBundle::read(boundary_fixture,"choreography-boundary-incompatible");
   check(has_issue(incompatible_boundary.inspect().diagnostics,"WaitForLoading","invalid-choreography-boundary-timer"),
         "A timed activity cannot add a participant unavailable in its preceding exchange");
+  const auto cancel_event=new_recipient.find("id=\"CancelBooking\"");
+  check(cancel_event!=std::string::npos,"Expected the cancellation boundary in the fixture");
+  new_recipient.insert(cancel_event,"cancelActivity=\"false\" ");
+  const auto cancel_fixture=scratch.directory/"choreography-noninterrupting-cancel.bpmn";
+  std::ofstream(cancel_fixture,std::ios::binary)<<new_recipient;
+  const auto false_cancel=BpmnBundle::read(cancel_fixture,"noninterrupting-cancel");
+  check(has_issue(false_cancel.inspect().diagnostics,"CancelBooking","invalid-choreography-cancel-mode"),
+        "A choreography cancellation must interrupt its attached activity");
 
   std::cout<<"PASS: native BPMN document export, local imports, ID and QName resolution, DI and extensions, and draft versus deployment\n";
  } catch (const std::exception& e) {

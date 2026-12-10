@@ -30,7 +30,9 @@ const BpmnEditorEvents = (() => {
     boundaryConditional: ['Boundary conditional event', 'boundaryEvent', 'conditional'],
     boundaryConditionalNonInterrupting: ['Non-interrupting boundary conditional', 'boundaryEvent', 'conditional', true],
     boundaryError: ['Boundary error event', 'boundaryEvent', 'error'],
-    boundaryEscalationNonInterrupting: ['Non-interrupting boundary escalation', 'boundaryEvent', 'escalation', true]
+    boundaryEscalationNonInterrupting: ['Non-interrupting boundary escalation', 'boundaryEvent', 'escalation', true],
+    boundaryCancel: ['Boundary cancel event', 'boundaryEvent', 'cancel'],
+    boundaryCompensation: ['Boundary compensation event', 'boundaryEvent', 'compensate']
   };
   const semanticTypes = new Set(['startEvent', 'endEvent', 'intermediateCatchEvent', 'intermediateThrowEvent', 'boundaryEvent']);
   const triggers = new Set(Object.values(types).map(([, , trigger]) => trigger));
@@ -54,7 +56,7 @@ const BpmnEditorEvents = (() => {
       known: count === 0 || count === 1 && triggers.has(trigger),
       throwing: ['endEvent', 'intermediateThrowEvent'].includes(model.localName),
       boundary: model.localName === 'boundaryEvent',
-      nonInterrupting: model.localName === 'boundaryEvent' ? ['false', '0'].includes(attribute(model, 'cancelActivity'))
+      nonInterrupting: model.localName === 'boundaryEvent' ? trigger !== 'compensate' && ['false', '0'].includes(attribute(model, 'cancelActivity'))
         : model.localName === 'startEvent' && ['false', '0'].includes(attribute(model, 'isInterrupting'))
     };
   }

@@ -141,6 +141,13 @@
       case 'signal':
         group.append(svg('path', { d: 'M 0,-9 L 9,7 H -9 Z', class: solid, transform }));
         break;
+      case 'cancel':
+        group.append(svg('path', { d: 'M -8,-5 L -5,-8 L 0,-3 L 5,-8 L 8,-5 L 3,0 L 8,5 L 5,8 L 0,3 L -5,8 L -8,5 L -3,0 Z',
+          class: solid, transform }));
+        break;
+      case 'compensate':
+        group.append(svg('path', { d: 'M -9,0 L 0,-7 V 7 Z M 0,0 L 9,-7 V 7 Z', class: solid, transform }));
+        break;
       case 'terminate':
         group.append(svg('circle', { cx: 0, cy: 0, r: 9, class: 'filled-symbol event-trigger', transform }));
         break;

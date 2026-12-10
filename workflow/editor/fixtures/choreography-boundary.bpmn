@@ -18,6 +18,8 @@
     </bpmn:choreographyTask>
     <bpmn:boundaryEvent id="ExtraInformation" attachedToRef="BookShipment" cancelActivity="false"><bpmn:messageEventDefinition/></bpmn:boundaryEvent>
     <bpmn:boundaryEvent id="AirportClosed" attachedToRef="BookShipment"><bpmn:signalEventDefinition/></bpmn:boundaryEvent>
+    <bpmn:boundaryEvent id="CancelBooking" attachedToRef="BookShipment"><bpmn:cancelEventDefinition/></bpmn:boundaryEvent>
+    <bpmn:boundaryEvent id="CompensateLoading" attachedToRef="LoadShipment"><bpmn:compensateEventDefinition/></bpmn:boundaryEvent>
     <bpmn:boundaryEvent id="WaitForLoading" attachedToRef="LoadShipment">
       <bpmn:timerEventDefinition><bpmn:timeDuration xsi:type="bpmn:tFormalExpression">PT10M</bpmn:timeDuration></bpmn:timerEventDefinition>
     </bpmn:boundaryEvent>

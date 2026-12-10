@@ -47,8 +47,11 @@ const BpmnEditorAuthoring = (() => {
   const flowNodes = new Set([...activities, 'startEvent', 'endEvent', 'exclusiveGateway', 'parallelGateway',
     'inclusiveGateway', 'eventBasedGateway', 'complexGateway', 'choreographyTask', 'subChoreography', 'callChoreography']);
   const choreographyTypes = new Set(['choreographyTask', 'expandedSubChoreography', 'collapsedSubChoreography', 'callChoreography']);
+  const choreographyOnlyBoundaries = new Set(['boundaryCancel', 'boundaryCompensation']);
+  const choreographyBandTriggers = new Set(['message', 'cancel', 'compensate']);
   const choreographyBoundaries = new Set(['boundaryMessage', 'boundaryMessageNonInterrupting', 'boundaryTimer',
-    'boundaryTimerNonInterrupting', 'boundarySignal', 'boundarySignalNonInterrupting', 'boundaryConditional']);
+    'boundaryTimerNonInterrupting', 'boundarySignal', 'boundarySignalNonInterrupting', 'boundaryConditional',
+    'boundaryConditionalNonInterrupting', ...choreographyOnlyBoundaries]);
   const choreographyPalette = new Set(['startEvent', 'endEvent', 'timerStartEvent', 'signalStartEvent', 'conditionalStartEvent',
     'timerCatch', 'signalCatch', 'conditionalCatch', 'linkCatch', 'linkThrow', 'terminateEndEvent', ...choreographyTypes, 'exclusiveGateway', 'parallelGateway',
     'eventBasedGateway', 'textAnnotation', ...choreographyBoundaries]);
@@ -410,10 +413,10 @@ const BpmnEditorAuthoring = (() => {
     if (eventType?.[1] === 'boundaryEvent') {
       const hosts = [];
       for (const entry of entries) {
-        if (activities.has(entry.model.localName)) hosts.push([entry.id, semanticName(entry.model)]);
+        if (activities.has(entry.model.localName) && !choreographyOnlyBoundaries.has(shapeKind)) hosts.push([entry.id, semanticName(entry.model)]);
         if (!choreographyBoundaries.has(shapeKind) || !choreography.isActivity(entry.model)) continue;
-        if (eventType[2] !== 'message') hosts.push([entry.id, semanticName(entry.model)]);
-        else if (choreography.isTask(entry.model))
+        if (!choreographyBandTriggers.has(eventType[2])) hosts.push([entry.id, semanticName(entry.model)]);
+        else if (eventType[2] !== 'message' || choreography.isTask(entry.model))
           hosts.push(...(entry.bands ?? []).map(band => [`${entry.id}#${band.id}`, `${semanticName(entry.model)} · ${semanticName(band.model)} band`]));
       }
       return hosts;
@@ -454,10 +457,10 @@ const BpmnEditorAuthoring = (() => {
     const { scope } = diagramScope(document, diagramIndex);
     if (choreography.isScope(scope)) return Object.entries(types).filter(([type]) => choreographyPalette.has(type));
     if (local(scope, 'globalConversation')) return [['participant', types.participant]];
-    if (isCollaboration(scope)) return Object.entries(types).filter(([type]) => !choreographyTypes.has(type) ||
+    if (isCollaboration(scope)) return Object.entries(types).filter(([type]) => (!choreographyTypes.has(type) && !choreographyOnlyBoundaries.has(type)) ||
       linkedChoreographies(document, scope).length);
     if (local(scope, 'process') || isSubProcess(scope)) return Object.entries(types).filter(([type]) =>
-      type !== 'participant' && !choreographyTypes.has(type) && !conversations.has(type));
+      type !== 'participant' && !choreographyTypes.has(type) && !choreographyOnlyBoundaries.has(type) && !conversations.has(type));
     return [];
   }
 
@@ -629,7 +632,7 @@ const BpmnEditorAuthoring = (() => {
     const inChoreography = choreography.isActivity(parent);
     const roleBand = bandId && host.bands?.find(band => band.id === bandId);
     if (inChoreography && trigger === 'timer') choreography.verifyBoundaryTimer(document, parent);
-    if (inChoreography && trigger === 'message' && !roleBand) throw new Error('Choose the receiving participant band.');
+    if (inChoreography && choreographyBandTriggers.has(trigger) && !roleBand) throw new Error('Choose the receiving participant band.');
     const attached = entries.filter(entry => readRef(document, entry.model, 'attachedToRef') === parent);
     const offset = (attached.length + 1) * width;
     const model = addModel(document, parent.parentElement, 'boundaryEvent', { name: label, attachedToRef: host.id });
@@ -640,13 +643,12 @@ const BpmnEditorAuthoring = (() => {
     const shape = addDi(document, plane, model, 'BPMNShape');
     const x = box.x + Math.max(width / 2, box.width - offset);
     const eventBox = { x, y: box.y + box.height - height / 2, width, height };
-    const side = roleBand ? (attribute(roleBand.element, 'participantBandKind').startsWith('top_') ? 'top' : 'bottom') : '';
-    if (inChoreography && !side) {
+    if (inChoreography && !roleBand) {
       eventBox.x = box.x + box.width - width / 2;
       const content = choreography.contentBounds(host);
       eventBox.y = content.y + (content.height - height) / 2;
     }
-    setNumbers(shape.appendChild(create(shape, DC, 'dc', 'Bounds')), inChoreography ? snapChoreographyBoundary(eventBox, host, side) : eventBox);
+    setNumbers(shape.appendChild(create(shape, DC, 'dc', 'Bounds')), inChoreography ? snapChoreographyBoundary(eventBox, host, roleBand) : eventBox);
     changed(document);
     return indexId(model);
   }
@@ -798,7 +800,7 @@ const BpmnEditorAuthoring = (() => {
     const previous = bounds(entry.geometry);
     const attachment = readRef(document, entry.model, 'attachedToRef');
     const anchor = attachment && entries.find(candidate => candidate.model === attachment);
-    if (anchor) value = choreography.isActivity(anchor.model) ? snapChoreographyBoundary(value, anchor, choreographyBoundarySide(entry, anchor))
+    if (anchor) value = choreography.isActivity(anchor.model) ? snapChoreographyBoundary(value, anchor, receivingBand(entry, anchor))
       : snapBoundary(value, bounds(anchor.geometry));
     const dx = value.x - previous.x;
     const dy = value.y - previous.y;
@@ -852,7 +854,7 @@ const BpmnEditorAuthoring = (() => {
         const x = value.x + (box.x + box.width / 2 - previous.x) * value.width / previous.width - box.width / 2;
         const y = value.y + (box.y + box.height / 2 - previous.y) * value.height / previous.height - box.height / 2;
         const eventBox = { ...box, x, y };
-        const positioned = choreography.isActivity(entry.model) ? snapChoreographyBoundary(eventBox, entry, choreographyBoundarySide(candidate, entry), value)
+        const positioned = choreography.isActivity(entry.model) ? snapChoreographyBoundary(eventBox, entry, receivingBand(candidate, entry), value)
           : snapBoundary(eventBox, value);
         BpmnEditorDocument.moveShape(candidate, positioned, entries);
       }
@@ -871,25 +873,37 @@ const BpmnEditorAuthoring = (() => {
     return { ...box, x: cx - box.width / 2, y: cy - box.height / 2 };
   }
 
-  function choreographyBoundarySide(entry, host) {
-    if (entry.event?.trigger !== 'message') return '';
+  function receivingBand(entry, host) {
+    if (!choreographyBandTriggers.has(entry.event?.trigger)) return null;
     const event = bounds(entry.geometry);
-    const activity = bounds(host.geometry);
-    return event.y + event.height / 2 < activity.y + activity.height / 2 ? 'top' : 'bottom';
+    const cy = event.y + event.height / 2;
+    const distance = band => {
+      const box = bounds(band.geometry);
+      return Math.abs(cy - box.y - box.height / 2);
+    };
+    return (host.bands ?? []).reduce((match, band) => !match || distance(band) < distance(match) ? band : match, null);
   }
 
-  function snapChoreographyBoundary(box, entry, side, host = bounds(entry.geometry)) {
+  function snapChoreographyBoundary(box, entry, band, host = bounds(entry.geometry)) {
     const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
-    if (side) {
+    const original = bounds(entry.geometry);
+    const sideX = host.x + (cx < host.x + host.width / 2 ? 0 : host.width) - box.width / 2;
+    if (band) {
+      const side = attribute(band.element, 'participantBandKind').split('_')[0];
+      if (side === 'middle') {
+        const role = bounds(band.geometry);
+        const anchored = host.y + (role.y + role.height / 2 - original.y) * host.height / original.height;
+        return { ...box, x: sideX, y: anchored - box.height / 2 };
+      }
       const x = Math.max(host.x + box.width / 2, Math.min(cx, host.x + host.width - box.width / 2));
       return { ...box, x: x - box.width / 2, y: host.y + (side === 'top' ? 0 : host.height) - box.height / 2 };
     }
-    const original = bounds(entry.geometry), content = choreography.contentBounds(entry);
+    const content = choreography.contentBounds(entry);
     const y1 = host.y + (content.y - original.y) * host.height / original.height;
     const y2 = y1 + content.height * host.height / original.height;
     const inset = Math.min(box.height / 2, (y2 - y1) / 2);
     const clamped = Math.max(y1 + inset, Math.min(cy, y2 - inset));
-    return { ...box, x: host.x + (cx < host.x + host.width / 2 ? 0 : host.width) - box.width / 2, y: clamped - box.height / 2 };
+    return { ...box, x: sideX, y: clamped - box.height / 2 };
   }
 
   function insertBeforeKinds(parent, node, permittedBefore) {
@@ -998,6 +1012,8 @@ const BpmnEditorAuthoring = (() => {
         throw new Error('Sequence flows join flow nodes and cannot leave an end event or enter a start or boundary event.');
       if (isEventSubProcess(source.model) || isEventSubProcess(target.model))
         throw new Error('An event subprocess cannot have incoming or outgoing sequence flows.');
+      if (choreography.isScope(source.model.parentElement) && source.event?.boundary && source.event.trigger === 'compensate')
+        throw new Error('Use an association for a choreography compensation handler.');
       if (local(source.model, 'eventBasedGateway') && !choreography.isScope(source.model.parentElement)) {
         const siblings = Array.from(document.index.values()).filter(node => local(node, 'sequenceFlow') &&
           readRef(document, node, 'sourceRef') === source.model).map(node => readRef(document, node, 'targetRef'));
