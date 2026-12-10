@@ -186,6 +186,64 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
   }finally{c.close();}
  });
  console.log('PASS: Chromium exact typed decimal history, checkpoint and nanosecond time-zone fold');
+ await page.evaluate(async()=>{
+  const c=await UnifiedCluster.open();
+  const scope={tenant:'A',catalog:'purchasing',version:'v1'};
+  const model={
+   classes:[{id:'order',name:'Order'},{id:'supplier',name:'Supplier'}],
+   properties:[],
+   relationships:[{id:'supplied-by',name:'Supplied by',source:'order',target:'supplier',maxTargets:1}],
+   rules:[]
+  };
+  let time=1000,request=0;
+  const client=(cluster,body,status=200)=>{
+   const reply=cluster.client('root',body,++time);
+   if(reply.status!==status)throw Error('Named assertion operation failed '+JSON.stringify({body,reply}));
+   return reply.body;
+  };
+  const write=(op,fields,status)=>client(c,{op,ik:'named-assertion-'+(++request),...fields},status);
+  const assertion={...scope,assertion:'supplier-choice',subject:'order-1',predicate:'supplied-by'};
+  const query=(cluster,entity,revision,at,direction='outgoing')=>client(cluster,{
+   op:'ontologyAssertions',...scope,entity,predicate:assertion.predicate,direction,revision,at
+  }).rows.map(row=>row.values);
+  try{
+   const boot=c.commit({op:'secBootstrap',subject:'root',tenant:'A',ts:time});
+   if(boot.outcome!=='applied')throw Error('Named assertion bootstrap failed');
+   for(const action of ['read','history','write'])write('secPolicy',{key:'assertions-'+action,
+    value:{effect:'allow',action,role:'security-admin',table:'*',columns:'*'}});
+   const bytes=new TextEncoder().encode(JSON.stringify(model));
+   const draft={tenant:'A',draft:'catalog-v1'};
+   write('ontologyDraft',{...draft,...scope,source:'urn:catalog:test',parts:Math.ceil(bytes.length/96)});
+   for(let index=0;index*96<bytes.length;index++){
+    const hex=Array.from(bytes.slice(index*96,(index+1)*96),b=>b.toString(16).padStart(2,'0')).join('');
+    write('ontologyPart',{...draft,index,hex});
+   }
+   for(const op of ['ontologyValidate','ontologyReview','ontologyPublish'])write(op,draft);
+   const schema={tenant:'A',draft:'schema-v1'};
+   write('ontologySchemaDraft',{...schema,...scope,parts:0});
+   const preview=client(c,{op:'ontologySchemaPreview',...schema});
+   write('ontologySchemaApply',{...schema,base:preview.base});
+   const set=(table,key)=>({op:'set',table,key,from:0,value:{tenant:'A'}});
+   write('secWrite',{changes:[set(preview.classes.order.relation,'order-1'),
+    set(preview.classes.supplier.relation,'supplier-a'),set(preview.classes.supplier.relation,'supplier-b')]});
+   const first=write('ontologyAssert',{...assertion,object:'supplier-a',source:'urn:order:original',from:0});
+   const second=write('ontologyAssert',{...assertion,object:'supplier-b',source:'urn:order:corrected',from:10,to:20});
+   write('ontologyAssert',{...assertion,assertion:'conflict',object:'supplier-a',source:'urn:order:rejected',from:12,to:14},409);
+   const before=query(c,'order-1',first.revision,15)[0];
+   const after=query(c,'supplier-b',second.revision,15,'incoming')[0];
+   if(before.object!=='supplier-a'||before.source!=='urn:order:original'||before.recordingRevision!==first.revision||
+      after.object!=='supplier-b'||after.source!=='urn:order:corrected'||after.recordingRevision!==second.revision||
+      after.recordedBy!=='root'||query(c,'order-1',second.revision,20)[0].object!=='supplier-a')
+    throw Error('Named assertion revision or provenance mismatch');
+   c.step(800);
+   const restored=await UnifiedCluster.open(c.checkpoint());
+   try{
+    const replay=query(restored,'order-1',second.revision,15);
+    if(replay.length!==1||JSON.stringify(replay[0])!==JSON.stringify(after))throw Error('Named assertion checkpoint mismatch');
+   }finally{restored.close();}
+  }finally{c.close();}
+ });
+ console.log('PASS: Chromium named assertions, bitemporal provenance, cardinality and checkpoint');
  if(process.env.RAFTDB_PROFILE_ANALYTICS==='1'){
   const {execFileSync}=require('node:child_process');
   const workload=JSON.parse(execFileSync('python3',[require.resolve('../analytics_profile.py'),'--fixture'],{encoding:'utf8'}));
