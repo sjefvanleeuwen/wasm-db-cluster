@@ -110,6 +110,7 @@ if(WORKFLOW_XML)
   if(WORKFLOW_WASI)
     target_link_options(workflow_bpmn_execution_tests PRIVATE -fwasm-exceptions)
     target_link_libraries(workflow_bpmn_execution_tests PRIVATE unwind)
+    set_target_properties(workflow_bpmn_execution_tests PROPERTIES SUFFIX ".wasm")
   endif()
   if(EMSCRIPTEN)
     target_link_options(workflow_bpmn_execution_tests PRIVATE
