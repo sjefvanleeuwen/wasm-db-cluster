@@ -248,6 +248,48 @@ def verify_linked_notes(request, write, grant, writer, reviewer, scope, evidence
     historical = {**note, 'revision': first['revision']}
     assert request(historical, reviewer) == original
 
+    history = {**scope, 'op': 'ontologyNoteHistory', 'note': note['note'], 'from': 10, 'to': 40}
+    old_history = request({**history, 'revision': first['revision']}, reviewer)
+    assert old_history == {**scope, 'note': note['note'], 'from': 10, 'to': 40,
+                           'revision': first['revision'], 'rows': [
+                               {'validFrom': 10, 'validTo': 40, 'note': original}], 'nextFrom': None}
+    at_correction = {**history, 'revision': accepted['revision']}
+    known = request(at_correction, reviewer)
+    assert known['rows'] == [
+        {'validFrom': 10, 'validTo': 20, 'note': original},
+        {'validFrom': 20, 'validTo': 30, 'note': current},
+        {'validFrom': 30, 'validTo': 40, 'note': original},
+    ] and known['nextFrom'] is None
+    page = request({**at_correction, 'limit': 2}, reviewer)
+    assert page['rows'] == known['rows'][:2] and page['nextFrom'] == 30
+    rest = request({**at_correction, 'from': page['nextFrom']}, reviewer)
+    assert rest['rows'] == known['rows'][2:] and rest['revision'] == page['revision'] and rest['nextFrom'] is None
+    open_end = request({**at_correction, 'from': 30, 'to': None, 'limit': 1}, reviewer)
+    assert open_end['rows'] == [{'validFrom': 30, 'validTo': None, 'note': original}]
+    assert open_end['to'] is None and open_end['nextFrom'] is None
+    for bad in ({'from': 40}, {'limit': 129}, {'revision': 9_000_000_000_000_000}):
+        request({**history, **bad}, reviewer, 400)
+    assert request({**history, 'note': 'missing-note'}, reviewer)['rows'] == []
+
+    def history_mask(text):
+        write('secPolicy', key='link-note-history-mask', value={
+            'effect': 'deny', 'action': 'history', 'subject': 'alice', 'table': 'OntologyMemoryNote',
+            'columns': '*', **({'where': {'field': 'text', 'equals': text}} if text else {})})
+
+    history_mask(current['text'])
+    first_visible = request({**at_correction, 'limit': 1}, writer)
+    assert first_visible['rows'] == known['rows'][:1] and first_visible['nextFrom'] == 20
+    second_visible = request({**at_correction, 'from': first_visible['nextFrom'], 'limit': 1}, writer)
+    assert second_visible['rows'] == known['rows'][2:] and second_visible['nextFrom'] is None
+    history_mask(original['text'])
+    only_visible = request({**at_correction, 'limit': 1}, writer)
+    assert only_visible['rows'] == known['rows'][1:2] and only_visible['nextFrom'] is None
+    history_mask(None)
+    withheld = request(at_correction, writer)
+    assert withheld['rows'] == [] and withheld['nextFrom'] is None
+    assert request({key: value for key, value in note.items() if key != 'at'}, writer)['text'] == original['text']
+    write('secPolicy', key='link-note-history-mask', value=None)
+
     inherited = {key: value for key, value in proposal.items() if key != 'evidence'}
     inherited.update({'proposal': 'linked-retained', 'expected': accepted['revision'], 'ik': 'linked-keep-pointer'})
     assert request(inherited, writer)['state'] == 'pending'
@@ -265,6 +307,9 @@ def verify_linked_notes(request, write, grant, writer, reviewer, scope, evidence
     for selected in (note, historical, get_proposal):
         redacted = request(selected, writer)
         assert 'evidence' not in redacted and 'approval-receipt' not in json.dumps(redacted)
+    redacted_history = request(at_correction, writer)
+    assert len(redacted_history['rows']) == 3 and 'approval-receipt' not in json.dumps(redacted_history)
+    assert all('evidence' not in row['note'] for row in redacted_history['rows'])
     for key in ('link-paper-mask', 'link-endpoint-mask'):
         write('secPolicy', key=key, value=None)
     write('secIdentity', subject='alice', value={'tenant': 'A', 'roles': ['writer']})
@@ -277,10 +322,16 @@ def verify_linked_notes(request, write, grant, writer, reviewer, scope, evidence
     removal = request({**review, 'proposal': 'linked-unlink', 'ik': 'linked-remove-review'}, reviewer)
     assert removal['state'] == 'committed' and 'evidence' not in request(note, reviewer)
     assert request(historical, reviewer) == original
+    assert request(at_correction, reviewer) == known
+    latest = request(history, reviewer)
+    assert latest['revision'] >= removal['revision']
+    assert 'evidence' not in latest['rows'][1]['note'] and latest['rows'][0]['note'] == original
 
     def after_failover():
         assert request(historical, reviewer) == original
         assert 'evidence' not in request(note, reviewer)
+        assert request(at_correction, reviewer) == known
         print('PASS: saved MCP note citations, authorized review, bitemporal evidence, live redaction and failover')
+        print('PASS: paged saved-note history, clipped effective intervals, pinned provenance and current permissions')
 
     return after_failover
