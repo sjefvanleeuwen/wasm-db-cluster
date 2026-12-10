@@ -33,6 +33,10 @@ const noteShape = {
   from: validTime, to: validTime.optional(), ik: idempotencyKey,
   evidence: z.object({ assertion: stableId, revision: revisionType.positive(), at: validTime }).nullable().optional(),
 };
+const argsNoteHistory = z.object({
+  ...scopeShape, note: stableId, from: validTime, to: validTime.nullable().optional(),
+  revision: revisionType.optional(), limit: z.number().int().min(1).max(128).optional(),
+}).refine(value => value.to == null || value.from < value.to, { message: 'Validity interval must be increasing' });
 
 function scopeOf({ tenant, catalog, version }) {
   return { tenant, catalog, version };
@@ -131,6 +135,10 @@ export function createMcpServer(createExecutor) {
   readTool('read_note', 'Read a recorded memory note and its visible source, writer and recording revision.',
     z.object({ ...scopeShape, note: stableId, ...pointShape }), async (args, run) => ({
       kind: 'asserted', note: await run({ op: 'ontologyNoteGet', ...args }),
+    }));
+  readTool('read_note_history', 'Read the authorized validity timeline of a saved note at one recording revision.',
+    argsNoteHistory, async (args, run) => ({
+      kind: 'asserted', ...await run({ op: 'ontologyNoteHistory', ...args }),
     }));
   readTool('read_note_proposal', 'Read the visible status and review evidence of a proposed note correction.',
     z.object({ ...scopeShape, proposal: stableId, revision: revisionType.optional() }), async (args, run) => ({
