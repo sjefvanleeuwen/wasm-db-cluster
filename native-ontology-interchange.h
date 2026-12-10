@@ -503,7 +503,7 @@ static const Quad* shape_parameter(ModelGraph& graph,const std::string& node,con
                                    const std::string& shape_graph){
  const auto values=graph.values(node,predicate);
  require(values.size()<=1&&(values.empty()||values.front()->graph==shape_graph),
-         "SHACL qualified parameter must occur once in its shape graph");
+         "SHACL parameter must occur once in its shape graph");
  return values.empty()?nullptr:values.front();
 }
 
@@ -655,6 +655,10 @@ static Model compile(const Dataset& data){
     require(maximum->graph==field->graph,"SHACL count must be declared in its shape graph");
     shape["maxCount"]=count_literal(*maximum);
    }
+   if(const auto* required=shape_parameter(graph,property_shape,iri(shacl,"hasValue"),field->graph)){
+    require(!required->literal,"SHACL hasValue must be a named IRI");
+    shape["hasValue"]=term_id(required->object,false);
+   }
    const auto* qualification=shape_parameter(graph,property_shape,iri(shacl,"qualifiedValueShape"),field->graph);
    const auto* qualified_min=shape_parameter(graph,property_shape,iri(shacl,"qualifiedMinCount"),field->graph);
    const auto* qualified_max=shape_parameter(graph,property_shape,iri(shacl,"qualifiedMaxCount"),field->graph);
@@ -675,7 +679,7 @@ static Model compile(const Dataset& data){
             "Invalid SHACL qualified count bounds");
    }
    require((shape.contains("valueClass")||shape.contains("minCount")||shape.contains("maxCount")||
-            shape.contains("qualifiedClass"))&&shape.value("minCount",0)<=shape.value("maxCount",64),
+            shape.contains("qualifiedClass")||shape.contains("hasValue"))&&shape.value("minCount",0)<=shape.value("maxCount",64),
            "Invalid SHACL relationship constraints");
    metadata(graph,property_shape);
    (void)display_label(graph,property_shape,"");
