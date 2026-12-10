@@ -148,6 +148,62 @@ def check_exclusive(mapper, fixture, work):
     return source, artifact
 
 
+def check_standard_loop(mapper, fixture, work):
+    model = (fixture / 'intake.bpmn').read_text(encoding='utf-8')
+    model = model.replace('xmlns:tns=', 'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:tns=', 1)
+    model = model.replace('<bpmn:operation id="finishOperation"',
+                          '<bpmn:operation id="sendLoopOperation" name="sendLoop"><bpmn:inMessageRef>tns:IntakeMessage</bpmn:inMessageRef></bpmn:operation>\\n'
+                          '    <bpmn:operation id="finishOperation"', 1)
+    model = model.replace('<bpmn:messageFlow id="finishMessage"',
+                          '<bpmn:messageFlow id="loopMessage" sourceRef="tns:finalize" targetRef="tns:Audit" messageRef="tns:IntakeMessage"/>\\n'
+                          '    <bpmn:messageFlow id="finishMessage"', 1)
+    model = model.replace('<bpmn:task id="finalize" name="Write &amp; audit"/>', '''<bpmn:sendTask id="finalize" name="finalize" operationRef="tns:sendLoopOperation" messageRef="tns:IntakeMessage">
+      <bpmn:ioSpecification><bpmn:dataInput id="loopPayload" itemSubjectRef="tns:PayloadItem"/>
+        <bpmn:inputSet><bpmn:dataInputRefs>loopPayload</bpmn:dataInputRefs></bpmn:inputSet><bpmn:outputSet/>
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation><bpmn:sourceRef>localPayload</bpmn:sourceRef><bpmn:targetRef>loopPayload</bpmn:targetRef></bpmn:dataInputAssociation>
+      <bpmn:standardLoopCharacteristics testBefore="true" loopMaximum="3">
+        <bpmn:loopCondition xsi:type="bpmn:tFormalExpression" language="http://www.w3.org/1999/XPath">getDataObject('Received Payload') = 'north &amp; west &lt;A17&gt;'</bpmn:loopCondition>
+      </bpmn:standardLoopCharacteristics>
+    </bpmn:sendTask>''')
+    contract = (fixture / 'contract.wsdl').read_text(encoding='utf-8')
+    contract = contract.replace('<wsdl:operation name="finish">',
+                                '<wsdl:operation name="sendLoop"><wsdl:input message="tns:OrderMessage"/></wsdl:operation>\\n'
+                                '    <wsdl:operation name="finish">', 1)
+    contract = contract.replace('<wsdl:operation name="finish">\\n',
+                                '<wsdl:operation name="sendLoop">\\n'
+                                '      <soap:operation soapAction="urn:raftdb:bpel:sendLoop"/>\\n'
+                                '      <wsdl:input><soap:body use="literal"/></wsdl:input>\\n'
+                                '    </wsdl:operation>\\n'
+                                '    <wsdl:operation name="finish">\\n', 1)
+    directory = work / 'standard-loop'
+    directory.mkdir()
+    source = directory / 'intake.bpmn'
+    source.write_text(model, encoding='utf-8')
+    (directory / 'contract.wsdl').write_text(contract, encoding='utf-8')
+    mapped = convert(mapper, source)
+    process = ET.fromstring(mapped)
+    loop = process.find(f'.//{BPEL}while')
+    assert loop is not None
+    assert loop.findtext(BPEL + 'condition') == "$ReceivedPayload = 'north & west <A17>' and $finalizeLoopCounter < 3"
+    assert loop.find(f'{BPEL}sequence/{BPEL}invoke').get('name') == 'finalize'
+    assert loop.find(f'{BPEL}sequence/{BPEL}assign/{BPEL}copy/{BPEL}from').get('expression') == '$finalizeLoopCounter + 1'
+    counter = process.find(f'{BPEL}variables/{BPEL}variable[@name="finalizeLoopCounter"]')
+    assert counter is not None and counter.get('type').endswith(':integer')
+    artifact = directory / 'intake.bpel'
+    artifact.write_bytes(mapped)
+
+    invalid = [
+        (model.replace('testBefore="true"', 'testBefore="false"'), 'pre-test standard loop'),
+        (model.replace(' loopMaximum="3"', ''), 'loopMaximum'),
+        (model.replace('loopMaximum="3"', 'loopMaximum="1001"'), 'loopMaximum'),
+        (model.replace('<bpmn:loopCondition xsi:type="bpmn:tFormalExpression" language="http://www.w3.org/1999/XPath">getDataObject(\'Received Payload\') = \'north &amp; west &lt;A17&gt;\'</bpmn:loopCondition>', ''), 'Expected one loopCondition'),
+    ]
+    reject_models(mapper, directory, invalid)
+    print('PASS: BPMN pre-test standard loop maps to a capped BPEL while with initialized counter and XPath condition')
+    return source, artifact
+
+
 def check_timers(mapper, fixture, work):
     model = (fixture / 'intake.bpmn').read_text(encoding='utf-8')
     model = model.replace('xmlns:tns=', 'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:tns=', 1)
