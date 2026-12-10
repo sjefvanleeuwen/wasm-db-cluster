@@ -116,6 +116,7 @@ inline Json projection(const ExecutionStep& result) {
   Json active = {{"activation",task.activation},{"element",task.element},{"inputs",values(task.inputs)}};
   if (!task.trigger.empty()) active["trigger"] = task.trigger;
   if (task.due) active["due"] = *task.due;
+  if (task.correlated) active["correlated"] = true;
   work.push_back(std::move(active));
  }
  for (const auto& event : result.trace)

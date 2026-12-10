@@ -70,6 +70,7 @@ void print(const Execution& engine, const ExecutionStep& step) {
   values(task.inputs);
   if (!task.trigger.empty()) std::cout << ",\"trigger\":" << json(task.trigger);
   if (task.due) std::cout << ",\"due\":" << *task.due;
+  if (task.correlated) std::cout << ",\"correlated\":true";
   std::cout << '}';
  }
  std::cout << "],\"complexWaitingForReset\":{";
@@ -115,6 +116,16 @@ void add(Values& values, const std::string& binding) {
  auto value = scalar(binding.substr(split+1));
  if (!values.emplace(std::move(name),std::move(value)).second)
   throw std::invalid_argument("duplicate BPMN variable");
+}
+
+Values bindings(std::istream& command) {
+ Values result;
+ std::string argument;
+ while (command >> std::ws && !command.eof()) {
+  if (!(command >> std::quoted(argument))) throw std::invalid_argument("invalid scalar argument");
+  add(result,argument);
+ }
+ return result;
 }
 
 std::uint64_t activation(const std::string& value) {
@@ -168,8 +179,11 @@ int main(int argc, char** argv) {
     std::istringstream command(line);
     std::string verb, argument;
     if (!(command >> verb)) continue;
-    if ((verb != "complete" && verb != "trigger" && verb != "fire") || !(command >> argument))
-     throw std::invalid_argument("expected complete ACTIVATION [NAME=VALUE ...], trigger ACTIVATION REF, or fire ACTIVATION TIME");
+    if (!(command >> argument)) throw std::invalid_argument("expected a BPMN command argument");
+    if (verb == "deliver") {
+     print(engine,engine.deliver(argument,bindings(command)));
+     continue;
+    }
     const auto id = activation(argument);
     if (verb == "trigger") {
      std::string extra;
@@ -186,12 +200,8 @@ int main(int argc, char** argv) {
      print(engine,engine.fire_timer(id,effective,effective));
      continue;
     }
-    Values outputs;
-    while (command >> std::ws && !command.eof()) {
-     if (!(command >> std::quoted(argument))) throw std::invalid_argument("invalid completion argument");
-     add(outputs,argument);
-    }
-    print(engine,engine.complete(id,outputs));
+    if (verb != "complete") throw std::invalid_argument("expected complete, trigger, fire or deliver");
+    print(engine,engine.complete(id,bindings(command)));
    } catch (const std::exception& failure) {
     std::cout << "{\"error\":" << json(failure.what()) << "}" << std::endl;
    }

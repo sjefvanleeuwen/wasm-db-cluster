@@ -53,6 +53,7 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     definition, publication = deploy('parallel.bpmn', 'parallel', 'parallel-package')
     race_definition, _ = deploy('event-based.bpmn', 'eventRace', 'event-package')
     timer_definition, _ = deploy('timer.bpmn', 'timerRace', 'timer-package')
+    correlation_definition, _ = deploy('correlation.bpmn', 'correlatedOrder', 'correlation-package')
     graph = {'id': 'parallel', 'version': 'v1', 'initial': 'done', 'steps': {'done': {}}}
     collision = {'op': 'workflowPublish', 'tenant': 'A', 'ik': 'token-compact-collision', 'graph': graph}
     assert request(collision, 409)['outcome'] == 'workflow-conflict'
@@ -93,6 +94,27 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     future_work = request(future_query)['state']['work'][1]
     assert request({**fire, 'instance': 'future-timer', 'activation': future_work['activation'],
                     'at': future_work['due'], 'ik': 'future-timer-fire'}, 409)['outcome'] == 'workflow-invalid'
+    correlation_pin = {**correlation_definition, 'instance': 'correlated-case'}
+    correlation_query = {'op': 'workflowState', 'tenant': 'A', 'instance': correlation_pin['instance']}
+    request({'op': 'workflowTokenStart', **correlation_pin, 'at': 100, 'ik': 'correlation-start',
+             'values': {'order': 'supplier-42', 'attempt': 1}})
+    amendment, listening = request(correlation_query)['state']['work']
+    request({'op': 'workflowTokenComplete', **correlation_pin, 'at': 200, 'ik': 'correlation-amendment',
+             'expected': 1, 'activation': amendment['activation'], 'values': {'newAttempt': 2}})
+    subscription = request(correlation_query)['state']
+    ack = {'op': 'workflowTokenDeliver', **correlation_pin, 'at': 300, 'ik': 'correlation-deliver',
+           'expected': 2, 'ref': 'acknowledgement',
+           'values': {'incomingOrder': 'supplier-42', 'incomingAttempt': 2}}
+    assert listening['correlated'] and subscription['work'] == [listening] and subscription['data']['attempt'] == 2
+    unbound = {key: value for key, value in ack.items() if key != 'values'}
+    unbound.update(op='workflowTokenTrigger', activation=subscription['work'][0]['activation'],
+                   ik='correlation-unbound')
+    assert request(unbound, 409)['outcome'] == 'workflow-invalid'
+    for reason, order, attempt in (('stale', 'supplier-42', 1), ('typed', 'supplier-42', '2'),
+                                   ('other', 'supplier-43', 2)):
+        incoming = {'incomingOrder': order, 'incomingAttempt': attempt}
+        assert request({**ack, 'values': incoming, 'ik': f'correlation-{reason}'}, 409)['outcome'] == 'workflow-invalid'
+    assert request(correlation_query)['state'] == subscription
     first, second = [task['activation'] for task in active['work']]
     finish_first = {'op': 'workflowTokenComplete', **pin, 'at': 200, 'ik': 'token-first',
                     'expected': 1, 'activation': first, 'values': {}}
@@ -115,6 +137,7 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     assert request(query)['state'] == marked
     assert request(race_query)['state'] == armed
     assert request(timer_query)['state'] == timer_armed
+    assert request(correlation_query)['state'] == subscription
     assert request(finish_first) == partial_receipt
     stale = {**finish_first, 'activation': second, 'ik': 'token-stale'}
     assert request(stale, 409)['outcome'] == 'workflow-conflict'
@@ -133,6 +156,11 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     timer_trace = {(event['type'], event['element']) for event in timer_done['trace']}
     assert timer_done['terminal'] and not timer_done['work']
     assert ('activity.timeout', 'deadline') in timer_trace and ('activity.discard', 'reply') in timer_trace
+    correlated_receipt = request(ack)
+    assert request(ack) == correlated_receipt
+    correlated = request(correlation_query)['state']
+    assert correlated['terminal'] and correlated['data']['attempt'] == 2
+    assert ('activity.catch', 'received') in {(event['type'], event['element']) for event in correlated['trace']}
 
     finish_second = {**finish_first, 'at': 300, 'ik': 'token-second', 'expected': 2, 'activation': second}
     last = request(finish_second)

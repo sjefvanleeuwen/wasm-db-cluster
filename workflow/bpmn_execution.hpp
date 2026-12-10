@@ -44,6 +44,7 @@ struct Work {
  Values inputs;
  std::string trigger;
  std::optional<Instant> due;
+ bool correlated = false;
 };
 
 enum class Status { ready, waiting, blocked, completed };
@@ -98,6 +99,7 @@ public:
  ExecutionStep start(const Values& input = {}, Instant effective = 0);
  ExecutionStep complete(std::uint64_t activation, const Values& output = {}, Instant effective = 0);
  ExecutionStep trigger(std::uint64_t activation, const std::string& reference, Instant effective = 0);
+ ExecutionStep deliver(const std::string& message, const Values& payload, Instant effective = 0);
  ExecutionStep fire_timer(std::uint64_t activation, Instant effective, Instant observed);
 };
 

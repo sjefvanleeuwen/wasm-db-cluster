@@ -36,6 +36,8 @@ static int execute_token(Host& host,const J& definition,const native_domain::Pol
  bpmn::ExecutionStep step;
  try{
   if(starting)step=execution.start(codec::values(body.at("values")),effective);
+  else if(op=="workflowTokenDeliver")
+   step=execution.deliver(body.at("ref").get<std::string>(),codec::values(body.at("values")),effective);
   else {
    const auto activation=codec::unsigned_number(body.at("activation"));
    if(op=="workflowTokenComplete")step=execution.complete(activation,codec::values(body.at("values")),effective);

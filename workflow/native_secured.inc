@@ -22,7 +22,8 @@ static bool uploading(const std::string& op){
 
 static bool token_mutation(const std::string& op){
 #if defined(RAFTDB_BPMN_EXECUTION)
- return op=="workflowTokenStart"||op=="workflowTokenComplete"||op=="workflowTokenTrigger"||op=="workflowTokenFire";
+ return op=="workflowTokenStart"||op=="workflowTokenComplete"||op=="workflowTokenTrigger"||
+        op=="workflowTokenFire"||op=="workflowTokenDeliver";
 #else
  (void)op;
  return false;
@@ -45,17 +46,19 @@ static J mutation_body(Db& db,J input){
  if(token_mutation(op)){
   namespace codec=raftdb::workflow::bpmn::checkpoint_json;
   const bool starting=op=="workflowTokenStart",trigger=op=="workflowTokenTrigger",fire=op=="workflowTokenFire";
+  const bool delivering=op=="workflowTokenDeliver";
   require(input.is_object()&&input.size()==(starting?10u:fire?11u:12u),"Invalid BPMN token command fields");
   for(const char* item:{"actor","tenant","instance","definition","version"})sec_name(input.at(item));
   native_domain::client_key(input.at("ik"));
   native_query::instant(input.at("at"));native_query::instant(input.at("ts"));
   if(!starting){
-   auto expected=codec::unsigned_number(input.at("expected")),work=codec::unsigned_number(input.at("activation"));
+   const auto expected=codec::unsigned_number(input.at("expected"));
+   const auto work=delivering?1:codec::unsigned_number(input.at("activation"));
    require(expected>0&&expected<SAFE&&work>0&&work<=SAFE,"Invalid BPMN revision or activation");
   }
-  if(trigger)require(input.at("ref").is_string()&&!input.at("ref").get_ref<const std::string&>().empty()&&
+  if(trigger||delivering)require(input.at("ref").is_string()&&!input.at("ref").get_ref<const std::string&>().empty()&&
                      input.at("ref").get_ref<const std::string&>().size()<=128,"Invalid BPMN trigger reference");
-  else if(!fire)(void)codec::values(input.at("values"));
+  if(!fire&&!trigger)(void)codec::values(input.at("values"));
   input.erase("ts");
   return input;
  }

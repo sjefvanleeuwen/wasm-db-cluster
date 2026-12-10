@@ -65,7 +65,7 @@ ReferenceKind attribute_reference(xmlNode* node, const std::string& field) {
  if (field=="default" || field=="inputDataRef" || field=="outputDataRef")
   return ReferenceKind::local_id;
  static const std::set<std::string> bpmn_qnames={
-  "attachedToRef","calledElement","conversationRef","correlationKeyRef","errorRef",
+  "attachedToRef","calledElement","conversationRef","correlationKeyRef","correlationPropertyRef","errorRef",
   "escalationRef","innerMessageFlowRef","innerParticipantRef","itemRef","itemSubjectRef",
   "messageRef","operationRef","outerMessageFlowRef","outerParticipantRef",
   "participantRef","partitionElementRef","processRef","signalRef"
@@ -78,7 +78,7 @@ ReferenceKind text_reference(xmlNode* node) {
  if (is(node,"flowNodeRef") || is(node,"sourceRef") || is(node,"targetRef"))
   return ReferenceKind::local_id;
  if (is(node,"incoming") || is(node,"outgoing") || is(node,"eventDefinitionRef") ||
-     is(node,"interfaceRef") || is(node,"messageFlowRef") || is(node,"operationRef") ||
+     is(node,"correlationPropertyRef") || is(node,"interfaceRef") || is(node,"messageFlowRef") || is(node,"operationRef") ||
      is(node,"participantRef")) return ReferenceKind::qualified;
  return ReferenceKind::none;
 }

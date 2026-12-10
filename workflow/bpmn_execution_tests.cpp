@@ -264,6 +264,33 @@ void timer(const std::filesystem::path& fixture) {
        event(signal,"flow.take","fulfil"),"a reply removes the durable timer");
  rejects([&] { replied.fire_timer(deadline,5350,5350); });
 }
+
+void correlation(const std::filesystem::path& fixture) {
+ const auto program = Program::load(fixture,"v1");
+ auto execution = Execution(program);
+ const std::string order = "R-123";
+ const auto started = execution.start({{"order",order},{"attempt",1.0}});
+ check(started.work.size()==2 && started.work[1].correlated,
+       "reply is already subscribed when the parallel amendment begins");
+ const auto armed = execution.complete(started.work[0].activation,{{"newAttempt",2.0}});
+ const auto message = "acknowledgement";
+ check(armed.status==Status::waiting && armed.work.size()==1 && armed.work[0].correlated &&
+       armed.work[0].trigger==message && armed.work[0].activation==started.work[1].activation &&
+       armed.data.at("attempt")==Scalar(2.0),
+       "correlation uses the updated process data objects");
+ const auto id = armed.work[0].activation;
+ auto reopened = Execution::restore(program,execution.checkpoint());
+ rejects([&] { reopened.trigger(id,message); });
+ rejects([&] { reopened.deliver(message,{{"incomingOrder",order}}); });
+ rejects([&] { reopened.deliver(message,{{"incomingOrder",order},{"incomingAttempt",1.0}}); });
+ rejects([&] { reopened.deliver(message,{{"incomingOrder",order},{"incomingAttempt",std::string("2")}}); });
+ rejects([&] { reopened.deliver(message,{{"incomingOrder",std::string("other")},{"incomingAttempt",2.0}}); });
+ check(reopened.snapshot().work[0].activation==id,"bad deliveries leave the subscribed activation pending");
+ const auto done = reopened.deliver(message,{{"incomingOrder",order},{"incomingAttempt",2.0}});
+ check(done.status==Status::completed && event(done,"activity.catch","received") &&
+       event(done,"flow.take","fulfilled"),"matching composite key resumes the process");
+ rejects([&] { reopened.deliver(message,{{"incomingOrder",order},{"incomingAttempt",2.0}}); });
+}
 }
 
 int main(int argc, char** argv) {
@@ -278,6 +305,7 @@ int main(int argc, char** argv) {
   complex_repeat(fixtures/"complex-repeat.bpmn");
   checkpoints(fixtures);
   timer(fixtures/"timer.bpmn");
+  correlation(fixtures/"correlation.bpmn");
  } catch (const std::exception& failure) {
   std::cerr << failure.what() << '\n';
   return 1;

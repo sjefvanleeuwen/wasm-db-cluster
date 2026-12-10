@@ -16,11 +16,18 @@ constexpr auto model_ns = "http://www.omg.org/spec/BPMN/20100524/MODEL";
 constexpr auto diagram_ns = "http://www.omg.org/spec/BPMN/20100524/DI";
 constexpr auto xpath_uri = "http://www.w3.org/1999/XPath";
 constexpr auto xsi_ns = "http://www.w3.org/2001/XMLSchema-instance";
+constexpr auto xsd_ns = "http://www.w3.org/2001/XMLSchema";
 constexpr std::size_t max_nodes = 256, max_flows = 512, max_live = 1024;
 constexpr std::size_t max_dispatches = 4096;
 
 enum class Kind { start, end, task, work, catch_event, receive, exclusive, parallel, inclusive, event_based, complex };
 enum class Trigger { message, signal };
+enum class ScalarType { boolean, number, string };
+
+struct Binding {
+ std::string context_variable, payload_variable;
+ std::optional<ScalarType> type;
+};
 
 struct Node {
  std::string id;
@@ -46,6 +53,7 @@ struct Process {
  std::map<std::string,std::size_t> node_ids, flow_ids;
  std::map<std::string,std::string> aliases;
  std::map<std::string,Trigger> triggers;
+ std::map<std::string,std::vector<Binding>> message_keys;
  std::size_t initial = 0;
 };
 
@@ -150,6 +158,16 @@ void check_value(const Scalar& value) {
   throw std::invalid_argument("BPMN strings must be UTF-8 and at most 8192 bytes");
 }
 
+bool matches_type(const Scalar& value, const std::optional<ScalarType>& type) {
+ if (!type) return true;
+ switch (*type) {
+ case ScalarType::boolean: return std::holds_alternative<bool>(value);
+ case ScalarType::number: return std::holds_alternative<double>(value);
+ case ScalarType::string: return std::holds_alternative<std::string>(value);
+ }
+ return false;
+}
+
 using Compiled = std::unique_ptr<xmlXPathCompExpr, decltype(&xmlXPathFreeCompExpr)>;
 
 std::string expression(xmlNode* node, const std::string& default_language) {
@@ -238,18 +256,25 @@ bool external(Kind kind) {
  return kind == Kind::work || kind == Kind::catch_event || kind == Kind::receive;
 }
 
-std::string trigger_reference(xmlNode* node, const Process& process, Trigger type) {
- const auto value = attr(node,type == Trigger::message ? "messageRef" : "signalRef");
+std::pair<std::string,std::string> qname(xmlNode* node, const std::string& value) {
+ const auto target = attr(xmlDocGetRootElement(node->doc),"targetNamespace");
  const auto separator = value.find(':');
- auto id = value;
- if (separator != std::string::npos) {
-  const auto prefix = value.substr(0,separator);
-  const auto* ns = xmlSearchNs(node->doc,node,BAD_CAST prefix.c_str());
-  const auto target = attr(xmlDocGetRootElement(node->doc),"targetNamespace");
-  if (!ns || !xmlStrEqual(ns->href,BAD_CAST target.c_str()))
-   reject(node,"event must reference a local trigger definition");
-  id = value.substr(separator+1);
- }
+ if (separator == std::string::npos) return {target,value};
+ const auto prefix = value.substr(0,separator);
+ const auto* ns = xmlSearchNs(node->doc,node,BAD_CAST prefix.c_str());
+ if (!ns || !ns->href) reject(node,"unbound BPMN QName");
+ return {reinterpret_cast<const char*>(ns->href),value.substr(separator+1)};
+}
+
+std::string local_reference(xmlNode* node, const std::string& value) {
+ const auto [ns,id] = qname(node,value);
+ if (ns != attr(xmlDocGetRootElement(node->doc),"targetNamespace") || !identifier(id))
+  reject(node,"expected a local BPMN reference");
+ return id;
+}
+
+std::string trigger_reference(xmlNode* node, const Process& process, Trigger type) {
+ const auto id = local_reference(node,attr(node,type == Trigger::message ? "messageRef" : "signalRef"));
  const auto found = process.triggers.find(id);
  if (found == process.triggers.end() || found->second != type)
   reject(node,"event must reference a local trigger definition of the corresponding type");
@@ -368,6 +393,92 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
   reject(element,"complex gateway needs an XPath activation condition");
 }
 
+std::string variable_path(xmlNode* owner, const char* field, const std::string& language) {
+ const auto children = elements(owner);
+ if (children.size() != 1 || !is(children.front(),field))
+  reject(owner,std::string("expected one ") + field + " correlation expression");
+ const auto path = expression(children.front(),language);
+ const auto key = path.substr(1);
+ if (path.front() != '$' || !identifier(key))
+  reject(owner,"correlation expression must reference one scalar XPath variable");
+ return key;
+}
+
+std::optional<ScalarType> correlation_type(xmlNode* property) {
+ const auto declared = attr(property,"type");
+ if (declared.empty()) return std::nullopt;
+ const auto [ns,kind] = qname(property,declared);
+ if (ns == xsd_ns) {
+  if (kind == "boolean") return ScalarType::boolean;
+  if (kind == "double") return ScalarType::number;
+  if (kind == "string") return ScalarType::string;
+ }
+ reject(property,"correlation property type must be XML Schema boolean, double, or string");
+}
+
+void load_correlation(Process& model, xmlNode* subscription, xmlNode* collaboration,
+                      const std::map<std::string,xmlNode*>& properties, const std::string& language) {
+ if (!subscription) {
+  if (collaboration || !properties.empty())
+   reject(collaboration ? collaboration : properties.begin()->second,"an executable scalar correlation subscription is required");
+  return;
+ }
+ if (!collaboration) reject(subscription,"correlation key must be declared in a local collaboration");
+ const auto key_id = local_reference(subscription,attr(subscription,"correlationKeyRef"));
+ xmlNode* key = nullptr;
+ std::size_t participants = 0;
+ for (auto* child : elements(collaboration)) {
+  if (is(child,"correlationKey") && !key && attr(child,"id") == key_id) key = child;
+  else if (is(child,"participant") && elements(child).empty()) {
+   const auto target = attr(child,"processRef");
+   if (!target.empty()) {
+    if (local_reference(child,target) != model.id)
+     reject(child,"correlation collaboration must reference the executable process in this document");
+    ++participants;
+   }
+  } else if (is(child,"messageFlow") && elements(child).empty()) continue;
+  else reject(child,"unsupported correlation collaboration element");
+ }
+ if (!key || participants != 1) reject(collaboration,"declare one executable participant and its correlation key");
+ std::map<std::string,std::string> context;
+ for (auto* binding : elements(subscription)) {
+  if (!is(binding,"correlationPropertyBinding")) reject(binding,"expected a correlation property binding");
+  const auto id = local_reference(binding,attr(binding,"correlationPropertyRef"));
+  const auto variable = variable_path(binding,"dataPath",language);
+  const auto alias = model.aliases.find(variable);
+  if (alias == model.aliases.end()) reject(binding,"correlation binding must address a process data object");
+  if (!context.emplace(id,alias->second).second) reject(binding,"duplicate correlation property binding");
+ }
+ std::set<std::string> members;
+ for (auto* ref : elements(key)) {
+  if (!is(ref,"correlationPropertyRef")) reject(ref,"expected a correlation property reference");
+  const auto id = local_reference(ref,trim(xml::content(ref)));
+  if (!members.insert(id).second || !context.count(id) || !properties.count(id))
+   reject(key,"correlation key requires a unique local property and binding for every member");
+  auto* property = properties.at(id);
+  const auto type = correlation_type(property);
+  std::set<std::string> messages;
+  for (auto* path : elements(property)) {
+   if (!is(path,"correlationPropertyRetrievalExpression"))
+    reject(path,"expected a correlation property retrieval expression");
+   const auto message = trigger_reference(path,model,Trigger::message);
+   if (!messages.insert(message).second)
+    reject(path,"duplicate retrieval expression for a message");
+   model.message_keys[message].push_back({context.at(id),variable_path(path,"messagePath",language),type});
+  }
+  if (messages.empty()) reject(property,"correlation property requires a retrieval expression");
+ }
+ if (members.empty() || members.size() != context.size() || members.size() != properties.size())
+  reject(subscription,"correlation subscription must bind exactly the properties of one key");
+ for (const auto& [message,bindings] : model.message_keys) {
+  if (bindings.size() != members.size())
+   reject(key,"each correlated message needs retrieval expressions for every key member");
+  if (std::none_of(model.nodes.begin(),model.nodes.end(),[&](const Node& node) {
+      return node.trigger_type == Trigger::message && node.trigger == message;
+     })) reject(key,"correlated message must have a receive activity in the process");
+ }
+}
+
 Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xml) {
  const auto inspection = bundle.inspect();
  if (!inspection.diagnostics.empty()) {
@@ -376,10 +487,13 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
  }
  const auto doc = xml::parse(source_xml);
  auto* definitions = xmlDocGetRootElement(doc.get());
- xmlNode* process = nullptr;
+ xmlNode *process = nullptr, *collaboration = nullptr, *subscription = nullptr;
+ std::map<std::string,xmlNode*> properties;
  Process result;
  for (auto* child : elements(definitions)) {
   if (is(child,"process") && !process) process = child;
+  else if (is(child,"collaboration") && !collaboration) collaboration = child;
+  else if (is(child,"correlationProperty")) properties.emplace(required_id(child),child);
   else if (is(child,"extension")) {
    const auto required = attr(child,"mustUnderstand");
    if (!required.empty() && required != "false" && required != "0")
@@ -405,6 +519,7 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
  std::size_t starts = 0, ends = 0;
  for (auto* child : elements(process)) {
   if (is(child,"sequenceFlow")) flows.push_back(child);
+  else if (is(child,"correlationSubscription") && !subscription) subscription = child;
   else if (is(child,"dataObjectReference")) aliases.push_back(child);
   else if (is(child,"dataObject")) {
    const auto collection = attr(child,"isCollection");
@@ -437,6 +552,7 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
   result.aliases.emplace(required_id(alias),target);
  }
  for (std::size_t i = 0; i < nodes.size(); ++i) node_details(nodes[i],result,result.nodes[i],language);
+ load_correlation(result,subscription,collaboration,properties,language);
  for (auto* flow : flows) {
   const auto id = required_id(flow);
   const auto source = node_ids.find(attr(flow,"sourceRef"));
@@ -651,8 +767,10 @@ struct Execution::Impl {
   ExecutionStep result{Status::ready, std::move(trace), {}, {}, current.data, {}};
   for (std::size_t i = 0; i < current.tokens.size(); ++i)
    if (current.tokens[i]) result.tokens.emplace(model.flows[i].id,current.tokens[i]);
-  for (const auto& [activation, work] : current.work)
-   result.work.push_back({activation,model.nodes[work.node].id,work.inputs,model.nodes[work.node].trigger,work.due});
+  for (const auto& [activation, work] : current.work) {
+   const auto& node = model.nodes[work.node];
+   result.work.push_back({activation,node.id,work.inputs,node.trigger,work.due,model.message_keys.count(node.trigger)!=0});
+  }
   for (const auto& [index,consumed] : current.resetting) {
    auto& marked = result.complex_waiting_for_reset[model.nodes[index].id];
    for (auto flow : consumed) marked.push_back(model.flows[flow].id);
@@ -912,6 +1030,31 @@ ExecutionStep Execution::trigger(std::uint64_t activation, const std::string& re
  const auto& node = impl_->model.nodes[work->second.node];
  if (node.trigger.empty() || node.trigger != reference)
   throw std::invalid_argument("unexpected trigger for " + node.id);
+ if (impl_->model.message_keys.count(reference))
+  throw std::invalid_argument("use a correlated message delivery for " + node.id);
+ return impl_->resolve_event(activation,effective);
+}
+
+ExecutionStep Execution::deliver(const std::string& message, const Values& payload, Instant effective) {
+ const auto key = impl_->model.message_keys.find(message);
+ if (key == impl_->model.message_keys.end() || payload.size() > max_nodes)
+  throw std::invalid_argument("no correlation key for this BPMN message");
+ for (const auto& binding : key->second) {
+  const auto incoming = payload.find(binding.payload_variable);
+  const auto expected = impl_->state.data.find(binding.context_variable);
+  if (incoming == payload.end() || expected == impl_->state.data.end())
+   throw std::invalid_argument("BPMN message correlation key is incomplete");
+  check_value(incoming->second);
+  if (!matches_type(incoming->second,binding.type) || incoming->second != expected->second)
+   throw std::invalid_argument("BPMN message correlation key does not match");
+ }
+ std::uint64_t activation = 0;
+ for (const auto& [id,work] : impl_->state.work) {
+  if (impl_->model.nodes[work.node].trigger != message) continue;
+  if (activation) throw std::invalid_argument("BPMN message delivery matches more than one activation");
+  activation = id;
+ }
+ if (!activation) throw std::invalid_argument("no BPMN activation for this message");
  return impl_->resolve_event(activation,effective);
 }
 
