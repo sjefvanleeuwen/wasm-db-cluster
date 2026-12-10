@@ -34,6 +34,6 @@ printf '123456\n' | "$test_driver" seal "$module" "$serial" > "$state/original"
 # Restore the independent token-state copy and verify both key generations.
 (
   export SOFTHSM2_CONF="$state/backup/softhsm.conf"
-  { printf '123456\n'; cat "$state/rotated" "$state/original"; } | "$test_driver" verify "$module" "$serial"
+  { printf '123456\n'; cat "$state/rotated" "$state/original"; } | "$test_driver" restore "$module" "$serial"
 )
 printf '%s\n' 'PASS: persistent PKCS#11 wrapping keys, concurrent sessions, protected attributes, rewrap, token-state restore and retired-version rejection'
