@@ -178,7 +178,7 @@ static J read(Db& db,const J& body,const std::string& actor,const Policy& policy
  const auto base=active_publication(db,draft,revision);
  if(base.is_null())return nullptr;
  const auto parts=native_ontology::definition_parts(db,key,draft.at("parts").get<int>(),fence);
- const auto candidate=native_ontology::definition(native_ontology::assemble(parts));
+ const auto candidate=native_ontology::draft_definition(native_ontology::assemble(parts),draft);
  J conflicts=J::array();
  const auto prefix=native_ontology::key(draft,"catalog")+":";
  for(const auto& [id,identity]:candidate.stable){

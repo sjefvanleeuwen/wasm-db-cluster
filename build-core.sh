@@ -21,6 +21,7 @@ python3 native-raft-tests.py core-dist/raftdb-raft-local core-dist/raftdb-local 
 python3 native-client-tests.py core-dist/raftdb-raft-local
 python3 native-client-tests.py core-dist/raftdb-raft-local --ontology-catalog
 python3 native-client-tests.py core-dist/raftdb-raft-local --ontology-schema
+python3 native-client-tests.py core-dist/raftdb-raft-local --ontology-interchange
 python3 native-client-tests.py core-dist/raftdb-raft-local --ontology-dependencies
 python3 native-client-tests.py core-dist/raftdb-raft-local --ontology-impact
 "${CXX:-clang++}" -O2 -std=c++17 -DRAFTDB_DYNAMIC_MEMBERSHIP native-raft-runtime.cpp raft-node.cpp query-kernel.cpp -pthread -lsqlite3 -lssl -lcrypto -o core-dist/raftdb-raft-dynamic

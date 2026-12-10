@@ -1071,8 +1071,9 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
   const bool inferenceLookup=native_ontology_reasoning::lookup(op);
   const bool impactLookup=native_ontology_impact::lookup(op);
   const bool migrationLookup=native_ontology_migration::lookup(op);
+  const bool validationLookup=native_ontology_validation::lookup(op);
   bool reading=op=="query"||op=="export"||catalogLookup||schemaLookup||assertionLookup||dependencyLookup||
-               inferenceLookup||impactLookup||migrationLookup;
+               inferenceLookup||impactLookup||migrationLookup||validationLookup;
   if(b.contains("actor")||b.contains("ts")||b.contains("lc"))throw std::runtime_error("Reserved field");
   J cmd={{"actor",actor},{"ts",ts}};
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
@@ -1094,6 +1095,7 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
    else if(inferenceLookup)b=native_ontology_reasoning::lookup_body(b);
    else if(impactLookup)b=native_ontology_impact::lookup_body(b);
    else if(migrationLookup)b=native_ontology_migration::lookup_body(b);
+   else if(validationLookup)b=native_ontology_validation::lookup_body(b);
    else if(b.contains("view")){
     const bool snapshot=b.size()==4&&b.contains("at");
     const bool interval=b.size()==5&&b.contains("from")&&b.contains("to");
@@ -1241,6 +1243,11 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
   if(native_ontology_reasoning::lookup(b.at("op").get<std::string>())){
    if(!policy.tenant_is(b.at("tenant").get<std::string>()))return client_error(403,"Authorization denied");
    return client_result(200,native_ontology_reasoning::read(node->db,b,policy,dataRev,from,to,historical));
+  }
+  if(native_ontology_validation::lookup(b.at("op").get<std::string>())){
+   auto report=native_ontology_validation::read(node->db,b,policy,dataRev,b.at("at").get<I>());
+   return report.is_null()?client_error(403,"Complete tenant-scoped validation access required"):
+    client_result(200,std::move(report));
   }
   if(b.contains("view"))return client_materialized_view(b,{dataRev,from,to,snapshot},policy);
   bool exporting=b.at("op")=="export";

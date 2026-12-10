@@ -1,0 +1,138 @@
+#pragma once
+
+namespace native_ontology_validation {
+using native_query::J;
+using native_query::require;
+using native_domain::Policy;
+
+static bool lookup(const std::string& op){return op=="ontologyValidateSnapshot";}
+
+static J lookup_body(const J& input){
+ const bool pinned=input.contains("revision");
+ require(input.size()==6+pinned,"Invalid ontology snapshot validation fields");
+ const auto facts=input.at("facts").get<std::string>();
+ require(facts=="asserted"||facts=="entailed","Select asserted or entailed relationship facts");
+ auto result=native_ontology_assertions::version_key_body(input);
+ result["op"]=input.at("op");
+ result["at"]=native_query::instant(input.at("at"));
+ result["facts"]=facts;
+ if(pinned){
+  const auto& revision=input.at("revision");
+  require(revision.is_number_integer()&&revision.get<double>()>=0&&revision.get<double>()<=SAFE,
+          "Invalid ontology validation revision");
+  result["revision"]=revision.get<I>();
+ }
+ return result;
+}
+
+static std::set<std::pair<std::string,std::string>> class_memberships(const J& definition){
+ using native_query::Rows;
+ Rows instances,parents;
+ for(const auto& type:definition.at("classes"))
+  instances.push_back({{{"entity",type.at("id")},{"type",type.at("id")}},double(-TIME),INF});
+ for(const auto& rule:definition.at("rules")){
+  if(rule.at("kind")=="subclass")
+   parents.push_back({{{"child",rule.at("child")},{"parent",rule.at("parent")}},double(-TIME),INF});
+ }
+ std::set<std::pair<std::string,std::string>> result;
+ for(const auto& row:native_query::ontology_closure(instances,parents,false))
+  result.emplace(row.values.at("entity").get<std::string>(),row.values.at("type").get<std::string>());
+ return result;
+}
+
+static std::vector<std::string> focus_entities(Db& db,const std::string& table,const std::string& tenant,I rev,I at){
+ Statement query(db.db,"SELECT entity_key FROM temporal_versions WHERE relation=? AND tx_from<=? "
+  "AND (tx_to IS NULL OR tx_to>?) AND valid_from<=? AND (valid_to IS NULL OR valid_to>?) "
+  "AND json_extract(value_json,'$.tenant')=? ORDER BY entity_key");
+ query.text(1,table);query.integer(2,rev);query.integer(3,rev);query.integer(4,at);
+ query.integer(5,at);query.text(6,tenant);
+ std::vector<std::string> result;
+ while(query.row()){
+  require(result.size()<1000,"Ontology validation focus node limit");
+  result.push_back(query.str(0));
+ }
+ return result;
+}
+
+static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
+ const auto tenant=body.at("tenant").get<std::string>();
+ if(!policy.tenant_is(tenant))return nullptr;
+ const auto published=native_ontology::record(db,native_ontology::versions,native_ontology::version_key(body),revision);
+ require(published.contains("shapes"),"Catalog version has no imported SHACL shapes");
+ const auto& definition=published.at("definition");
+ const bool entailed=body.at("facts")=="entailed";
+ if(!policy.complete_read(native_ontology_assertions::assertion_policy)||
+    !policy.complete_read(native_ontology_assertions::endpoint_policy)||
+    !policy.complete_read(native_ontology_reasoning::rule_policy)||
+    (entailed&&!policy.complete_read(native_ontology_reasoning::inference_policy)))return nullptr;
+
+ const auto schema=native_ontology::record(db,native_ontology_schema::adoptions,native_ontology::version_key(body),revision);
+ require(!schema.is_null(),"Catalog schema is not adopted at this revision");
+ const auto& classes=schema.at("classes");
+ for(auto item=classes.begin();item!=classes.end();++item)
+  if(!policy.complete_read(item.value().at("relation").get<std::string>()))return nullptr;
+
+ const auto terms=native_ontology_reasoning::relationship_terms(published);
+ const auto classes_by_type=class_memberships(definition);
+ std::map<std::string,std::vector<std::string>> concrete_instances;
+ std::map<std::string,std::set<std::string>> instances;
+ const auto members=[&](const std::string& target)->const std::set<std::string>&{
+  auto [found,inserted]=instances.try_emplace(target);
+  if(!inserted)return found->second;
+  for(auto item=classes.begin();item!=classes.end();++item){
+   if(!classes_by_type.count({item.key(),target}))continue;
+   auto [concrete,first]=concrete_instances.try_emplace(item.key());
+   if(first)concrete->second=focus_entities(db,item.value().at("relation").get<std::string>(),tenant,revision,at);
+   found->second.insert(concrete->second.begin(),concrete->second.end());
+   require(found->second.size()<=1000,"Ontology validation focus node limit");
+  }
+  return found->second;
+ };
+ std::set<std::string> outputs;
+ for(const auto& shape:published.at("shapes"))outputs.insert(shape.at("predicate").get<std::string>());
+ native_ontology_reasoning::ProofInput input;
+ if(entailed)native_ontology_reasoning::compile_rules(input,body,published,terms,nullptr,false);
+ const auto needed=native_ontology_reasoning::reduce_to_outputs(input,outputs);
+ if(!outputs.empty())native_ontology_reasoning::load_facts(input,db,body,nullptr,revision,double(at),double(at)+1,false,needed);
+ const auto facts=entailed?native_ontology_reasoning::close(input):std::move(input.facts);
+ std::map<std::pair<std::string,std::string>,std::set<std::string>> objects;
+ for(const auto& fact:facts)
+  if(outputs.count(fact.predicate))objects[{fact.predicate,fact.subject}].insert(fact.object);
+
+ J results=J::array();
+ std::size_t checks=0;
+ for(const auto& shape:published.at("shapes")){
+  const auto target=shape.at("class").get<std::string>();
+  const auto predicate=shape.at("predicate").get<std::string>();
+  const auto range=terms.at(predicate).at("target").get<std::string>();
+  for(const auto& subject:members(target)){
+   require(++checks<=1000,"Ontology validation check limit");
+   const auto values=objects.find({predicate,subject});
+   const auto count=values==objects.end()?0:values->second.size();
+   auto fail=[&](const std::string& component,J addition){
+    J issue={{"shape",shape.at("id")},{"shapeIri",shape.at("shapeIri")},{"focus",subject},
+             {"predicate",predicate},{"component",native_ontology_interchange::iri(native_ontology_interchange::shacl,component.c_str())}};
+    issue.update(addition);
+    results.push_back(std::move(issue));
+   };
+   if(shape.contains("minCount")&&count<shape.at("minCount").get<std::size_t>())
+    fail("MinCountConstraintComponent",{{"observed",count},{"minCount",shape.at("minCount")}});
+   if(shape.contains("maxCount")&&count>shape.at("maxCount").get<std::size_t>())
+    fail("MaxCountConstraintComponent",{{"observed",count},{"maxCount",shape.at("maxCount")}});
+   if(count&&shape.contains("valueClass")&&
+      !classes_by_type.count({range,shape.at("valueClass").get<std::string>()})){
+    const auto& accepted=members(shape.at("valueClass").get<std::string>());
+    for(const auto& object:values->second){
+     if(accepted.count(object))continue;
+     require(results.size()<4000,"Ontology validation result limit");
+     fail("ClassConstraintComponent",{{"value",object},{"class",range},{"valueClass",shape.at("valueClass")}});
+    }
+   }
+  }
+ }
+ return {{"tenant",tenant},{"catalog",body.at("catalog")},{"version",body.at("version")},
+         {"publicationRevision",published.at("publicationRevision")},{"schemaRevision",schema.at("schemaRevision")},
+         {"revision",revision},{"at",at},{"facts",body.at("facts")},{"checked",checks},{"conforms",results.empty()},
+         {"results",std::move(results)}};
+}
+}

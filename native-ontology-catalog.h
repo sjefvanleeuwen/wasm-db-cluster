@@ -3,6 +3,7 @@
 // outside the public relation grammar, so generic writes and scans cannot
 // bypass this command handler. Existing snapshots carry their full history.
 #include "raft-pipe-codec.h"
+#include "native-ontology-interchange.h"
 
 namespace native_ontology {
 using native_query::J;
@@ -19,13 +20,20 @@ constexpr const char* drafts="@ontology/drafts";
 constexpr const char* parts="@ontology/parts";
 constexpr const char* versions="@ontology/versions";
 constexpr const char* identities="@ontology/term-identities";
+constexpr const char* rdf_identities="@ontology/term-iris";
 
 static bool mutation(const std::string& op){
  return op=="ontologyDraft"||op=="ontologyPart"||op=="ontologyValidate"||
         op=="ontologyReview"||op=="ontologyPublish";
 }
 static bool lookup(const std::string& op){
- return op=="ontologyGet"||op=="ontologyDraftStatus";
+ return op=="ontologyGet"||op=="ontologyDraftStatus"||op=="ontologyInterchangePreview"||op=="ontologyExport";
+}
+static std::string interchange_format(const J& value){
+ const auto result=value.get<std::string>();
+ require(result==native_ontology_interchange::jsonld_format||result==native_ontology_interchange::nquads_format,
+         "Unsupported ontology interchange format");
+ return result;
 }
 static std::string text(const J& value,std::size_t limit){
  require(value.is_string(),"Expected catalog text");
@@ -36,7 +44,7 @@ static std::string text(const J& value,std::size_t limit){
 }
 static J mutation_body(const J& input){
  const auto op=input.at("op").get<std::string>();
- const std::size_t extra=op=="ontologyDraft"?4:op=="ontologyPart"?2:0;
+ const std::size_t extra=op=="ontologyDraft"?4+input.contains("format"):op=="ontologyPart"?2:0;
  require(input.size()==6+extra,"Invalid catalog command fields");
  J body={{"op",op},{"actor",sec_name(input.at("actor"))},{"ik",native_domain::client_key(input.at("ik"))},
          {"tenant",sec_name(input.at("tenant"))},{"draft",sec_name(input.at("draft"))}};
@@ -45,6 +53,7 @@ static J mutation_body(const J& input){
   body["version"]=sec_name(input.at("version"));
   body["parts"]=count(input.at("parts"),1,max_parts);
   body["source"]=text(input.at("source"),128);
+  if(input.contains("format"))body["format"]=interchange_format(input.at("format"));
  }else if(op=="ontologyPart"){
   body["index"]=count(input.at("index"),0,max_parts-1);
   auto hex=text(input.at("hex"),2*max_part_bytes);
@@ -57,12 +66,13 @@ static J mutation_body(const J& input){
 static J lookup_body(const J& input){
  const auto op=input.at("op").get<std::string>();
  auto tenant=sec_name(input.at("tenant"));
- if(op=="ontologyDraftStatus"){
+ if(op=="ontologyDraftStatus"||op=="ontologyInterchangePreview"){
   require(input.size()==3,"Invalid catalog draft lookup");
   return {{"op",op},{"tenant",tenant},{"draft",sec_name(input.at("draft"))}};
  }
  const bool pinned=input.contains("revision");
- require(op=="ontologyGet"&&input.size()==(pinned?5u:4u),"Invalid catalog version lookup");
+ const bool exporting=op=="ontologyExport";
+ require((op=="ontologyGet"||exporting)&&input.size()==4+pinned+exporting,"Invalid catalog version lookup");
  J body={{"op",op},{"tenant",tenant},{"catalog",sec_name(input.at("catalog"))},
          {"version",sec_name(input.at("version"))}};
  if(pinned){
@@ -71,6 +81,7 @@ static J lookup_body(const J& input){
           "Invalid catalog revision");
   body["revision"]=revision.get<I>();
  }
+ if(exporting)body["format"]=interchange_format(input.at("format"));
  return body;
 }
 static bool allowed(const Policy& policy,const J& body){
@@ -79,8 +90,8 @@ static bool allowed(const Policy& policy,const J& body){
  const auto& op=body.at("op");
  if(op=="ontologyReview")return policy.has_role("ontology-reviewer");
  if(op=="ontologyPublish")return policy.has_role("ontology-publisher");
- if(op=="ontologyGet"&&policy.has_role("ontology-reader"))return true;
- if(op=="ontologyDraftStatus"||op=="ontologyGet")
+ if((op=="ontologyGet"||op=="ontologyExport")&&policy.has_role("ontology-reader"))return true;
+ if(lookup(op.get<std::string>()))
   return policy.has_role("ontology-author")||policy.has_role("ontology-reviewer")||policy.has_role("ontology-publisher");
  return policy.has_role("ontology-author");
 }
@@ -136,6 +147,8 @@ static std::string assemble(const std::vector<std::string>& chunks){
 struct Definition {
  J terms;
  std::map<std::string,J> stable;
+ J interchange;
+ J shapes;
 };
 struct UnsupportedMinimumCardinality {};
 
@@ -230,6 +243,34 @@ static Definition definition(const std::string& source){
  return result;
 }
 
+static Definition draft_definition(const std::string& source,const J& draft){
+ if(!draft.contains("format"))return definition(source);
+ auto dataset=native_ontology_interchange::parse(source,draft.at("format").get<std::string>());
+ auto model=native_ontology_interchange::compile(dataset);
+ auto result=definition(model.definition.dump());
+ result.interchange={{"dataset",native_ontology_interchange::expanded_jsonld(dataset)},
+                     {"identifiers",std::move(model.identifiers)}};
+ result.shapes=std::move(model.shapes);
+ return result;
+}
+
+static bool collect_rdf_identities(Db& db,const J& draft,const Definition& catalog,I revision,
+                                   std::vector<std::pair<std::string,J>>& updates){
+ if(catalog.interchange.is_null())return true;
+ const auto prefix=key(draft,"catalog")+":";
+ const auto& ids=catalog.interchange.at("identifiers");
+ for(auto item=ids.begin();item!=ids.end();++item){
+  const auto identifier=item.value().get<std::string>();
+  const J binding={{"id",item.key()},{"iri",identifier}};
+  for(const auto& index:{prefix+"id:"+item.key(),prefix+"iri:"+identifier}){
+   auto prior=record(db,rdf_identities,index,revision);
+   if(prior.is_null())updates.emplace_back(index,binding);
+   else if(prior!=binding)return false;
+  }
+ }
+ return true;
+}
+
 static int reject(Host& host,const char* outcome){
  host.outcome=outcome;
  return 1;
@@ -245,7 +286,9 @@ static int execute(Host& host){
  if(op=="ontologyDraft"){
   J candidate={{"tenant",body.at("tenant")},{"draft",body.at("draft")},{"catalog",body.at("catalog")},
                {"version",body.at("version")},{"parts",body.at("parts")},{"source",body.at("source")}};
+  if(body.contains("format"))candidate["format"]=body.at("format");
   if(!draft.is_null()){
+   if(draft.value("format","")!=candidate.value("format",""))return reject(host,"rejected: ontology catalog conflict");
    for(auto item=candidate.begin();item!=candidate.end();++item)
     if(draft.at(item.key())!=item.value())return reject(host,"rejected: ontology catalog conflict");
    return 0;
@@ -279,17 +322,19 @@ static int execute(Host& host){
  auto source=assemble(definition_parts(host.db,id,size,host.previous));
  if(source.empty())return reject(host,"rejected: incomplete ontology draft");
  Definition catalog;
- try{catalog=definition(source);}
+ try{catalog=draft_definition(source,draft);}
  catch(const UnsupportedMinimumCardinality&){return reject(host,"rejected: minimum relationship cardinality unsupported");}
  catch(const std::exception&){return reject(host,"rejected: invalid ontology definition");}
  const auto prefix=key(draft,"catalog")+":";
- std::vector<std::pair<std::string,J>> new_terms;
+ std::vector<std::pair<std::string,J>> new_terms,new_rdf_ids;
  for(const auto& [term,identity]:catalog.stable){
   const auto term_id=prefix+term;
   const auto prior=record(host.db,identities,term_id,host.previous);
   if(prior.is_null())new_terms.emplace_back(term_id,identity);
   else if(prior!=identity)return reject(host,"rejected: ontology catalog conflict");
  }
+ if(!collect_rdf_identities(host.db,draft,catalog,host.previous,new_rdf_ids))
+  return reject(host,"rejected: ontology catalog conflict");
  if(op=="ontologyValidate"){
   if(draft.contains("validatedAt"))return 0;
   draft["validator"]=actor;
@@ -300,28 +345,70 @@ static int execute(Host& host){
  const auto published_id=version_key(draft);
  const auto published=record(host.db,versions,published_id,host.previous);
  if(!published.is_null()){
-  if(published.at("source")!=draft.at("source")||published.at("definition")!=catalog.terms)
+  if(published.at("source")!=draft.at("source")||published.at("definition")!=catalog.terms||
+     published.value("interchange",J(nullptr))!=catalog.interchange||published.value("shapes",J(nullptr))!=catalog.shapes)
    return reject(host,"rejected: ontology catalog conflict");
   return 0;
  }
  for(const auto& [term,identity]:new_terms)store(host,identities,term,identity);
- const J version={{"tenant",draft.at("tenant")},{"catalog",draft.at("catalog")},
+ for(const auto& [term,identity]:new_rdf_ids)store(host,rdf_identities,term,identity);
+ J version={{"tenant",draft.at("tenant")},{"catalog",draft.at("catalog")},
        {"version",draft.at("version")},{"source",draft.at("source")},{"author",draft.at("author")},
        {"reviewer",draft.at("reviewer")},{"publisher",actor},{"publicationRevision",host.revision},
        {"definition",std::move(catalog.terms)}};
+ if(!catalog.interchange.is_null()){
+  version["interchange"]=std::move(catalog.interchange);
+  version["shapes"]=std::move(catalog.shapes);
+ }
  store(host,versions,published_id,version);
  native_ontology_dependencies::catalog_published(host,version);
  return 0;
 }
 static J read(Db& db,const J& body,I revision){
- if(body.at("op")=="ontologyGet")
+ const auto& op=body.at("op");
+ if(op=="ontologyGet")
   return record(db,versions,version_key(body),revision);
+ if(op=="ontologyExport"){
+  auto published=record(db,versions,version_key(body),revision);
+  if(!published.contains("interchange"))return nullptr;
+  const auto& dataset=published.at("interchange").at("dataset");
+  const auto& format=body.at("format");
+  J document=dataset;
+  if(format==native_ontology_interchange::nquads_format){
+   auto quads=native_ontology_interchange::expanded_jsonld(dataset.dump());
+   document=native_ontology_interchange::print_nquads(quads);
+  }
+  return {{"tenant",body.at("tenant")},{"catalog",body.at("catalog")},{"version",body.at("version")},
+          {"publicationRevision",published.at("publicationRevision")},{"format",format},{"document",std::move(document)}};
+ }
  const auto id=key(body,"draft");
  auto draft=record(db,drafts,id,revision);
  if(draft.is_null())return draft;
  const auto chunks=definition_parts(db,id,count(draft.at("parts"),1,max_parts),revision);
  draft["partsReceived"]=std::count_if(chunks.begin(),chunks.end(),[](const std::string& s){return !s.empty();});
- if(draft.contains("validatedAt"))draft["definition"]=definition(assemble(chunks)).terms;
+ if(op=="ontologyInterchangePreview"){
+  require(draft.contains("format"),"Expected an RDF interchange draft");
+  const auto source=assemble(chunks);
+  if(source.empty())return {{"supported",nullptr},{"diagnostic","RDF draft is incomplete"}};
+  try{
+   const auto catalog=draft_definition(source,draft);
+   std::vector<std::pair<std::string,J>> new_rdf_ids;
+   if(!collect_rdf_identities(db,draft,catalog,revision,new_rdf_ids))
+    return {{"supported",false},{"diagnostic","RDF stable ID or IRI conflicts with the published catalog"}};
+   return {{"supported",true},{"definition",catalog.terms},{"identifiers",catalog.interchange.at("identifiers")},
+           {"shapes",catalog.shapes}};
+  }catch(const std::exception& error){
+   return {{"supported",false},{"diagnostic",error.what()}};
+  }
+ }
+ if(draft.contains("validatedAt")){
+  const auto catalog=draft_definition(assemble(chunks),draft);
+  draft["definition"]=catalog.terms;
+  if(!catalog.interchange.is_null()){
+   draft["identifiers"]=catalog.interchange.at("identifiers");
+   draft["shapes"]=catalog.shapes;
+  }
+ }
  return draft;
 }
 static I publication_revision(Db& db,const J& body,I revision){

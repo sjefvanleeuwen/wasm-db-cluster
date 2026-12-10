@@ -1,0 +1,571 @@
+#pragma once
+#include <string_view>
+
+// Offline RDF dataset profile shared by native, WASI and Chromium builds.
+namespace native_ontology_interchange {
+using native_query::J;
+using native_query::require;
+
+constexpr const char* jsonld_format="jsonld-expanded-v1";
+constexpr const char* nquads_format="nquads-v1";
+constexpr const char* rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+constexpr const char* rdfs="http://www.w3.org/2000/01/rdf-schema#";
+constexpr const char* owl="http://www.w3.org/2002/07/owl#";
+constexpr const char* shacl="http://www.w3.org/ns/shacl#";
+constexpr const char* xsd="http://www.w3.org/2001/XMLSchema#";
+constexpr const char* stable_id_predicate="urn:raftdb:vocab:stableId";
+constexpr std::size_t quad_limit=4096;
+
+static std::string iri(const char* vocabulary,const char* term){return std::string(vocabulary)+term;}
+static int hex_digit(char c){
+ return raft_pipe::nibble(c>='A'&&c<='F'?static_cast<char>(c-'A'+'a'):c);
+}
+
+struct Quad {
+ std::string graph,subject,predicate,object,datatype,language;
+ bool literal=false;
+ auto key()const{return std::tie(graph,subject,predicate,literal,object,datatype,language);}
+ bool operator<(const Quad& other)const{return key()<other.key();}
+};
+using Dataset=std::set<Quad>;
+
+static std::string term_id(const J& value,bool allow_blank){
+ require(value.is_string(),"Expected an RDF term identifier");
+ const auto result=value.get<std::string>();
+ require(!result.empty()&&result.size()<=256,"RDF identifier length exceeds profile");
+ if(result.compare(0,2,"_:")==0){
+  require(allow_blank,"Blank RDF identifiers are unavailable here");
+  native_domain::sec_name(result.substr(2));
+  return result;
+ }
+ auto colon=result.find(':');
+ require(colon!=std::string::npos&&colon>0&&letter(result.front()),"RDF profile requires absolute IRIs");
+ for(std::size_t i=1;i<colon;++i)
+  require(letter(result[i])||(result[i]>='0'&&result[i]<='9')||result[i]=='+'||result[i]=='-'||result[i]=='.',
+          "Invalid absolute RDF IRI scheme");
+ for(std::size_t i=0;i<result.size();++i){
+  const unsigned char c=result[i];
+  require(c>32&&c!=127&&std::string_view("<>\"{}|^\\`").find(char(c))==std::string_view::npos,"Invalid RDF IRI");
+  if(c=='%')require(i+2<result.size()&&hex_digit(result[i+1])>=0&&hex_digit(result[i+2])>=0,
+                    "Invalid RDF IRI percent encoding");
+ }
+ return result;
+}
+static std::string language_tag(const J& value){
+ require(value.is_string(),"Expected a language tag");
+ auto result=value.get<std::string>();
+ require(!result.empty()&&result.size()<=35&&letter(result.front())&&result.back()!='-',"Invalid language tag");
+ bool extension=false;
+ for(char& c:result){
+  require(letter(c)||c=='-'||(extension&&c>='0'&&c<='9'),"Invalid language tag");
+  if(c=='-')extension=true;
+  if(c>='A'&&c<='Z')c=static_cast<char>(c-'A'+'a');
+ }
+ require(result.find("--")==std::string::npos,"Invalid language tag");
+ return result;
+}
+static void add(Dataset& data,Quad value){
+ data.emplace(std::move(value));
+ require(data.size()<=quad_limit,"RDF dataset exceeds profile quad limit");
+}
+static Quad object_value(Quad value,const J& object){
+ require(object.is_object(),"Expanded RDF property values must be node or value objects");
+ if(object.contains("@id")){
+  require(object.size()==1,"Embedded expanded RDF nodes require an explicit separate declaration");
+  value.object=term_id(object.at("@id"),true);
+  return value;
+ }
+ const bool typed=object.contains("@type"),tagged=object.contains("@language");
+ require(object.size()==1+typed+tagged&&!(typed&&tagged),"Unsupported expanded RDF value");
+ const auto& lexical=object.at("@value");
+ value.literal=true;
+ if(lexical.is_string()){
+  value.object=lexical.get<std::string>();
+  value.datatype=typed?term_id(object.at("@type"),false):iri(xsd,"string");
+  if(tagged){
+   value.language=language_tag(object.at("@language"));
+   value.datatype=iri(rdf,"langString");
+  }
+ }else if(!typed&&!tagged&&lexical.is_boolean()){
+  value.object=lexical.get<bool>()?"true":"false";
+  value.datatype=iri(xsd,"boolean");
+ }else if(!typed&&!tagged&&lexical.is_number_integer()&&std::abs(lexical.get<double>())<=SAFE){
+  value.object=lexical.dump();
+  value.datatype=iri(xsd,"integer");
+ }else{
+  require(false,"Use explicit datatype and string lexical form for exact RDF values");
+ }
+ require(value.object.size()<=4096,"RDF literal length exceeds profile");
+ require(value.datatype!=iri(rdf,"langString")||tagged,"RDF language string requires a language tag");
+ return value;
+}
+static void expanded_nodes(Dataset& data,const J& entries,const std::string& graph){
+ require(entries.is_array(),"Expected an expanded JSON-LD array");
+ for(const auto& node:entries){
+  require(node.is_object(),"Expected an expanded RDF node");
+  if(node.contains("@graph")){
+   require(graph.empty()&&node.size()==2&&node.at("@graph").is_array()&&!node.at("@graph").empty(),
+           "Expected a non-empty top-level named graph");
+   expanded_nodes(data,node.at("@graph"),term_id(node.at("@id"),false));
+   continue;
+  }
+  const auto subject=term_id(node.at("@id"),true);
+  for(auto field=node.begin();field!=node.end();++field){
+   if(field.key()=="@id")continue;
+   require(field.value().is_array(),"Expanded RDF predicates require value arrays");
+   if(field.key()=="@type"){
+    for(const auto& value:field.value())
+     add(data,{graph,subject,iri(rdf,"type"),term_id(value,false),{},{}});
+   }else{
+    const auto predicate=term_id(field.key(),false);
+    for(const auto& value:field.value())add(data,object_value({graph,subject,predicate,{},{},{}},value));
+   }
+  }
+ }
+}
+static Dataset expanded_jsonld(const std::string& text){
+ Dataset data;
+ expanded_nodes(data,J::parse(text),"");
+ require(!data.empty(),"Empty RDF dataset");
+ return data;
+}
+static J expanded_jsonld(const Dataset& data){
+ std::map<std::string,std::map<std::string,J>> graphs;
+ for(const auto& quad:data){
+  auto& node=graphs[quad.graph][quad.subject];
+  if(node.is_null())node={{"@id",quad.subject}};
+  if(quad.predicate==iri(rdf,"type")&&!quad.literal){
+   node["@type"].push_back(quad.object);
+  }else if(!quad.literal){
+   node[quad.predicate].push_back({{"@id",quad.object}});
+  }else{
+   J value={{"@value",quad.object}};
+   if(!quad.language.empty())value["@language"]=quad.language;
+   else if(quad.datatype!=iri(xsd,"string"))value["@type"]=quad.datatype;
+   node[quad.predicate].push_back(std::move(value));
+  }
+ }
+ J result=J::array();
+ for(auto& [graph,nodes]:graphs){
+  J list=J::array();
+  for(auto& [id,node]:nodes)list.push_back(std::move(node));
+  if(graph.empty())result=std::move(list);
+  else result.push_back({{"@id",graph},{"@graph",std::move(list)}});
+ }
+ return result;
+}
+
+static void utf8(std::string& value,std::uint32_t point){
+ require(point<=0x10ffff&&(point<0xd800||point>0xdfff),"Invalid RDF Unicode escape");
+ if(point<0x80){value.push_back(static_cast<char>(point));return;}
+ if(point<0x800){
+  value.push_back(static_cast<char>(0xc0|(point>>6)));
+ }else{
+  if(point<0x10000)value.push_back(static_cast<char>(0xe0|(point>>12)));
+  else{
+   value.push_back(static_cast<char>(0xf0|(point>>18)));
+   value.push_back(static_cast<char>(0x80|((point>>12)&0x3f)));
+  }
+  value.push_back(static_cast<char>(0x80|((point>>6)&0x3f)));
+ }
+ value.push_back(static_cast<char>(0x80|(point&0x3f)));
+}
+
+class QuadLine {
+ std::string_view text;
+ std::size_t next=0;
+ char peek()const{return next<text.size()?text[next]:'\0';}
+ char take(){
+  require(next<text.size(),"Unexpected end of N-Quads line");
+  return text[next++];
+ }
+ bool whitespace(){
+  const auto start=next;
+  while(peek()==' '||peek()=='\t')++next;
+  return start!=next;
+ }
+ void separator(){require(whitespace(),"Expected N-Quads term separator");}
+ void escaped(std::string& value,bool literal){
+  const auto kind=take();
+  if(kind=='u'||kind=='U'){
+   std::uint32_t point=0;
+   for(int i=0;i<(kind=='u'?4:8);++i){
+    const int nibble=hex_digit(take());
+    require(nibble>=0,"Invalid N-Quads Unicode escape");
+    point=(point<<4)|static_cast<unsigned>(nibble);
+   }
+   utf8(value,point);
+   return;
+  }
+  require(literal,"IRI escapes require a Unicode scalar");
+  switch(kind){
+   case 't':value+='\t';break;
+   case 'b':value+='\b';break;
+   case 'n':value+='\n';break;
+   case 'r':value+='\r';break;
+   case 'f':value+='\f';break;
+   case '"':case '\'':case '\\':value+=kind;break;
+   default:require(false,"Invalid N-Quads literal escape");
+  }
+ }
+ std::string quoted(char ending,bool literal){
+  std::string result;
+  for(char c=take();c!=ending;c=take()){
+   if(c=='\\')escaped(result,literal);
+   else result+=c;
+  }
+  return result;
+ }
+ std::string resource(bool blank){
+  if(peek()=='<'){
+   take();
+   return term_id(quoted('>',false),false);
+  }
+  require(blank&&take()=='_'&&take()==':',"Expected an RDF resource");
+  std::string label="_:";
+  while(peek()&&peek()!='.'&&peek()!=' '&&peek()!='\t')label+=take();
+  return term_id(label,true);
+ }
+public:
+ explicit QuadLine(std::string_view source):text(source){}
+ void append(Dataset& data){
+  whitespace();
+  if(next==text.size()||peek()=='#')return;
+  Quad value;
+  value.subject=resource(true);separator();
+  value.predicate=resource(false);separator();
+  if(peek()=='"'){
+   take();
+   value.literal=true;
+   value.object=quoted('"',true);
+   require(value.object.size()<=4096,"RDF literal length exceeds profile");
+   value.datatype=iri(xsd,"string");
+   if(peek()=='@'){
+    take();
+    std::string language;
+    while(peek()&&peek()!='.'&&peek()!=' '&&peek()!='\t')language+=take();
+    value.language=language_tag(language);
+    value.datatype=iri(rdf,"langString");
+   }else if(peek()=='^'){
+    require(take()=='^'&&take()=='^',"Invalid N-Quads literal datatype");
+    value.datatype=resource(false);
+    require(value.datatype!=iri(rdf,"langString"),"RDF language string requires a language tag");
+   }
+  }else{
+   value.object=resource(true);
+  }
+  const bool split=whitespace();
+  if(peek()!='.'){
+   require(split,"Expected RDF graph separator");
+   value.graph=resource(false);
+   whitespace();
+  }
+  require(take()=='.',"Expected N-Quads statement terminator");
+  whitespace();
+  require(next==text.size()||peek()=='#',"Unexpected trailing N-Quads input");
+  add(data,std::move(value));
+ }
+};
+
+static Dataset parse_nquads(const std::string& text){
+ (void)J(text).dump();
+ Dataset result;
+ const std::string_view input(text);
+ std::size_t start=0;
+ while(start<input.size()){
+  auto end=input.find_first_of("\r\n",start);
+  if(end==std::string_view::npos)end=input.size();
+  QuadLine(input.substr(start,end-start)).append(result);
+  start=end;
+  while(start<input.size()&&(input[start]=='\r'||input[start]=='\n'))++start;
+ }
+ require(!result.empty(),"Empty RDF dataset");
+ return result;
+}
+static std::string print_nquads(const Dataset& data){
+ const auto resource=[](const std::string& id){return id.compare(0,2,"_:")==0?id:"<"+id+">";};
+ std::string result;
+ for(const auto& quad:data){
+  result+=resource(quad.subject)+" "+resource(quad.predicate)+" ";
+  if(quad.literal){
+   result+=J(quad.object).dump();
+   if(!quad.language.empty())result+="@"+quad.language;
+   else if(quad.datatype!=iri(xsd,"string"))result+="^^"+resource(quad.datatype);
+  }else result+=resource(quad.object);
+  if(!quad.graph.empty())result+=" "+resource(quad.graph);
+  result+=" .\n";
+ }
+ return result;
+}
+static Dataset parse(const std::string& source,const std::string& format){
+ if(format==jsonld_format)return expanded_jsonld(source);
+ require(format==nquads_format,"Unsupported RDF interchange format");
+ return parse_nquads(source);
+}
+
+class ModelGraph {
+ std::map<std::string,std::vector<const Quad*>> nodes;
+ std::set<const Quad*> consumed;
+public:
+ explicit ModelGraph(const Dataset& data){
+  for(const auto& quad:data)nodes[quad.subject].push_back(&quad);
+ }
+ std::vector<std::string> subjects()const{
+  std::vector<std::string> result;
+  for(const auto& node:nodes)result.push_back(node.first);
+  return result;
+ }
+ std::vector<const Quad*> values(const std::string& subject,const std::string& predicate){
+  std::vector<const Quad*> result;
+  const auto found=nodes.find(subject);
+  if(found==nodes.end())return result;
+  for(const auto* quad:found->second){
+   if(quad->predicate!=predicate)continue;
+   result.push_back(quad);
+   consumed.insert(quad);
+  }
+  return result;
+ }
+ bool declaration(const std::string& subject,const std::string& type){
+  const auto found=nodes.find(subject);
+  if(found==nodes.end())return false;
+  bool declared=false;
+  for(const auto* quad:found->second){
+   if(quad->predicate!=iri(rdf,"type")||quad->literal||quad->object!=type)continue;
+   consumed.insert(quad);
+   declared=true;
+  }
+  return declared;
+ }
+ const Quad* one(const std::string& subject,const std::string& predicate,bool mandatory=false){
+  auto found=values(subject,predicate);
+  if(found.empty()){
+   require(!mandatory,"Missing RDF model term");
+   return nullptr;
+  }
+  for(const auto* value:found){
+   require(value->literal==found.front()->literal&&value->object==found.front()->object&&
+           value->language==found.front()->language&&value->datatype==found.front()->datatype,
+           "Conflicting RDF values for one model field");
+  }
+  return found.front();
+ }
+ std::string named(const std::string& subject,const std::string& predicate){
+  auto value=one(subject,predicate,true);
+  require(!value->literal,"Expected an RDF resource");
+  return term_id(value->object,false);
+ }
+ void verify_complete()const{
+  for(const auto& node:nodes)for(const auto* quad:node.second){
+   if(consumed.count(quad))continue;
+   throw std::runtime_error("Unsupported RDF statement on "+quad->subject+" using "+quad->predicate);
+  }
+ }
+};
+
+static std::string lexical(const Quad& quad){
+ require(quad.literal,"Expected an RDF literal");
+ return quad.object;
+}
+static std::string catalog_id(ModelGraph& graph,const std::string& term){
+ term_id(term,false);
+ const auto value=graph.one(term,stable_id_predicate);
+ if(value){
+  require(value->datatype==iri(xsd,"string"),"Stable RDF ID must be an xsd:string");
+  return native_domain::sec_name(lexical(*value));
+ }
+ auto separator=term.find_last_of("#/:");
+ return native_domain::sec_name(term.substr(separator+1));
+}
+static std::string display_label(ModelGraph& graph,const std::string& term,const std::string& fallback){
+ const auto labels=graph.values(term,iri(rdfs,"label"));
+ const Quad* display=nullptr;
+ for(const auto* label:labels){
+  require(label->literal&&(label->datatype==iri(xsd,"string")||label->datatype==iri(rdf,"langString")),
+          "RDF labels require string literals");
+  if(!display||(display->language.size()&&!label->language.size()))display=label;
+ }
+ if(!display)return fallback;
+ auto label=lexical(*display);
+ require(!label.empty()&&label.size()<=120,"RDF label length exceeds catalog limits");
+ for(unsigned char c:label)require(c>=32&&c!=127,"Invalid RDF display label");
+ return label;
+}
+static void metadata(ModelGraph& graph,const std::string& term){
+ for(const auto& predicate:{iri(rdfs,"comment"),iri(owl,"versionIRI"),iri(owl,"versionInfo"),
+      std::string("http://www.w3.org/ns/prov#wasDerivedFrom"),std::string("http://purl.org/dc/terms/source"),
+      std::string("http://purl.org/dc/terms/created"),std::string("http://purl.org/dc/terms/modified")})
+  (void)graph.values(term,predicate);
+}
+static std::string datatype(const std::string& identifier){
+ const std::map<std::string,std::string> supported={
+  {iri(xsd,"string"),"string"},{iri(xsd,"integer"),"bigint"},
+  {iri(xsd,"boolean"),"boolean"},{iri(xsd,"double"),"number"},{iri(xsd,"decimal"),"decimal"},
+  {iri(xsd,"base64Binary"),"bytes"},{iri(xsd,"date"),"date"},{iri(xsd,"time"),"time"},
+  {iri(xsd,"dateTimeStamp"),"instant"},{"urn:raftdb:vocab:ianaTimeZone","zone"}
+ };
+ auto found=supported.find(identifier);
+ if(found==supported.end())throw std::runtime_error("Unsupported RDF datatype "+identifier);
+ return found->second;
+}
+static std::string generated_id(const char* prefix,const J& parts){
+ std::uint64_t hash=14695981039346656037ull;
+ for(const unsigned char c:parts.dump()){
+  hash^=c;
+  hash*=1099511628211ull;
+ }
+ constexpr char digits[]="0123456789abcdef";
+ std::string text(16,'0');
+ for(auto out=text.rbegin();out!=text.rend();++out){
+  *out=digits[hash&15];
+  hash>>=4;
+ }
+ return std::string(prefix)+text;
+}
+static int count_literal(const Quad& count){
+ const auto text=lexical(count);
+ require(count.datatype==iri(xsd,"integer")&&!text.empty(),"SHACL count requires an xsd:integer literal");
+ const char* first=text.data()+int(text[0]=='+');
+ const char* end=text.data()+text.size();
+ int value=0;
+ const auto parsed=std::from_chars(first,end,value);
+ require(parsed.ec==std::errc()&&parsed.ptr==end&&value>=0&&value<=64,"SHACL count exceeds supported range");
+ return value;
+}
+
+struct Model {
+ J definition={{"classes",J::array()},{"properties",J::array()},{"relationships",J::array()},{"rules",J::array()}};
+ J shapes=J::array();
+ J identifiers=J::object();
+};
+
+static Model compile(const Dataset& data){
+ ModelGraph graph(data);
+ Model result;
+ const auto subjects=graph.subjects();
+ std::map<std::string,std::string> classes,relationships;
+ std::map<std::string,std::pair<std::string,std::string>> endpoint_types;
+ const auto register_term=[&](const std::string& term){
+  const auto id=catalog_id(graph,term);
+  require(!result.identifiers.contains(id),"RDF terms collide on a catalog ID");
+  result.identifiers[id]=term;
+  metadata(graph,term);
+  return J{{"id",id},{"name",display_label(graph,term,id)}};
+ };
+ for(const auto& term:subjects){
+  bool class_type=graph.declaration(term,iri(owl,"Class"));
+  class_type=graph.declaration(term,iri(rdfs,"Class"))||class_type;
+  if(class_type){
+   auto type=register_term(term);
+   classes.emplace(term,type.at("id").get<std::string>());
+   result.definition["classes"].push_back(std::move(type));
+  }
+  if(graph.declaration(term,iri(owl,"Ontology"))){
+   metadata(graph,term);
+   (void)display_label(graph,term,"");
+  }
+ }
+ for(const auto& term:subjects){
+  const bool property=graph.declaration(term,iri(owl,"DatatypeProperty"));
+  const bool relation=graph.declaration(term,iri(owl,"ObjectProperty"));
+  require(!property||!relation,"RDF property must have a single catalog kind");
+  if(!property&&!relation)continue;
+  const auto domain=classes.at(graph.named(term,iri(rdfs,"domain")));
+  const auto range=graph.named(term,iri(rdfs,"range"));
+  if(property){
+   auto field=register_term(term);
+   field["class"]=domain;
+   field["type"]=datatype(range);
+   result.definition["properties"].push_back(std::move(field));
+  }else{
+   auto edge=register_term(term);
+   relationships.emplace(term,edge.at("id").get<std::string>());
+   edge["source"]=domain;
+   edge["target"]=classes.at(range);
+   endpoint_types.emplace(edge.at("id").get<std::string>(),std::make_pair(domain,classes.at(range)));
+   result.definition["relationships"].push_back(std::move(edge));
+  }
+ }
+ std::map<std::string,J> rules;
+ const auto rule=[&](J binding){
+  const auto id=generated_id("rdf-rule-",binding);
+  binding["id"]=id;
+  auto [where,added]=rules.emplace(id,binding);
+  require(added||where->second==binding,"RDF rule identifier collision");
+ };
+ const auto hierarchy=[&](const std::string& term,const auto& registry,const char* predicate,const char* kind,
+                          bool both,const char* vocabulary){
+  for(const auto* value:graph.values(term,iri(vocabulary,predicate))){
+   require(!value->literal,"Hierarchy or equivalence requires named RDF terms");
+   const auto& child=registry.at(term);
+   const auto& parent=registry.at(value->object);
+   if(std::string_view(kind)=="subproperty")
+    require(endpoint_types.at(child)==endpoint_types.at(parent),"OWL property hierarchy requires matching endpoint classes");
+   rule({{"kind",kind},{"child",child},{"parent",parent}});
+   if(both)rule({{"kind",kind},{"child",parent},{"parent",child}});
+  }
+ };
+ for(const auto& [term,id]:classes){
+  hierarchy(term,classes,"subClassOf","subclass",false,rdfs);
+  hierarchy(term,classes,"equivalentClass","subclass",true,owl);
+ }
+ for(const auto& [term,id]:relationships){
+  hierarchy(term,relationships,"subPropertyOf","subproperty",false,rdfs);
+  hierarchy(term,relationships,"equivalentProperty","subproperty",true,owl);
+  for(const auto* inverse:graph.values(term,iri(owl,"inverseOf"))){
+   require(!inverse->literal,"OWL inverse needs a named object property");
+   const auto& other=relationships.at(inverse->object);
+   rule({{"kind","inverse"},{"relationship",std::min(id,other)},{"inverse",std::max(id,other)}});
+  }
+  if(graph.declaration(term,iri(owl,"SymmetricProperty")))rule({{"kind","symmetric"},{"relationship",id}});
+  if(graph.declaration(term,iri(owl,"TransitiveProperty")))rule({{"kind","transitive"},{"relationship",id}});
+ }
+ for(auto& [id,body]:rules)result.definition["rules"].push_back(std::move(body));
+
+ std::set<std::string> shape_ids;
+ for(const auto& term:subjects){
+  const bool declared=graph.declaration(term,iri(shacl,"NodeShape"));
+  auto target=graph.one(term,iri(shacl,"targetClass"),declared);
+  if(!target)continue;
+  require(!target->literal,"SHACL target class must be a named class");
+  term_id(term,false);
+  metadata(graph,term);
+  (void)display_label(graph,term,"");
+  auto fields=graph.values(term,iri(shacl,"property"));
+  require(!fields.empty(),"SHACL node shape needs a property shape");
+  for(const auto* field:fields){
+   require(!field->literal&&field->graph==target->graph,"SHACL property shape must share its target's graph");
+   const auto& property_shape=field->object;
+   (void)graph.declaration(property_shape,iri(shacl,"PropertyShape"));
+   const auto* path=graph.one(property_shape,iri(shacl,"path"),true);
+   require(path->graph==field->graph&&!path->literal,"SHACL path must be a named relationship in the shape graph");
+   require(endpoint_types.at(relationships.at(path->object)).first==classes.at(target->object),
+           "SHACL target class must match the relationship's declared source class");
+   const auto id=generated_id("rdf-shape-",J::array({target->graph,term,property_shape}));
+   if(!shape_ids.emplace(id).second)continue;
+   J shape={{"id",id},{"shapeIri",term},{"propertyShape",property_shape},
+            {"graph",target->graph.empty()?J(nullptr):J(target->graph)},
+            {"class",classes.at(target->object)},{"predicate",relationships.at(path->object)}};
+   if(auto constraint=graph.one(property_shape,iri(shacl,"class"))){
+    require(constraint->graph==field->graph&&!constraint->literal,"Invalid SHACL value class");
+    shape["valueClass"]=classes.at(constraint->object);
+   }
+   if(auto minimum=graph.one(property_shape,iri(shacl,"minCount"))){
+    require(minimum->graph==field->graph,"SHACL count must be declared in its shape graph");
+    shape["minCount"]=count_literal(*minimum);
+   }
+   if(auto maximum=graph.one(property_shape,iri(shacl,"maxCount"))){
+    require(maximum->graph==field->graph,"SHACL count must be declared in its shape graph");
+    shape["maxCount"]=count_literal(*maximum);
+   }
+   require(shape.size()>6&&shape.value("minCount",0)<=shape.value("maxCount",64),"Invalid SHACL relationship constraints");
+   metadata(graph,property_shape);
+   (void)display_label(graph,property_shape,"");
+   result.shapes.push_back(std::move(shape));
+  }
+ }
+ graph.verify_complete();
+ require(!classes.empty(),"RDF model must declare at least one class");
+ return result;
+}
+}

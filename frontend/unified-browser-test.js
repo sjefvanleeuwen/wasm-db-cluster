@@ -241,9 +241,49 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     const replay=query(restored,'order-1',second.revision,15);
     if(replay.length!==1||JSON.stringify(replay[0])!==JSON.stringify(after))throw Error('Named assertion checkpoint mismatch');
    }finally{restored.close();}
+
+   const type='<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>';
+   const rdfs='http://www.w3.org/2000/01/rdf-schema#',owl='http://www.w3.org/2002/07/owl#';
+   const sh='http://www.w3.org/ns/shacl#',xs='http://www.w3.org/2001/XMLSchema#';
+   const iri=local=>'<urn:browser-market:'+local+'>', graph=iri('model'), shapes=iri('shapes');
+   const rdf=[
+    [iri('order'),type,'<'+owl+'Class>',graph],
+    [iri('supplier'),type,'<'+owl+'Class>',graph],
+    [iri('link'),type,'<'+owl+'ObjectProperty>',graph],
+    [iri('link'),'<'+rdfs+'domain>',iri('order'),graph],
+    [iri('link'),'<'+rdfs+'range>',iri('supplier'),graph],
+    [iri('rule'),type,'<'+sh+'NodeShape>',shapes],
+    [iri('rule'),'<'+sh+'targetClass>',iri('order'),shapes],
+    [iri('rule'),'<'+sh+'property>','_:one',shapes],
+    ['_:one','<'+sh+'path>',iri('link'),shapes],
+    ['_:one','<'+sh+'minCount>','"1"^^<'+xs+'integer>',shapes],
+    ['_:one','<'+sh+'maxCount>','"1"^^<'+xs+'integer>',shapes]
+   ].map(line=>line.join(' ')+' .').join('\n');
+   const market={tenant:'A',catalog:'interchange',version:'v1'};
+   const imported={tenant:'A',draft:'interchange-native'};
+   const input=new TextEncoder().encode(rdf);
+   write('ontologyDraft',{...market,...imported,format:'nquads-v1',source:'urn:interchange:browser',parts:Math.ceil(input.length/96)});
+   for(let index=0;index*96<input.length;index++){
+    const hex=Array.from(input.slice(index*96,(index+1)*96),b=>b.toString(16).padStart(2,'0')).join('');
+    write('ontologyPart',{...imported,index,hex});
+   }
+   for(const op of ['ontologyValidate','ontologyReview','ontologyPublish'])write(op,imported);
+   const ld=client(c,{op:'ontologyExport',...market,format:'jsonld-expanded-v1'});
+   if(ld.document.length!==2)throw Error('Browser RDF named graph loss');
+   const importedSchema={tenant:'A',draft:'interchange-schema'};
+   write('ontologySchemaDraft',{...market,...importedSchema,parts:0});
+   const plan=client(c,{op:'ontologySchemaPreview',...importedSchema});
+   write('ontologySchemaApply',{...importedSchema,base:plan.base});
+   const empty=write('secWrite',{changes:[set(plan.classes.order.relation,'po'),set(plan.classes.supplier.relation,'vendor')]});
+   const filled=write('ontologyAssert',{...market,assertion:'po-vendor',predicate:'link',subject:'po',object:'vendor',
+    from:10,source:'urn:source:browser'});
+   const validate=revision=>client(c,{op:'ontologyValidateSnapshot',...market,at:15,revision,facts:'asserted'});
+   if(validate(empty.revision).results[0]?.component!==sh+'MinCountConstraintComponent'||
+      !validate(filled.revision).conforms)throw Error('Browser SHACL effective-time count mismatch');
   }finally{c.close();}
  });
  console.log('PASS: Chromium named assertions, bitemporal provenance, cardinality and checkpoint');
+ console.log('PASS: Chromium N-Quads import, named JSON-LD export and pinned SHACL counts');
  if(process.env.RAFTDB_PROFILE_ANALYTICS==='1'){
   const {execFileSync}=require('node:child_process');
   const workload=JSON.parse(execFileSync('python3',[require.resolve('../analytics_profile.py'),'--fixture'],{encoding:'utf8'}));

@@ -75,6 +75,22 @@ public:
   return false;
  }
  bool admin()const{return has_role("security-admin");}
+ bool complete_read(const std::string& table)const{
+  if(!present())return false;
+  for(const char* action:{"read","history"}){
+   bool allowed=false;
+   for(const auto& rule:rules){
+    if(rule.at("action")!=action||(rule.at("table")!=table&&rule.at("table")!="*"))continue;
+    const bool matches=rule.contains("subject")?rule.at("subject")==subject:
+     has_role(rule.at("role").get_ref<const std::string&>().c_str());
+    if(!matches)continue;
+    if(rule.at("effect")=="deny")return false;
+    if(rule.at("columns")=="*"&&!rule.contains("where"))allowed=true;
+   }
+   if(!allowed)return false;
+  }
+  return true;
+ }
  std::set<std::string> columns(const std::string& table,const std::string& action,const J& row)const{
   std::set<std::string> out;if(!present()||!row.is_object()||!row.contains("tenant")||row["tenant"]!=ident["tenant"])return out;
   validate_read_names(table,"_");require(row.size()<=10000,"Policy column count limit");
@@ -232,6 +248,7 @@ static i32 sql_execute(Host&,bool);static int sql_managed(Host&,const std::strin
 #include "native-ontology-impact-inferences.h"
 #include "native-ontology-impact.h"
 #include "native-ontology-migration.h"
+#include "native-ontology-validation.h"
 static Host parse_command(Db& db,I request,const std::string& raw,bool replicated){
  using namespace native_query;using namespace native_domain;
  require(raw.size()<(replicated?512u:65537u),"Command size invalid");auto j=parse(raw);auto op=j.at("op").get<std::string>();

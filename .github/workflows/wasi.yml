@@ -20,9 +20,12 @@ on:
       - 'ontology_assertions_tests.py'
       - 'ontology_dependency_tests.py'
       - 'native-ontology-reasoning.h'
+      - 'native-ontology-interchange.h'
+      - 'native-ontology-validation.h'
       - 'ontology_reasoning_tests.py'
       - 'ontology_impact_tests.py'
       - 'ontology_migration_tests.py'
+      - 'ontology_interchange_tests.py'
       - 'native-sql.h'
       - 'native-raft-runtime.cpp'
       - 'native-client-tests.py'
@@ -101,6 +104,7 @@ jobs:
           RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar
           RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar --ontology-catalog
           RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar --ontology-schema
+          RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar --ontology-interchange
           RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar --ontology-dependencies
           RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar --ontology-impact
       - name: Verify dynamic authenticated Wasmer membership
