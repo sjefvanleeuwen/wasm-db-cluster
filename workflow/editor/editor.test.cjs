@@ -453,6 +453,69 @@ test('model choreography event-based gateway branches with shared roles', async 
   assert.match(profile.exported, /<bpmn:eventBasedGateway id="eventBasedGateway_1"/);
 });
 
+test('preserve choreography participation across parallel forks, joins and gateway chains', async t => {
+  const page = await openEditor(t);
+  await page.locator('#new-type').selectOption('choreography');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  for (const kind of ['choreographyTask', 'exclusiveGateway', 'parallelGateway', 'choreographyTask',
+    'exclusiveGateway', 'choreographyTask', 'parallelGateway', 'choreographyTask']) await addElement(page, kind);
+  const participants = async (task, { top, bottom, bottomName, initiator }) => {
+    await page.locator(`[data-bpmn-id="choreographyTask_${task}"] .shape`).click();
+    if (top) await page.locator('[name="choreography-top"]').selectOption(top);
+    if (bottom) await page.locator('[name="choreography-bottom"]').selectOption(bottom);
+    if (bottomName) await page.locator('[name="choreography-bottom-name"]').fill(bottomName);
+    if (initiator) await page.locator('[name="choreography-initiator"]').selectOption(initiator);
+    await page.getByRole('button', { name: 'Apply changes' }).click();
+  };
+  const reject = () => page.getByRole('status').filter({ hasText: 'must participate in every preceding choreography activity' }).waitFor();
+  await participants(2, { bottom: '@new', bottomName: 'Broker' });
+  await participants(3, { top: 'participant_3' });
+  await participants(4, { top: 'participant_3', bottom: 'participant_1' });
+  await page.getByText('Connect elements', { exact: true }).click();
+  const flow = (source, target) => connect(page, 'sequenceFlow', source, target);
+  await flow('choreographyTask_1', 'exclusiveGateway_1');
+  await flow('exclusiveGateway_1', 'parallelGateway_1');
+  await flow('parallelGateway_1', 'choreographyTask_2');
+  await flow('parallelGateway_1', 'exclusiveGateway_2');
+  await flow('exclusiveGateway_2', 'choreographyTask_3');
+  await reject();
+  await participants(3, { initiator: 'bottom' });
+  await flow('exclusiveGateway_2', 'choreographyTask_3');
+  await flow('choreographyTask_2', 'parallelGateway_2');
+  await flow('choreographyTask_3', 'parallelGateway_2');
+  await flow('parallelGateway_2', 'choreographyTask_4');
+  assert.equal(await page.locator('[data-bpmn-id="sequenceFlow_8"]').count(), 1);
+  await participants(4, { initiator: 'bottom' });
+  await reject();
+  await participants(1, { bottom: '@new', bottomName: 'Auditor' });
+  await reject();
+
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent-choreography`);
+  const xml = await download(page);
+  const exchanged = await independent.evaluate(async xml => {
+    const modeler = new window.ChorJS({ container: '#viewer' });
+    try {
+      await modeler.importXML(xml);
+      const registry = modeler.get('elementRegistry');
+      const fork = registry.get('parallelGateway_1'), join = registry.get('parallelGateway_2');
+      const connections = [...fork.outgoing, ...join.incoming].map(flow => [flow.source.id, flow.target.id]);
+      const actors = ['choreographyTask_2', 'choreographyTask_3', 'choreographyTask_4'].map(id =>
+        registry.get(id).businessObject.initiatingParticipantRef.id);
+      modeler.get('modeling').updateLabel(join, 'Synchronize reservations');
+      return { connections, actors, ...(await modeler.saveXML({ format: true })) };
+    } finally {
+      modeler.destroy();
+    }
+  }, xml);
+  assert.deepEqual(exchanged.connections, [['parallelGateway_1', 'choreographyTask_2'], ['parallelGateway_1', 'exclusiveGateway_2'],
+    ['choreographyTask_2', 'parallelGateway_2'], ['choreographyTask_3', 'parallelGateway_2']]);
+  assert.deepEqual(exchanged.actors, ['participant_1', 'participant_2', 'participant_3']);
+  await page.locator('#open-file').setInputFiles({ name: 'parallel-roundtrip.bpmn', mimeType: 'application/xml', buffer: Buffer.from(exchanged.xml) });
+  await page.getByText('Synchronize reservations', { exact: true }).waitFor();
+  assert.equal(await page.locator('[data-bpmn-id="sequenceFlow_8"]').count(), 1);
+});
+
 test('model named choreography links and verify the equivalent activity sequence', async t => {
   const page = await openEditor(t);
   await page.locator('#new-type').selectOption('choreography');

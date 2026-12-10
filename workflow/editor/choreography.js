@@ -12,6 +12,7 @@ const BpmnEditorChoreography = (() => {
   const isGlobal = node => local(node, 'globalChoreographyTask');
   const isScope = node => local(node, 'choreography') || isSub(node);
   const isActivity = node => isTask(node) || isSub(node) || isCall(node);
+  const isGateway = node => node?.namespaceURI === MODEL && node.localName.endsWith('Gateway');
   const expanded = entry => (isSub(entry.model) || isCall(entry.model)) && ['true', '1'].includes(attribute(entry.element, 'isExpanded'));
   const member = (document, node, key) => resolve(document, node, attribute(node, key));
   const refs = (document, node, key) => children(node, MODEL, key).map(ref => resolve(document, ref, ref.textContent));
@@ -131,6 +132,7 @@ const BpmnEditorChoreography = (() => {
     verifyRelativeTimers(document, source.parentElement, { connection: [source, target] });
     verifyBoundaryTimers(document, source.parentElement, { connection: [source, target] });
     verifyEventGateways(document, source.parentElement, { connection: [source, target] });
+    verifyParallelGateways(document, source.parentElement, { connection: [source, target] });
     verifyLinks(document, source.parentElement, { connection: [source, target] });
   }
 
@@ -139,6 +141,46 @@ const BpmnEditorChoreography = (() => {
       .map(flow => [member(document, flow, 'sourceRef'), member(document, flow, 'targetRef')]);
     if (extra) connections.push(extra);
     return connections;
+  }
+
+  function throughGateways(frontier, neighbors) {
+    const activities = new Set(), gateways = new Set();
+    const remaining = [...frontier];
+    while (remaining.length) {
+      const node = remaining.pop();
+      if (isActivity(node)) activities.add(node);
+      if (!isGateway(node) || gateways.has(node)) continue;
+      gateways.add(node);
+      remaining.push(...(neighbors.get(node) ?? []));
+    }
+    return { activities, gateways };
+  }
+
+  function verifyParallelGateways(document, scope, edit) {
+    if (!child(scope, MODEL, 'parallelGateway')) return;
+    const predecessors = new Map(), successors = new Map();
+    for (const [source, target] of sequenceConnections(document, scope, edit.connection)) {
+      if (source?.parentElement !== scope || target?.parentElement !== scope) continue;
+      if (!predecessors.has(target)) predecessors.set(target, []);
+      if (!successors.has(source)) successors.set(source, []);
+      predecessors.get(target).push(source);
+      successors.get(source).push(target);
+    }
+    const before = edit.connection ? [edit.connection[0]] : predecessors.get(edit.activity) ?? [];
+    const after = edit.connection ? [edit.connection[1]] : successors.get(edit.activity) ?? [];
+    const affected = new Set([...throughGateways(before, predecessors).gateways, ...throughGateways(after, successors).gateways]);
+    for (const gateway of affected) {
+      if (!local(gateway, 'parallelGateway')) continue;
+      const incoming = throughGateways([gateway], predecessors).activities;
+      const outgoing = throughGateways([gateway], successors).activities;
+      const initiators = [...outgoing].map(activity => activity === edit.activity ? edit.initiator :
+        id(member(document, activity, 'initiatingParticipantRef'))).filter(Boolean);
+      for (const activity of incoming) {
+        const participants = activity === edit.activity ? edit.participants : refs(document, activity, 'participantRef').map(id);
+        if (initiators.some(initiator => !participants.includes(initiator)))
+          throw new Error('Each initiator after a parallel gateway must participate in every preceding choreography activity.');
+      }
+    }
   }
 
   function linkDefinition(node) {
@@ -328,6 +370,7 @@ const BpmnEditorChoreography = (() => {
     verifyRelativeTimers(document, activity.parentElement, { activity, participants, initiator });
     verifyBoundaryTimers(document, activity.parentElement, { activity, participants });
     verifyEventGateways(document, activity.parentElement, { activity, participants, initiator });
+    verifyParallelGateways(document, activity.parentElement, { activity, participants, initiator });
     verifyLinks(document, activity.parentElement, { activity, participants, initiator });
   }
 

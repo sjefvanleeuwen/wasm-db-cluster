@@ -574,6 +574,52 @@ BpmnInspection BpmnBundle::inspect() const {
     }
    }
    if (semantic(node,"choreography") || semantic(node,"subChoreography")) {
+    std::vector<xmlNode*> parallel_gateways;
+    for (auto* item=node->children; item; item=item->next)
+     if (semantic(item,"parallelGateway")) parallel_gateways.push_back(item);
+    if (!parallel_gateways.empty()) {
+     using Connections=std::map<xmlNode*,std::vector<xmlNode*>>;
+     Connections predecessors, successors;
+     for (auto* flow=node->children; flow; flow=flow->next) {
+      if (!semantic(flow,"sequenceFlow")) continue;
+      auto* source=target_of(flow,property(flow,"sourceRef"));
+      auto* target=target_of(flow,property(flow,"targetRef"));
+      if (!source || !target || source->parent!=node || target->parent!=node) continue;
+      predecessors[target].push_back(source);
+      successors[source].push_back(target);
+     }
+     auto through_gateways=[&](xmlNode* start,const Connections& connections) {
+      std::set<xmlNode*> visited, activities;
+      std::vector<xmlNode*> remaining{start};
+      while (!remaining.empty()) {
+       auto* item=remaining.back();
+       remaining.pop_back();
+       if (choreography_activity(item)) activities.insert(item);
+       if (!in_namespace(item,model_namespace) || !visited.insert(item).second) continue;
+       const std::string kind=reinterpret_cast<const char*>(item->name);
+       if (kind.size()<7 || kind.compare(kind.size()-7,7,"Gateway")!=0) continue;
+       const auto neighbors=connections.find(item);
+       if (neighbors!=connections.end()) remaining.insert(remaining.end(),neighbors->second.begin(),neighbors->second.end());
+      }
+      return activities;
+     };
+     for (auto* gateway:parallel_gateways) {
+      std::set<xmlNode*> initiators;
+      for (auto* activity:through_gateways(gateway,successors)) {
+       auto* initiator=target_of(activity,property(activity,"initiatingParticipantRef"));
+       if (initiator) initiators.insert(initiator);
+      }
+      if (initiators.empty()) continue;
+      for (auto* activity:through_gateways(gateway,predecessors)) {
+       const auto participants=activity_participants(activity);
+       if (!std::includes(participants.begin(),participants.end(),initiators.begin(),initiators.end(),std::less<xmlNode*>{})) {
+        result.diagnostics.push_back({address(file,gateway),"invalid-choreography-parallel-gateway-participation",
+         "Each initiator after a parallel gateway must participate in every preceding choreography activity"});
+        break;
+       }
+      }
+     }
+    }
     struct LinkGroup { std::vector<xmlNode*> catches, throws; };
     std::map<std::string,LinkGroup> groups;
     for (auto* event=node->children; event; event=event->next) {

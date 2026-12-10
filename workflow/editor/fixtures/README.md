@@ -16,6 +16,8 @@
 
 `choreography-event-gateway.bpmn` models a quote with alternatives to book, cancel or time out. The native tests edit the model to check diagnostics for mismatched sender and receiver roles, an incompatible catch event, and a timed branch that involves a participant absent from the preceding activity.
 
+`choreography-parallel-gateways.bpmn` forks a shared shipment into separate exchanges and rejoins before confirmation. Its fork uses gateway chains on both sides. The native tests check both the chain's participation rule and the requirement that the initiator after a join took part in every preceding activity.
+
 `expanded-call.bpmn` has two calls to the same stock choreography and a separate diagram for the called exchange. Chromium expands one call and checks copied participant bands, labels, and waypoints. The second call exercises the single depiction rule of BPMN DI.
 
 `choreography-links.bpmn` connects a booking step and a release step through named Link Event definitions. Native tests resolve both directions and check the same remaining participant constraint as a direct sequence flow.

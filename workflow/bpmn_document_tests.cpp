@@ -232,6 +232,23 @@ int main(int argc,char** argv) {
   check(has_issue(unshared.inspect().diagnostics,"QuoteOutcome","invalid-choreography-event-gateway-timer"),
         "An event gateway with a timer must diagnose branch participants absent from the preceding activity");
 
+  const std::string parallel_gateway_file="choreography-parallel-gateways.bpmn";
+  auto parallel_gateway=BpmnBundle::read(choreography_path.parent_path()/parallel_gateway_file,"choreography-parallel-gateways");
+  check(parallel_gateway.inspect().diagnostics.empty(),"A parallel fork and join can use different senders and receivers on their branches");
+  parallel_gateway.set_reference(parallel_gateway_file,"ReviewShipment","initiatingParticipantRef","Broker");
+  parallel_gateway.set_reference(parallel_gateway_file,"Review","sourceRef","Broker");
+  parallel_gateway.set_reference(parallel_gateway_file,"Review","targetRef","Carrier");
+  check(has_issue(parallel_gateway.inspect().diagnostics,"Fork","invalid-choreography-parallel-gateway-participation"),
+        "A gateway chain must preserve the preceding participation rule for a parallel fork");
+  parallel_gateway.set_reference(parallel_gateway_file,"ReviewShipment","initiatingParticipantRef","Carrier");
+  parallel_gateway.set_reference(parallel_gateway_file,"Review","sourceRef","Carrier");
+  parallel_gateway.set_reference(parallel_gateway_file,"Review","targetRef","Broker");
+  parallel_gateway.set_reference(parallel_gateway_file,"ConfirmShipment","initiatingParticipantRef","Sender");
+  parallel_gateway.set_reference(parallel_gateway_file,"Confirm","sourceRef","Sender");
+  parallel_gateway.set_reference(parallel_gateway_file,"Confirm","targetRef","Broker");
+  check(has_issue(parallel_gateway.inspect().diagnostics,"Join","invalid-choreography-parallel-gateway-participation"),
+        "After a parallel join the initiator must have participated in every incoming branch activity");
+
   const std::string links_file="choreography-links.bpmn";
   auto linked=BpmnBundle::read(choreography_path.parent_path()/links_file,"choreography-links");
   const auto linked_model=linked.inspect();

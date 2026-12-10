@@ -37,6 +37,8 @@ A **Throw link event** and **Catch link event** with the same **Link name** conn
 
 Use an **Event-based gateway** for alternative exchanges. Its directly connected tasks must share a sender or a receiver. A timer or signal catch can provide another branch. With a timer branch, the participants on the outgoing branches must also have taken part in the preceding activity.
 
+For a **Parallel gateway**, the initiator of each following activity must have taken part in every preceding choreography activity. This also applies when other gateways connect those activities to the parallel gateway.
+
 For a choreography boundary event, use **Attach to** to choose its activity. A boundary message, cancellation or compensation uses a receiving participant band. Link a compensation handler by association. The editor keeps the event attached when the activity moves. A boundary timer requires all of the timed activity's participants to have taken part in the preceding choreography activity.
 
 Add a sub-choreography to group interactions. Use **Expand in this diagram** to show its contents, then choose the sub-choreography in **In** when adding a child. **Add participant band** extends the group's roster. Nested activities choose participants from that roster. Collapsing the group hides its children and preserves their diagram geometry.
