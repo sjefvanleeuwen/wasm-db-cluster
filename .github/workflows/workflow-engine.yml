@@ -36,6 +36,11 @@ jobs:
       - run: cmake -S workflow -B build/workflow -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build/workflow --parallel
       - run: ctest --test-dir build/workflow --output-on-failure
+      - run: npm --prefix workflow/execution-check ci --ignore-scripts --no-audit --no-fund
+      - name: Compare BPMN token traces with an independent engine
+        env:
+          WORKFLOW_EXECUTE_COMMAND: '["../../build/workflow/workflow_bpmn_execute"]'
+        run: npm --prefix workflow/execution-check test
       - run: build/workflow/workflow_benchmark
 
   browser-wasm:
