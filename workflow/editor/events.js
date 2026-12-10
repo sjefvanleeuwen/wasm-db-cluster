@@ -13,6 +13,7 @@ const BpmnEditorEvents = (() => {
     terminateEndEvent: ['Terminate end event', 'endEvent', 'terminate'],
     errorEndEvent: ['Error end event', 'endEvent', 'error'],
     escalationEndEvent: ['Escalation end event', 'endEvent', 'escalation'],
+    cancelEndEvent: ['Cancel end event', 'endEvent', 'cancel'],
     messageCatch: ['Catch message event', 'intermediateCatchEvent', 'message'],
     messageThrow: ['Throw message event', 'intermediateThrowEvent', 'message'],
     timerCatch: ['Catch timer event', 'intermediateCatchEvent', 'timer'],

@@ -2144,6 +2144,108 @@ test('create reusable BPMN service, message and item bindings from a local WSDL 
   assert.deepEqual(output.sets, ['dataInput_1', 'dataOutput_1']);
 });
 
+test('author and exchange process transaction cancellation', async t => {
+  const page = await openEditor(t);
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await addElement(page, 'startEvent', 'Process_1');
+  await addElement(page, 'transaction', 'Process_1');
+  await addElement(page, 'task', 'Process_1');
+  await addElement(page, 'expandedSubProcess', 'Process_1');
+  await addElement(page, 'endEvent', 'Process_1');
+  await addElement(page, 'endEvent', 'Process_1');
+  await addElement(page, 'startEvent', 'transaction_1');
+
+  const attachmentOptions = () => page.locator('#shape-scope option').evaluateAll(options =>
+    options.map(option => option.value).filter(Boolean));
+  await page.locator('#shape-kind').selectOption('cancelEndEvent');
+  assert.deepEqual(await attachmentOptions(), ['transaction_1']);
+  await addElement(page, 'cancelEndEvent', 'transaction_1');
+  await page.locator('#shape-kind').selectOption('boundaryCancel');
+  assert.deepEqual(await attachmentOptions(), ['transaction_1']);
+  await addElement(page, 'boundaryCancel', 'transaction_1');
+  const rollback = page.locator('[data-bpmn-id="boundaryEvent_1"]');
+  const abort = page.locator('[data-bpmn-id="endEvent_3"]');
+  assert.equal(await rollback.locator('path.symbol.event-trigger').count(), 1);
+  assert.equal(await rollback.locator('ellipse.non-interrupting').count(), 0);
+  assert.equal(await abort.locator('path.filled-symbol.event-trigger').count(), 1);
+
+  await page.getByText('Connect elements', { exact: true }).click();
+  const flow = (source, target) => connect(page, 'sequenceFlow', source, target);
+  await flow('transaction_1', 'boundaryEvent_1');
+  await page.getByRole('status').filter({ hasText: 'cannot leave an end event or enter a start or boundary event' }).waitFor();
+  await flow('endEvent_3', 'endEvent_1');
+  await page.getByRole('status').filter({ hasText: 'cannot leave an end event or enter a start or boundary event' }).waitFor();
+  await flow('boundaryEvent_1', 'endEvent_3');
+  await page.getByRole('status').filter({ hasText: 'Sequence flows must stay within one process or subprocess' }).waitFor();
+  await flow('startEvent_1', 'transaction_1');
+  await flow('transaction_1', 'endEvent_1');
+  await flow('startEvent_2', 'endEvent_3');
+  await flow('boundaryEvent_1', 'task_1');
+  await flow('task_1', 'endEvent_2');
+
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent-choreography`);
+  const choreographyXml = await fs.readFile(path.join(__dirname, 'fixtures', 'chor-js', 'oneTask.bpmn'), 'utf8');
+  const exchange = await independent.evaluate(async ({ processXml, choreographyXml }) => {
+    const parser = new DOMParser();
+    const process = parser.parseFromString(processXml, 'application/xml');
+    const choreography = parser.parseFromString(choreographyXml, 'application/xml');
+    const diagram = process.getElementsByTagNameNS('http://www.omg.org/spec/BPMN/20100524/DI', 'BPMNDiagram')[0];
+    for (const element of choreography.documentElement.children) {
+      const imported = process.importNode(element, true);
+      if (imported.localName === 'BPMNDiagram') process.documentElement.append(imported);
+      else process.documentElement.insertBefore(imported, diagram);
+    }
+    const modeler = new window.ChorJS({ container: '#viewer' });
+    try {
+      await modeler.importXML(new XMLSerializer().serializeToString(process), 'Choreography');
+      const independentTask = modeler.get('elementRegistry').get('ChoreographyTask_Activity');
+      modeler.get('modeling').updateLabel(independentTask, 'Reviewed choreography');
+      return { diagram: diagram.getAttribute('id'), ...(await modeler.saveXML({ format: true })) };
+    } finally {
+      modeler.destroy();
+    }
+  }, { processXml: await download(page), choreographyXml });
+  assert.match(exchange.xml, /name="Reviewed choreography"/);
+  await independent.goto(`${origin}/independent`);
+  const checked = await independent.evaluate(async ({ xml, diagram }) => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      await viewer.importXML(xml, diagram);
+      const registry = viewer.get('elementRegistry');
+      const transaction = registry.get('transaction_1');
+      const cancellation = registry.get('endEvent_3');
+      const boundary = registry.get('boundaryEvent_1');
+      return {
+        transaction: transaction.businessObject.$type,
+        cancellation: [cancellation.parent.id, cancellation.businessObject.eventDefinitions[0].$type,
+          cancellation.incoming.map(edge => edge.source.id), cancellation.outgoing.length],
+        boundary: [boundary.host.id, boundary.businessObject.attachedToRef.id, boundary.businessObject.eventDefinitions[0].$type,
+          boundary.businessObject.cancelActivity, boundary.incoming.length, boundary.outgoing.map(edge => edge.target.id)],
+        normal: transaction.outgoing.map(edge => edge.target.id),
+        boundaryOnOutline: boundary.y + boundary.height / 2 === transaction.y + transaction.height
+      };
+    } finally {
+      viewer.destroy();
+    }
+  }, exchange);
+  assert.deepEqual(checked, {
+    transaction: 'bpmn:Transaction',
+    cancellation: ['transaction_1', 'bpmn:CancelEventDefinition', ['startEvent_2'], 0],
+    boundary: ['transaction_1', 'transaction_1', 'bpmn:CancelEventDefinition', true, 0, ['task_1']],
+    normal: ['endEvent_1'],
+    boundaryOnOutline: true
+  });
+  await page.locator('#open-file').setInputFiles({
+    name: 'transaction-and-choreography.bpmn', mimeType: 'application/xml', buffer: Buffer.from(exchange.xml)
+  });
+  await rollback.locator('path.event-trigger').waitFor();
+  await abort.locator('path.event-trigger').waitFor();
+  await page.locator('#open-file').setInputFiles(path.join(__dirname, 'fixtures', 'transaction-cancellation.bpmn'));
+  await page.locator('[data-bpmn-id="Rollback"] path.event-trigger').waitFor();
+  assert.match(await download(page), /<bpmn:eventDefinitionRef>CancelBookingDefinition<\/bpmn:eventDefinitionRef>/);
+});
+
 test('exchange additional process tasks, complex branching and specialized subprocesses', async t => {
   const page = await openEditor(t);
   const apply = () => page.getByRole('button', { name: 'Apply changes' }).click();

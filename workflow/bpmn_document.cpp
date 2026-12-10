@@ -329,6 +329,33 @@ BpmnInspection BpmnBundle::inspect() const {
     }
     return nullptr;
    };
+   auto process_cancel=[&](xmlNode* event) {
+    return (semantic(event,"boundaryEvent") || semantic(event,"endEvent") || semantic(event,"startEvent") ||
+            semantic(event,"intermediateCatchEvent") || semantic(event,"intermediateThrowEvent")) &&
+           !semantic(event->parent,"choreography") && !semantic(event->parent,"subChoreography") &&
+           event_definition(event,"cancelEventDefinition");
+   };
+   if (process_cancel(node)) {
+    if (semantic(node,"boundaryEvent")) {
+     auto* host=target_of(node,property(node,"attachedToRef"));
+     if (!semantic(host,"transaction") || host->parent!=node->parent)
+      issue("invalid-transaction-cancel-attachment","Attach the Cancel Boundary event to a transaction in its containing flow scope");
+     const auto interrupts=trim_space(property(node,"cancelActivity"));
+     if (!interrupts.empty() && interrupts!="true" && interrupts!="1")
+      issue("invalid-transaction-cancel-mode","A Cancel Boundary event always interrupts the transaction");
+    } else if (!semantic(node,"endEvent") || !semantic(node->parent,"transaction")) {
+     issue("invalid-transaction-cancel-placement","Place a Cancel End event directly inside a transaction");
+    }
+   }
+   if (semantic(node,"sequenceFlow")) {
+    auto* from=target_of(node,property(node,"sourceRef"));
+    auto* to=target_of(node,property(node,"targetRef"));
+    if ((process_cancel(from) && (semantic(from,"endEvent") || from->parent!=node->parent ||
+                                  (to && to->parent!=node->parent))) ||
+        (process_cancel(to) && (semantic(to,"boundaryEvent") || to->parent!=node->parent ||
+                                (from && from->parent!=node->parent))))
+     issue("invalid-transaction-cancel-flow","Cancel End events receive flow inside the transaction and Cancel Boundary events lead out in the enclosing scope");
+   }
    auto activity_participants=[&](xmlNode* activity) {
     std::set<xmlNode*> participants;
     for (auto* ref=activity->children; ref; ref=ref->next)

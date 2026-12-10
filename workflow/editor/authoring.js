@@ -47,12 +47,12 @@ const BpmnEditorAuthoring = (() => {
   const flowNodes = new Set([...activities, 'startEvent', 'endEvent', 'exclusiveGateway', 'parallelGateway',
     'inclusiveGateway', 'eventBasedGateway', 'complexGateway', 'choreographyTask', 'subChoreography', 'callChoreography']);
   const choreographyTypes = new Set(['choreographyTask', 'expandedSubChoreography', 'collapsedSubChoreography', 'callChoreography']);
-  const choreographyOnlyBoundaries = new Set(['boundaryCancel', 'boundaryCompensation']);
+  const choreographyOnlyBoundaries = new Set(['boundaryCompensation']);
   const choreographyOnly = new Set([...choreographyTypes, ...choreographyOnlyBoundaries, 'choreographyMultipleStart']);
   const choreographyBandTriggers = new Set(['message', 'cancel', 'compensate']);
   const choreographyBoundaries = new Set(['boundaryMessage', 'boundaryMessageNonInterrupting', 'boundaryTimer',
     'boundaryTimerNonInterrupting', 'boundarySignal', 'boundarySignalNonInterrupting', 'boundaryConditional',
-    'boundaryConditionalNonInterrupting', ...choreographyOnlyBoundaries]);
+    'boundaryConditionalNonInterrupting', 'boundaryCancel', ...choreographyOnlyBoundaries]);
   const choreographyPalette = new Set(['startEvent', 'endEvent', 'timerStartEvent', 'signalStartEvent', 'conditionalStartEvent', 'choreographyMultipleStart',
     'timerCatch', 'signalCatch', 'conditionalCatch', 'linkCatch', 'linkThrow', 'terminateEndEvent', ...choreographyTypes, 'exclusiveGateway', 'parallelGateway',
     'inclusiveGateway', 'eventBasedGateway', 'complexGateway', 'textAnnotation', ...choreographyBoundaries]);
@@ -414,7 +414,8 @@ const BpmnEditorAuthoring = (() => {
     if (eventType?.[1] === 'boundaryEvent') {
       const hosts = [];
       for (const entry of entries) {
-        if (activities.has(entry.model.localName) && !choreographyOnlyBoundaries.has(shapeKind)) hosts.push([entry.id, semanticName(entry.model)]);
+        if (activities.has(entry.model.localName) && !choreographyOnlyBoundaries.has(shapeKind) &&
+            (eventType[2] !== 'cancel' || local(entry.model, 'transaction'))) hosts.push([entry.id, semanticName(entry.model)]);
         if (!choreographyBoundaries.has(shapeKind) || !choreography.isActivity(entry.model)) continue;
         if (!choreographyBandTriggers.has(eventType[2])) hosts.push([entry.id, semanticName(entry.model)]);
         else if (eventType[2] !== 'message' || choreography.isTask(entry.model))
@@ -451,6 +452,10 @@ const BpmnEditorAuthoring = (() => {
         choices.push([entry.id, semanticName(entry.model)]);
       }
     }
+    if (shapeKind === 'cancelEndEvent') return choices.filter(([id]) => {
+      const owner = document.index.get(id);
+      return local(local(owner, 'lane') ? flowScope(owner) : owner, 'transaction');
+    });
     return choices;
   }
 
@@ -674,6 +679,8 @@ const BpmnEditorAuthoring = (() => {
     }
     const [parentId, bandId] = scopeId.split('#');
     const parent = document.index.get(parentId);
+    if (type === 'cancelEndEvent' && !local(local(parent, 'lane') ? flowScope(parent) : parent, 'transaction'))
+      throw new Error('Place a Cancel End event inside a transaction.');
     if (!parent || !scopes(document, diagramIndex, entries, type).some(([id]) => id === scopeId))
       throw new Error('Choose a process or link a pool to a process first.');
     if (choreography.isSub(parent) && choreographyTypes.has(type) && new Set(choreography.membersFor(document, parent)).size < 2)

@@ -124,6 +124,43 @@ int main(int argc,char** argv) {
         "Required extension content was lost on export");
 
   const auto choreography_path=fixtures.parent_path().parent_path()/"editor"/"fixtures"/"choreography.bpmn";
+  const std::string transaction_file="transaction-cancellation.bpmn";
+  auto transaction=BpmnBundle::read(choreography_path.parent_path()/transaction_file,"transaction-cancellation");
+  const auto transaction_model=transaction.inspect();
+  check(transaction_model.diagnostics.empty() &&
+        resolves(transaction_model,transaction_file,"Rollback","attachedToRef",transaction_file,"Reservation") &&
+        resolves(transaction_model,transaction_file,"Rollback","eventDefinitionRef",transaction_file,"CancelBookingDefinition"),
+        "Resolve both the transaction and the referenced Cancel Event definition");
+  const auto transaction_source=transaction.source_documents().at(transaction_file);
+  transaction.set_reference(transaction_file,"Rollback","attachedToRef","Notify");
+  check(has_issue(transaction.inspect().diagnostics,"Rollback","invalid-transaction-cancel-attachment"),
+        "A process Cancel Boundary must be attached to a transaction");
+  transaction.set_reference(transaction_file,"Rollback","attachedToRef","Reservation");
+  transaction.set_reference(transaction_file,"ConfirmBooking","targetRef","Rollback");
+  check(has_issue(transaction.inspect().diagnostics,"ConfirmBooking","invalid-transaction-cancel-flow"),
+        "A sequence flow cannot enter a Cancel Boundary event");
+  transaction.set_reference(transaction_file,"ConfirmBooking","targetRef","CancelReservation");
+  check(has_issue(transaction.inspect().diagnostics,"ConfirmBooking","invalid-transaction-cancel-flow"),
+        "A sequence flow cannot reach a Cancel End from outside the transaction");
+  transaction.set_reference(transaction_file,"NoRoom","sourceRef","CancelReservation");
+  check(has_issue(transaction.inspect().diagnostics,"NoRoom","invalid-transaction-cancel-flow"),
+        "A sequence flow cannot leave a Cancel End event");
+  auto invalid_mode=transaction_source;
+  const auto boundary_id=invalid_mode.find("id=\"Rollback\"");
+  check(boundary_id!=std::string::npos,"Expected the transaction cancellation boundary");
+  invalid_mode.insert(boundary_id,"cancelActivity=\"false\" ");
+  check(has_issue(BpmnBundle::from_source(invalid_mode,"cancel-mode").inspect().diagnostics,
+                  "Rollback","invalid-transaction-cancel-mode"),"A transaction cancellation is interrupting");
+  auto invalid_scope=transaction_source;
+  const auto start_transaction=invalid_scope.find("<bpmn:transaction");
+  const auto end_transaction=invalid_scope.find("</bpmn:transaction>");
+  check(start_transaction!=std::string::npos && end_transaction!=std::string::npos,"Expected the transaction in the fixture");
+  invalid_scope.replace(end_transaction,sizeof("</bpmn:transaction>")-1,"</bpmn:subProcess>");
+  invalid_scope.replace(start_transaction,sizeof("<bpmn:transaction")-1,"<bpmn:subProcess");
+  check(has_issue(BpmnBundle::from_source(invalid_scope,"cancel-scope").inspect().diagnostics,
+                  "CancelReservation","invalid-transaction-cancel-placement"),
+        "A Cancel End must be contained in a transaction");
+
   auto choreography=BpmnBundle::read(choreography_path,"shipment-v1");
   const auto choreography_model=choreography.inspect();
   check(choreography_model.diagnostics.empty(),"The choreography fixture must resolve participants, flows, and DI");
