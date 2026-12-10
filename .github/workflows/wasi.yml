@@ -6,10 +6,12 @@ on:
     paths:
       - 'native-query.h'
       - 'native-domain.h'
+      - 'native-sql.h'
       - 'native-raft-runtime.cpp'
       - 'native-client-tests.py'
       - 'native-materialized-view.h'
       - 'native-query-tests.py'
+      - 'native-sql-tests.py'
       - 'analytics_profile.py'
       - 'query-aggregate.h'
       - '.github/workflows/wasi.yml'

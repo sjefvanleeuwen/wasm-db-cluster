@@ -46,6 +46,11 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
   check(securedWindow.status===200&&securedWindow.body.rows.length===1&&securedWindow.body.rows[0].values.running===55,'secured window');
   const framedWindow={...window,frame:{unit:'groups',start:-1,end:0}};
   check(query(b,150,framedWindow).map(row=>row.running).join(',')==='135,80','partition window frames in Chromium');
+  const rangeWindow={...window,frame:{unit:'range',start:0,end:20.5}};
+  check(query(a,150,rangeWindow).map(row=>row.running).join(',')==='180,80','RANGE includes a following price within the numeric bound');
+  check(query(b,150,rangeWindow).map(row=>row.running).join(',')==='55,80','RANGE respects a historical revision that moves a price past the bound');
+  const authorizedRange=c.client('alice',{...analytics,revision:a,plan:rangeWindow},1300);
+  check(authorizedRange.status===200&&authorizedRange.body.rows.length===1&&authorizedRange.body.rows[0].values.running===100,'RANGE excludes another tenant inside the bound');
   const followingWindow={...window,frame:{unit:'rows',start:1,end:'unboundedFollowing'}};
   const authorizedFrame=c.client('alice',{...analytics,plan:followingWindow},1300);
   check(authorizedFrame.status===200&&authorizedFrame.body.rows.length===1&&authorizedFrame.body.rows[0].values.running===null,'window frame excludes other tenants');
@@ -74,11 +79,22 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
   check(c.client('alice',namedView,1320).body.rows[0].values.total===55,'view available after policy window');
   // SQL schema and constraints run in the same engine, not SQL.js.
   let rev=c.statuses()[c.leader()].revision;
-  apply('sqlSchema',1400,{base:rev,schema:{name:'items',ddl:'CREATE TABLE items(id INTEGER PRIMARY KEY, qty INTEGER CHECK(qty>=0))'}});
+  apply('sqlSchema',1400,{base:rev,schema:{name:'items',ddl:'CREATE TABLE items(id INTEGER PRIMARY KEY, qty INTEGER CHECK(qty>=0), code TEXT)'}});
   rev=c.statuses()[c.leader()].revision;
-  const patch=c.call(c.leader(),{op:'sql-plan',revision:rev,at:0,ts:1401,sql:'INSERT INTO items VALUES(?,?)',params:[1,4]});
+  const patch=c.call(c.leader(),{op:'sql-plan',revision:rev,at:0,ts:1401,sql:'INSERT INTO items(id,qty) VALUES(?,?)',params:[1,4]});
   const receipt=c.commit(patch);check(receipt.outcome==='applied','managed SQL patch');
   check(c.call(c.leader(),{op:'sql-query',revision:receipt.revision,at:150,sql:'SELECT qty FROM items',params:[]})[0].qty===4,'managed SQL query');
+  const generatedPatch=c.call(c.leader(),{op:'sql-plan',revision:receipt.revision,at:0,ts:1402,
+    sql:'INSERT INTO items VALUES(2, random() & 65535, hex(randomblob(8)))',params:[]});
+  const generatedRow=generatedPatch.changes[0].value;
+  check(/^[0-9A-F]{16}$/.test(generatedRow.code),'browser materializes random values before Raft submission');
+  const generatedReceipt=c.commit(generatedPatch);
+  check(generatedReceipt.outcome==='applied','commit browser materialized values');
+  c.step(400);
+  for(const node of c.statuses()){
+   const [row]=c.call(node.id,{op:'sql-query',revision:generatedReceipt.revision,at:150,sql:'SELECT * FROM items WHERE id=2',params:[]});
+   check(row?.code===generatedRow.code&&row.qty===generatedRow.qty,'browser replicas apply the same materialized values');
+  }
   // Isolate a follower, commit and compact, then recover from a snapshot.
   const leader=c.leader(),lag=(leader+1)%3;c.crash(lag);
   for(let i=0;i<132;i++)apply('temporal',1500+i,{changes:[set('bulk',String(i),{v:i})]});
@@ -98,6 +114,14 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
   check(recoveredView.status===200&&!recoveredView.body.cacheHit&&recoveredView.body.rows[0].values.total===55,'view recomputation after failover');
   const survivor=c.leader(),other=c.nodes.findIndex((n,i)=>n?.up&&i!==survivor);
   c.crash(other);check(c.client('alice',q,2000).status===503,'minority fenced read');
+  const localProducts=()=>c.call(survivor,{op:'select-snapshot',revision:c.call(survivor,{op:'resolve'}),
+    at:150,sql:'SELECT id, price FROM products ORDER BY id',params:[]}).rows.map(row=>row.values);
+  const before=localProducts();
+  check(before.some(row=>row.id===1&&row.price===40),'local SELECT can read an applied row without quorum');
+  const pendingId=c.nextId();
+  c.submit(survivor,{op:'temporal',ts:2001,changes:[set('products','pending',{id:99,price:12,tenant:'A'})]},pendingId);
+  c.step(200);
+  check(!c.receipt(survivor,pendingId)&&JSON.stringify(localProducts())===JSON.stringify(before),'local SELECT excludes a submitted write without quorum');
   await c.restart(other);await c.restart(old);c.step(2400);check(c.leaders().length===1,'recovery');
   await saveUnifiedCheckpoint('ci-unified',c);
   const images=await loadUnifiedCheckpoint('ci-unified'),restored=await UnifiedCluster.open(images);

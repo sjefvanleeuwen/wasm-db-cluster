@@ -20,14 +20,25 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: raftdb-frontend-${{ github.ref }}
+  group: raftdb-frontend-${{ (github.event_name == 'pull_request' && github.ref) || github.event.workflow_run.head_sha || github.sha }}
   cancel-in-progress: true
 jobs:
   frontend:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch'))
     runs-on: ubuntu-24.04
+    outputs:
+      tested-sha: ${{ steps.revision.outputs.sha }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - name: Record checked-out revision
+        id: revision
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -82,6 +93,9 @@ jobs:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: frontend
     runs-on: ubuntu-24.04
+    concurrency:
+      group: raftdb-pages-deployment
+      queue: max
     permissions:
       contents: read
       pages: write
@@ -91,6 +105,19 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/configure-pages@v5
+      - name: Check that the tested revision is still main
+        id: current-main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TESTED_SHA: ${{ needs.frontend.outputs.tested-sha }}
+        run: |
+          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$TESTED_SHA" == "$main_sha" ]]; then
+            echo 'deploy=true' >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping deployment of $TESTED_SHA because main is now $main_sha."
+          fi
       - name: Deploy GitHub Pages
         id: deployment
+        if: steps.current-main.outputs.deploy == 'true'
         uses: actions/deploy-pages@v4
