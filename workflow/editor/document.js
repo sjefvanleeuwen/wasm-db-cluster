@@ -5,9 +5,10 @@ const BpmnEditorDocument = (() => {
   const BPMNDI = 'http://www.omg.org/spec/BPMN/20100524/DI';
   const DI = 'http://www.omg.org/spec/DD/20100524/DI';
   const DC = 'http://www.omg.org/spec/DD/20100524/DC';
+  const XSI = 'http://www.w3.org/2001/XMLSchema-instance';
   const SHAPES = new Set(['startEvent', 'endEvent', 'task', 'userTask', 'serviceTask', 'callActivity',
     'exclusiveGateway', 'parallelGateway', 'participant', 'subProcess', 'textAnnotation', 'lane',
-    'dataObjectReference', 'dataStoreReference']);
+    'dataObjectReference', 'dataStoreReference', 'sendTask', 'receiveTask', 'inclusiveGateway', 'eventBasedGateway']);
   const BOUNDS = ['x', 'y', 'width', 'height'];
 
   function children(node, ns, name) {
@@ -145,11 +146,9 @@ const BpmnEditorDocument = (() => {
       } else {
         const geometry = children(element, DI, 'waypoint');
         const source = document.index.get(attribute(model, 'sourceRef').trim());
-        const plainFlow = model?.localName === 'sequenceFlow' && !child(model, MODEL, 'conditionExpression') &&
-          attribute(source, 'default') !== id;
-        if ((plainFlow || isDataAssociation(model) || ['messageFlow', 'association'].includes(model?.localName)) &&
+        if ((isDataAssociation(model) || ['sequenceFlow', 'messageFlow', 'association'].includes(model?.localName)) &&
             geometry.length >= 2 && geometry.every(point)) {
-          entries.push({ ...base, geometry, kind: 'edge' });
+          entries.push({ ...base, geometry, source, kind: 'edge' });
           continue;
         }
       }
@@ -259,7 +258,7 @@ const BpmnEditorDocument = (() => {
     return new Blob(['<?xml version="1.0" encoding="UTF-8"?>\n', xml], { type: 'application/xml' });
   }
 
-  return { MODEL, BPMNDI, DI, DC, children, child, attribute, bounds, point, create, setNumbers,
+  return { MODEL, BPMNDI, DI, DC, XSI, children, child, attribute, bounds, point, create, setNumbers,
     parse, resolve, resolveImported, reindex, diagram, isDataAssociation, routeEndpoints,
     moveShape, moveWaypoint, insertWaypoint, removeWaypoint,
     setLabel, missingImports, exportFile };

@@ -84,6 +84,24 @@
         <label id="association-direction" hidden>Direction <select name="association-direction">
           <option value="None">None</option><option value="One">One-way</option><option value="Both">Two-way</option>
         </select></label>
+        <label id="sequence-kind" hidden>Sequence flow <select name="sequence-kind">
+          <option value="unconditional">Unconditional</option><option value="conditional">Conditional</option>
+          <option value="default">Default</option>
+        </select></label>
+        <label id="condition" hidden>Condition <textarea name="condition" rows="2"></textarea></label>
+        <label id="event-gateway-type" hidden>Gateway event type <select name="event-gateway-type">
+          <option value="Exclusive">Exclusive</option><option value="Parallel">Parallel</option>
+        </select></label>
+        <label id="gateway-instantiation" class="toggle" hidden><input name="gateway-instantiation" type="checkbox">
+          Instantiate the process</label>
+        <label id="loop-kind" hidden>Loop marker <select name="loop-kind">
+          <option value="none">None</option><option value="standard">Standard loop</option>
+          <option value="parallel">Parallel multi-instance</option><option value="sequential">Sequential multi-instance</option>
+        </select></label>
+        <details>
+          <summary>Documentation</summary>
+          <label>Documentation text <textarea name="documentation" rows="2"></textarea></label>
+        </details>
         <fieldset id="shape-fields" hidden>
           <legend>Shape bounds</legend>
           <div class="coordinates">

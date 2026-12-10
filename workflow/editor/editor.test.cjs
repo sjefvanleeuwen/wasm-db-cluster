@@ -178,7 +178,7 @@ test('MIWG A.1.0 labels, bounds, and a route round-trip between two Chromium ren
   await page.locator('#open-file').setInputFiles({
     name: 'independent-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(result.exported)
   });
-  await page.waitForFunction(() => document.getElementById('document').value === 'independent-export.bpmn');
+  await page.locator('#document option:checked').filter({ hasText: 'independent-export.bpmn' }).waitFor({ state: 'attached' });
   assert.equal(await start.locator('.label').textContent(), 'Accept request & notify');
   assert.equal(await route.locator('.edge').getAttribute('points'), `220,351 ${bend.join(',')} 258,351`);
 });
@@ -343,7 +343,7 @@ test('author a collaboration, enforce flow constraints and exchange it with an i
   await page.locator('#open-file').setInputFiles({
     name: 'independent-collaboration.bpmn', mimeType: 'application/xml', buffer: Buffer.from(verified.exported)
   });
-  await page.waitForFunction(() => document.getElementById('document').value === 'independent-collaboration.bpmn');
+  await page.locator('#document option:checked').filter({ hasText: 'independent-collaboration.bpmn' }).waitFor({ state: 'attached' });
   assert.equal(await page.locator('.pool').count(), 3);
   assert.equal(await page.locator('.message-flow').count(), 2);
   assert.equal(await page.locator('[data-bpmn-id="messageFlow_1"] .label').textContent(), 'Purchase order');
@@ -423,7 +423,7 @@ test('exchange nested subprocess diagrams, call targets and text associations', 
   await page.locator('#open-file').setInputFiles({
     name: 'compound-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(evidence.exported)
   });
-  await page.waitForFunction(() => document.getElementById('document').value === 'compound-export.bpmn');
+  await page.locator('#document option:checked').filter({ hasText: 'compound-export.bpmn' }).waitFor({ state: 'attached' });
   assert.equal(await page.locator('.subprocess').count(), 1);
   assert.equal(await page.locator('.association.two-way').count(), 1);
   await page.locator('#diagram').selectOption('1');
@@ -478,7 +478,7 @@ test('exchange nested lane membership and sequence flows crossing lanes', async 
   await page.locator('#open-file').setInputFiles({
     name: 'lane-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(evidence.exported)
   });
-  await page.waitForFunction(() => document.getElementById('document').value === 'lane-export.bpmn');
+  await page.locator('#document option:checked').filter({ hasText: 'lane-export.bpmn' }).waitFor({ state: 'attached' });
   assert.equal(await page.locator('.lane').count(), 3);
   assert.equal(await page.locator('[data-bpmn-id="lane_2"] .label').textContent(), 'Intake');
 });
@@ -535,9 +535,92 @@ test('exchange data associations with explicit activity input and output structu
   await page.locator('#open-file').setInputFiles({
     name: 'data-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(evidence.exported)
   });
-  await page.waitForFunction(() => document.getElementById('document').value === 'data-export.bpmn');
+  await page.locator('#document option:checked').filter({ hasText: 'data-export.bpmn' }).waitFor({ state: 'attached' });
   assert.equal(await page.locator('.data-association').count(), 2);
   await page.locator('[data-bpmn-id="dataObjectReference_1"]').press('Enter');
   await page.getByRole('button', { name: 'Delete element' }).click();
   assert.equal(await page.locator('.data-association').count(), 1);
+});
+
+test('exchange analytic flow conditions, loop markers and event-based gateway settings', async t => {
+  const page = await openEditor(t);
+  const apply = () => page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await addElement(page, 'exclusiveGateway', 'Process_1');
+  await addElement(page, 'inclusiveGateway', 'Process_1');
+  await addElement(page, 'sendTask', 'Process_1');
+  await page.locator('[name="loop-kind"]').selectOption('standard');
+  await page.getByText('Documentation', { exact: true }).click();
+  await page.locator('[name="documentation"]').fill('Send confirmation through the order service.');
+  await apply();
+  await addElement(page, 'receiveTask', 'Process_1');
+  await page.locator('[name="loop-kind"]').selectOption('sequential');
+  await apply();
+  await addElement(page, 'receiveTask', 'Process_1');
+  await addElement(page, 'receiveTask', 'Process_1');
+  await addElement(page, 'eventBasedGateway', 'Process_1');
+  await page.locator('[name="event-gateway-type"]').selectOption('Parallel');
+  await apply();
+  await page.getByRole('status').filter({ hasText: 'must instantiate the process' }).waitFor();
+  await page.locator('[name="gateway-instantiation"]').check();
+  await apply();
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'sendTask_1');
+  await page.locator('[name="sequence-kind"]').selectOption('conditional');
+  const expression = '$approved and $stock > 0';
+  await page.locator('[name="condition"]').fill(expression);
+  await apply();
+  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'receiveTask_1');
+  await page.locator('[name="sequence-kind"]').selectOption('default');
+  await apply();
+  await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'sendTask_1');
+  await page.getByRole('status').filter({ hasText: 'to a receive task' }).waitFor();
+  await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'receiveTask_2');
+  await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'receiveTask_3');
+  await connect(page, 'sequenceFlow', 'inclusiveGateway_1', 'receiveTask_2');
+  await page.getByRole('status').filter({ hasText: 'cannot have other incoming' }).waitFor();
+  await connect(page, 'sequenceFlow', 'inclusiveGateway_1', 'eventBasedGateway_1');
+  await page.getByRole('status').filter({ hasText: 'cannot have an incoming' }).waitFor();
+  assert.equal(await page.locator('.loop-marker.standard').count(), 1);
+  assert.equal(await page.locator('.loop-marker.sequential').count(), 1);
+  assert.equal(await page.locator('.flow-marker.default').count(), 1);
+  assert.equal(await page.locator('[data-bpmn-id="inclusiveGateway_1"] .symbol').count(), 1);
+
+  const xml = await download(page);
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent`);
+  const evidence = await independent.evaluate(async xml => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      const { warnings } = await viewer.importXML(xml);
+      const registry = viewer.get('elementRegistry');
+      const activity = id => registry.get(id).businessObject;
+      const eventGateway = activity('eventBasedGateway_1');
+      const send = activity('sendTask_1');
+      const receive = activity('receiveTask_1');
+      const condition = activity('sequenceFlow_1').conditionExpression;
+      return {
+        warnings: warnings.map(warning => warning.message),
+        gateway: [eventGateway.eventGatewayType, eventGateway.instantiate],
+        flow: [activity('exclusiveGateway_1').default.id, condition.$type, condition.body],
+        activities: [send.$type, send.loopCharacteristics.$type, send.documentation[0].text,
+          receive.$type, receive.loopCharacteristics.$type, receive.loopCharacteristics.isSequential],
+        notation: ['sendTask_1', 'inclusiveGateway_1', 'eventBasedGateway_1'].map(id =>
+          registry.getGraphics(id).querySelectorAll('path, circle').length),
+        exported: (await viewer.saveXML()).xml
+      };
+    } finally { viewer.destroy(); }
+  }, xml);
+  assert.deepEqual(evidence.warnings, []);
+  assert.deepEqual(evidence.gateway, ['Parallel', true]);
+  assert.deepEqual(evidence.flow, ['sequenceFlow_2', 'bpmn:FormalExpression', expression]);
+  assert.deepEqual(evidence.activities, ['bpmn:SendTask', 'bpmn:StandardLoopCharacteristics',
+    'Send confirmation through the order service.', 'bpmn:ReceiveTask', 'bpmn:MultiInstanceLoopCharacteristics', true]);
+  assert.ok(evidence.notation.every(count => count > 0));
+  await page.locator('#open-file').setInputFiles({
+    name: 'analytic-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(evidence.exported)
+  });
+  await page.locator('#document option:checked').filter({ hasText: 'analytic-export.bpmn' }).waitFor({ state: 'attached' });
+  assert.equal(await page.locator('.flow-marker.default').count(), 1);
+  assert.equal(await page.locator('.loop-marker').count(), 2);
 });

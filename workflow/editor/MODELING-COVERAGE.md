@@ -24,11 +24,25 @@ Covered attributes refer to XML authoring or editing through the browser, plus i
 
 [Table 2.1 and footnotes](https://www.omg.org/spec/BPMN/2.0.2/PDF#page=33) · [Chromium authoring and interchange tests](editor.test.cjs)
 
+## W8.4 Analytic modeling
+
+| Table 2.2 additions | Implementation and evidence | Remaining coverage |
+|---|---|---|
+| Conditional/default sequence flows and exclusive gateway defaults | Edit conditions on exclusive and inclusive gateway branches as formal expressions. Choose the gateway's default branch. Chromium verifies the expression type and body, gateway default reference, and rendered default marker after independent reimport. | Broader default/condition combinations and gateway constraint coverage. |
+| Send and receive tasks | Author, edit and render send and receive tasks with distinct envelope markers. Chromium exchanges both task types. | Message references and imported task variants. |
+| Standard loop and multi-instance activities | Edit standard, parallel multi-instance and sequential multi-instance markers through the selected activity. Chromium exchanges the standard and sequential marker models. | Independent parallel evidence and detailed loop expressions for Common Executable. |
+| Inclusive and event-based gateways | Author both gateway types. Set the event-based gateway type and instantiation. Chromium checks the parallel settings and rejects incoming flows for an instantiating gateway and a second incoming flow to its targets. | Intermediate-event targets, trigger mixing rules and checks for complete gateway configurations. The normative XML schema places `eventGatewayType` on the event-based gateway. |
+| Documentation | Edit the BPMN documentation text of selected diagram elements. Chromium verifies the embedded text after independent serialization. | Support multiple documentation entries and documentation outside displayed elements. |
+| Start and end event definitions | BPMN XML is preserved. | Message, timer, signal and conditional start; message, terminate, signal, error and escalation end. |
+| Intermediate catch/throw and boundary events | BPMN XML is preserved. | Link catch/throw, message catch/throw and both boundary forms, timer catch and both boundary forms, error boundary, escalation throw and non-interrupting boundary, signal catch/throw and both boundary forms, conditional catch and both boundary forms. |
+| Group and message definition | BPMN XML is preserved. | Group categories, message definition names and message flow references. |
+
+[Table 2.2](https://www.omg.org/spec/BPMN/2.0.2/PDF#page=34) · [Chromium authoring and interchange tests](editor.test.cjs)
+
 ## Following checkpoints
 
 | Checkpoint | Coverage status |
 |---|---|
-| W8.4 Analytic | Table 2.2 remains open. Track conditional/default flow, send/receive, loop and multi-instance markers, analytic gateways, event types and definitions, boundary attachments, grouping and documentation, and message definitions. |
 | W8.5 Common Executable | Tables 2.3 and 2.4 remain open. Track process structure, event and activity attributes, input/output and assignments, service bindings via WSDL, XML Schema types and XPath data access. |
 | W8.6 Full Process Modeling | Clause 2.2.1 and corresponding model and DI clauses remain open. Track processes, advanced collaboration and conversation elements, and independent exchange. |
 

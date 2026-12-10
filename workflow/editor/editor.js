@@ -66,7 +66,7 @@
         : { x: box.x, y: box.y, width: box.width, height: 30 };
     }
     if (expanded(entry)) return { x: box.x + 5, y: box.y + 3, width: box.width - 10, height: 20 };
-    return ['startEvent', 'endEvent', 'exclusiveGateway', 'parallelGateway', 'dataObjectReference',
+    return ['startEvent', 'endEvent', 'exclusiveGateway', 'parallelGateway', 'inclusiveGateway', 'eventBasedGateway', 'dataObjectReference',
       'dataStoreReference'].includes(entry.model.localName)
       ? { x: box.x + box.width / 2 - 60, y: box.y + box.height + 5, width: 120, height: 18 }
       : { x: box.x + 5, y: box.y + 5, width: box.width - 10, height: box.height - 10 };
@@ -108,9 +108,20 @@
         return;
       case 'exclusiveGateway':
       case 'parallelGateway':
+      case 'inclusiveGateway':
+      case 'eventBasedGateway':
         group.append(svg('polygon', { points: `${cx},${y} ${x + width},${cy} ${cx},${y + height} ${x},${cy}`, class: 'shape' }));
         if (entry.model.localName === 'parallelGateway') {
           group.append(svg('path', { class: 'symbol', d: `M ${cx - 9},${cy} h 18 M ${cx},${cy - 9} v 18` }));
+        } else if (entry.model.localName === 'inclusiveGateway') {
+          group.append(svg('circle', { class: 'symbol', cx, cy, r: 10 }));
+        } else if (entry.model.localName === 'eventBasedGateway') {
+          group.append(svg('circle', { class: 'symbol', cx, cy, r: 12 }));
+          if (!['true', '1'].includes(documentModel.attribute(entry.model, 'instantiate')))
+            group.append(svg('circle', { class: 'symbol', cx, cy, r: 10 }));
+          const parallel = documentModel.attribute(entry.model, 'eventGatewayType') === 'Parallel';
+          group.append(svg('path', { class: 'symbol', transform: `translate(${cx},${cy})`,
+            d: parallel ? 'M -5,0 h 10 m -5,-5 v 10' : 'M 0,-7 l 6.7,5 l -2.6,7.8 h -8.2 l -2.6,-7.8 z' }));
         } else if (['true', '1'].includes(documentModel.attribute(entry.element, 'isMarkerVisible'))) {
           group.append(svg('path', { class: 'symbol',
             d: `M ${cx - 6},${cy - 6} l 12,12 m 0,-12 l -12,12` }));
@@ -154,10 +165,37 @@
     } else if (entry.model.localName === 'serviceTask') {
       group.append(svg('path', { class: 'symbol', transform: `translate(${x + 8},${y + 7})`,
         d: 'M 6,0 l 2,0 l .6,2 l 1.5,.9 l 2,-.4 l 1,1.8 l -1.4,1.5 v 1.8 l 1.4,1.5 l -1,1.8 l -2,-.4 l -1.5,.9 l -.6,2 h -2 l -.6,-2 l -1.5,-.9 l -2,.4 l -1,-1.8 l 1.4,-1.5 v -1.8 l -1.4,-1.5 l 1,-1.8 l 2,.4 l 1.5,-.9 z M 7,4 a 2.5,2.5 0 1 0 0,5 a 2.5,2.5 0 1 0 0,-5' }));
-    } else if (entry.model.localName === 'callActivity' || (entry.model.localName === 'subProcess' && !expanded(entry))) {
-      group.append(svg('path', { class: 'symbol', transform: `translate(${cx - 6},${y + height - 14})`,
-        d: 'M 0,0 h 12 v 12 h -12 z M 2.5,6 h 7 M 6,2.5 v 7' }));
+    } else if (['sendTask', 'receiveTask'].includes(entry.model.localName)) {
+      const sending = entry.model.localName === 'sendTask';
+      group.append(svg('rect', { x: x + 8, y: y + 8, width: 16, height: 11,
+        class: sending ? 'filled-symbol' : 'symbol' }));
+      group.append(svg('path', { class: sending ? 'white-symbol' : 'symbol',
+        d: `M ${x + 8},${y + 8} l 8,5 l 8,-5` }));
     }
+    const collapsed = entry.model.localName === 'callActivity' || (entry.model.localName === 'subProcess' && !expanded(entry));
+    const loop = authoring.loopType(entry.model);
+    if (collapsed) group.append(svg('path', { class: 'symbol', transform: `translate(${cx - (loop === 'none' ? 6 : 14)},${y + height - 16})`,
+      d: 'M 0,0 h 12 v 12 h -12 z M 2.5,6 h 7 M 6,2.5 v 7' }));
+    if (loop !== 'none') {
+      const marker = {
+        standard: 'M 3,9 a 5,5 0 1 1 5,1 M 4,6 l -1,3 l -4,-.5',
+        parallel: 'M 2,0 v 11 M 6,0 v 11 M 10,0 v 11',
+        sequential: 'M 0,2 h 11 M 0,6 h 11 M 0,10 h 11'
+      };
+      group.append(svg('path', { class: `symbol loop-marker ${loop}`, transform: `translate(${cx + (collapsed ? 2 : -6)},${y + height - 16})`,
+        d: marker[loop] }));
+    }
+  }
+
+  function drawFlowMarker(group, entry, points) {
+    if (entry.model.localName !== 'sequenceFlow') return;
+    const { type } = authoring.sequenceProperties(entry);
+    if (type !== 'default' && (type !== 'conditional' || !authoring.isActivity(entry.source))) return;
+    const [start, next] = points;
+    const angle = Math.atan2(next.y - start.y, next.x - start.x) * 180 / Math.PI;
+    group.append(svg('path', { class: `flow-marker ${type}`,
+      transform: `translate(${start.x},${start.y}) rotate(${angle})`,
+      d: type === 'default' ? 'M 11,-7 l -5,14' : 'M 0,0 L 6,-4 L 12,0 L 6,4 Z' }));
   }
 
   function drawLabel(group, entry, dx = 0, dy = 0) {
@@ -210,6 +248,7 @@
           style += direction === 'One' ? ' association one-way' : direction === 'Both' ? ' association two-way' : ' association';
         }
         group.append(svg('polyline', { points: line, class: style }), svg('polyline', { points: line, class: 'edge-hit' }));
+        drawFlowMarker(group, entry, points);
         if (active) {
           for (let i = 1; i < points.length - 1; i += 1)
             group.append(svg('circle', { 'data-waypoint': i, cx: points[i].x, cy: points[i].y, r: 5, class: 'waypoint-handle' }));
@@ -320,6 +359,20 @@
       }
       control('association-direction').hidden = entry.model.localName !== 'association';
       field('association-direction').value = documentModel.attribute(entry.model, 'associationDirection') || 'None';
+      const sequence = entry.model.localName === 'sequenceFlow';
+      const sequenceProperties = sequence ? authoring.sequenceProperties(entry) : null;
+      control('sequence-kind').hidden = !sequence;
+      control('condition').hidden = sequenceProperties?.type !== 'conditional';
+      field('sequence-kind').value = sequenceProperties?.type ?? 'unconditional';
+      field('condition').value = sequenceProperties?.expression ?? '';
+      control('loop-kind').hidden = !authoring.isActivity(entry.model);
+      field('loop-kind').value = authoring.loopType(entry.model);
+      const eventGateway = entry.model.localName === 'eventBasedGateway';
+      control('event-gateway-type').hidden = !eventGateway;
+      control('gateway-instantiation').hidden = !eventGateway;
+      field('event-gateway-type').value = documentModel.attribute(entry.model, 'eventGatewayType') || 'Exclusive';
+      field('gateway-instantiation').checked = ['true', '1'].includes(documentModel.attribute(entry.model, 'instantiate'));
+      field('documentation').value = documentModel.child(entry.model, documentModel.MODEL, 'documentation')?.textContent ?? '';
     }
     if (draw) render();
   }
@@ -599,6 +652,9 @@
   useLabelBounds.addEventListener('change', () => {
     control('label-fields').hidden = !useLabelBounds.checked;
   });
+  field('sequence-kind').addEventListener('change', () => {
+    control('condition').hidden = field('sequence-kind').value !== 'conditional';
+  });
   control('add-waypoint').addEventListener('click', () => {
     const points = readWaypoints();
     const before = points.at(-2);
@@ -614,8 +670,13 @@
       let label = useLabelBounds.checked ? readBounds('label') : null;
       const pool = entry.model.localName === 'participant';
       const call = entry.model.localName === 'callActivity';
+      const sequence = entry.model.localName === 'sequenceFlow';
+      const eventGateway = entry.model.localName === 'eventBasedGateway';
+      const [gatewayType, instantiate] = [field('event-gateway-type').value, field('gateway-instantiation').checked];
       if (pool) authoring.verifyPoolChange(current, entry.model, field('process').value, entries);
       const calledElement = call ? authoring.verifyCalledElement(current, documents, entry.model, field('called-element').value) : null;
+      if (sequence) authoring.verifySequenceProperties(entry, field('sequence-kind').value, field('condition').value);
+      if (eventGateway) authoring.verifyEventGateway(current, entry.model, gatewayType, instantiate);
       if (entry.kind === 'shape') {
         const previous = documentModel.bounds(entry.geometry);
         const next = readBounds('shape');
@@ -654,6 +715,10 @@
         else entry.model.setAttribute('associationDirection', direction);
         render();
       }
+      if (sequence) authoring.setSequenceProperties(entry, field('sequence-kind').value, field('condition').value);
+      if (authoring.isActivity(entry.model)) authoring.setLoop(entry.model, field('loop-kind').value);
+      if (eventGateway) authoring.setEventGateway(entry.model, gatewayType, instantiate);
+      authoring.setDocumentation(entry.model, field('documentation').value);
       if (pool) {
         authoring.setPool(current, entry.model, field('process').value, entries);
         openDiagram(entry.id);

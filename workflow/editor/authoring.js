@@ -1,18 +1,22 @@
 'use strict';
 
 const BpmnEditorAuthoring = (() => {
-  const { MODEL, BPMNDI, DI, DC, attribute, bounds, child, children, create, parse, resolve,
+  const { MODEL, BPMNDI, DI, DC, XSI, attribute, bounds, child, children, create, parse, resolve,
     reindex, setNumbers, isDataAssociation, routeEndpoints } = BpmnEditorDocument;
   const types = {
     startEvent: ['Start event', 36, 36],
     task: ['Task', 108, 72],
     userTask: ['User task', 108, 72],
     serviceTask: ['Service task', 108, 72],
+    sendTask: ['Send task', 108, 72],
+    receiveTask: ['Receive task', 108, 72],
     callActivity: ['Call activity', 128, 80],
     expandedSubProcess: ['Expanded subprocess', 440, 184, 'subProcess'],
     collapsedSubProcess: ['Collapsed subprocess', 140, 80, 'subProcess'],
     exclusiveGateway: ['Exclusive gateway', 48, 48],
     parallelGateway: ['Parallel gateway', 48, 48],
+    inclusiveGateway: ['Inclusive gateway', 48, 48],
+    eventBasedGateway: ['Event-based gateway', 48, 48],
     endEvent: ['End event', 36, 36],
     participant: ['Pool', 680, 180],
     lane: ['Lane', 650, 124],
@@ -20,11 +24,15 @@ const BpmnEditorAuthoring = (() => {
     dataStoreReference: ['Data store', 62, 54],
     textAnnotation: ['Text annotation', 150, 68]
   };
-  const activities = new Set(['task', 'userTask', 'serviceTask', 'callActivity', 'subProcess']);
-  const flowNodes = new Set([...activities, 'startEvent', 'endEvent', 'exclusiveGateway', 'parallelGateway']);
+  const activities = new Set(['task', 'userTask', 'serviceTask', 'sendTask', 'receiveTask', 'callActivity', 'subProcess']);
+  const flowNodes = new Set([...activities, 'startEvent', 'endEvent', 'exclusiveGateway', 'parallelGateway',
+    'inclusiveGateway', 'eventBasedGateway']);
   const artifacts = new Set(['association', 'textAnnotation', 'group']);
   const dataShapes = new Set(['dataObjectReference', 'dataStoreReference']);
   const afterFlow = new Set(['resourceRole', 'performer', 'humanPerformer', 'potentialOwner', 'correlationSubscription', 'supports']);
+  const flowNodeChildren = ['documentation', 'extensionElements', 'auditing', 'monitoring', 'categoryValueRef', 'incoming', 'outgoing'];
+  const beforeLoop = [...flowNodeChildren, 'ioSpecification', 'property', 'dataInputAssociation', 'dataOutputAssociation',
+    'resourceRole', 'performer', 'humanPerformer', 'potentialOwner'];
   const removableReferences = new Set(['incoming', 'outgoing', 'flowNodeRef']);
   const dependentReferences = new Set(['attachedToRef', 'calledElement', 'dataObjectRef', 'dataStoreRef',
     'default', 'eventDefinitionRef', 'messageRef', 'participantRef', 'processRef', 'sourceRef', 'targetRef']);
@@ -412,7 +420,6 @@ const BpmnEditorAuthoring = (() => {
   }
 
   function dataPort(document, activity, output) {
-    const flowNodeChildren = ['documentation', 'extensionElements', 'auditing', 'monitoring', 'categoryValueRef', 'incoming', 'outgoing'];
     const io = child(activity, MODEL, 'ioSpecification') ??
       insertBeforeKinds(activity, create(activity, MODEL, 'bpmn', 'ioSpecification'), flowNodeChildren);
     const ioChildren = ['documentation', 'extensionElements', 'dataInput'];
@@ -456,6 +463,14 @@ const BpmnEditorAuthoring = (() => {
       if (![source, target].every(entry => flowNodes.has(entry.model.localName)) ||
           local(source.model, 'endEvent') || local(target.model, 'startEvent'))
         throw new Error('Sequence flows join flow nodes and cannot leave an end event or enter a start event.');
+      if (local(source.model, 'eventBasedGateway') && !local(target.model, 'receiveTask'))
+        throw new Error('Connect this event-based gateway to a receive task.');
+      if (local(target.model, 'eventBasedGateway') && ['true', '1'].includes(attribute(target.model, 'instantiate')))
+        throw new Error('An instantiating event-based gateway cannot have an incoming sequence flow.');
+      const incoming = incomingSequenceFlows(document, target.id);
+      if (incoming.length && (local(source.model, 'eventBasedGateway') ||
+          incoming.some(flow => local(document.index.get(attribute(flow, 'sourceRef')), 'eventBasedGateway'))))
+        throw new Error('An event-based gateway target cannot have other incoming sequence flows.');
       parent = source.model.parentElement;
       if (parent !== target.model.parentElement || (!local(parent, 'process') && !local(parent, 'subProcess')))
         throw new Error('Sequence flows must stay within one process or subprocess.');
@@ -543,6 +558,84 @@ const BpmnEditorAuthoring = (() => {
     changed(document);
   }
 
+  function sequenceProperties(entry) {
+    const condition = child(entry.model, MODEL, 'conditionExpression');
+    const isDefault = attribute(entry.source, 'default') === entry.id;
+    return { type: isDefault ? 'default' : condition ? 'conditional' : 'unconditional', expression: condition?.textContent ?? '' };
+  }
+
+  function verifySequenceProperties(entry, type, expression) {
+    const previous = sequenceProperties(entry);
+    if (previous.type === type && previous.expression === expression) return false;
+    if (type !== 'unconditional' && !['exclusiveGateway', 'inclusiveGateway'].includes(entry.source?.localName))
+      throw new Error('Conditional and default flows in this palette leave an exclusive or inclusive gateway.');
+    return true;
+  }
+
+  function setSequenceProperties(entry, type, expression) {
+    if (!verifySequenceProperties(entry, type, expression)) return;
+    const existing = child(entry.model, MODEL, 'conditionExpression');
+    if (type === 'conditional') {
+      const condition = existing ?? entry.model.appendChild(create(entry.model, MODEL, 'bpmn', 'conditionExpression'));
+      if (!existing) condition.setAttributeNS(XSI, 'xsi:type', `${condition.lookupPrefix(MODEL) || 'bpmn'}:tFormalExpression`);
+      // Some inputs use a default namespace only. Bind the prefix used by the QName.
+      if (!condition.lookupPrefix(MODEL)) condition.setAttributeNS('http://www.w3.org/2000/xmlns/', 'xmlns:bpmn', MODEL);
+      if (condition.textContent !== expression) condition.textContent = expression;
+    } else if (existing) existing.remove();
+    if (type === 'default') entry.source.setAttribute('default', entry.id);
+    else if (attribute(entry.source, 'default') === entry.id) entry.source.removeAttribute('default');
+    entry.document.changed = true;
+  }
+
+  function loopType(model) {
+    if (child(model, MODEL, 'standardLoopCharacteristics')) return 'standard';
+    const multi = child(model, MODEL, 'multiInstanceLoopCharacteristics');
+    if (multi) return ['true', '1'].includes(attribute(multi, 'isSequential')) ? 'sequential' : 'parallel';
+    return 'none';
+  }
+
+  function setLoop(model, type) {
+    if (loopType(model) === type) return;
+    const standard = child(model, MODEL, 'standardLoopCharacteristics');
+    const multi = child(model, MODEL, 'multiInstanceLoopCharacteristics');
+    if (type === 'none') {
+      standard?.remove();
+      multi?.remove();
+    } else if (type === 'standard') {
+      multi?.remove();
+      if (!standard) insertBeforeKinds(model, create(model, MODEL, 'bpmn', 'standardLoopCharacteristics'), beforeLoop);
+    } else {
+      standard?.remove();
+      const loop = multi ?? insertBeforeKinds(model, create(model, MODEL, 'bpmn', 'multiInstanceLoopCharacteristics'), beforeLoop);
+      loop.setAttribute('isSequential', String(type === 'sequential'));
+    }
+  }
+
+  function setDocumentation(model, value) {
+    const previous = child(model, MODEL, 'documentation');
+    if (previous) {
+      if (previous.textContent !== value) previous.textContent = value;
+    } else if (value) model.prepend(semanticChild(model, 'documentation', value));
+  }
+
+  function incomingSequenceFlows(document, id) {
+    return Array.from(document.index.values()).filter(node => local(node, 'sequenceFlow') && attribute(node, 'targetRef') === id);
+  }
+
+  function verifyEventGateway(document, model, type, instantiate) {
+    if (type === 'Parallel' && !instantiate) throw new Error('Parallel event-based gateways must instantiate the process.');
+    if (instantiate && incomingSequenceFlows(document, indexId(model)).length)
+      throw new Error('An instantiating event-based gateway cannot have an incoming sequence flow.');
+  }
+
+  function setEventGateway(model, type, instantiate) {
+    if (type !== (attribute(model, 'eventGatewayType') || 'Exclusive')) model.setAttribute('eventGatewayType', type);
+    if (instantiate !== ['true', '1'].includes(attribute(model, 'instantiate')))
+      model.setAttribute('instantiate', String(instantiate));
+  }
+
   return { newDocument, palette, scopes, addShape, moveShape, addConnection, availableProcesses, participantProcess,
-    verifyPoolChange, setPool, deletion, verifyCalledElement, dataStores, setDataStore };
+    verifyPoolChange, setPool, deletion, verifyCalledElement, dataStores, setDataStore, sequenceProperties, verifySequenceProperties,
+    setSequenceProperties, verifyEventGateway, setEventGateway, isActivity: model => activities.has(model?.localName),
+    loopType, setLoop, setDocumentation };
 })();
