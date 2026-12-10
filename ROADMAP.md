@@ -316,6 +316,8 @@ Native tests cover transitive rules, temporal corrections, cycles, alternate der
 
 Sentrilis owns ontology authoring, review, and publication. RaftDB uses a specific published ontology version to provision relations, validate writes, and answer questions about facts and rules at a given valid time and recorded revision. The increments below follow the closure operator in this PR.
 
+A RaftDB revision identifies the committed knowledge available by a particular log index. An ontology version identifies the immutable definitions and rules used to interpret that knowledge. Historical queries resolve type names and relationships using the versions recorded with their facts. Compatible changes such as a label rename retain the identifier. A change that splits a relationship type creates distinct identifiers and requires an explicit migration or mapping. An impact preview can evaluate the same historical data under a different ontology and identify that version in its results.
+
 ### Phase 5 delivery plan
 
 1. **Versioned catalog and automatic provisioning.** Preserve stable identifiers for classes, properties, and relationship types in tenant-scoped namespaces and immutable published versions. Preview the mapping from a published ontology to typed tables or named relations, keys, and constraints, then apply it through a replicated administrative operation. Keep the ontology version attached to the generated schema. Verify that importing the same version is idempotent, incompatible changes require an explicit migration, and existing facts remain queryable under their original version.
