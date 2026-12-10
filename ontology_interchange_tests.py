@@ -702,6 +702,15 @@ def verify_has_value(request, write, draft, publish):
     scope = {"tenant": "A", "catalog": "required-approver", "version": "v1"}
     expected = BASE + "mandatory-approver"
 
+    max_endpoint_iri = "urn:" + "x" * 96
+    max_preview = draft("required-max-value", "max-value", has_value_fixture(max_endpoint_iri),
+                        catalog=scope["catalog"])
+    assert max_preview["supported"] and max_preview["shapes"][0]["hasValue"] == max_endpoint_iri
+    oversized_endpoint_iri = "urn:" + "x" * 97
+    oversized = draft("required-oversized-value", "oversized-value", has_value_fixture(oversized_endpoint_iri),
+                      catalog=scope["catalog"])
+    assert not oversized["supported"] and "relationship endpoint limit" in oversized["diagnostic"]
+
     literal_value = has_value_fixture()
     literal_value[1]["@graph"][1][SH + "hasValue"] = [literal(expected)]
     result = draft("required-literal-value", "bad-literal", literal_value, catalog=scope["catalog"])
