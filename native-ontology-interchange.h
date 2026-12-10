@@ -657,7 +657,9 @@ static Model compile(const Dataset& data){
    }
    if(const auto* required=shape_parameter(graph,property_shape,iri(shacl,"hasValue"),field->graph)){
     require(!required->literal,"SHACL hasValue must be a named IRI");
-    shape["hasValue"]=term_id(required->object,false);
+    auto required_id=term_id(required->object,false);
+    require(required_id.size()<=100,"SHACL hasValue exceeds relationship endpoint limit");
+    shape["hasValue"]=std::move(required_id);
    }
    const auto* qualification=shape_parameter(graph,property_shape,iri(shacl,"qualifiedValueShape"),field->graph);
    const auto* qualified_min=shape_parameter(graph,property_shape,iri(shacl,"qualifiedMinCount"),field->graph);
