@@ -1,6 +1,9 @@
 """Verify historical, authorized ontology what-if previews over HTTPS."""
 
+import copy
+
 from ontology_catalog_tests import encoded_parts
+from ontology_interchange_tests import BASE, SH, XSD, fixture, literal, ref
 from ontology_migration_tests import verify_migration
 
 
@@ -138,3 +141,100 @@ def verify_impact(api, token, leader, until, call, start, stop):
     assert request(query) == before
     print("PASS: pinned ontology impact preview, stable rename and split, authorized historical facts and inference proofs")
     verify_migration(request, write, token, scope, query["revision"], api, leader, until, call, start, stop)
+    verify_shape_impact(request, write, policy, token)
+
+
+def verify_shape_impact(request, write, policy, token):
+    scope = {"tenant": "A", "catalog": "shape-impact"}
+    version = {**scope, "version": "v1"}
+
+    def stage(id_, version_id, document):
+        pieces = encoded_parts(document)
+        write("ontologyDraft", **scope, draft=id_, version=version_id,
+              source=f"urn:impact:{id_}", format="jsonld-expanded-v1", parts=len(pieces))
+        for index, value in enumerate(pieces):
+            write("ontologyPart", tenant="A", draft=id_, index=index, hex=value)
+        return request({"op": "ontologyInterchangePreview", "tenant": "A", "draft": id_})
+
+    def additional_shape(name, label):
+        return [
+            {"@id": BASE + name, "@type": [SH + "NodeShape"], SH + "targetClass": [ref(BASE + "order")],
+             SH + "property": [ref(label)]},
+            {"@id": label, SH + "path": [ref(BASE + "supplied-by")],
+             SH + "minCount": [literal("1", XSD + "integer")]},
+        ]
+
+    before_model = fixture()
+    before_model[1]["@graph"].extend(additional_shape("earlier-shape", "_:earlier-path"))
+    old = stage("shape-impact-v1", "v1", before_model)
+    for op in ("ontologyValidate", "ontologyReview", "ontologyPublish"):
+        published = write(op, tenant="A", draft="shape-impact-v1")
+    adoption = {"tenant": "A", "draft": "shape-impact-schema"}
+    write("ontologySchemaDraft", **{**version, **adoption}, parts=0)
+    plan = request({"op": "ontologySchemaPreview", **adoption})
+    write("ontologySchemaApply", **adoption, base=plan["base"])
+    write("secWrite", changes=[
+        {"op": "set", "table": plan["classes"][class_id]["relation"], "key": key, "from": 10,
+         "value": {"tenant": "A"}} for class_id, key in (("order", "shape-order"), ("supplier", "shape-supplier"))
+    ])
+    assertion = write("ontologyAssert", **version, predicate="supplied-by", subject="shape-order",
+                      object="shape-supplier", assertion="shape-evidence", source="urn:impact:shape-evidence",
+                      **{"from": 10, "to": 20})
+    relation = ["relationship", "v1", "supplied-by"]
+    consumer = ["consumer", "shape-client", "purchase-approval"]
+    registered = write("ontologyDependencyRegister", **scope, visibility="tenant",
+                       **{"from": consumer, "to": relation})
+    after_model = copy.deepcopy(before_model)
+    after_shapes = after_model[1]["@graph"]
+    after_shapes[1][SH + "maxCount"] = [literal("2", XSD + "integer")]
+    after_shapes[2:] = additional_shape("later-shape", "_:later-path")
+    proposed = stage("shape-impact-v2", "v2", after_model)
+    same = {"op": "ontologyImpactPreview", "tenant": "A", "draft": "shape-impact-v2",
+            "revision": registered["revision"], "at": 15}
+    impact = request(same)
+    assert impact == request(same)
+    assert impact["base"]["publicationRevision"] == published["publicationRevision"]
+    assert impact["complete"] and impact["changes"] == impact["inferences"] == impact["migrations"] == []
+    before = {item["shapeIri"]: item for item in old["shapes"]}
+    after = {item["shapeIri"]: item for item in proposed["shapes"]}
+    changes = {item["status"]: item for item in impact["constraints"]}
+    for status, old_shape, new_shape in [
+        ("added", None, after[BASE + "later-shape"]),
+        ("removed", before[BASE + "earlier-shape"], None),
+        ("modified", before[BASE + "order-shape"], after[BASE + "order-shape"]),
+    ]:
+        identity = (old_shape or new_shape)["id"]
+        assert changes[status] == {"id": identity, "kind": "shacl", "status": status,
+                                   "before": old_shape, "after": new_shape}
+    assert changes["modified"]["before"]["id"] == changes["modified"]["after"]["id"]
+    assert len(impact["constraints"]) == 3
+    sources = [fact["values"] for fact in impact["facts"] if fact["term"] == "supplied-by"]
+    assert len(sources) == 1 and sources[0]["source"] == "urn:impact:shape-evidence"
+    assert sources[0]["recordingRevision"] == assertion["revision"]
+    assert any(fact.get("entityKey") == "shape-order" and fact["term"] == "order" for fact in impact["facts"])
+    assert any(path["nodes"] == [relation, consumer] for path in impact["dependencyPaths"])
+    at_end = request({**same, "at": 20})
+    assert at_end["constraints"] == impact["constraints"]
+    assert all(fact["term"] != "supplied-by" for fact in at_end["facts"])
+    limited = request({**same, "limit": 1})
+    assert not limited["complete"] and limited["constraints"] == impact["constraints"]
+
+    write("secIdentity", subject="shape-author", value={"tenant": "A", "roles": ["ontology-publisher", "shape-author"]})
+    actor = token("shape-author")
+    without_history = request(same, actor)
+    assert without_history["facts"] == [] and without_history["constraints"] == impact["constraints"]
+    policy("shape-author-read", "shape-author", "read")
+    policy("shape-author-history", "shape-author", "history")
+    policy("shape-hide-source", "shape-author", "read", "deny", "OntologyAssertions", ["source"])
+    masked = request(same, actor)
+    premise, = [fact["values"] for fact in masked["facts"] if fact["term"] == "supplied-by"]
+    assert "source" not in premise and premise["recordingRevision"] == assertion["revision"]
+    policy("shape-hide-endpoints", "shape-author", "read", "deny", "OntologyEndpointKeys", ["entityKey"])
+    redacted = request(same, actor)
+    assert redacted["constraints"] == impact["constraints"]
+    assert not any(fact["term"] == "supplied-by" or "entityKey" in fact for fact in redacted["facts"])
+    request({"op": "ontologyGet", **scope, "version": "v2"}, status=404)
+    stable = request({"op": "ontologyGet", **version})
+    assert stable["publicationRevision"] == published["publicationRevision"]
+    print("PASS: shape-only draft impact with stable additions/removals/edits, pinned scoped evidence, "
+          "dependency paths, current redaction and read-only previews")
