@@ -34,7 +34,7 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
         'tenant': 'A', 'roles': ['writer', 'ontology-author', 'ontology-reviewer', 'ontology-publisher']})
     ontology = {'classes': [{'id': 'order', 'name': 'Purchase Order'}],
                 'properties': [{'id': 'order-total', 'name': 'Order total', 'class': 'order', 'type': 'decimal'}],
-                'relationships': [], 'rules': []}
+                'relationships': [], 'rules': [{'id': 'supplier-rule', 'kind': 'subclass', 'child': 'order', 'parent': 'order'}]}
     ontology_data = json.dumps(ontology, separators=(',', ':')).encode()
     ontology_parts = [ontology_data[i:i+96].hex() for i in range(0, len(ontology_data), 96)]
     request({'op': 'ontologyDraft', 'tenant': 'A', 'catalog': 'impact-procurement', 'version': 'v1',
@@ -70,7 +70,7 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
 
     definition, publication = deploy('parallel.bpmn', 'parallel', 'parallel-package', {
         'ontology': {'catalog': 'impact-procurement', 'version': 'v1'},
-        'tasks': [{'element': 'approve',
+        'tasks': [{'element': 'approve', 'rule': 'supplier-rule',
                    'inputs': {'orderTotal': {'property': 'order-total', 'type': 'decimal'}},
                    'outputs': {}}]})
     race_definition, _ = deploy('event-based.bpmn', 'eventRace', 'event-package')
@@ -101,6 +101,11 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     assert [task['element'] for task in active['work']] == ['approve', 'check']
     impact = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
                       'node': ['property', 'v1', 'order-total']})
+    assert any(path.get('step') == 'approve' and path['nodes'][-1] ==
+               ['definition', 'v1', 'parallel'] for path in impact['paths']), impact
+    rule_impact = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
+                           'node': ['rule', 'v1', 'supplier-rule']})
+    assert any(path.get('step') == 'approve' for path in rule_impact['paths']), rule_impact
     affected = next(item for item in impact['cases'] if item['instance'] == pin['instance'])
     assert affected['activeSteps'] == ['approve', 'check'], affected
     assert affected['position'] == 'at-affected-step' and affected['reachability'] == 'resolved', affected
