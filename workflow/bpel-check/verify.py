@@ -217,6 +217,7 @@ def check_standard_loop(mapper, fixture, work):
     post_process = ET.fromstring(post_mapped)
     repeat = post_process.find(f'.//{BPEL}repeatUntil')
     assert repeat is not None
+    assert [child.tag for child in repeat] == [BPEL + 'invoke', BPEL + 'condition']
     assert repeat.findtext(BPEL + 'condition') == "not ($ReceivedPayload = 'north & west <A17>')"
     assert repeat.find(f'{BPEL}sendTask') is None
     assert repeat.find(f'{BPEL}invoke').get('name') == 'finalize'
