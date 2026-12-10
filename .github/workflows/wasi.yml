@@ -4,6 +4,7 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - 'raft-node.cpp'
       - 'native-query.h'
       - 'native-domain.h'
       - 'native-sql.h'

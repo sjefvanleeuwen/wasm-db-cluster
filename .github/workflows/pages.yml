@@ -10,6 +10,7 @@ on:
     branches: [main]
     paths:
       - 'frontend/**'
+      - 'raft-node.cpp'
       - 'analytics_profile.py'
       - '.github/workflows/pages.yml'
   workflow_run:
