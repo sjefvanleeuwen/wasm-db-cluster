@@ -17,6 +17,8 @@ The palette includes none start and end events, tasks, user and service tasks, c
 
 The Analytic palette adds send and receive tasks, inclusive and event-based gateways, event triggers, boundary attachments, groups, loop markers, and conditional and default gateway flows. To add a boundary event, choose its type and select an activity under **Attach to**. Select a message flow to create or link its named message definition. Selected diagram elements can carry BPMN documentation. These controls author model data and notation. [Analytic modeling coverage](MODELING-COVERAGE.md#w84-analytic-modeling)
 
+**Open folder** also loads `.xsd`, `.wsdl` and `.wsdl2` assets referenced by local BPMN imports. The service task inspector shows the resolved WSDL binding and can select an existing BPMN operation by ID or QName. Data object and store reference properties can select XML Schema types by QName. On a data association, **XPath assignment** edits its first `from` and `to` expressions. Folder export keeps the external files and their relative paths. [Common Executable modeling coverage](MODELING-COVERAGE.md#w85-common-executable-modeling)
+
 ## Browser and interchange tests
 
 ```sh

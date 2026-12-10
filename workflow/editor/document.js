@@ -63,7 +63,7 @@ const BpmnEditorDocument = (() => {
     document.diagrams = children(document.xml.documentElement, BPMNDI, 'BPMNDiagram');
   }
 
-  async function parse(path, source) {
+  async function parseXml(path, source) {
     if (source.size > 1024 * 1024) throw new Error(`${path} exceeds 1 MiB.`);
     const bytes = await source.arrayBuffer();
     const sample = new TextDecoder().decode(bytes.slice(0, 256));
@@ -73,10 +73,16 @@ const BpmnEditorDocument = (() => {
       first[0] === 254 && first[1] === 255 ? 'utf-16be' : null;
     const text = new TextDecoder(utf16 ?? declaration?.[1] ?? 'utf-8', { fatal: true }).decode(bytes);
     const xml = new DOMParser().parseFromString(text, 'application/xml');
-    const root = xml.documentElement;
-    if (xml.doctype || root.namespaceURI !== MODEL || root.localName !== 'definitions')
-      throw new Error(`${path} must contain well-formed BPMN definitions without a DTD.`);
-    const document = { path, source, xml, index: new Map(), changed: false };
+    if (xml.doctype || !xml.documentElement || xml.getElementsByTagNameNS('http://www.mozilla.org/newlayout/xml/parsererror.xml', 'parsererror').length)
+      throw new Error(`${path} must contain well-formed XML without a DTD.`);
+    return xml;
+  }
+
+  async function parse(path, source) {
+    const xml = await parseXml(path, source);
+    if (xml.documentElement.namespaceURI !== MODEL || xml.documentElement.localName !== 'definitions')
+      throw new Error(`${path} must contain BPMN definitions.`);
+    const document = { path, source, xml, kind: 'bpmn', index: new Map(), changed: false };
     reindex(document);
     return document;
   }
@@ -100,7 +106,7 @@ const BpmnEditorDocument = (() => {
       if (!ns || attribute(item, 'namespace') !== ns || attribute(item, 'importType') !== MODEL) continue;
       try {
         const foreign = documents.get(importPath(document.path, attribute(item, 'location')));
-        if (foreign && attribute(foreign.xml.documentElement, 'targetNamespace') === ns && foreign.index.has(id)) {
+        if (foreign?.kind === 'bpmn' && attribute(foreign.xml.documentElement, 'targetNamespace') === ns && foreign.index.has(id)) {
           if (target) return null;
           target = foreign.index.get(id);
         }
@@ -240,13 +246,16 @@ const BpmnEditorDocument = (() => {
   function missingImports(documents) {
     const missing = [];
     for (const document of documents.values()) {
+      if (document.kind !== 'bpmn') continue;
       for (const item of children(document.xml.documentElement, MODEL, 'import')) {
-        if (attribute(item, 'importType') !== MODEL) continue;
+        const type = attribute(item, 'importType');
+        const kind = type === MODEL ? 'bpmn' : BpmnEditorExecutable.importKind(type);
+        if (!kind) continue;
         const source = attribute(item, 'location');
         let target;
         try { target = documents.get(importPath(document.path, source)); }
         catch (error) { if (!(error instanceof URIError)) throw error; }
-        if (!target || attribute(target.xml.documentElement, 'targetNamespace') !== attribute(item, 'namespace'))
+        if (target?.kind !== kind || attribute(target.xml.documentElement, 'targetNamespace') !== attribute(item, 'namespace'))
           missing.push(`${document.path} → ${source || '(unspecified)'}`);
       }
     }
@@ -261,7 +270,7 @@ const BpmnEditorDocument = (() => {
   }
 
   return { MODEL, BPMNDI, DI, DC, XSI, children, child, attribute, bounds, point, create, setNumbers,
-    parse, resolve, resolveImported, reindex, diagram, isDataAssociation, routeEndpoints,
+    parse, parseXml, importPath, resolve, resolveImported, reindex, diagram, isDataAssociation, routeEndpoints,
     moveShape, moveWaypoint, insertWaypoint, removeWaypoint,
     setLabel, missingImports, exportFile };
 })();

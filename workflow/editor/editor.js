@@ -4,6 +4,7 @@
   const documentModel = BpmnEditorDocument;
   const authoring = BpmnEditorAuthoring;
   const events = BpmnEditorEvents;
+  const executable = BpmnEditorExecutable;
   const svgNS = 'http://www.w3.org/2000/svg';
   const control = id => document.getElementById(id);
   const canvas = control('canvas');
@@ -399,6 +400,18 @@
       control('object-name').hidden = object?.localName !== 'dataObject';
       field('object-name').value = documentModel.attribute(object, 'name');
       const store = entry.model.localName === 'dataStoreReference';
+      const typed = object?.localName === 'dataObject' ? object : store ? entry.model : null;
+      control('schema-type').hidden = !typed;
+      field('schema-type').value = typed ? documentModel.attribute(executable.typeTarget(current, documents, typed), 'structureRef') : '';
+      const service = entry.model.localName === 'serviceTask';
+      control('service-operation').hidden = !service;
+      field('service-operation').value = service ? documentModel.attribute(entry.model, 'operationRef') : '';
+      refreshServiceBinding();
+      const dataAssociation = documentModel.isDataAssociation(entry.model);
+      control('xpath-fields').hidden = !dataAssociation;
+      const mapping = dataAssociation ? executable.assignment(entry.model) : {};
+      field('xpath-from').value = mapping.from ?? '';
+      field('xpath-to').value = mapping.to ?? '';
       control('store-link').hidden = !store;
       if (store) {
         const currentRef = documentModel.attribute(entry.model, 'dataStoreRef');
@@ -489,6 +502,15 @@
     control('message-name').hidden = id !== '?new' && !source;
   }
 
+  function refreshServiceBinding() {
+    const node = entries[selection]?.model;
+    const block = control('service-binding');
+    const description = node?.localName === 'serviceTask'
+      ? executable.describeService(current, documents, node, field('service-operation').value.trim()) : '';
+    block.hidden = !description;
+    block.textContent = description;
+  }
+
   function listDiagrams(selected = '0') {
     diagramPicker.replaceChildren(...current.diagrams.map((diagram, index) =>
       option(index, documentModel.attribute(diagram, 'name') || documentModel.attribute(diagram, 'id') || `Diagram ${index + 1}`)));
@@ -505,6 +527,8 @@
     if (!entries.length) hints.push('This document has no supported diagram elements.');
     if (snapshot.skipped) hints.push(`${snapshot.skipped} unsupported or unresolved diagram elements were preserved.`);
     if (missing.length) hints.push(`Missing local imports: ${missing.join('; ')}.`);
+    const references = executable.diagnostics(current, documents);
+    if (references.length) hints.push(`Unresolved executable references: ${references.join('; ')}.`);
     status(hints.join(' ') || `${current.path} · ${entries.length} diagram elements`);
     listElements();
     authoringControls();
@@ -522,7 +546,7 @@
 
   function setDocuments(loaded, selected) {
     documents = new Map(loaded.map(file => [file.path, file]));
-    documentPicker.replaceChildren(...loaded.map(file => option(file.path, file.path)));
+    documentPicker.replaceChildren(...loaded.filter(file => file.kind === 'bpmn').map(file => option(file.path, file.path)));
     documentPicker.disabled = false;
     documentPicker.value = selected.path;
     openDocument();
@@ -531,14 +555,15 @@
   async function load(files, folder) {
     const id = ++loadId;
     try {
-      if (files.length > 64) throw new Error('A folder can contain at most 64 BPMN documents.');
+      if (files.length > 64) throw new Error('A folder can contain at most 64 bundle files.');
       const loaded = await Promise.all(files.map(source => {
         const path = folder ? source.webkitRelativePath.split('/').slice(1).join('/') : source.name;
-        return documentModel.parse(path, source);
+        return folder && executable.schemaAsset(path) ? executable.parseAsset(path, source) : documentModel.parse(path, source);
       }));
-      if (!loaded.length) throw new Error('No BPMN files found.');
+      const models = loaded.filter(file => file.kind === 'bpmn');
+      if (!models.length) throw new Error('No BPMN files found.');
       if (id !== loadId) return;
-      setDocuments(loaded, loaded.find(file => file.diagrams.length) ?? loaded[0]);
+      setDocuments(loaded, models.find(file => file.diagrams.length) ?? models[0]);
     } catch (error) {
       if (id === loadId) status(error.message);
     }
@@ -556,7 +581,7 @@
   }
 
   async function writeFolder() {
-    const snapshot = Array.from(documents.values(), file => ({ path: file.path, data: documentModel.exportFile(file) }));
+    const snapshot = Array.from(documents.values(), file => ({ path: file.path, kind: file.kind, data: documentModel.exportFile(file) }));
     const button = control('save-folder');
     const created = [];
     button.disabled = true;
@@ -591,7 +616,7 @@
           throw error;
         }
       }
-      status(`Exported ${snapshot.length} BPMN documents.`);
+      status(`Exported ${snapshot.length} ${snapshot.every(file => file.kind === 'bpmn') ? 'BPMN documents' : 'bundle files'}.`);
     } catch (error) {
       let cleanupFailed = false;
       for (const { directory, name, handle } of created.reverse()) {
@@ -695,7 +720,7 @@
     }
   });
   control('open-folder').addEventListener('change', event => {
-    const files = Array.from(event.target.files).filter(file => /(?:\.bpmn|\.bpmn20\.xml)$/i.test(file.name));
+    const files = Array.from(event.target.files).filter(file => /(?:\.bpmn|\.bpmn20\.xml)$/i.test(file.name) || executable.schemaAsset(file.name));
     event.target.value = '';
     load(files, true);
   });
@@ -743,6 +768,7 @@
     control('trigger-expression').hidden = !field('trigger-timer-kind').value;
   });
   field('message').addEventListener('change', refreshMessageName);
+  field('service-operation').addEventListener('input', refreshServiceBinding);
   control('add-waypoint').addEventListener('click', () => {
     const points = readWaypoints();
     const before = points.at(-2);
@@ -763,12 +789,22 @@
       const eventProperties = events.editorProperties(current, entry.model);
       const eventChanges = { expressionType: field('trigger-timer-kind').value, expression: field('trigger-expression').value,
         ref: field('trigger-reference').value.trim(), linkName: field('trigger-link').value };
+      const object = documentModel.resolve(current, entry.model, documentModel.attribute(entry.model, 'dataObjectRef'));
+      const typed = object?.localName === 'dataObject' ? object : entry.model.localName === 'dataStoreReference' ? entry.model : null;
+      const structure = field('schema-type').value.trim();
+      const operation = field('service-operation').value.trim();
+      const from = field('xpath-from').value;
+      const to = field('xpath-to').value;
       const [gatewayType, instantiate] = [field('event-gateway-type').value, field('gateway-instantiation').checked];
       if (pool) authoring.verifyPoolChange(current, entry.model, field('process').value, entries);
       const calledElement = call ? authoring.verifyCalledElement(current, documents, entry.model, field('called-element').value) : null;
       if (sequence) authoring.verifySequenceProperties(entry, field('sequence-kind').value, field('condition').value);
       if (eventGateway) authoring.verifyEventGateway(current, entry.model, gatewayType, instantiate);
       if (eventProperties.definition) events.verifyProperties(current, documents, eventProperties, eventChanges);
+      const typeChanged = typed && executable.validateType(current, documents, typed, structure);
+      const serviceChanged = entry.model.localName === 'serviceTask' &&
+        executable.validateService(current, documents, entry.model, operation);
+      const assignmentChanged = documentModel.isDataAssociation(entry.model) && executable.validateAssignment(entry.model, from, to);
       if (entry.kind === 'shape') {
         const previous = documentModel.bounds(entry.geometry);
         const next = readBounds('shape');
@@ -795,7 +831,6 @@
         else entry.model.removeAttribute('calledElement');
       }
       if (!control('object-name').hidden) {
-        const object = documentModel.resolve(current, entry.model, documentModel.attribute(entry.model, 'dataObjectRef'));
         if (documentModel.attribute(object, 'name') !== field('object-name').value)
           object.setAttribute('name', field('object-name').value);
       }
@@ -813,6 +848,9 @@
       if (authoring.isActivity(entry.model)) authoring.setLoop(entry.model, field('loop-kind').value);
       if (eventGateway) authoring.setEventGateway(entry.model, gatewayType, instantiate);
       if (eventProperties.definition) events.setProperties(eventProperties, eventChanges);
+      if (typeChanged) executable.setType(current, typed, structure);
+      if (serviceChanged) executable.setService(entry.model, operation);
+      if (assignmentChanged) executable.setAssignment(entry.model, from, to);
       authoring.setDocumentation(entry.model, field('documentation').value);
       if (pool) {
         authoring.setPool(current, entry.model, field('process').value, entries);

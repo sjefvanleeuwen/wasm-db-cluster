@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  xmlns:order="urn:raftdb:fixture:order-types"
+                  xmlns:svc="urn:raftdb:fixture:order-service"
+                  id="Definitions_Order" targetNamespace="urn:raftdb:fixture:typed-process"
+                  expressionLanguage="http://www.w3.org/1999/XPath">
+  <bpmn:import namespace="urn:raftdb:fixture:order-types" location="types/order.xsd" importType="http://www.w3.org/2001/XMLSchema"/>
+  <bpmn:import namespace="urn:raftdb:fixture:order-service" location="services/order.wsdl" importType="http://www.w3.org/TR/wsdl20/"/>
+  <bpmn:itemDefinition id="Item_Order" structureRef="order:OrderType"/>
+  <bpmn:itemDefinition id="Item_ExpressOrder" structureRef="order:ExpressOrderType"/>
+  <bpmn:message id="Message_Order" name="Order" itemRef="Item_Order"/>
+  <bpmn:message id="Message_ExpressOrder" name="Express order" itemRef="Item_ExpressOrder"/>
+  <bpmn:interface id="Interface_Orders" name="Order operations" implementationRef="svc:OrderOperations">
+    <bpmn:operation id="Operation_Check" name="Check order" implementationRef="svc:checkOrder">
+      <bpmn:inMessageRef>Message_Order</bpmn:inMessageRef>
+    </bpmn:operation>
+    <bpmn:operation id="Operation_Expedite" name="Expedite order" implementationRef="svc:expediteOrder">
+      <bpmn:inMessageRef>Message_ExpressOrder</bpmn:inMessageRef>
+    </bpmn:operation>
+  </bpmn:interface>
+  <bpmn:process id="Process_Order" name="Prepare order">
+    <bpmn:startEvent id="Start_Order"/>
+    <bpmn:serviceTask id="Task_Order" name="Check order" operationRef="Operation_Check">
+      <bpmn:ioSpecification>
+        <bpmn:dataInput id="Input_Order" name="Order" itemSubjectRef="Item_Order"/>
+        <bpmn:inputSet><bpmn:dataInputRefs>Input_Order</bpmn:dataInputRefs></bpmn:inputSet>
+        <bpmn:outputSet/>
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation id="Mapping_Order">
+        <bpmn:sourceRef>Reference_Order</bpmn:sourceRef>
+        <bpmn:targetRef>Input_Order</bpmn:targetRef>
+        <bpmn:assignment>
+          <bpmn:from xsi:type="bpmn:tFormalExpression" language="http://www.w3.org/1999/XPath">order:orderId/text()</bpmn:from>
+          <bpmn:to xsi:type="bpmn:tFormalExpression" language="http://www.w3.org/1999/XPath">order:orderId</bpmn:to>
+        </bpmn:assignment>
+      </bpmn:dataInputAssociation>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="End_Order"/>
+    <bpmn:sequenceFlow id="Begin_Check" sourceRef="Start_Order" targetRef="Task_Order"/>
+    <bpmn:sequenceFlow id="End_Check" sourceRef="Task_Order" targetRef="End_Order"/>
+    <bpmn:dataObject id="Data_Order" name="Order document" itemSubjectRef="Item_Order"/>
+    <bpmn:dataObjectReference id="Reference_Order" name="Order" dataObjectRef="Data_Order"/>
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="Diagram_Order">
+    <bpmndi:BPMNPlane id="Plane_Order" bpmnElement="Process_Order">
+      <bpmndi:BPMNShape id="Start_Order_di" bpmnElement="Start_Order"><dc:Bounds x="30" y="52" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_Order_di" bpmnElement="Task_Order"><dc:Bounds x="120" y="35" width="116" height="70"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_Order_di" bpmnElement="End_Order"><dc:Bounds x="290" y="52" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Reference_Order_di" bpmnElement="Reference_Order"><dc:Bounds x="156" y="148" width="43" height="58"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Begin_Check_di" bpmnElement="Begin_Check"><di:waypoint x="66" y="70"/><di:waypoint x="120" y="70"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="End_Check_di" bpmnElement="End_Check"><di:waypoint x="236" y="70"/><di:waypoint x="290" y="70"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Mapping_Order_di" bpmnElement="Mapping_Order"><di:waypoint x="177" y="148"/><di:waypoint x="177" y="105"/></bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>
