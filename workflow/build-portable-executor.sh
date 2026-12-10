@@ -34,6 +34,16 @@ if [[ "$mode" == wasi ]]; then
   cat > "$iconv_source/srclib/getdtablesize.c" <<'EOF'
 int getdtablesize(void) { return 256; }
 EOF
+  # POSIX signal delivery has no WASI implementation. Iconv conversion does
+  # not require raising signals; fail explicitly if another path requests it.
+  cat > "$iconv_source/srclib/raise.c" <<'EOF'
+#include <errno.h>
+int raise(int signal_number) {
+  (void)signal_number;
+  errno = ENOSYS;
+  return -1;
+}
+EOF
   (
     cd "$iconv_source"
     CC="$WASI_SDK_PATH/bin/clang" AR="$WASI_SDK_PATH/bin/llvm-ar" \
@@ -88,7 +98,8 @@ fi
 cmake --build "$build_root/libxml-build" --parallel --target install
 if [[ "$mode" == emscripten ]]; then
   "$EMSDK/upstream/bin/llvm-readobj" --file-headers "$prefix/lib/libxml2.a" \
-    | grep -q 'Format: WASM'
+    > "$build_root/libxml-object-headers.txt"
+  grep -q 'Format: WASM' "$build_root/libxml-object-headers.txt"
 fi
 
 mkdir -p "$build_root/include"
