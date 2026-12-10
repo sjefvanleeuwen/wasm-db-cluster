@@ -1,0 +1,378 @@
+#pragma once
+#include "publication_bundle.hpp"
+#if defined(RAFTDB_BPMN_EXECUTION)
+#include "token_checkpoint.hpp"
+#endif
+
+// Included after the database policy and workflow journal definitions.
+namespace secured_workflow {
+using native_query::J;
+using native_query::require;
+using native_domain::sec_name;
+constexpr int security_operation=32;
+constexpr char definitions[]="@workflow/definitions";
+constexpr char events[]="@workflow/events";
+constexpr char drafts[]="@workflow/deployment-drafts";
+constexpr char parts[]="@workflow/deployment-parts";
+namespace bundle=raftdb::workflow::publication;
+
+static bool uploading(const std::string& op){
+ return op=="workflowDraft"||op=="workflowPart"||op=="workflowDeploy";
+}
+
+static bool token_mutation(const std::string& op){
+#if defined(RAFTDB_BPMN_EXECUTION)
+ return op=="workflowTokenStart"||op=="workflowTokenComplete"||op=="workflowTokenTrigger"||
+        op=="workflowTokenFire"||op=="workflowTokenDeliver";
+#else
+ (void)op;
+ return false;
+#endif
+}
+
+static bool mutation(const std::string& op){
+ return op=="workflowPublish"||op=="workflowStart"||op=="workflowSignal"||uploading(op)||token_mutation(op);
+}
+static int digit(char c){return c>='0'&&c<='9'?c-'0':c>='a'&&c<='f'?c-'a'+10:-1;}
+static void check_part(const J& input){
+ const auto hex=input.at("hex").get<std::string>();
+ require(!hex.empty()&&hex.size()%2==0&&hex.size()<=2*bundle::part_bytes,"Invalid workflow part size");
+ for(char c:hex)require(digit(c)>=0,"Invalid workflow part encoding");
+}
+
+static J mutation_body(Db& db,J input){
+ const auto op=input.at("op").get<std::string>();
+#if defined(RAFTDB_BPMN_EXECUTION)
+ if(token_mutation(op)){
+  namespace codec=raftdb::workflow::bpmn::checkpoint_json;
+  const bool starting=op=="workflowTokenStart",trigger=op=="workflowTokenTrigger",fire=op=="workflowTokenFire";
+  const bool delivering=op=="workflowTokenDeliver";
+  require(input.is_object()&&input.size()==(starting?10u:fire?11u:12u),"Invalid BPMN token command fields");
+  for(const char* item:{"actor","tenant","instance","definition","version"})sec_name(input.at(item));
+  native_domain::client_key(input.at("ik"));
+  native_query::instant(input.at("at"));native_query::instant(input.at("ts"));
+  if(!starting){
+   const auto expected=codec::unsigned_number(input.at("expected"));
+   const auto work=delivering?1:codec::unsigned_number(input.at("activation"));
+   require(expected>0&&expected<SAFE&&work>0&&work<=SAFE,"Invalid BPMN revision or activation");
+  }
+  if(trigger||delivering)require(input.at("ref").is_string()&&!input.at("ref").get_ref<const std::string&>().empty()&&
+                     input.at("ref").get_ref<const std::string&>().size()<=128,"Invalid BPMN trigger reference");
+  if(!fire&&!trigger)(void)codec::values(input.at("values"));
+  input.erase("ts");
+  return input;
+ }
+#endif
+ const bool publishing=op=="workflowPublish",starting=op=="workflowStart";
+ const auto fields=op=="workflowDraft"?9u:op=="workflowPart"?8u:op=="workflowDeploy"?6u:publishing?6u:starting?9u:11u;
+ require(input.is_object()&&input.size()==fields,"Invalid workflow command fields");
+ sec_name(input.at("actor"));sec_name(input.at("tenant"));
+ native_domain::client_key(input.at("ik"));
+ native_query::instant(input.at("ts"));
+ if(uploading(op)){
+  sec_name(input.at("draft"));
+  if(op=="workflowDraft"){
+   sec_name(input.at("definition"));sec_name(input.at("version"));
+   native_query::count(input.at("parts"),1,bundle::max_parts);
+  }else if(op=="workflowPart"){
+   native_query::count(input.at("index"),0,bundle::max_parts-1);check_part(input);
+  }
+ }else if(publishing){
+  const auto& graph=input.at("graph");
+  require(graph.is_object()&&graph.size()==4,"Invalid workflow definition fields");
+  sec_name(graph.at("id"));sec_name(graph.at("version"));
+  workflow_replication::definition(db,graph.dump());
+ }else{
+  sec_name(input.at("instance"));sec_name(input.at("definition"));sec_name(input.at("version"));
+  native_query::instant(input.at("at"));
+  if(!starting){
+   sec_name(input.at("event"));
+   const auto& expected=input.at("expected");
+   require(expected.is_number_integer()&&expected.get<double>()>=1&&expected.get<double>()<=SAFE,"Invalid workflow revision");
+  }
+ }
+ input.erase("ts");
+ return input;
+}
+
+static void validate_lookup(const J& input){
+ if(input.at("op")=="workflowDefinition"){
+  require(input.size()==4+input.contains("revision"),"Invalid workflow definition lookup");
+  sec_name(input.at("tenant"));sec_name(input.at("definition"));sec_name(input.at("version"));
+  if(input.contains("revision")){
+   const auto& revision=input.at("revision");
+   require(revision.is_number_integer()&&revision.get<double>()>=0&&revision.get<double>()<=SAFE,"Invalid data revision");
+  }
+  return;
+ }
+ const auto n=3u+static_cast<unsigned>(input.contains("revision"))+static_cast<unsigned>(input.contains("at"));
+ require(input.is_object()&&input.size()==n,"Invalid workflow state lookup");
+ sec_name(input.at("tenant"));sec_name(input.at("instance"));
+ if(input.contains("at"))native_query::instant(input.at("at"));
+ if(input.contains("revision")){
+  const auto& revision=input.at("revision");
+  require(revision.is_number_integer()&&revision.get<double>()>=0&&revision.get<double>()<=SAFE,"Invalid data revision");
+ }
+}
+
+static std::string case_key(const J& body){
+ return body.at("tenant").get<std::string>()+"/"+body.at("instance").get<std::string>();
+}
+
+static J definition_scope(const J& body){
+ const bool publishing=body.value("op",std::string())=="workflowPublish";
+ return {{"tenant",body.at("tenant")},
+         {"definition",publishing?body.at("graph").at("id"):body.at("definition")},
+         {"version",publishing?body.at("graph").at("version"):body.at("version")}};
+}
+static std::string definition_id(const J& scope){
+ return scope.at("tenant").get<std::string>()+"/"+scope.at("definition").get<std::string>()+
+        "/"+scope.at("version").get<std::string>();
+}
+static std::string draft_id(const J& body){
+ return body.at("tenant").get<std::string>()+"/"+body.at("draft").get<std::string>();
+}
+static J record(Db& db,const char* relation,const std::string& id,I revision){
+ Statement s(db.db,"SELECT value_json FROM temporal_versions WHERE relation=? AND entity_key=? "
+                   "AND tx_from<=? AND (tx_to IS NULL OR tx_to>?)");
+ s.text(1,relation);s.text(2,id);s.integer(3,revision);s.integer(4,revision);
+ if(!s.row())return nullptr;
+ auto result=J::parse(s.str(0));
+ require(!s.row(),"Overlapping workflow records");
+ return result;
+}
+static void store(Host& host,const char* relation,const std::string& id,const J& value){
+ host.change={relation,id,value.dump(),-TIME,INF,true};
+ require(state_replace(host.revision,-TIME,INF,1)==0,"Workflow record write failed");
+}
+static J publication(Db& db,const J& body,I revision){
+ auto scope=definition_scope(body);
+ auto value=record(db,definitions,definition_id(scope),revision);
+ if(value.is_null())return value;
+ for(auto item=scope.begin();item!=scope.end();++item)value[item.key()]=item.value();
+ return value;
+}
+
+static J assembled(Db& db,const J& draft,I revision){
+ const auto id=draft_id(draft);
+ const int count=native_query::count(draft.at("parts"),1,bundle::max_parts);
+ std::vector<std::string> chunks(count);
+ Statement s(db.db,"SELECT value_json FROM temporal_versions WHERE relation=? AND entity_key>=? AND entity_key<? "
+                   "AND tx_from<=? AND (tx_to IS NULL OR tx_to>?) ORDER BY entity_key");
+ s.text(1,parts);s.text(2,id+":");s.text(3,id+";");s.integer(4,revision);s.integer(5,revision);
+ while(s.row()){
+  auto part=J::parse(s.str(0));
+  auto& slot=chunks[native_query::count(part.at("index"),0,count-1)];
+  require(slot.empty(),"Duplicate workflow part");
+  check_part(part);slot=part.at("hex").get<std::string>();
+ }
+ std::string raw;
+ for(const auto& hex:chunks){
+  require(!hex.empty(),"Incomplete workflow package");
+  for(std::size_t i=0;i<hex.size();i+=2)raw+=static_cast<char>(digit(hex[i])*16+digit(hex[i+1]));
+ }
+ auto package=native_query::parse(raw,bundle::max_bytes);
+ require(package.is_object(),"Invalid workflow package");
+ bool token=false;
+#if defined(RAFTDB_BPMN_EXECUTION)
+ token=package.at("format")==bundle::token_format;
+#endif
+ if(!token){
+  require(package.size()==3&&package.at("format")==bundle::format,"Invalid workflow package");
+  const auto& graph=package.at("graph");
+  require(graph.is_object()&&graph.size()==4&&graph.at("id")==draft.at("definition")&&
+          graph.at("version")==draft.at("version"),"Workflow package does not match the draft");
+  (void)workflow_replication::definition(db,graph.dump());
+ }
+ const auto& source=package.at("source");
+ require(source.is_object()&&source.size()==2,"Invalid workflow source bundle");
+ const auto entry=source.at("entry").get<std::string>();
+ const auto& files=source.at("files");
+ require(bundle::path(entry)&&files.is_object()&&!files.empty()&&files.size()<=64&&files.contains(entry),
+         "Invalid workflow source entry");
+ for(auto file=files.begin();file!=files.end();++file){
+  require(bundle::path(file.key())&&file.value().is_string()&&bundle::valid_base64(file.value().get_ref<const std::string&>()),
+          "Invalid workflow source file");
+ }
+#if defined(RAFTDB_BPMN_EXECUTION)
+ if(token){
+  require(package.size()==2&&files.size()==1,"BPMN token programs require one standalone source file");
+  const auto xml=bundle::decode_base64(files.at(entry).get_ref<const std::string&>());
+  const auto program=raftdb::workflow::bpmn::Program::compile(xml,draft.at("version").get<std::string>());
+  require(program.process()==draft.at("definition"),"BPMN token program does not match the draft");
+  package["program"]={{"fingerprint",program.fingerprint()},{"sourceXml",program.source()}};
+ }
+#endif
+ return package;
+}
+
+static J case_state(Db& db,const J& body,I revision,I at){
+ const auto prefix=case_key(body);
+ Statement s(db.db,"SELECT value_json,valid_from,tx_from FROM temporal_versions "
+  "WHERE relation=? AND entity_key>=? AND entity_key<? AND tx_from<=? AND (tx_to IS NULL OR tx_to>?) "
+  "AND valid_from<=? AND (valid_to IS NULL OR valid_to>?) ORDER BY tx_from DESC LIMIT 1");
+ s.text(1,events);s.text(2,prefix+":");s.text(3,prefix+";");s.integer(4,revision);s.integer(5,revision);
+ s.integer(6,at);s.integer(7,at);
+ if(!s.row())return nullptr;
+ const auto event=J::parse(s.str(0));
+ J result={{"tenant",body.at("tenant")},{"instance",body.at("instance")},{"definition",event.at("definition")},
+         {"version",event.at("version")},{"state",event.at("to")},{"instanceRevision",event.at("revision")},
+         {"terminal",event.at("terminal")==1},{"actor",event.at("actor")},{"validFrom",s.number(1)},{"dataRevision",s.number(2)}};
+#if defined(RAFTDB_BPMN_EXECUTION)
+ if(event.contains("projection")){
+  result.update(event.at("projection"));
+  result["programFingerprint"]=event.at("checkpoint").at("program");
+ }
+#endif
+ return result;
+}
+
+struct Upload {
+ J draft,package;
+};
+static Upload upload(Host& host){
+ const auto& body=host.body;
+ Upload context;
+ if(body.at("op")=="workflowDraft"){
+  context.draft=definition_scope(body);
+  for(const char* item:{"draft","parts","actor"})context.draft[item]=body.at(item);
+ }else{
+  context.draft=record(host.db,drafts,draft_id(body),host.previous);
+  if(context.draft.is_null()||context.draft.at("actor")!=body.at("actor")){context.draft=nullptr;return context;}
+  if(body.at("op")=="workflowDeploy")try{
+   context.package=assembled(host.db,context.draft,host.previous);
+  }catch(const std::exception&){context.package=nullptr;}
+ }
+ return context;
+}
+static bool allowed_upload(const J& body,const Upload& context,const native_domain::Policy& policy){
+ if(context.draft.is_null())return false;
+ auto scope=definition_scope(context.draft);
+ if(body.at("op")=="workflowDeploy"){
+  const bool ready=context.package.is_object();
+  scope["graph"]=ready?context.package.value("graph",J()):J();
+  scope["bundle"]=ready?context.package.at("source"):J();
+#if defined(RAFTDB_BPMN_EXECUTION)
+  if(ready&&context.package.contains("program"))
+   scope["programFingerprint"]=context.package.at("program").at("fingerprint");
+#endif
+ }
+ return policy.write("WorkflowDefinition",scope);
+}
+static int reject(Host& host,const char* reason){host.outcome=reason;return 1;}
+static int execute_upload(Host& host,const native_domain::Policy& policy){
+ const auto& body=host.body;
+ if(!policy.tenant_is(body.at("tenant").get<std::string>()))return reject(host,"rejected: authorization denied");
+ const auto context=upload(host);
+ if(!allowed_upload(body,context,policy))return reject(host,"rejected: authorization denied");
+ const auto& op=body.at("op");
+ const auto id=draft_id(body);
+ if(op=="workflowDraft"){
+  const auto previous=record(host.db,drafts,id,host.previous);
+  if(!previous.is_null())return previous==context.draft?0:reject(host,"workflow-conflict");
+  store(host,drafts,id,context.draft);return 0;
+ }
+ if(op=="workflowPart"){
+  const auto index=body.at("index").get<int>();
+  if(index>=context.draft.at("parts").get<int>())return reject(host,"workflow-invalid");
+  const auto key=id+":"+std::to_string(index);
+  const J next={{"index",index},{"hex",body.at("hex")}};
+  const auto prior=record(host.db,parts,key,host.previous);
+  if(!prior.is_null())return prior==next?0:reject(host,"workflow-conflict");
+  store(host,parts,key,next);return 0;
+ }
+ if(context.package.is_null())return reject(host,"workflow-invalid");
+ const auto key=definition_id(context.draft);
+ const auto previous=record(host.db,definitions,key,host.previous);
+ const auto& source=context.package.at("source");
+#if defined(RAFTDB_BPMN_EXECUTION)
+ if(context.package.contains("program")){
+  const auto& program=context.package.at("program");
+  if(!previous.is_null())return previous.value("program",J())==program&&previous.value("bundle",J())==source?0:
+                            reject(host,"workflow-conflict");
+  store(host,definitions,key,J{{"program",program},{"bundle",source},{"format",bundle::token_format},
+                               {"profile",{{"bpmn","token-execution-v1"},{"dmn",nullptr}}},
+                               {"publisher",body.at("actor")},{"revision",host.revision}});
+  return 0;
+ }
+#endif
+ const auto& graph=context.package.at("graph");
+ if(!previous.is_null())return previous.value("graph",J())==graph&&previous.value("bundle",J())==source?0:
+                           reject(host,"workflow-conflict");
+ store(host,definitions,key,J{{"graph",graph},{"bundle",source},{"format",bundle::format},
+                             {"profile",{{"bpmn","linear-event-graph-v1"},{"dmn",nullptr}}},
+                             {"publisher",body.at("actor")},{"revision",host.revision}});
+ return 0;
+}
+
+static bool allowed(Host& host,const native_domain::Policy& policy){
+ const auto& body=host.body;
+ if(!policy.tenant_is(body.at("tenant").get<std::string>()))return false;
+ if(uploading(body.at("op").get<std::string>()))return allowed_upload(body,upload(host),policy);
+ auto scope=definition_scope(body);
+ if(body.at("op")=="workflowPublish"){
+  scope["graph"]=body.at("graph");
+  return policy.write("WorkflowDefinition",scope);
+ }
+ // Check the actual pin of an existing case as well as the requested pin.
+ // This keeps an unrelated definition from granting access to the case.
+ scope["instance"]=body.at("instance");
+ if(!policy.write("WorkflowCase",scope))return false;
+ auto prior=case_state(host.db,body,host.previous,TIME);
+ if(prior.is_null())return true;
+ scope["definition"]=prior.at("definition");scope["version"]=prior.at("version");
+ return policy.write("WorkflowCase",scope);
+}
+
+#if defined(RAFTDB_BPMN_EXECUTION)
+#include "native_token_journal.inc"
+#endif
+
+static int execute(Host& host){
+ const auto& body=host.body;
+ const auto actor=body.at("actor").get<std::string>();
+ native_domain::Policy policy(host.db,host.previous,host.at,actor);
+ if(uploading(body.at("op").get<std::string>()))return execute_upload(host,policy);
+ auto rejected=[&](const char* reason){host.outcome=reason;return 1;};
+ if(!allowed(host,policy))return rejected("rejected: authorization denied");
+ const auto scope=definition_scope(body);
+ const auto id=definition_id(scope);
+ const auto prior=record(host.db,definitions,id,host.previous);
+ if(body.at("op")=="workflowPublish"){
+  if(!prior.is_null())return prior.value("graph",J())==body.at("graph")?0:rejected("workflow-conflict");
+  J record={{"graph",body.at("graph")},{"publisher",actor},{"revision",host.revision}};
+  store(host,definitions,id,record);
+  return 0;
+ }
+ if(prior.is_null())return rejected("workflow-missing");
+#if defined(RAFTDB_BPMN_EXECUTION)
+ if(token_mutation(body.at("op").get<std::string>()))return execute_token(host,prior,policy);
+#endif
+ if(!prior.contains("graph"))return rejected("workflow-invalid");
+ const bool starting=body.at("op")=="workflowStart";
+ workflow_replication::Command cmd{};
+ cmd.instance=case_key(body);cmd.effective=native_query::instant(body.at("at"));
+ workflow_replication::Journal journal(host.db,cmd,host.revision,events,actor);
+ journal.graph=prior.at("graph").dump();
+ auto def=workflow_replication::definition(host.db,journal.graph);
+ raftdb::workflow::Engine engine(std::move(def),journal);
+ const auto command=std::to_string(host.request);
+ const auto result=starting?engine.start(cmd.instance,command):
+  engine.signal({cmd.instance,command,body.at("event").get<std::string>(),body.at("expected").get<std::uint64_t>()});
+ host.outcome=workflow_replication::outcome(result.status);
+ return result.status==raftdb::workflow::Status::applied?0:1;
+}
+
+static J receipt(Db& db,const std::string& actor,const J& body){
+ Statement s(db.db,"SELECT request_id,log_index,outcome FROM local_receipts "
+  "WHERE json_extract(command,'$.actor')=? AND json_extract(command,'$.ik')=? ORDER BY log_index LIMIT 1");
+ s.text(1,actor);s.text(2,body.at("ik").get<std::string>());
+ require(s.row(),"Missing committed workflow receipt");
+ J receipt={{"requestId",s.number(0)},{"revision",s.number(1)},{"outcome",s.str(2)}};
+ if(body.at("op")=="workflowDeploy"&&receipt.at("outcome")=="applied"){
+  const auto draft=record(db,drafts,draft_id(body),s.number(1));
+  receipt["publicationRevision"]=record(db,definitions,definition_id(draft),s.number(1)).at("revision");
+ }
+ return receipt;
+}
+}

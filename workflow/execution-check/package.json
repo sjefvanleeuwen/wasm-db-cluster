@@ -1,0 +1,12 @@
+{
+  "name": "raftdb-bpmn-execution-check",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test trace.test.js"
+  },
+  "devDependencies": {
+    "bpmn-engine": "26.0.6"
+  }
+}

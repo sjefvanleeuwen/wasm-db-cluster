@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:tns="urn:raftdb:bpel:process" xmlns:service="urn:raftdb:bpel:contract"
+  id="integrationDefinitions" targetNamespace="urn:raftdb:bpel:process">
+  <bpmn:import importType="http://schemas.xmlsoap.org/wsdl/" namespace="urn:raftdb:bpel:contract" location="contract.wsdl"/>
+  <bpmn:itemDefinition id="PayloadItem" structureRef="service:Order"/>
+  <bpmn:message id="IntakeMessage" name="Order payload" itemRef="tns:PayloadItem"/>
+  <bpmn:interface id="IntakeInterface" name="Intake" implementationRef="service:IntakePortType">
+    <bpmn:operation id="submitOperation" name="submit"><bpmn:inMessageRef>tns:IntakeMessage</bpmn:inMessageRef></bpmn:operation>
+  </bpmn:interface>
+  <bpmn:interface id="AuditInterface" name="Audit" implementationRef="service:AuditPortType">
+    <bpmn:operation id="sendWestOperation" name="sendWest"><bpmn:inMessageRef>tns:IntakeMessage</bpmn:inMessageRef></bpmn:operation>
+    <bpmn:operation id="sendEastOperation" name="sendEast"><bpmn:inMessageRef>tns:IntakeMessage</bpmn:inMessageRef></bpmn:operation>
+    <bpmn:operation id="finishOperation" name="finish"><bpmn:inMessageRef>tns:IntakeMessage</bpmn:inMessageRef></bpmn:operation>
+  </bpmn:interface>
+  <bpmn:collaboration id="IntakeCollaboration">
+    <bpmn:participant id="Intake" processRef="tns:IntakeProcess"><bpmn:interfaceRef>tns:IntakeInterface</bpmn:interfaceRef></bpmn:participant>
+    <bpmn:participant id="Audit"><bpmn:interfaceRef>tns:AuditInterface</bpmn:interfaceRef></bpmn:participant>
+    <bpmn:participant id="Customer"/>
+    <bpmn:messageFlow id="submitMessage" sourceRef="tns:Customer" targetRef="tns:receiveOrder" messageRef="tns:IntakeMessage"/>
+    <bpmn:messageFlow id="westMessage" sourceRef="tns:west" targetRef="tns:Audit" messageRef="tns:IntakeMessage"/>
+    <bpmn:messageFlow id="eastMessage" sourceRef="tns:east" targetRef="tns:Audit" messageRef="tns:IntakeMessage"/>
+    <bpmn:messageFlow id="finishMessage" sourceRef="tns:complete" targetRef="tns:Audit" messageRef="tns:IntakeMessage"/>
+  </bpmn:collaboration>
+  <bpmn:process id="IntakeProcess" name="Mapped Intake" isExecutable="true">
+    <bpmn:startEvent id="receiveOrder" name="Receive order">
+      <bpmn:dataOutput id="received" itemSubjectRef="tns:PayloadItem"/>
+      <bpmn:dataOutputAssociation>
+        <bpmn:sourceRef>received</bpmn:sourceRef><bpmn:targetRef>payload</bpmn:targetRef>
+      </bpmn:dataOutputAssociation>
+      <bpmn:outputSet><bpmn:dataOutputRefs>received</bpmn:dataOutputRefs></bpmn:outputSet>
+      <bpmn:messageEventDefinition id="startMessage" messageRef="tns:IntakeMessage">
+        <bpmn:operationRef>tns:submitOperation</bpmn:operationRef>
+      </bpmn:messageEventDefinition>
+    </bpmn:startEvent>
+    <bpmn:dataObject id="payload" name="Received Payload" itemSubjectRef="tns:PayloadItem"/>
+    <bpmn:dataObjectReference id="localPayload" dataObjectRef="payload"/>
+    <bpmn:task id="prepare" name="Write &amp; audit"/>
+    <bpmn:parallelGateway id="fork" gatewayDirection="Diverging"/>
+    <bpmn:sendTask id="west" name="west" operationRef="tns:sendWestOperation" messageRef="tns:IntakeMessage">
+      <bpmn:ioSpecification>
+        <bpmn:dataInput id="westPayload" itemSubjectRef="tns:PayloadItem"/>
+        <bpmn:inputSet><bpmn:dataInputRefs>westPayload</bpmn:dataInputRefs></bpmn:inputSet>
+        <bpmn:outputSet/>
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation>
+        <bpmn:sourceRef>localPayload</bpmn:sourceRef><bpmn:targetRef>westPayload</bpmn:targetRef>
+      </bpmn:dataInputAssociation>
+    </bpmn:sendTask>
+    <bpmn:sendTask id="east" name="east" operationRef="tns:sendEastOperation" messageRef="tns:IntakeMessage">
+      <bpmn:ioSpecification>
+        <bpmn:dataInput id="eastPayload" itemSubjectRef="tns:PayloadItem"/>
+        <bpmn:inputSet><bpmn:dataInputRefs>eastPayload</bpmn:dataInputRefs></bpmn:inputSet>
+        <bpmn:outputSet/>
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation>
+        <bpmn:sourceRef>localPayload</bpmn:sourceRef><bpmn:targetRef>eastPayload</bpmn:targetRef>
+      </bpmn:dataInputAssociation>
+    </bpmn:sendTask>
+    <bpmn:parallelGateway id="merge" gatewayDirection="Converging"/>
+    <bpmn:task id="finalize" name="Write &amp; audit"/>
+    <bpmn:sendTask id="complete" name="complete" operationRef="tns:finishOperation" messageRef="tns:IntakeMessage">
+      <bpmn:ioSpecification>
+        <bpmn:dataInput id="completePayload" itemSubjectRef="tns:PayloadItem"/>
+        <bpmn:inputSet><bpmn:dataInputRefs>completePayload</bpmn:dataInputRefs></bpmn:inputSet>
+        <bpmn:outputSet/>
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation>
+        <bpmn:sourceRef>localPayload</bpmn:sourceRef><bpmn:targetRef>completePayload</bpmn:targetRef>
+      </bpmn:dataInputAssociation>
+    </bpmn:sendTask>
+    <bpmn:endEvent id="done" name="Done"/>
+    <bpmn:sequenceFlow id="begin" sourceRef="receiveOrder" targetRef="prepare"/>
+    <bpmn:sequenceFlow id="split" sourceRef="prepare" targetRef="fork"/>
+    <bpmn:sequenceFlow id="chooseWest" sourceRef="fork" targetRef="west"/>
+    <bpmn:sequenceFlow id="chooseEast" sourceRef="fork" targetRef="east"/>
+    <bpmn:sequenceFlow id="joinWest" sourceRef="west" targetRef="merge"/>
+    <bpmn:sequenceFlow id="joinEast" sourceRef="east" targetRef="merge"/>
+    <bpmn:sequenceFlow id="finalizeFlow" sourceRef="merge" targetRef="finalize"/>
+    <bpmn:sequenceFlow id="notify" sourceRef="finalize" targetRef="complete"/>
+    <bpmn:sequenceFlow id="end" sourceRef="complete" targetRef="done"/>
+  </bpmn:process>
+</bpmn:definitions>

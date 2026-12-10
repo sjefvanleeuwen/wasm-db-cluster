@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+             xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+             xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+             id="scopeDataDefinitions" targetNamespace="urn:raftdb:scoped-data">
+  <process id="scopedAssessment" isExecutable="true">
+    <dataObject id="orderAmount"/>
+    <dataObject id="decision"/>
+    <startEvent id="begin"><outgoing>startAssessment</outgoing></startEvent>
+    <subProcess id="assessment">
+      <incoming>startAssessment</incoming><outgoing>reportAssessment</outgoing>
+      <dataObject id="draftScore"/>
+      <dataObjectReference id="draftCopy" dataObjectRef="draftScore"/>
+      <startEvent id="assessmentStart"><outgoing>startStage</outgoing></startEvent>
+      <userTask id="stage">
+        <incoming>startStage</incoming><outgoing>startDetail</outgoing>
+        <ioSpecification>
+          <dataInput id="amountInput"/><dataOutput id="stagedOutput"/>
+          <inputSet><dataInputRefs>amountInput</dataInputRefs></inputSet>
+          <outputSet><dataOutputRefs>stagedOutput</dataOutputRefs></outputSet>
+        </ioSpecification>
+        <dataInputAssociation id="mapAmount"><sourceRef>orderAmount</sourceRef><targetRef>amountInput</targetRef></dataInputAssociation>
+        <dataOutputAssociation id="mapDraft"><sourceRef>stagedOutput</sourceRef><targetRef>draftCopy</targetRef></dataOutputAssociation>
+      </userTask>
+      <subProcess id="detail">
+        <incoming>startDetail</incoming><outgoing>finishAssessment</outgoing>
+        <dataObjectReference id="candidate" dataObjectRef="draftScore"/>
+        <dataObject id="checkedScore"/>
+        <startEvent id="detailStart"><outgoing>startInspect</outgoing></startEvent>
+        <userTask id="inspect">
+          <incoming>startInspect</incoming><outgoing>routeScore</outgoing>
+          <ioSpecification>
+            <dataInput id="candidateInput"/><dataOutput id="checkedOutput"/>
+            <inputSet><dataInputRefs>candidateInput</dataInputRefs></inputSet>
+            <outputSet><dataOutputRefs>checkedOutput</dataOutputRefs></outputSet>
+          </ioSpecification>
+          <dataInputAssociation id="mapCandidate"><sourceRef>candidate</sourceRef><targetRef>candidateInput</targetRef></dataInputAssociation>
+          <dataOutputAssociation id="mapChecked"><sourceRef>checkedOutput</sourceRef><targetRef>checkedScore</targetRef></dataOutputAssociation>
+        </userTask>
+        <exclusiveGateway id="decide" default="manualFlow">
+          <incoming>routeScore</incoming><outgoing>priorityFlow</outgoing><outgoing>manualFlow</outgoing>
+        </exclusiveGateway>
+        <task id="priority"><incoming>priorityFlow</incoming><outgoing>priorityPublish</outgoing></task>
+        <task id="manual"><incoming>manualFlow</incoming><outgoing>manualPublish</outgoing></task>
+        <userTask id="publish">
+          <incoming>priorityPublish</incoming><incoming>manualPublish</incoming><outgoing>finishDetail</outgoing>
+          <ioSpecification>
+            <dataInput id="scoreInput"/><dataOutput id="decisionOutput"/>
+            <inputSet><dataInputRefs>scoreInput</dataInputRefs></inputSet>
+            <outputSet><dataOutputRefs>decisionOutput</dataOutputRefs></outputSet>
+          </ioSpecification>
+          <dataInputAssociation id="mapScore"><sourceRef>checkedScore</sourceRef><targetRef>scoreInput</targetRef></dataInputAssociation>
+          <dataOutputAssociation id="mapDecision"><sourceRef>decisionOutput</sourceRef><targetRef>decision</targetRef></dataOutputAssociation>
+        </userTask>
+        <endEvent id="detailEnd"><incoming>finishDetail</incoming></endEvent>
+        <sequenceFlow id="startInspect" sourceRef="detailStart" targetRef="inspect"/>
+        <sequenceFlow id="routeScore" sourceRef="inspect" targetRef="decide"/>
+        <sequenceFlow id="priorityFlow" sourceRef="decide" targetRef="priority">
+          <conditionExpression xsi:type="bpmn:tFormalExpression">$checkedScore &gt;= 90</conditionExpression>
+        </sequenceFlow>
+        <sequenceFlow id="manualFlow" sourceRef="decide" targetRef="manual"/>
+        <sequenceFlow id="priorityPublish" sourceRef="priority" targetRef="publish"/>
+        <sequenceFlow id="manualPublish" sourceRef="manual" targetRef="publish"/>
+        <sequenceFlow id="finishDetail" sourceRef="publish" targetRef="detailEnd"/>
+      </subProcess>
+      <endEvent id="assessmentEnd"><incoming>finishAssessment</incoming></endEvent>
+      <sequenceFlow id="startStage" sourceRef="assessmentStart" targetRef="stage"/>
+      <sequenceFlow id="startDetail" sourceRef="stage" targetRef="detail"/>
+      <sequenceFlow id="finishAssessment" sourceRef="detail" targetRef="assessmentEnd"/>
+    </subProcess>
+    <boundaryEvent id="deadline" attachedToRef="assessment">
+      <outgoing>cancelAssessment</outgoing><timerEventDefinition><timeDuration>PT5S</timeDuration></timerEventDefinition>
+    </boundaryEvent>
+    <userTask id="report">
+      <incoming>reportAssessment</incoming><outgoing>finishReport</outgoing>
+      <ioSpecification>
+        <dataInput id="decisionInput"/>
+        <inputSet><dataInputRefs>decisionInput</dataInputRefs></inputSet><outputSet/>
+      </ioSpecification>
+      <dataInputAssociation id="mapReport"><sourceRef>decision</sourceRef><targetRef>decisionInput</targetRef></dataInputAssociation>
+    </userTask>
+    <endEvent id="reported"><incoming>finishReport</incoming></endEvent>
+    <endEvent id="cancelled"><incoming>cancelAssessment</incoming></endEvent>
+    <sequenceFlow id="startAssessment" sourceRef="begin" targetRef="assessment"/>
+    <sequenceFlow id="reportAssessment" sourceRef="assessment" targetRef="report"/>
+    <sequenceFlow id="finishReport" sourceRef="report" targetRef="reported"/>
+    <sequenceFlow id="cancelAssessment" sourceRef="deadline" targetRef="cancelled"/>
+  </process>
+</definitions>

@@ -32,7 +32,7 @@ static I revision(const J& j,const char* key){const auto& v=j.at(key);native_que
 static J status(){return {{"id",node->id},{"up",get(0,0)!=0},{"role",get(1,0)},{"term",get(2,0)},{"vote",get(3,0)},{"last",get(4,0)},{"commit",get(5,0)},{"applied",get(6,0)},{"base",get(16,0)},{"revision",native_domain::latest(node->db)},{"voting",get(29,0)!=0},{"voters",get(18,0)},{"jointVoters",get(19,0)},{"committedVoters",get(20,0)},{"committedJoint",get(21,0)},{"configIndex",get(22,0)},{"committedConfigIndex",get(23,0)},{"snapshotBytes",host_snapshot_size()},{"transport","browser-local"},{"runtime","unified-cpp-wasm"}};}
 static J receipt_json(int id){Statement s(node->db.db,"SELECT log_index,outcome FROM local_receipts WHERE request_id=?");s.integer(1,id);if(!s.row())return nullptr;return {{"revision",s.number(0)},{"outcome",s.str(1)}};}
 static J submit_json(int request,const J& command){
- native_query::require(get(1,0)==2,"Not leader");auto raw=command.dump();parse(node->db,request,raw);
+ native_query::require(get(1,0)==2,"Not leader");auto raw=command.dump();process_raft_command(node->db,request,raw);
  auto old=receipt(request);native_query::require(old.empty()||old==raw,"Idempotency key conflict");
  if(old.empty())for(int k=get(16,0)+1;k<=get(4,0);++k)if(get(13,k)==request){
   const auto* p=reinterpret_cast<const char*>(payload_ptr(k));native_query::require(p&&std::string(p)==raw,"Pending request key conflict");

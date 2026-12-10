@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+                  xmlns:ord="urn:raftdb:boundary-correlation"
+                  id="correlatedBoundaryDefinitions" targetNamespace="urn:raftdb:boundary-correlation">
+  <bpmn:message id="cancellation"/>
+  <bpmn:correlationProperty id="orderProperty" type="xsd:string">
+    <bpmn:correlationPropertyRetrievalExpression messageRef="ord:cancellation">
+      <bpmn:messagePath>$incomingOrder</bpmn:messagePath>
+    </bpmn:correlationPropertyRetrievalExpression>
+  </bpmn:correlationProperty>
+  <bpmn:process id="correlatedBoundary" isExecutable="true">
+    <bpmn:startEvent id="start"/>
+    <bpmn:dataObject id="order"/>
+    <bpmn:userTask id="review"/>
+    <bpmn:boundaryEvent id="cancel" attachedToRef="ord:review">
+      <bpmn:messageEventDefinition messageRef="ord:cancellation"/>
+    </bpmn:boundaryEvent>
+    <bpmn:endEvent id="done"/>
+    <bpmn:endEvent id="cancelled"/>
+    <bpmn:sequenceFlow id="entry" sourceRef="start" targetRef="review"/>
+    <bpmn:sequenceFlow id="finish" sourceRef="review" targetRef="done"/>
+    <bpmn:sequenceFlow id="abort" sourceRef="cancel" targetRef="cancelled"/>
+    <bpmn:correlationSubscription correlationKeyRef="ord:orderKey">
+      <bpmn:correlationPropertyBinding correlationPropertyRef="ord:orderProperty">
+        <bpmn:dataPath>$order</bpmn:dataPath>
+      </bpmn:correlationPropertyBinding>
+    </bpmn:correlationSubscription>
+  </bpmn:process>
+  <bpmn:collaboration id="supplier">
+    <bpmn:participant id="orders" processRef="ord:correlatedBoundary"/>
+    <bpmn:participant id="externalSupplier"/>
+    <bpmn:messageFlow id="cancelOrder" sourceRef="ord:externalSupplier" targetRef="ord:cancel" messageRef="ord:cancellation"/>
+    <bpmn:correlationKey id="orderKey">
+      <bpmn:correlationPropertyRef>ord:orderProperty</bpmn:correlationPropertyRef>
+    </bpmn:correlationKey>
+  </bpmn:collaboration>
+</bpmn:definitions>

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  id="ParallelDefinitions" targetNamespace="urn:raftdb:choreography:parallel">
+  <bpmn:choreography id="Book" name="Book a shared shipment">
+    <bpmn:participant id="Sender" name="Sender"/>
+    <bpmn:participant id="Carrier" name="Carrier"/>
+    <bpmn:participant id="Broker" name="Broker"/>
+    <bpmn:messageFlow id="Plan" sourceRef="Sender" targetRef="Carrier"/>
+    <bpmn:messageFlow id="Reserve" sourceRef="Sender" targetRef="Broker"/>
+    <bpmn:messageFlow id="Review" sourceRef="Carrier" targetRef="Broker"/>
+    <bpmn:messageFlow id="Confirm" sourceRef="Broker" targetRef="Sender"/>
+    <bpmn:choreographyTask id="PlanShipment" initiatingParticipantRef="Sender">
+      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef>
+      <bpmn:messageFlowRef>Plan</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:exclusiveGateway id="Route"/>
+    <bpmn:parallelGateway id="Fork"/>
+    <bpmn:exclusiveGateway id="Relay"/>
+    <bpmn:choreographyTask id="ReserveShipment" initiatingParticipantRef="Sender">
+      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef>
+      <bpmn:messageFlowRef>Reserve</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:choreographyTask id="ReviewShipment" initiatingParticipantRef="Carrier">
+      <bpmn:participantRef>Carrier</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef>
+      <bpmn:messageFlowRef>Review</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:parallelGateway id="Join"/>
+    <bpmn:choreographyTask id="ConfirmShipment" initiatingParticipantRef="Broker">
+      <bpmn:participantRef>Broker</bpmn:participantRef><bpmn:participantRef>Sender</bpmn:participantRef>
+      <bpmn:messageFlowRef>Confirm</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:sequenceFlow id="PlanRoute" sourceRef="PlanShipment" targetRef="Route"/>
+    <bpmn:sequenceFlow id="RouteFork" sourceRef="Route" targetRef="Fork"/>
+    <bpmn:sequenceFlow id="ForkReserve" sourceRef="Fork" targetRef="ReserveShipment"/>
+    <bpmn:sequenceFlow id="ForkRelay" sourceRef="Fork" targetRef="Relay"/>
+    <bpmn:sequenceFlow id="RelayReview" sourceRef="Relay" targetRef="ReviewShipment"/>
+    <bpmn:sequenceFlow id="ReserveJoin" sourceRef="ReserveShipment" targetRef="Join"/>
+    <bpmn:sequenceFlow id="ReviewJoin" sourceRef="ReviewShipment" targetRef="Join"/>
+    <bpmn:sequenceFlow id="JoinConfirm" sourceRef="Join" targetRef="ConfirmShipment"/>
+  </bpmn:choreography>
+</bpmn:definitions>

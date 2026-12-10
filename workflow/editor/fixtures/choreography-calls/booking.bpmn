@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:library="urn:raftdb:choreography:library"
+                  xmlns:notes="urn:raftdb:choreography:notes"
+                  id="BookingDefinitions" targetNamespace="urn:raftdb:choreography:booking">
+  <bpmn:import namespace="urn:raftdb:choreography:library" location="library.bpmn" importType="http://www.omg.org/spec/BPMN/20100524/MODEL"/>
+  <bpmn:choreography id="Booking" name="Book a shipment">
+    <bpmn:participant id="Sender" name="Sender"/>
+    <bpmn:participant id="Courier" name="Courier"/>
+    <bpmn:callChoreography id="CallReserve" name="Reserve shipment" calledChoreographyRef="library:Reservation" initiatingParticipantRef="Sender">
+      <bpmn:participantRef>Sender</bpmn:participantRef>
+      <bpmn:participantRef>Courier</bpmn:participantRef>
+      <bpmn:participantAssociation id="MapBuyer">
+        <bpmn:extensionElements><notes:contract>Retain participant contract</notes:contract></bpmn:extensionElements>
+        <bpmn:innerParticipantRef>library:Buyer</bpmn:innerParticipantRef>
+        <bpmn:outerParticipantRef>Sender</bpmn:outerParticipantRef>
+      </bpmn:participantAssociation>
+      <bpmn:participantAssociation id="MapProvider">
+        <bpmn:innerParticipantRef>library:Provider</bpmn:innerParticipantRef>
+        <bpmn:outerParticipantRef>Courier</bpmn:outerParticipantRef>
+      </bpmn:participantAssociation>
+    </bpmn:callChoreography>
+  </bpmn:choreography>
+  <bpmndi:BPMNDiagram id="BookingDiagram">
+    <bpmndi:BPMNPlane id="BookingPlane" bpmnElement="Booking">
+      <bpmndi:BPMNShape id="CallShape" bpmnElement="CallReserve"><dc:Bounds x="100" y="100" width="190" height="106"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="SenderBand" bpmnElement="Sender" choreographyActivityShape="CallShape" participantBandKind="top_initiating" isMessageVisible="true">
+        <dc:Bounds x="100" y="100" width="190" height="22"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="CourierBand" bpmnElement="Courier" choreographyActivityShape="CallShape" participantBandKind="bottom_non_initiating" isMessageVisible="true">
+        <dc:Bounds x="100" y="184" width="190" height="22"/>
+        <bpmndi:BPMNLabel><dc:Bounds x="158" y="186" width="76" height="18"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

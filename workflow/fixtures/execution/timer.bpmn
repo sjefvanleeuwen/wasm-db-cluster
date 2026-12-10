@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  xmlns:event="urn:raftdb:timer"
+                  id="timerDefinitions" targetNamespace="urn:raftdb:timer">
+  <bpmn:signal id="replySignal"/>
+  <bpmn:process id="timerRace" isExecutable="true">
+    <bpmn:startEvent id="start"/>
+    <bpmn:eventBasedGateway id="choose"/>
+    <bpmn:intermediateCatchEvent id="reply">
+      <bpmn:signalEventDefinition signalRef="event:replySignal"/>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:intermediateCatchEvent id="deadline">
+      <bpmn:timerEventDefinition>
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">PT5.25S</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:endEvent id="fulfilled"/>
+    <bpmn:endEvent id="expired"/>
+    <bpmn:sequenceFlow id="entry" sourceRef="start" targetRef="choose"/>
+    <bpmn:sequenceFlow id="waitReply" sourceRef="choose" targetRef="reply"/>
+    <bpmn:sequenceFlow id="waitDeadline" sourceRef="choose" targetRef="deadline"/>
+    <bpmn:sequenceFlow id="fulfil" sourceRef="reply" targetRef="fulfilled"/>
+    <bpmn:sequenceFlow id="expire" sourceRef="deadline" targetRef="expired"/>
+  </bpmn:process>
+</bpmn:definitions>

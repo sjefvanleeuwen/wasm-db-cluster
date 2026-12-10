@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" id="terminateSubprocessDefinitions"
+             targetNamespace="urn:raftdb:terminate-subprocess">
+  <process id="terminateSubprocess" isExecutable="true">
+    <startEvent id="begin"/>
+    <parallelGateway id="fork"/>
+    <userTask id="stage"/>
+    <userTask id="observe"/>
+    <endEvent id="observedEnd"/>
+    <subProcess id="review">
+      <startEvent id="reviewStart"/>
+      <parallelGateway id="reviewFork"/>
+      <userTask id="abortReview"/>
+      <endEvent id="abortEnd"><terminateEventDefinition/></endEvent>
+      <userTask id="prepare"/>
+      <userTask id="approve"/>
+      <parallelGateway id="reviewJoin"/>
+      <endEvent id="reviewEnd"/>
+      <sequenceFlow id="reviewReady" sourceRef="reviewStart" targetRef="reviewFork"/>
+      <sequenceFlow id="toAbort" sourceRef="reviewFork" targetRef="abortReview"/>
+      <sequenceFlow id="abortRequested" sourceRef="abortReview" targetRef="abortEnd"/>
+      <sequenceFlow id="toPrepare" sourceRef="reviewFork" targetRef="prepare"/>
+      <sequenceFlow id="toApprove" sourceRef="reviewFork" targetRef="approve"/>
+      <sequenceFlow id="prepared" sourceRef="prepare" targetRef="reviewJoin"/>
+      <sequenceFlow id="approved" sourceRef="approve" targetRef="reviewJoin"/>
+      <sequenceFlow id="reviewJoined" sourceRef="reviewJoin" targetRef="reviewEnd"/>
+    </subProcess>
+    <parallelGateway id="join"/>
+    <userTask id="report"/>
+    <endEvent id="done"/>
+    <sequenceFlow id="started" sourceRef="begin" targetRef="fork"/>
+    <sequenceFlow id="toStage" sourceRef="fork" targetRef="stage"/>
+    <sequenceFlow id="toObserve" sourceRef="fork" targetRef="observe"/>
+    <sequenceFlow id="observed" sourceRef="observe" targetRef="observedEnd"/>
+    <sequenceFlow id="toReview" sourceRef="fork" targetRef="review"/>
+    <sequenceFlow id="staged" sourceRef="stage" targetRef="join"/>
+    <sequenceFlow id="reviewed" sourceRef="review" targetRef="join"/>
+    <sequenceFlow id="joined" sourceRef="join" targetRef="report"/>
+    <sequenceFlow id="reported" sourceRef="report" targetRef="done"/>
+  </process>
+</definitions>

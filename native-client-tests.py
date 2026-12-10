@@ -91,6 +91,17 @@ with tempfile.TemporaryDirectory() as d:
         for action in ['read','write']:
             submit('secPolicy',actor='root',key=action,value={'effect':'allow','action':action,'role':'writer','table':'records','columns':'*'})
         submit('secPolicy',actor='root',key='deny-secret',value={'effect':'deny','action':'read','role':'writer','table':'records','columns':['secret']})
+        if '--workflow-publication' in sys.argv[2:]:
+            from workflow.publication_tests import verify_publication
+            verify_publication(api,submit,token,leader,until,call,start,stop)
+            sys.exit(0)
+        if '--bpmn-token-journal' in sys.argv[2:]:
+            from workflow.token_journal_tests import verify_token_journal
+            executor = sys.argv[sys.argv.index('--bpmn-token-journal')+1]
+            verify_token_journal(executor,api,submit,token,leader,until,call,start,stop)
+            # This scenario changes the test cluster's workflow permissions
+            # and exercises failover. Keep the generic client suite isolated.
+            sys.exit(0)
         if vault_fixture:
             from vault_replication_tests import verify_vault
             fixture=str(Path(sys.argv[sys.argv.index('--vault-fixture')+1]).resolve())
@@ -272,7 +283,10 @@ with tempfile.TemporaryDirectory() as d:
             'effect':'deny','action':'read','role':'writer','table':'subclasses','columns':['parent']})
         assert api(l,{'op':'query','plan':ontology},tok)[0]==400
         assert api(next(i for i in nodes if i!=l),q,tok)[0]==503
+        from workflow.secured_tests import exercise_cases
+        verify_workflow=exercise_cases(api,submit,token,l)
         stop(l);l=until(leader);assert api(l,q,tok)[0]==200
+        verify_workflow(l)
         code,r=api(l,view,tok)
         assert code==200 and r['rows']==expected and not r['cacheHit'],(code,r)
         assert api(l,view,tok)[1]['cacheHit']

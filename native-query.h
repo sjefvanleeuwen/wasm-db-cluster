@@ -84,8 +84,8 @@ static int cmp(const J& a,const J& b){
 }
 static int count(const J& j,int lo,int hi){require(j.is_number_integer(),"Expected integer");auto n=j.get<double>();require(n>=lo&&n<=hi,"Integer out of range");return static_cast<int>(n);}
 static I instant(const J& j){require(j.is_number_integer(),"Expected UTC milliseconds");double n=j.get<double>();require(n>=-TIME&&n<=TIME,"Timestamp out of range");return static_cast<I>(n);}
-static J parse(const std::string& text){
- require(text.size()<=65536,"JSON input exceeds limit");
+static J parse(const std::string& text,std::size_t limit=65536){
+ require(text.size()<=limit,"JSON input exceeds limit");
  // Reject duplicate keys rather than silently accepting ambiguous plans.
  std::vector<std::set<std::string>> stack;
  auto result=J::parse(text,[&](int depth,J::parse_event_t event,J& parsed){

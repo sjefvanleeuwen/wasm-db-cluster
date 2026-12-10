@@ -1,0 +1,784 @@
+'use strict';
+
+const BpmnEditorChoreography = (() => {
+  const { MODEL, BPMNDI, DC, attribute, bounds, child, children, create, resolve, resolveImported, importPath,
+    setNumbers, reindex } = BpmnEditorDocument;
+  const id = node => attribute(node, 'id');
+  const name = node => attribute(node, 'name') || id(node);
+  const local = (node, kind) => node?.namespaceURI === MODEL && node.localName === kind;
+  const isTask = node => local(node, 'choreographyTask');
+  const isSub = node => local(node, 'subChoreography');
+  const isCall = node => local(node, 'callChoreography');
+  const isGlobal = node => local(node, 'globalChoreographyTask');
+  const isScope = node => local(node, 'choreography') || isSub(node);
+  const isActivity = node => isTask(node) || isSub(node) || isCall(node);
+  const isGateway = node => node?.namespaceURI === MODEL && node.localName.endsWith('Gateway');
+  const expanded = entry => (isSub(entry.model) || isCall(entry.model)) && ['true', '1'].includes(attribute(entry.element, 'isExpanded'));
+  const member = (document, node, key) => resolve(document, node, attribute(node, key));
+  const refs = (document, node, key) => children(node, MODEL, key).map(ref => resolve(document, ref, ref.textContent));
+
+  function membersFor(document, owner) {
+    return isSub(owner) ? refs(document, owner, 'participantRef').filter(node => local(node, 'participant')) : children(owner, MODEL, 'participant');
+  }
+
+  function multiplicity(participant) {
+    const cardinality = child(participant, MODEL, 'participantMultiplicity');
+    return { minimum: attribute(cardinality, 'minimum').trim() || '0', maximum: cardinality ? attribute(cardinality, 'maximum').trim() : '1' };
+  }
+
+  function verifyMultiplicity(value) {
+    const integer = number => /^[+-]?[0-9]+$/.test(number) && Number(number) >= 0 && Number(number) <= 2147483647;
+    if (!integer(value.minimum) || value.maximum !== '' &&
+        (!integer(value.maximum) || Number(value.maximum) < Math.max(1, Number(value.minimum))))
+      throw new Error('Use a nonnegative minimum and a maximum at least as large as the minimum and at least one. Leave the maximum blank for no limit.');
+  }
+
+  function writeMultiplicity(participant, value) {
+    const previous = multiplicity(participant);
+    if (!value || Number(previous.minimum) === Number(value.minimum) &&
+        (previous.maximum === value.maximum || previous.maximum && value.maximum && Number(previous.maximum) === Number(value.maximum))) return;
+    const existing = child(participant, MODEL, 'participantMultiplicity');
+    const target = existing ?? participant.appendChild(create(participant, MODEL, 'bpmn', 'participantMultiplicity'));
+    if (Number(previous.minimum) !== Number(value.minimum)) target.setAttribute('minimum', String(Number(value.minimum)));
+    if (value.maximum === '') target.removeAttribute('maximum');
+    else target.setAttribute('maximum', String(Number(value.maximum)));
+  }
+
+  function resolveCall(entry, node, value) {
+    return entry.documents ? resolveImported(entry.document, entry.documents, node, value) : resolve(entry.document, node, value);
+  }
+
+  function targetFor(entry, reference = attribute(entry.model, 'calledChoreographyRef')) {
+    const node = resolveCall(entry, entry.model, reference);
+    return isGlobal(node) || local(node, 'choreography') ? node : null;
+  }
+
+  function targetDefinition(entry, target) {
+    if (target.ownerDocument === entry.document.xml) return entry.document;
+    return [...(entry.documents?.values() ?? [])].find(document => document.xml === target.ownerDocument);
+  }
+
+  function globalExchange(entry, global) {
+    const document = targetDefinition(entry, global);
+    const initiating = member(document, global, 'initiatingParticipantRef');
+    const flows = children(global, MODEL, 'messageFlow');
+    const first = flows.find(flow => member(document, flow, 'sourceRef') === initiating);
+    const second = flows.find(flow => member(document, flow, 'targetRef') === initiating);
+    return { document, initiating, first, second, flows };
+  }
+
+  function participantLink(entry, association, key) {
+    const ref = child(association, MODEL, key);
+    return resolveCall(entry, ref ?? association, ref?.textContent ?? attribute(association, key));
+  }
+
+  function taskState(entry) {
+    const { document, model } = entry;
+    const bands = [...(entry.bands ?? [])].sort((a, b) => bounds(a.geometry).y - bounds(b.geometry).y);
+    const participants = refs(document, model, 'participantRef');
+    const [top, bottom] = bands.length === 2 ? bands.map(band => band.model) : participants;
+    const initiating = member(document, model, 'initiatingParticipantRef');
+    const flows = refs(document, model, 'messageFlowRef');
+    const sent = flow => member(document, flow, 'sourceRef');
+    const target = isCall(model) && targetFor(entry);
+    const exchange = isGlobal(target) && globalExchange(entry, target);
+    const first = exchange ? exchange.first : flows.find(flow => flow && sent(flow) === initiating);
+    const second = exchange ? exchange.second : flows.find(flow => flow && sent(flow) !== initiating);
+    const linkedMessages = children(entry.collaboration, MODEL, 'messageFlowAssociation')
+      .map(link => member(document, link, 'innerMessageFlowRef')).filter(Boolean);
+    const visible = participant => ['true', '1'].includes(attribute(bands.find(band => band.model === participant)?.element, 'isMessageVisible'));
+    const shown = participant => visible(participant) && !linkedMessages.includes(participant === initiating ? first : second);
+    return { bands, participants, top, bottom, initiating, flows, first, second, visible, shown, target, exchange };
+  }
+
+  function fields(entry) {
+    const { document, model } = entry;
+    const current = taskState(entry);
+    const participants = membersFor(document, model.parentElement);
+    const display = flow => attribute(member(document, flow, 'messageRef'), 'name') || attribute(flow, 'name');
+    return { participants, top: current.top, bottom: current.bottom, initiating: current.initiating,
+      request: display(current.first), response: display(current.second), responsePresent: Boolean(current.second),
+      requestVisible: current.visible(current.initiating),
+      responseVisible: current.visible(current.initiating === current.top ? current.bottom : current.top),
+      loop: attribute(model, 'loopType') || 'None', newAllowed: !isSub(model.parentElement) };
+  }
+
+  function verify(entry, values) {
+    const current = taskState(entry);
+    const available = new Set(membersFor(entry.document, entry.model.parentElement).map(id));
+    for (const [participant, label] of [[values.top, values.topName], [values.bottom, values.bottomName]]) {
+      if ((!available.has(participant) && (participant !== '@new' || isSub(entry.model.parentElement))) || !label.trim())
+        throw new Error('Choose a participant and enter a name for each band.');
+    }
+    for (const value of Object.values(values.multiplicity)) verifyMultiplicity(value);
+    if (values.top !== '@new' && values.top === values.bottom)
+      throw new Error('A choreography task needs two distinct participants.');
+    if (!['top', 'bottom'].includes(values.initiating))
+      throw new Error('Choose the initiating participant.');
+    if (!isScope(entry.model.parentElement) || current.participants.length > 2 || current.bands.length > 2 ||
+        current.flows.some(flow => !local(flow, 'messageFlow')) || current.flows.length > 2 ||
+        current.flows.length !== Number(Boolean(current.first)) + Number(Boolean(current.second)))
+      throw new Error('This task has participant or message links outside the editable profile.');
+    verifyNeighbors(entry.document, entry.model, [values.top, values.bottom], values[values.initiating]);
+    return current;
+  }
+
+  function verifySequence(document, source, target) {
+    if (isActivity(source) && isActivity(target)) {
+      const initiator = member(document, target, 'initiatingParticipantRef');
+      if (initiator && !refs(document, source, 'participantRef').includes(initiator))
+        throw new Error('The next initiator must participate in the preceding choreography activity.');
+    }
+    verifyRelativeTimers(document, source.parentElement, { connection: [source, target] });
+    verifyBoundaryTimers(document, source.parentElement, { connection: [source, target] });
+    verifyEventGateways(document, source.parentElement, { connection: [source, target] });
+    verifySynchronizingGateways(document, source.parentElement, { connection: [source, target] });
+    verifyLinks(document, source.parentElement, { connection: [source, target] });
+  }
+
+  function sequenceConnections(document, scope, extra) {
+    const connections = children(scope, MODEL, 'sequenceFlow')
+      .map(flow => [member(document, flow, 'sourceRef'), member(document, flow, 'targetRef')]);
+    if (extra) connections.push(extra);
+    return connections;
+  }
+
+  function throughGateways(frontier, neighbors) {
+    const activities = new Set(), gateways = new Set();
+    const remaining = [...frontier];
+    while (remaining.length) {
+      const node = remaining.pop();
+      if (isActivity(node)) activities.add(node);
+      if (!isGateway(node) || gateways.has(node)) continue;
+      gateways.add(node);
+      remaining.push(...(neighbors.get(node) ?? []));
+    }
+    return { activities, gateways };
+  }
+
+  function verifySynchronizingGateways(document, scope, edit) {
+    if (!child(scope, MODEL, 'parallelGateway') && !child(scope, MODEL, 'inclusiveGateway')) return;
+    const predecessors = new Map(), successors = new Map();
+    for (const [source, target] of sequenceConnections(document, scope, edit.connection)) {
+      if (source?.parentElement !== scope || target?.parentElement !== scope) continue;
+      if (!predecessors.has(target)) predecessors.set(target, []);
+      if (!successors.has(source)) successors.set(source, []);
+      predecessors.get(target).push(source);
+      successors.get(source).push(target);
+    }
+    const before = edit.connection ? [edit.connection[0]] : predecessors.get(edit.activity) ?? [];
+    const after = edit.connection ? [edit.connection[1]] : successors.get(edit.activity) ?? [];
+    const affected = new Set([...throughGateways(before, predecessors).gateways, ...throughGateways(after, successors).gateways]);
+    for (const gateway of affected) {
+      const inclusive = local(gateway, 'inclusiveGateway');
+      if (!inclusive && !local(gateway, 'parallelGateway')) continue;
+      const incoming = throughGateways([gateway], predecessors).activities;
+      const outgoing = throughGateways([gateway], successors).activities;
+      const initiators = new Set([...outgoing].map(activity => activity === edit.activity ? edit.initiator :
+        id(member(document, activity, 'initiatingParticipantRef'))).filter(Boolean));
+      if (inclusive && (successors.get(gateway)?.length ?? 0) > 1 && initiators.size > 1)
+        throw new Error('Branches of a choreography inclusive split must have the same initiating participant.');
+      for (const activity of incoming) {
+        const participants = activity === edit.activity ? edit.participants : refs(document, activity, 'participantRef').map(id);
+        for (const initiator of initiators) {
+          if (participants.includes(initiator)) continue;
+          throw new Error(inclusive ? 'Each initiator after an inclusive gateway must participate in every preceding choreography activity.' :
+            'Each initiator after a parallel gateway must participate in every preceding choreography activity.');
+        }
+      }
+    }
+  }
+
+  function linkDefinition(node) {
+    return child(node, MODEL, 'linkEventDefinition');
+  }
+
+  function scopedLinks(scope, edit) {
+    const groups = new Map();
+    for (const event of scope.children) {
+      if (!local(event, 'intermediateCatchEvent') && !local(event, 'intermediateThrowEvent')) continue;
+      const definition = linkDefinition(event);
+      if (!definition) continue;
+      const name = event === edit?.link ? edit.name : attribute(definition, 'name');
+      if (!name) continue;
+      if (!groups.has(name)) groups.set(name, { catches: [], throws: [] });
+      const group = groups.get(name);
+      (local(event, 'intermediateCatchEvent') ? group.catches : group.throws).push({ event, definition });
+    }
+    return groups;
+  }
+
+  function addLink(document, event, makeId) {
+    const scope = event.parentElement;
+    const definition = linkDefinition(event);
+    definition.setAttribute('id', makeId(document, 'linkEventDefinition'));
+    let name = attribute(definition, 'name');
+    if (local(event, 'intermediateCatchEvent')) {
+      const groups = scopedLinks(scope);
+      if (groups.get(name)?.catches.length > 1) {
+        for (let suffix = 2; ; suffix += 1) {
+          const candidate = `${name} ${suffix}`;
+          if (groups.get(candidate)?.catches.length) continue;
+          name = candidate;
+          break;
+        }
+        definition.setAttribute('name', name);
+      }
+    }
+    syncLinks(document, scope, [name], makeId);
+  }
+
+  function syncLinks(document, scope, names, makeId) {
+    const groups = scopedLinks(scope);
+    for (const name of new Set(names)) {
+      const group = groups.get(name);
+      if (!group || group.catches.length > 1) continue;
+      for (const member of [...group.catches, ...group.throws])
+        if (!id(member.definition)) member.definition.setAttribute('id', makeId(document, 'linkEventDefinition'));
+      reindex(document);
+      const catcher = group.catches[0]?.definition;
+      if (catcher) setRefs(document, catcher, 'source', group.throws.map(item => item.definition));
+      for (const { definition } of group.throws) setRefs(document, definition, 'target', catcher ? [catcher] : []);
+    }
+  }
+
+  function verifyLinks(document, scope, edit) {
+    const [source, target] = edit.connection ?? [];
+    if (linkDefinition(source) && local(source, 'intermediateThrowEvent') ||
+        linkDefinition(target) && local(target, 'intermediateCatchEvent'))
+      throw new Error('Sequence flows enter a throw link and leave its catch link.');
+    const connections = sequenceConnections(document, scope, edit.connection);
+    for (const [name, group] of scopedLinks(scope, edit)) {
+      if (edit.link && edit.name === name && group.catches.length > 1)
+        throw new Error('Use one catch link with this name at this choreography level.');
+      const catcher = group.catches[0]?.event;
+      if (!catcher || group.catches.length !== 1) continue;
+      const sources = new Set(group.throws.map(item => item.event));
+      const before = connections.filter(([from, to]) => isActivity(from) && sources.has(to));
+      const after = connections.filter(([from, to]) => from === catcher && isActivity(to));
+      for (const incoming of before) for (const outgoing of after) {
+        const predecessor = incoming[0], successor = outgoing[1];
+        if (incoming !== edit.connection && outgoing !== edit.connection && predecessor !== edit.activity &&
+            successor !== edit.activity && !sources.has(edit.link) && catcher !== edit.link) continue;
+        const participants = predecessor === edit.activity ? edit.participants : refs(document, predecessor, 'participantRef').map(id);
+        const initiator = successor === edit.activity ? edit.initiator : id(member(document, successor, 'initiatingParticipantRef'));
+        if (initiator && !participants.includes(initiator))
+          throw new Error('The next initiator must participate in the choreography activity before the throw link.');
+      }
+    }
+  }
+
+  function verifyLinkEdit(entry, properties, value) {
+    if (isScope(entry.model.parentElement) && properties.trigger === 'link')
+      verifyLinks(entry.document, entry.model.parentElement, { link: entry.model, name: value.linkName.trim() });
+  }
+
+  function verifyEventGateways(document, scope, edit) {
+    const connections = sequenceConnections(document, scope, edit.connection);
+    const affected = new Set(edit.connection ?? []);
+    if (edit.activity) for (const [source, target] of connections) {
+      if (source === edit.activity) affected.add(target);
+      if (target === edit.activity) affected.add(source);
+    }
+    const parties = activity => activity === edit.activity ? edit.participants : refs(document, activity, 'participantRef').map(id);
+    const initiator = activity => activity === edit.activity ? edit.initiator : id(member(document, activity, 'initiatingParticipantRef'));
+    const catchTrigger = node => local(node, 'intermediateCatchEvent') ? BpmnEditorEvents.descriptor(document, node)?.trigger : '';
+    for (const gateway of affected) {
+      if (!local(gateway, 'eventBasedGateway')) continue;
+      const branches = connections.filter(([source]) => source === gateway).map(([, target]) => target).filter(Boolean);
+      if (branches.some(target => !isActivity(target) && !target.localName.endsWith('Gateway') &&
+          !['timer', 'signal'].includes(catchTrigger(target))))
+        throw new Error('A choreography event gateway leads to an activity, another gateway, a timer catch or a signal catch.');
+      const senders = new Set(), receivers = new Set();
+      for (const branch of branches.filter(isTask)) {
+        const sender = initiator(branch);
+        const receiver = parties(branch).find(party => party !== sender);
+        if (sender && receiver) {
+          senders.add(sender);
+          receivers.add(receiver);
+        }
+      }
+      if (senders.size > 1 && receivers.size > 1)
+        throw new Error('The task branches of a choreography event gateway must share a sender or a receiver.');
+      if (!branches.some(branch => catchTrigger(branch) === 'timer')) continue;
+      const required = new Set(branches.filter(isActivity).flatMap(parties));
+      const predecessors = connections.filter(([source, target]) => target === gateway && isActivity(source)).map(([source]) => parties(source));
+      if (predecessors.some(participants => [...required].some(party => !participants.includes(party))))
+        throw new Error('When a choreography event gateway has a timer, its branch participants must take part in the preceding activity.');
+    }
+  }
+
+  function verifyRelativeTimers(document, scope, edit) {
+    const connections = sequenceConnections(document, scope, edit.connection);
+    const outgoingBySource = new Map();
+    for (const outgoing of connections) {
+      const source = outgoing[0];
+      if (!outgoingBySource.has(source)) outgoingBySource.set(source, []);
+      outgoingBySource.get(source).push(outgoing);
+    }
+    for (const incoming of connections) {
+      const [before, timer] = incoming;
+      if (!isActivity(before) || !local(timer, 'intermediateCatchEvent')) continue;
+      const definition = BpmnEditorEvents.descriptor(document, timer)?.definition;
+      if (!local(definition, 'timerEventDefinition')) continue;
+      const relative = timer === edit.timer ? ['timeDuration', 'timeCycle'].includes(edit.timerKind)
+        : child(definition, MODEL, 'timeDuration') || child(definition, MODEL, 'timeCycle');
+      if (!relative) continue;
+      for (const outgoing of outgoingBySource.get(timer) ?? []) {
+        const after = outgoing[1];
+        if (!isActivity(after)) continue;
+        if (incoming !== edit.connection && outgoing !== edit.connection && timer !== edit.timer &&
+            before !== edit.activity && after !== edit.activity) continue;
+        const available = before === edit.activity ? edit.participants : refs(document, before, 'participantRef').map(id);
+        const initiator = after === edit.activity ? edit.initiator : id(member(document, after, 'initiatingParticipantRef'));
+        if (initiator && !available.includes(initiator))
+          throw new Error('The next initiator must participate in the choreography activity before a relative timer.');
+      }
+    }
+  }
+
+  function verifyTimerEdit(entry, properties, value) {
+    if (local(entry.model, 'intermediateCatchEvent') && isScope(entry.model.parentElement) && properties.trigger === 'timer')
+      verifyRelativeTimers(entry.document, entry.model.parentElement, { timer: entry.model, timerKind: value.expressionType });
+  }
+
+  function verifyBoundaryTimers(document, scope, edit) {
+    const hosts = new Set(children(scope, MODEL, 'boundaryEvent').filter(event =>
+      BpmnEditorEvents.descriptor(document, event)?.trigger === 'timer').map(event => member(document, event, 'attachedToRef')));
+    if (edit.boundaryHost) hosts.add(edit.boundaryHost);
+    if (!hosts.size) return;
+    const participants = activity => activity === edit.activity ? edit.participants : refs(document, activity, 'participantRef').map(id);
+    for (const connection of sequenceConnections(document, scope, edit.connection)) {
+      const [source, target] = connection;
+      if (!isActivity(source) || !isActivity(target) || !hosts.has(target)) continue;
+      if (connection !== edit.connection && source !== edit.activity && target !== edit.activity && target !== edit.boundaryHost) continue;
+      if (participants(target).some(party => !participants(source).includes(party)))
+        throw new Error('All participants of an activity with a boundary timer must participate in the preceding choreography activity.');
+    }
+  }
+
+  function verifyBoundaryTimer(document, host) {
+    verifyBoundaryTimers(document, host.parentElement, { boundaryHost: host });
+  }
+
+  function verifyNeighbors(document, activity, participants, initiator) {
+    const knownFlows = children(activity.parentElement, MODEL, 'sequenceFlow');
+    for (const flow of knownFlows) {
+      const source = member(document, flow, 'sourceRef'), target = member(document, flow, 'targetRef');
+      if (target === activity && isActivity(source) && source !== activity &&
+          !refs(document, source, 'participantRef').some(participant => id(participant) === initiator))
+        throw new Error('The initiator must participate in the preceding choreography activity.');
+      if (source !== activity || !isActivity(target) || target === activity) continue;
+      const next = member(document, target, 'initiatingParticipantRef');
+      if (next && !participants.includes(id(next)))
+        throw new Error('Keep the next initiator among the participants of this choreography activity.');
+    }
+    verifyRelativeTimers(document, activity.parentElement, { activity, participants, initiator });
+    verifyBoundaryTimers(document, activity.parentElement, { activity, participants });
+    verifyEventGateways(document, activity.parentElement, { activity, participants, initiator });
+    verifySynchronizingGateways(document, activity.parentElement, { activity, participants, initiator });
+    verifyLinks(document, activity.parentElement, { activity, participants, initiator });
+  }
+
+  function setReference(document, node, key, target) {
+    if (member(document, node, key) !== target) node.setAttribute(key, id(target));
+  }
+
+  function setRefs(document, owner, kind, targets, before) {
+    const existing = children(owner, MODEL, kind);
+    targets.forEach((target, index) => {
+      const ref = existing[index] ?? owner.insertBefore(create(owner, MODEL, 'bpmn', kind), before ?? null);
+      if (resolve(document, ref, ref.textContent) !== target) ref.textContent = id(target);
+    });
+    existing.slice(targets.length).forEach(ref => ref.remove());
+  }
+
+  function writeMessage(document, scope, task, flow, from, to, label, addModel) {
+    const message = member(document, flow, 'messageRef');
+    const endpointChanged = member(document, flow, 'sourceRef') !== from || member(document, flow, 'targetRef') !== to;
+    const labelChanged = attribute(message, 'name') !== label;
+    if (flow && (endpointChanged || labelChanged) && [...document.index.values()].some(other =>
+      other !== task && other && refs(document, other, 'messageFlowRef').includes(flow))) flow = null;
+    const result = flow ?? addModel(document, scope, 'messageFlow', {});
+    setReference(document, result, 'sourceRef', from);
+    setReference(document, result, 'targetRef', to);
+    if (labelChanged || !flow) {
+      const shared = [...document.index.values()].some(other => other !== result && local(other, 'messageFlow') &&
+        member(document, other, 'messageRef') === message);
+      const target = message && !shared ? message : addModel(document, document.xml.documentElement, 'message', {});
+      target.setAttribute('name', label);
+      setReference(document, result, 'messageRef', target);
+    }
+    return result;
+  }
+
+  function writeBands(entry, participants, initiating, values, callbacks) {
+    const { document, element } = entry;
+    const box = bounds(entry.geometry);
+    const current = taskState(entry).bands;
+    const plane = element.parentElement;
+    const altitude = Math.min(24, box.height / (participants.length + 1));
+    const bands = participants.map((participant, index) => {
+      const position = index === 0 ? 'top' : index === participants.length - 1 ? 'bottom' : 'middle';
+      const previous = current[index];
+      const band = previous?.element ?? callbacks.addDi(document, plane, participant, 'BPMNShape');
+      setReference(document, band, 'bpmnElement', participant);
+      const first = participant === initiating;
+      band.setAttribute('participantBandKind', `${position}_${first ? 'initiating' : 'non_initiating'}`);
+      band.setAttribute('choreographyActivityShape', attribute(band, 'choreographyActivityShape') || id(element));
+      if (values) band.setAttribute('isMessageVisible', String(first ? values.requestVisible : values.responsePresent && values.responseVisible));
+      else if (!previous) band.setAttribute('isMessageVisible', 'false');
+      if (!previous || current.length !== participants.length) {
+        const geometry = previous?.geometry ?? band.appendChild(create(band, DC, 'dc', 'Bounds'));
+      const y = index < Math.ceil(participants.length / 2) ? box.y + altitude * index
+        : box.y + box.height - altitude * (participants.length - index);
+        const before = bounds(previous?.geometry);
+        const label = bounds(previous?.labelBounds);
+        if (before && label) setNumbers(previous.labelBounds, { x: label.x + box.x - before.x, y: label.y + y - before.y });
+        setNumbers(geometry, { x: box.x, y, width: box.width, height: altitude });
+      }
+      return band;
+    });
+    for (const extra of current.slice(participants.length)) extra.element.remove();
+    return bands;
+  }
+
+  function apply(entry, values, callbacks, current) {
+    const { document, model } = entry;
+    const owner = model.parentElement;
+    let scope = owner;
+    while (isSub(scope)) scope = scope.parentElement;
+    const find = (ref, label, cardinality) => {
+      const participant = ref === '@new' ? callbacks.addModel(document, scope, 'participant', {}) : document.index.get(ref);
+      if (attribute(participant, 'name') !== label.trim()) participant.setAttribute('name', label.trim());
+      writeMultiplicity(participant, cardinality);
+      return participant;
+    };
+    const top = find(values.top, values.topName, values.multiplicity?.top);
+    const bottom = find(values.bottom, values.bottomName, values.multiplicity?.bottom);
+    const [initiating, receiver] = values.initiating === 'top' ? [top, bottom] : [bottom, top];
+    const first = writeMessage(document, scope, model, current.first, initiating, receiver, values.request.trim(), callbacks.addModel);
+    const second = values.responsePresent && writeMessage(document, scope, model, current.second, receiver, initiating,
+      values.response.trim(), callbacks.addModel);
+    setReference(document, model, 'initiatingParticipantRef', initiating);
+    setRefs(document, model, 'participantRef', [top, bottom], child(model, MODEL, 'messageFlowRef'));
+    setRefs(document, model, 'messageFlowRef', second ? [first, second] : [first]);
+    if (values.loop !== (attribute(model, 'loopType') || 'None')) model.setAttribute('loopType', values.loop);
+    writeBands(entry, [top, bottom], initiating, values, callbacks);
+    document.changed = true;
+    reindex(document);
+  }
+
+  function initialize(entry, callbacks) {
+    const participants = membersFor(entry.document, entry.model.parentElement);
+    if (isSub(entry.model) || isCall(entry.model)) {
+      const chosen = participants.slice(0, 2);
+      applySub(entry, { members: [0, 1].map(index => ({
+        id: chosen[index] ? id(chosen[index]) : '@new', name: name(chosen[index]) || `Participant ${index + 1}`
+      })), initiator: 0, loop: 'None' }, callbacks);
+      return;
+    }
+    apply(entry, { top: participants[0] ? id(participants[0]) : '@new', topName: name(participants[0]) || 'Participant 1',
+      bottom: participants[1] ? id(participants[1]) : '@new', bottomName: name(participants[1]) || 'Participant 2',
+      initiating: 'top', request: 'Request', response: '', responsePresent: false,
+      requestVisible: true, responseVisible: false, loop: 'None' },
+    callbacks, taskState(entry));
+  }
+
+  function subFields(entry) {
+    const { document, model } = entry;
+    const state = taskState(entry);
+    const ordered = state.bands.length === state.participants.length ? state.bands.map(band => band.model) : state.participants;
+    return { available: membersFor(document, model.parentElement), newAllowed: !isSub(model.parentElement),
+      members: ordered.map(participant => ({ id: id(participant), name: name(participant), multiplicity: multiplicity(participant) })),
+      initiator: ordered.indexOf(state.initiating), loop: attribute(model, 'loopType') || 'None' };
+  }
+
+  function verifySub(entry, values) {
+    const { members, initiator } = values;
+    const ids = members.map(({ id }) => id);
+    const names = new Set(ids.filter(id => id !== '@new'));
+    const config = subFields(entry);
+    const available = new Set(config.available.map(id));
+    if (members.length < 2 || !members[initiator] || names.size !== ids.filter(id => id !== '@new').length ||
+        members.some(member => !member.name.trim() || (!available.has(member.id) && (member.id !== '@new' || !config.newAllowed))))
+      throw new Error('Choose at least two distinct named participants and one initiator.');
+    for (const member of members) verifyMultiplicity(member.multiplicity);
+    for (const child of entry.model.children) {
+      if (isActivity(child) && refs(entry.document, child, 'participantRef').some(participant => !names.has(id(participant))))
+        throw new Error('Retain the participants used by activities inside this sub-choreography.');
+    }
+    const bands = taskState(entry).bands;
+    const removed = new Set(bands.slice(members.length).map(band => id(band.element)));
+    if (removed.size && Array.from(entry.element.parentElement.children).some(edge => edge.localName === 'BPMNEdge' &&
+        ['sourceElement', 'targetElement'].some(key => removed.has(attribute(edge, key).split(':').at(-1)))))
+      throw new Error('An existing diagram connector is still attached to a band being removed.');
+    verifyNeighbors(entry.document, entry.model, ids, ids[initiator]);
+  }
+
+  function applySub(entry, values, callbacks) {
+    const { document, model } = entry;
+    const members = values.members.map(item => {
+      const participant = item.id === '@new' ? callbacks.addModel(document, model.parentElement, 'participant', {}) : document.index.get(item.id);
+      if (attribute(participant, 'name') !== item.name.trim()) participant.setAttribute('name', item.name.trim());
+      writeMultiplicity(participant, item.multiplicity);
+      return participant;
+    });
+    const initiating = members[values.initiator];
+    setReference(document, model, 'initiatingParticipantRef', initiating);
+    const subsequent = Array.from(model.children).find(child => child.namespaceURI === MODEL &&
+      !['documentation', 'extensionElements', 'auditing', 'monitoring', 'categoryValueRef', 'incoming', 'outgoing',
+        'participantRef'].includes(child.localName));
+    setRefs(document, model, 'participantRef', members, subsequent);
+    if (values.loop !== (attribute(model, 'loopType') || 'None')) model.setAttribute('loopType', values.loop);
+    const bands = writeBands(entry, members, initiating, null, callbacks);
+    document.changed = true;
+    reindex(document);
+    return bands;
+  }
+
+  function callTargetChoices(entry) {
+    const root = entry.document.xml.documentElement;
+    const choices = children(root, MODEL, 'choreography').concat(children(root, MODEL, 'globalChoreographyTask'))
+      .map(node => [id(node), name(node)]);
+    const declared = children(root, MODEL, 'import').filter(node => attribute(node, 'importType') === MODEL);
+    for (const declaration of declared) {
+      const namespace = attribute(declaration, 'namespace');
+      const prefix = namespace && entry.model.lookupPrefix(namespace);
+      if (!prefix) continue;
+      let file;
+      try {
+        file = entry.documents?.get(importPath(entry.document.path, attribute(declaration, 'location')));
+      } catch (error) {
+        if (!(error instanceof URIError)) throw error;
+      }
+      for (const node of file?.index?.values() ?? []) {
+        if (!isGlobal(node) && !local(node, 'choreography')) continue;
+        const reference = `${prefix}:${id(node)}`;
+        if (targetFor(entry, reference) === node) choices.push([reference, name(node)]);
+      }
+    }
+    return [...new Map(choices)].filter(([reference]) => !targetFor(entry, reference)?.contains(entry.model));
+  }
+
+  function callFields(entry, reference, roster) {
+    const target = targetFor(entry, reference);
+    const existing = children(entry.model, MODEL, 'participantAssociation');
+    const exchange = isGlobal(target) && globalExchange(entry, target);
+    const title = flow => attribute(member(exchange.document, flow, 'messageRef'), 'name') || attribute(flow, 'name');
+    return { target, editableGlobal: exchange && exchange.document === entry.document,
+      sameDocumentChoreography: local(target, 'choreography') && target.ownerDocument === entry.document.xml,
+      request: exchange ? title(exchange.first) : '', response: exchange ? title(exchange.second) : '',
+      mappings: children(target, MODEL, 'participant').map(inner => {
+        const association = existing.find(item => participantLink(entry, item, 'innerParticipantRef') === inner);
+        const outer = participantLink(entry, association, 'outerParticipantRef');
+        return { id: id(inner), name: name(inner), outer: outer ? roster.members.findIndex(row => row.id === id(outer)) : -1 };
+      }) };
+  }
+
+  function verifyCall(entry, roster, values) {
+    const target = targetFor(entry, values.reference);
+    const creating = values.reference === '@new';
+    if (values.reference && !creating && !target && values.reference !== attribute(entry.model, 'calledChoreographyRef'))
+      throw new Error('Choose a choreography or reusable choreography task.');
+    if (target?.contains(entry.model)) throw new Error('Choose a choreography outside this call.');
+    if (creating || isGlobal(target)) {
+      if (roster.members.length !== 2) throw new Error('A call to a reusable choreography task needs two participants.');
+      if (values.editGlobal && (!values.title.trim() || !values.request.trim()))
+        throw new Error('Enter a reusable task name and initiating message.');
+      if (!values.editGlobal && creating) throw new Error('Enter the new reusable task details.');
+      if (!creating && values.editGlobal) {
+        const { document, initiating, first, second, flows } = globalExchange(entry, target);
+        const participants = children(target, MODEL, 'participant');
+        const responding = participants.find(participant => participant !== initiating);
+        if (document !== entry.document || participants.length !== 2 || !participants.includes(initiating) ||
+            flows.length !== Number(Boolean(first)) + Number(Boolean(second)) ||
+            first && member(document, first, 'targetRef') !== responding || second && member(document, second, 'sourceRef') !== responding)
+          throw new Error('This reusable task has an exchange outside the editable profile.');
+      }
+    }
+    for (const [inner, outer] of values.mappings) {
+      if (!children(target, MODEL, 'participant').some(participant => id(participant) === inner) || !roster.members[outer])
+        throw new Error('Map only participants of the called choreography and its caller.');
+    }
+    if (new Set(values.mappings.map(([, outer]) => outer)).size !== values.mappings.length)
+      throw new Error('Each called participant must map to a distinct caller participant.');
+    if (isGlobal(target)) {
+      const { initiating } = globalExchange(entry, target);
+      if (values.mappings.some(([inner, outer]) => (inner === id(initiating)) !== (outer === roster.initiator)))
+        throw new Error('Map the called initiator to the initiating participant of this call.');
+    }
+    return target;
+  }
+
+  function writeGlobal(entry, target, values, callers, initiator, addModel) {
+    const { document } = entry;
+    const global = target ?? addModel(document, document.xml.documentElement, 'globalChoreographyTask', {});
+    const participants = target ? children(global, MODEL, 'participant') : callers.map(caller =>
+      addModel(document, global, 'participant', { name: name(caller) }));
+    const current = globalExchange(entry, global);
+    const first = target ? current.initiating : participants[initiator];
+    const second = participants.find(participant => participant !== first);
+    if (!first || !second || participants.length !== 2) return global;
+    global.setAttribute('name', values.title.trim());
+    setReference(document, global, 'initiatingParticipantRef', first);
+    writeMessage(document, global, global, current.first, first, second, values.request.trim(), addModel);
+    if (values.response.trim()) writeMessage(document, global, global, current.second, second, first, values.response.trim(), addModel);
+    else current.second?.remove();
+    return global;
+  }
+
+  function writeCallMappings(entry, reference, target, mappings, callers, addModel) {
+    const existing = children(entry.model, MODEL, 'participantAssociation');
+    const roster = children(target, MODEL, 'participant');
+    const externalPrefix = target.ownerDocument !== entry.document.xml ? reference.split(':')[0] + ':' : '';
+    const retained = new Set();
+    for (const [inner, index] of mappings) {
+      const participant = roster.find(node => id(node) === inner);
+      const association = existing.find(node => participantLink(entry, node, 'innerParticipantRef') === participant) ??
+        addModel(entry.document, entry.model, 'participantAssociation', {});
+      retained.add(association);
+      const links = [['innerParticipantRef', participant, externalPrefix], ['outerParticipantRef', callers[index], '']];
+      if (links.every(([key, node]) => participantLink(entry, association, key) === node)) continue;
+      for (const [key, node, prefix] of links) {
+        const current = child(association, MODEL, key);
+        const same = current && participantLink(entry, association, key) === node;
+        association.removeAttribute(key);
+        const ref = current ?? association.appendChild(create(association, MODEL, 'bpmn', key));
+        if (!same) ref.textContent = prefix + id(node);
+      }
+      association.insertBefore(child(association, MODEL, 'innerParticipantRef'), child(association, MODEL, 'outerParticipantRef'));
+    }
+    for (const association of existing) if (!retained.has(association)) association.remove();
+  }
+
+  function applyCall(entry, roster, values, target, callbacks) {
+    const previous = targetFor(entry);
+    const newBands = applySub(entry, roster, callbacks);
+    const { document, model } = entry;
+    const callers = refs(document, model, 'participantRef');
+    const creating = values.reference === '@new';
+    const global = values.editGlobal && (creating || callFields(entry, values.reference, roster).editableGlobal);
+    const chosen = global ? writeGlobal(entry, target, values, callers, roster.initiator, callbacks.addModel) : target;
+    const reference = creating ? id(chosen) : values.reference;
+    if (reference) model.setAttribute('calledChoreographyRef', reference);
+    else model.removeAttribute('calledChoreographyRef');
+    if (chosen) {
+      const mappings = creating ? children(chosen, MODEL, 'participant').map((participant, index) => [id(participant), index]) : values.mappings;
+      writeCallMappings(entry, reference, chosen, mappings, callers, callbacks.addModel);
+    } else if (!reference) children(model, MODEL, 'participantAssociation').forEach(node => node.remove());
+    if (isGlobal(chosen) || isGlobal(previous) && chosen) newBands.forEach((band, index) => {
+      const shown = isGlobal(chosen) && (index === roster.initiator ? values.showRequest : values.showResponse);
+      if (shown !== ['true', '1'].includes(attribute(band, 'isMessageVisible'))) band.setAttribute('isMessageVisible', String(shown));
+    });
+    reindex(document);
+  }
+
+  function contentBounds(entry) {
+    const outer = bounds(entry.geometry);
+    const bands = (entry.bands ?? []).map(band => bounds(band.geometry)).sort((a, b) => a.y - b.y);
+    let gap = bands.length < 2 ? outer : { ...outer, height: 0 };
+    for (let i = 1; i < bands.length; i += 1) {
+      const y = bands[i - 1].y + bands[i - 1].height;
+      const height = bands[i].y - y;
+      if (height > gap.height) gap = { ...outer, y, height };
+    }
+    return gap;
+  }
+
+  function centerText(svg, label, box, className) {
+    const text = svg('text', { x: box.x + box.width / 2, y: box.y + box.height / 2,
+      'text-anchor': 'middle', 'dominant-baseline': 'central', class: className });
+    text.textContent = label;
+    return text;
+  }
+
+  function messageBox(box, bottom) {
+    return { x: box.x + box.width / 2 - 12, y: bottom ? box.y + box.height + 16 : box.y - 31, width: 24, height: 15 };
+  }
+
+  function messageGeometry(band, box, index, length) {
+    const kind = attribute(band.element, 'participantBandKind');
+    return messageBox(box, kind ? kind.startsWith('bottom_') : index === length - 1);
+  }
+
+  function decorate(group, svg, band, box, index, state, offset, clipId) {
+    const current = bounds(band.geometry);
+    const rect = { ...current, x: current.x + offset.x, y: current.y + offset.y };
+    const sender = state.initiating === band.model;
+    const flow = sender ? state.first : state.second;
+    const badge = state.shown(band.model) && flow;
+    const label = bounds(band.labelBounds);
+    const note = label ? { ...label, x: label.x + offset.x, y: label.y + offset.y } : rect;
+    const ink = svg('g', { 'data-participant-band': id(band.model), 'data-initiating': String(sender), 'clip-path': `url(#${clipId})` });
+    ink.append(svg('rect', { ...rect, class: sender ? 'choreography-band' : 'choreography-band responding' }));
+    const inPool = children(band.collaboration, MODEL, 'participantAssociation').some(link =>
+      participantLink(band, link, 'innerParticipantRef') === band.model && participantLink(band, link, 'outerParticipantRef'));
+    if (!inPool) ink.append(centerText(svg, name(band.model), note, 'choreography-participant-label'));
+    const { maximum } = multiplicity(band.model);
+    if (!maximum || Number(maximum) > 1) {
+      const x = rect.x + rect.width / 2, y = rect.y + rect.height - 3;
+      const path = [-3, 0, 3].map(dx => `M ${x + dx},${y - 5} v 5`).join(' ');
+      ink.append(svg('path', { class: 'choreography-loop-marker choreography-multiplicity', d: path }));
+    }
+    group.append(ink);
+    if (!badge) return;
+    const icon = messageGeometry(band, rect, index, state.bands.length);
+    const bottom = icon.y > box.y;
+    const mid = icon.x + icon.width / 2;
+    const y = bottom ? rect.y + rect.height : rect.y;
+    const end = bottom ? icon.y : icon.y + icon.height;
+    const message = svg('g', { 'data-choreography-message': id(flow), 'data-initiating': String(sender) });
+    message.append(svg('line', { x1: mid, x2: mid, y1: y, y2: end, class: 'choreography-message-tether' }),
+      svg('rect', { ...icon, class: sender ? 'choreography-message' : 'choreography-message responding' }),
+      svg('path', { d: `M ${icon.x},${icon.y} L ${mid},${icon.y + 8} L ${icon.x + icon.width},${icon.y}`,
+        class: 'choreography-envelope' }),
+      centerText(svg, name(member(state.exchange?.document ?? band.document, flow, 'messageRef')) || name(flow),
+        { x: icon.x, y: bottom ? icon.y + icon.height + 9 : icon.y - 9, width: icon.width, height: 0 },
+        'choreography-message-label'));
+    group.append(message);
+  }
+
+  function draw(svg, group, entry, box) {
+    const original = bounds(entry.geometry);
+    const offset = { x: box.x - original.x, y: box.y - original.y };
+    const state = taskState(entry);
+    const clipId = `choreography-bands-${group.getAttribute('data-entry')}`;
+    const clip = svg('clipPath', { id: clipId });
+    clip.append(svg('rect', { ...box, rx: 9 }));
+    group.append(svg('rect', { ...box, rx: 9, class: 'shape choreography-outline' }), clip);
+    state.bands.forEach((band, index) => decorate(group, svg, band, box, index, state, offset, clipId));
+    const call = isCall(entry.model);
+    group.append(svg('rect', { ...box, rx: 9, class: call ? 'choreography-border call' : 'choreography-border' }));
+    const middle = contentBounds(entry);
+    const y = middle.y + middle.height + offset.y - 9;
+    const x = box.x + box.width / 2;
+    const loop = attribute(entry.model, 'loopType');
+    let path;
+    if (loop === 'Standard') path = `M ${x + 4},${y - 2} a 5,5 0 1 0 0,5 m -3,-1 h 3 v 3`;
+    if (loop === 'MultiInstanceParallel') path = [-4, 0, 4].map(dx => `M ${x + dx},${y - 4} v 8`).join(' ');
+    if (loop === 'MultiInstanceSequential') path = [-3, 0, 3].map(dy => `M ${x - 5},${y + dy} h 10`).join(' ');
+    if (path) group.append(svg('path', { class: 'choreography-loop-marker', d: path }));
+    const collapsedCall = call && local(state.target, 'choreography') && !expanded(entry);
+    if (isSub(entry.model) && !expanded(entry) || collapsedCall) {
+      const center = path ? x + 17 : x;
+      group.append(svg('rect', { x: center - 5, y: y - 5, width: 10, height: 10, class: 'choreography-marker' }),
+        svg('path', { class: 'choreography-loop-marker', d: `M ${center - 3},${y} h 6 M ${center},${y - 3} v 6` }));
+    }
+  }
+
+  function decorations(entry) {
+    const state = taskState(entry);
+    const points = [];
+    for (const [index, band] of state.bands.entries()) {
+      if (!state.shown(band.model) || !(state.initiating === band.model ? state.first : state.second)) continue;
+      const icon = messageGeometry(band, bounds(band.geometry), index, state.bands.length);
+      points.push({ x: icon.x - 60, y: icon.y - 10 }, { x: icon.x + 84, y: icon.y + icon.height + 10 });
+    }
+    return points;
+  }
+
+  return { isTask, isSub, isScope, isActivity, isCall, isGlobal, expanded, membersFor, multiplicity, initialize, verify, verifySub, apply, applySub,
+    subFields, fields, callTargetChoices, callFields, verifyCall, applyCall, verifySequence, verifyTimerEdit, linkDefinition, addLink,
+    syncLinks, verifyLinkEdit, verifyBoundaryTimer, contentBounds, draw, decorations };
+})();

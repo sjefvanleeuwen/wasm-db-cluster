@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  id="BookingDefinitions" targetNamespace="urn:raftdb:transaction:cancellation">
+  <bpmn:cancelEventDefinition id="CancelBookingDefinition"/>
+  <bpmn:process id="Booking" name="Book a room">
+    <bpmn:startEvent id="Start"/>
+    <bpmn:transaction id="Reservation" name="Reserve room" method="##Compensate">
+      <bpmn:startEvent id="BeginReservation"/>
+      <bpmn:task id="CheckAvailability" name="Check room availability"/>
+      <bpmn:exclusiveGateway id="Available" default="BookRoom" gatewayDirection="Diverging"/>
+      <bpmn:endEvent id="Reserved"/>
+      <bpmn:endEvent id="CancelReservation" name="Reservation unavailable">
+        <bpmn:cancelEventDefinition id="NoRoomDefinition"/>
+      </bpmn:endEvent>
+      <bpmn:sequenceFlow id="BeginCheck" sourceRef="BeginReservation" targetRef="CheckAvailability"/>
+      <bpmn:sequenceFlow id="CheckResult" sourceRef="CheckAvailability" targetRef="Available"/>
+      <bpmn:sequenceFlow id="BookRoom" sourceRef="Available" targetRef="Reserved"/>
+      <bpmn:sequenceFlow id="NoRoom" sourceRef="Available" targetRef="CancelReservation">
+        <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">$inventory = 0</bpmn:conditionExpression>
+      </bpmn:sequenceFlow>
+    </bpmn:transaction>
+    <bpmn:boundaryEvent id="Rollback" name="Reservation rolled back" attachedToRef="Reservation">
+      <bpmn:eventDefinitionRef>CancelBookingDefinition</bpmn:eventDefinitionRef>
+    </bpmn:boundaryEvent>
+    <bpmn:task id="Notify" name="Offer another date"/>
+    <bpmn:endEvent id="Booked"/>
+    <bpmn:endEvent id="NotBooked"/>
+    <bpmn:sequenceFlow id="BeginBooking" sourceRef="Start" targetRef="Reservation"/>
+    <bpmn:sequenceFlow id="ConfirmBooking" sourceRef="Reservation" targetRef="Booked"/>
+    <bpmn:sequenceFlow id="NotifyCancellation" sourceRef="Rollback" targetRef="Notify"/>
+    <bpmn:sequenceFlow id="FinishCancellation" sourceRef="Notify" targetRef="NotBooked"/>
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="BookingDiagram">
+    <bpmndi:BPMNPlane id="BookingPlane" bpmnElement="Booking">
+      <bpmndi:BPMNShape id="StartShape" bpmnElement="Start"><dc:Bounds x="50" y="146" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ReservationShape" bpmnElement="Reservation" isExpanded="true"><dc:Bounds x="130" y="80" width="540" height="230"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="BeginShape" bpmnElement="BeginReservation"><dc:Bounds x="170" y="146" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="CheckShape" bpmnElement="CheckAvailability"><dc:Bounds x="245" y="128" width="120" height="72"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="AvailableShape" bpmnElement="Available"><dc:Bounds x="410" y="140" width="48" height="48"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ReservedShape" bpmnElement="Reserved"><dc:Bounds x="518" y="146" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="CancelShape" bpmnElement="CancelReservation"><dc:Bounds x="518" y="232" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RollbackShape" bpmnElement="Rollback"><dc:Bounds x="510" y="292" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="NotifyShape" bpmnElement="Notify"><dc:Bounds x="620" y="363" width="120" height="72"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="BookedShape" bpmnElement="Booked"><dc:Bounds x="758" y="146" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="NotBookedShape" bpmnElement="NotBooked"><dc:Bounds x="790" y="381" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="BeginCheckEdge" bpmnElement="BeginCheck"><di:waypoint x="206" y="164"/><di:waypoint x="245" y="164"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="CheckResultEdge" bpmnElement="CheckResult"><di:waypoint x="365" y="164"/><di:waypoint x="410" y="164"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="BookRoomEdge" bpmnElement="BookRoom"><di:waypoint x="458" y="164"/><di:waypoint x="518" y="164"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="NoRoomEdge" bpmnElement="NoRoom"><di:waypoint x="434" y="188"/><di:waypoint x="434" y="250"/><di:waypoint x="518" y="250"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="BeginBookingEdge" bpmnElement="BeginBooking"><di:waypoint x="86" y="164"/><di:waypoint x="130" y="164"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="ConfirmBookingEdge" bpmnElement="ConfirmBooking"><di:waypoint x="670" y="164"/><di:waypoint x="758" y="164"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="NotifyCancellationEdge" bpmnElement="NotifyCancellation"><di:waypoint x="528" y="328"/><di:waypoint x="528" y="399"/><di:waypoint x="620" y="399"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="FinishCancellationEdge" bpmnElement="FinishCancellation"><di:waypoint x="740" y="399"/><di:waypoint x="790" y="399"/></bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

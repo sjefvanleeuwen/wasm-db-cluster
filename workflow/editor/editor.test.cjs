@@ -1,0 +1,2560 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const http = require('node:http');
+const path = require('node:path');
+const { before, after, test } = require('node:test');
+const { chromium } = require('playwright');
+
+const routes = new Map([
+  ['/editor.html', ['editor.html', 'text/html']],
+  ['/editor.js', ['editor.js', 'text/javascript']],
+  ['/authoring.js', ['authoring.js', 'text/javascript']],
+  ['/conversations.js', ['conversations.js', 'text/javascript']],
+  ['/choreography.js', ['choreography.js', 'text/javascript']],
+  ['/document.js', ['document.js', 'text/javascript']],
+  ['/events.js', ['events.js', 'text/javascript']],
+  ['/executable.js', ['executable.js', 'text/javascript']],
+  ['/editor.css', ['editor.css', 'text/css']],
+  ['/viewer.js', [require.resolve('bpmn-js/dist/bpmn-viewer.development.js'), 'text/javascript']],
+  ['/choreography-viewer.js', [require.resolve('chor-js/dist/chor-js-modeler.development.js'), 'text/javascript']]
+]);
+const server = http.createServer(async (request, response) => {
+  if (request.url === '/independent') {
+    response.writeHead(200, { 'Content-Type': 'text/html' });
+    response.end('<!doctype html><title>Independent BPMN viewer</title><div id="viewer" style="height:600px"></div><script src="/viewer.js"></script>');
+    return;
+  }
+  if (request.url === '/independent-choreography') {
+    response.writeHead(200, { 'Content-Type': 'text/html' });
+    response.end('<!doctype html><title>Independent choreography modeler</title><div id="viewer" style="height:600px"></div><script src="/choreography-viewer.js"></script>');
+    return;
+  }
+  const file = routes.get(request.url);
+  if (!file) {
+    response.writeHead(404);
+    response.end();
+    return;
+  }
+  const body = await fs.readFile(path.resolve(__dirname, file[0]));
+  response.writeHead(200, { 'Content-Type': file[1] });
+  response.end(body);
+});
+
+let browser;
+let origin;
+before(async () => {
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  origin = `http://127.0.0.1:${server.address().port}`;
+  browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE });
+});
+after(async () => {
+  await browser?.close();
+  await new Promise(resolve => server.close(resolve));
+});
+
+async function openEditor(t, emulatedFolderPicker = false) {
+  const context = await browser.newContext({ acceptDownloads: true });
+  t.after(() => context.close());
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  const externalRequests = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.route('**/*', route => {
+    if (new URL(route.request().url()).origin === origin) return route.continue();
+    externalRequests.push(route.request().url());
+    return route.abort();
+  });
+  t.after(() => {
+    assert.deepEqual(errors, []);
+    assert.deepEqual(externalRequests, []);
+  });
+  if (emulatedFolderPicker)
+    await page.addInitScript(() => { window.showDirectoryPicker = () => navigator.storage.getDirectory(); });
+  await page.goto(`${origin}/editor.html`);
+  return page;
+}
+
+async function download(page) {
+  const event = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Save BPMN' }).click();
+  const file = await event;
+  return fs.readFile(await file.path(), 'utf8');
+}
+
+async function independentChoreography(page, xml, taskId, modify = false) {
+  return page.evaluate(async ({ xml, taskId, modify }) => {
+    const modeler = new window.ChorJS({ container: '#viewer' });
+    try {
+      await modeler.importXML(xml);
+      modeler.get('canvas').zoom('fit-viewport');
+      const registry = modeler.get('elementRegistry');
+      const task = registry.get(taskId);
+      const model = task.businessObject;
+      const bands = task.children.filter(child => child.diBand).sort((a, b) => a.y - b.y);
+      const before = {
+        name: model.name, initiator: model.initiatingParticipantRef.id,
+        bounds: [task.x, task.y, task.width, task.height],
+        bands: bands.map(band => [band.businessObject.id, band.diBand.participantBandKind,
+          band.diBand.isMessageVisible ?? false, band.x, band.y, band.width, band.height]),
+        messages: (model.messageFlowRef ?? []).map(flow => [flow.sourceRef.id, flow.targetRef.id, flow.messageRef?.name]),
+        collapsed: task.collapsed,
+        nested: task.children.filter(child => !child.diBand && child.businessObject?.$type === 'bpmn:ChoreographyTask')
+          .map(child => child.businessObject.id),
+        rendered: !!registry.getGraphics(task).querySelector('rect')
+      };
+      if (modify) {
+        const modeling = modeler.get('modeling');
+        modeling.swapInitiatingParticipant(bands[0]);
+        modeling.updateLabel(task, 'Independent shipment edit');
+      }
+      const { xml: exported } = await modeler.saveXML({ format: true });
+      return { ...before, exported };
+    } finally {
+      modeler.destroy();
+    }
+  }, { xml, taskId, modify });
+}
+
+async function independentCall(page, xml, taskId, relink) {
+  return page.evaluate(async ({ xml, taskId, relink }) => {
+    const modeler = new window.ChorJS({ container: '#viewer' });
+    try {
+      await modeler.importXML(xml);
+      const registry = modeler.get('elementRegistry');
+      const task = registry.get(taskId);
+      const object = task.businessObject;
+      const target = object.calledChoreographyRef;
+      const readTarget = () => ({ id: object.calledChoreographyRef?.id, type: object.calledChoreographyRef?.$type,
+        initiator: object.calledChoreographyRef?.initiatingParticipantRef?.id,
+        mappings: (object.participantAssociations ?? []).map(item => [item.innerParticipantRef?.id, item.outerParticipantRef?.id]) });
+      const first = readTarget();
+      if (relink) {
+        const modeling = modeler.get('modeling');
+        modeling.linkCallChoreo(registry.get(relink).businessObject, target);
+        for (const [i, inner] of target.participants.entries()) modeling.linkCallChoreoParticipant(object, object.participantRef[i], inner);
+        modeling.updateLabel(task, 'Independent call edit');
+      }
+      const { xml: exported } = await modeler.saveXML({ format: true });
+      return { first, second: relink ? registry.get(relink).businessObject.calledChoreographyRef?.id : null, exported, rendered: task.width > 0 };
+    } finally {
+      modeler.destroy();
+    }
+  }, { xml, taskId, relink });
+}
+
+async function bpmnSchemaParticipantDescriptor() {
+  const descriptor = JSON.parse(await fs.readFile(require.resolve('bpmn-moddle/resources/bpmn/json/bpmn.json')));
+  // Semantic.xsd declares the two ParticipantAssociation references as child elements.
+  for (const property of descriptor.types.find(type => type.name === 'ParticipantAssociation').properties) delete property.isAttr;
+  return descriptor;
+}
+
+test('choreography task roles, messages and band bounds round-trip through chor-js', async t => {
+  const fixture = path.join(__dirname, 'fixtures', 'choreography.bpmn');
+  const page = await openEditor(t);
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent-choreography`);
+  const reference = await independentChoreography(independent, await fs.readFile(fixture, 'utf8'), 'QuoteTask');
+  assert.equal(reference.initiator, 'Customer');
+  assert.ok(reference.rendered);
+  await page.locator('#open-file').setInputFiles(fixture);
+  const task = page.locator('[data-bpmn-id="QuoteTask"]');
+  const other = page.locator('[data-bpmn-id="ConfirmTask"]');
+  await task.locator('.shape').click();
+  assert.equal(await task.locator('[data-participant-band="Customer"]').getAttribute('data-initiating'), 'true');
+  assert.equal(await other.locator('[data-participant-band="Customer"]').getAttribute('data-initiating'), 'false');
+  assert.equal(await task.locator('[data-choreography-message="RequestFlow"] text').textContent(), 'Shipping request');
+  assert.equal(await task.locator('[data-choreography-message="ReturnFlow"] text').textContent(), 'Shipping quote');
+  await page.locator('select[name="choreography-initiator"]').selectOption('bottom');
+  await page.getByLabel('Initiating message name', { exact: true }).fill('Carrier offer');
+  await page.getByLabel('Return message name', { exact: true }).fill('Customer acceptance');
+  await page.locator('select[name="choreography-loop"]').selectOption('Standard');
+  await page.locator('input[name="shape-x"]').fill('118');
+  await page.locator('input[name="shape-y"]').fill('112');
+  await page.locator('input[name="shape-width"]').fill('187');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  assert.equal(await task.locator('[data-participant-band="Carrier"]').getAttribute('data-initiating'), 'true');
+  assert.equal(await task.locator('.choreography-loop-marker').count(), 1);
+  const exported = await download(page);
+  assert.match(exported, /notes:audit="retain">Shipment contract<\/notes:annotation>/);
+  const rawBands = await page.evaluate(xml => {
+    const parsed = new DOMParser().parseFromString(xml, 'application/xml');
+    const coordinates = node => ['x', 'y', 'width', 'height'].map(key => Number(node.getAttribute(key)));
+    const band = id => parsed.querySelector(`[id="${id}"]`).getElementsByTagNameNS('*', 'Bounds');
+    return [...band('QuoteCustomerBand'), ...band('QuoteCarrierBand')].map(coordinates);
+  }, exported);
+  assert.deepEqual(rawBands, [[118, 112, 187, 22], [129, 114, 165, 18], [118, 190, 187, 22]]);
+  const native = await independentChoreography(independent, exported, 'QuoteTask', true);
+  assert.equal(native.initiator, 'Carrier');
+  assert.deepEqual(native.bounds, [118, 112, 187, 100]);
+  assert.deepEqual(native.bands, [
+    ['Customer', 'top_non_initiating', true, 118, 112, 187, 20],
+    ['Carrier', 'bottom_initiating', true, 118, 192, 187, 20]
+  ]);
+  assert.deepEqual(native.messages, [['Carrier', 'Customer', 'Carrier offer'], ['Customer', 'Carrier', 'Customer acceptance']]);
+  await page.locator('#open-file').setInputFiles({
+    name: 'independent-shipment.bpmn', mimeType: 'application/xml', buffer: Buffer.from(native.exported)
+  });
+  await task.locator('.shape').click();
+  assert.equal(await task.locator('[data-participant-band="Customer"]').getAttribute('data-initiating'), 'true');
+  assert.equal(await page.locator('input[name="label"]').inputValue(), 'Independent shipment edit');
+  assert.equal(await page.getByLabel('Initiating message name', { exact: true }).inputValue(), 'Customer acceptance');
+});
+
+test('author a standalone choreography and attach sequence flow to a task', async t => {
+  const page = await openEditor(t);
+  await page.locator('#new-type').selectOption('choreography');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  const add = async kind => {
+    await page.locator('#shape-kind').selectOption(kind);
+    await page.getByRole('button', { name: 'Add element', exact: true }).click();
+  };
+  await add('startEvent');
+  await add('choreographyTask');
+  await add('endEvent');
+  const task = page.locator('[data-bpmn-id="choreographyTask_1"]');
+  await task.locator('.shape').click();
+  await page.locator('select[name="choreography-bottom"]').selectOption('@new');
+  await page.getByLabel('Bottom participant name', { exact: true }).fill('Broker');
+  await page.getByLabel('Include return message', { exact: true }).check();
+  await page.getByLabel('Return message name', { exact: true }).fill('Offer');
+  await page.getByRole('checkbox', { name: 'Show return message', exact: true }).check();
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  assert.match(await task.textContent(), /Broker/);
+  await page.getByText('Connect elements', { exact: true }).click();
+  await page.locator('#edge-source').selectOption({ label: 'Start event (startEvent_1)' });
+  await page.locator('#edge-target').selectOption({ label: 'Choreography task (choreographyTask_1)' });
+  await page.getByRole('button', { name: 'Add connection', exact: true }).click();
+  assert.equal(await page.locator('[data-bpmn-id="sequenceFlow_1"]').count(), 1);
+  const xml = await download(page);
+  assert.match(xml, /sourceRef="startEvent_1" targetRef="choreographyTask_1"/);
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent-choreography`);
+  const profile = await independentChoreography(independent, xml, 'choreographyTask_1');
+  assert.equal(profile.initiator, 'participant_1');
+  assert.deepEqual(profile.messages, [['participant_1', 'participant_3', 'Request'], ['participant_3', 'participant_1', 'Offer']]);
+  await task.locator('.shape').click();
+  await page.getByRole('button', { name: 'Delete element', exact: true }).click();
+  const removed = await download(page);
+  assert.doesNotMatch(removed, /choreographyActivityShape=|id="choreographyTask_1"|id="sequenceFlow_1"/);
+  assert.match(removed, /id="participant_1"/);
+});
+
+test('import the independently authored chor-js choreography fixture', async t => {
+  const page = await openEditor(t);
+  const fixture = path.join(__dirname, 'fixtures', 'chor-js', 'oneTask.bpmn');
+  await page.locator('#open-file').setInputFiles(fixture);
+  const task = page.locator('[data-bpmn-id="ChoreographyTask_Activity"]');
+  await task.locator('.shape').click();
+  assert.equal(await page.getByLabel('Initiating message name', { exact: true }).inputValue(), 'M1');
+  assert.equal(await page.getByLabel('Return message name', { exact: true }).inputValue(), 'M2');
+  await page.getByRole('checkbox', { name: 'Show return message', exact: true }).uncheck();
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  assert.equal(await task.locator('[data-choreography-message="MessageFlow_12pgiio"]').count(), 0);
+  const exported = await download(page);
+  assert.match(exported, /BPMNLabelStyle_1/);
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent-choreography`);
+  const profile = await independentChoreography(independent, exported, 'ChoreographyTask_Activity');
+  assert.deepEqual(profile.bands.map(band => band.slice(0, 3)),
+    [['Participant_P1', 'top_initiating', true], ['Participant_P2', 'bottom_non_initiating', false]]);
+  assert.equal(profile.messages.length, 2);
+});
+
+test('edit finite and unbounded choreography participant multiplicity', async t => {
+  const page = await openEditor(t);
+  await page.locator('#open-file').setInputFiles(path.join(__dirname, 'fixtures', 'choreography.bpmn'));
+  await page.locator('#element').selectOption({ label: 'Quote shipment (choreographyTask)' });
+  await page.locator('#choreography-fields').getByText('Participant multiplicity', { exact: true }).click();
+  await page.getByLabel('Top minimum').fill('2');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('status').filter({ hasText: 'Use a nonnegative minimum' }).waitFor();
+  await page.getByLabel('Top maximum').fill('5');
+  await page.getByLabel('Bottom maximum').fill('');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  for (const id of ['QuoteTask', 'ConfirmTask'])
+    assert.equal(await page.locator(`[data-bpmn-id="${id}"] .choreography-multiplicity`).count(), 2);
+  const xml = await download(page);
+  assert.match(xml, /<bpmn:participant id="Customer"[^>]*>\s*<bpmn:participantMultiplicity minimum="2" maximum="5"/);
+  assert.match(xml, /<bpmn:participant id="Carrier"[^>]*>\s*<bpmn:participantMultiplicity\s*\/>/);
+  const { BpmnModdle } = await import('bpmn-moddle');
+  const moddle = new BpmnModdle();
+  const { rootElement, warnings } = await moddle.fromXML(xml);
+  assert.deepEqual(warnings, []);
+  const model = rootElement.rootElements.find(node => node.$type === 'bpmn:Choreography');
+  const [customer, carrier] = model.participants;
+  assert.equal(customer.participantMultiplicity.minimum, 2);
+  assert.equal(customer.participantMultiplicity.maximum, 5);
+  assert.equal(Object.hasOwn(carrier.participantMultiplicity, 'maximum'), false);
+  const independent = await moddle.toXML(rootElement, { format: true });
+  await page.locator('#open-file').setInputFiles({ name: 'multiplicity-roundtrip.bpmn', mimeType: 'application/xml', buffer: Buffer.from(independent.xml) });
+  await page.locator('#element').selectOption({ label: 'Quote shipment (choreographyTask)' });
+  assert.equal(await page.getByLabel('Bottom maximum').inputValue(), '');
+  assert.equal(await page.locator('[data-bpmn-id="QuoteTask"] .choreography-multiplicity').count(), 2);
+});
+
+test('model choreography catch events and enforce relative timer visibility', async t => {
+  const page = await openEditor(t);
+  await page.locator('#new-type').selectOption('choreography');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  assert.equal(await page.locator('#shape-kind option[value="messageCatch"]').count(), 0);
+  for (const kind of ['timerStartEvent', 'signalStartEvent', 'conditionalStartEvent', 'choreographyTask',
+    'timerCatch', 'signalCatch', 'conditionalCatch', 'choreographyTask', 'terminateEndEvent'])
+    await addElement(page, kind);
+  await page.locator('[data-bpmn-id="choreographyTask_2"] .shape').click();
+  await page.locator('[name="choreography-top"]').selectOption('@new');
+  await page.locator('[name="choreography-top-name"]').fill('Auditor');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  const timer = page.locator('[data-bpmn-id="intermediateCatchEvent_1"]');
+  const setTimer = async (kind, expression) => {
+    await timer.locator('.shape').click();
+    await page.getByLabel('Timer kind').selectOption(kind);
+    await page.getByLabel('Trigger expression').fill(expression);
+    await page.getByRole('button', { name: 'Apply changes' }).click();
+  };
+  await setTimer('timeDuration', 'PT5M');
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'choreographyTask_1', 'intermediateCatchEvent_1');
+  await connect(page, 'sequenceFlow', 'intermediateCatchEvent_1', 'choreographyTask_2');
+  await page.getByRole('status').filter({ hasText: 'before a relative timer' }).waitFor();
+  assert.equal(await page.locator('[data-bpmn-id="sequenceFlow_2"]').count(), 0);
+  await setTimer('timeDate', '2027-01-01T10:00:00Z');
+  await connect(page, 'sequenceFlow', 'intermediateCatchEvent_1', 'choreographyTask_2');
+  assert.equal(await page.locator('[data-bpmn-id="sequenceFlow_2"]').count(), 1);
+  await setTimer('timeDuration', 'PT5M');
+  await page.getByRole('status').filter({ hasText: 'before a relative timer' }).waitFor();
+  const second = page.locator('[data-bpmn-id="choreographyTask_2"] .shape');
+  await second.click();
+  await page.locator('[name="choreography-top"]').selectOption('participant_1');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await setTimer('timeDuration', 'PT5M');
+  await second.click();
+  await page.locator('[name="choreography-top"]').selectOption('participant_3');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('status').filter({ hasText: 'before a relative timer' }).waitFor();
+  await setTimer('timeDate', '2027-01-01T10:00:00Z');
+  const xml = await download(page);
+  const { BpmnModdle } = await import('bpmn-moddle');
+  const { rootElement, warnings } = await new BpmnModdle().fromXML(xml);
+  assert.deepEqual(warnings, []);
+  const choreography = rootElement.rootElements.find(node => node.$type === 'bpmn:Choreography');
+  const events = choreography.flowElements.filter(node => node.eventDefinitions);
+  assert.deepEqual(events.map(event => event.eventDefinitions[0].$type), ['bpmn:TimerEventDefinition', 'bpmn:SignalEventDefinition',
+    'bpmn:ConditionalEventDefinition', 'bpmn:TimerEventDefinition', 'bpmn:SignalEventDefinition', 'bpmn:ConditionalEventDefinition',
+    'bpmn:TerminateEventDefinition']);
+  const clock = events.find(event => event.id === 'intermediateCatchEvent_1');
+  assert.equal(clock.eventDefinitions[0].timeDate.body, '2027-01-01T10:00:00Z');
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent-choreography`);
+  const profile = await independentChoreography(independent, xml, 'choreographyTask_1');
+  assert.match(profile.exported, /<bpmn:timeDate[^>]*>2027-01-01T10:00:00Z<\/bpmn:timeDate>/);
+});
+
+test('exchange multiple choreography starts with timer or signal alternatives', async t => {
+  const page = await openEditor(t);
+  await page.locator('#new-type').selectOption('choreography');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await addElement(page, 'choreographyMultipleStart');
+  const shape = page.locator('[data-bpmn-id="startEvent_1"]');
+  assert.equal(await shape.locator('.event-trigger').count(), 1);
+  const type = page.locator('#multiple-start select[name="multiple-start-type"]');
+  await type.waitFor();
+  assert.equal(await type.inputValue(), 'timer');
+  await page.getByLabel('Timer 1 kind').selectOption('timeDate');
+  await page.getByLabel('Timer 1 expression').fill('2027-01-01T10:00:00Z');
+  await page.getByLabel('Timer 2 kind').selectOption('timeCycle');
+  await page.getByLabel('Timer 2 expression').fill('R3/PT5M');
+  await page.getByRole('button', { name: 'Add alternative' }).click();
+  await page.getByLabel('Timer 3 kind').selectOption('timeDuration');
+  await page.getByLabel('Timer 3 expression').fill('PT10M');
+  await page.getByRole('button', { name: 'Remove alternative' }).nth(1).click();
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  const { BpmnModdle } = await import('bpmn-moddle');
+  const moddle = new BpmnModdle();
+  const { rootElement, warnings } = await moddle.fromXML(await download(page));
+  assert.deepEqual(warnings, []);
+  const choreography = rootElement.rootElements.find(node => node.$type === 'bpmn:Choreography');
+  const start = choreography.flowElements.find(node => node.id === 'startEvent_1');
+  assert.equal(start.parallelMultiple, false);
+  assert.deepEqual(start.eventDefinitions.map(node => node.timeDate?.body ?? node.timeDuration?.body), ['2027-01-01T10:00:00Z', 'PT10M']);
+  rootElement.rootElements.unshift(moddle.create('bpmn:Signal', { id: 'QuoteReady', name: 'Quote ready' }),
+    moddle.create('bpmn:Signal', { id: 'OrderReady', name: 'Order ready' }));
+  const { xml: independent } = await moddle.toXML(rootElement, { format: true });
+  await page.locator('#open-file').setInputFiles({ name: 'multiple-start-roundtrip.bpmn', mimeType: 'application/xml', buffer: Buffer.from(independent) });
+  await shape.locator('.shape').click();
+  assert.equal(await page.getByLabel('Timer 2 expression').inputValue(), 'PT10M');
+  await type.selectOption('signal');
+  await page.getByLabel('Signal 1 reference').fill('MissingSignal');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('status').filter({ hasText: 'Enter a signal ID or QName from the bundle.' }).waitFor();
+  await page.getByLabel('Signal 1 reference').fill('QuoteReady');
+  await page.getByLabel('Signal 2 reference').fill('OrderReady');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  const signals = await moddle.fromXML(await download(page));
+  assert.deepEqual(signals.warnings, []);
+  assert.deepEqual(signals.rootElement.rootElements.find(node => node.$type === 'bpmn:Choreography')
+    .flowElements[0].eventDefinitions.map(node => node.signalRef.id), ['QuoteReady', 'OrderReady']);
+});
+
+test('model choreography event-based gateway branches with shared roles', async t => {
+  const page = await openEditor(t);
+  await page.locator('#new-type').selectOption('choreography');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  for (const kind of ['choreographyTask', 'eventBasedGateway', 'choreographyTask', 'choreographyTask', 'timerCatch', 'conditionalCatch'])
+    await addElement(page, kind);
+  await page.locator('[data-bpmn-id="intermediateCatchEvent_1"] .shape').click();
+  await page.getByLabel('Timer kind').selectOption('timeDuration');
+  await page.getByLabel('Trigger expression').fill('PT5M');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  const third = page.locator('[data-bpmn-id="choreographyTask_3"] .shape');
+  const participants = async ({ top, bottom, topName, bottomName }) => {
+    await third.click();
+    if (top) await page.locator('[name="choreography-top"]').selectOption(top);
+    if (bottom) await page.locator('[name="choreography-bottom"]').selectOption(bottom);
+    if (topName) await page.locator('[name="choreography-top-name"]').fill(topName);
+    if (bottomName) await page.locator('[name="choreography-bottom-name"]').fill(bottomName);
+    await page.getByRole('button', { name: 'Apply changes' }).click();
+  };
+  await participants({ top: '@new', bottom: '@new', topName: 'Inspector', bottomName: 'Broker' });
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'choreographyTask_1', 'eventBasedGateway_1');
+  await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'choreographyTask_2');
+  await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'choreographyTask_3');
+  await page.getByRole('status').filter({ hasText: 'must share a sender or a receiver' }).waitFor();
+  await participants({ top: 'participant_1' });
+  await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'choreographyTask_3');
+  assert.ok(await page.locator('[data-bpmn-id="sequenceFlow_3"]').count());
+  await participants({ top: 'participant_3' });
+  await page.getByRole('status').filter({ hasText: 'must share a sender or a receiver' }).waitFor();
+  await participants({ top: 'participant_3', bottom: 'participant_2' });
+  assert.equal(await page.locator('[data-bpmn-id="choreographyTask_3"] [data-participant-band="participant_3"]').count(), 1);
+  await participants({ top: 'participant_1', bottom: 'participant_4' });
+  await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'intermediateCatchEvent_2');
+  await page.getByRole('status').filter({ hasText: 'another gateway, a timer catch or a signal catch' }).waitFor();
+  await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'intermediateCatchEvent_1');
+  await page.getByRole('status').filter({ hasText: 'its branch participants must take part' }).waitFor();
+  await participants({ bottom: 'participant_2' });
+  await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'intermediateCatchEvent_1');
+  assert.ok(await page.locator('[data-bpmn-id="sequenceFlow_4"]').count());
+  const xml = await download(page);
+  const { BpmnModdle } = await import('bpmn-moddle');
+  const { rootElement, warnings } = await new BpmnModdle().fromXML(xml);
+  assert.deepEqual(warnings, []);
+  const model = rootElement.rootElements.find(node => node.$type === 'bpmn:Choreography');
+  const gateway = model.flowElements.find(node => node.$type === 'bpmn:EventBasedGateway');
+  assert.deepEqual(model.flowElements.filter(flow => flow.sourceRef === gateway).map(flow => flow.targetRef.id),
+    ['choreographyTask_2', 'choreographyTask_3', 'intermediateCatchEvent_1']);
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent-choreography`);
+  const profile = await independentChoreography(independent, xml, 'choreographyTask_2');
+  assert.match(profile.exported, /<bpmn:eventBasedGateway id="eventBasedGateway_1"/);
+});
+
+test('preserve choreography participation across parallel forks, joins and gateway chains', async t => {
+  const page = await openEditor(t);
+  await page.locator('#new-type').selectOption('choreography');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  for (const kind of ['choreographyTask', 'exclusiveGateway', 'parallelGateway', 'choreographyTask',
+    'exclusiveGateway', 'choreographyTask', 'parallelGateway', 'choreographyTask']) await addElement(page, kind);
+  const participants = async (task, { top, bottom, bottomName, initiator }) => {
+    await page.locator(`[data-bpmn-id="choreographyTask_${task}"] .shape`).click();
+    if (top) await page.locator('[name="choreography-top"]').selectOption(top);
+    if (bottom) await page.locator('[name="choreography-bottom"]').selectOption(bottom);
+    if (bottomName) await page.locator('[name="choreography-bottom-name"]').fill(bottomName);
+    if (initiator) await page.locator('[name="choreography-initiator"]').selectOption(initiator);
+    await page.getByRole('button', { name: 'Apply changes' }).click();
+  };
+  const reject = () => page.getByRole('status').filter({ hasText: 'must participate in every preceding choreography activity' }).waitFor();
+  await participants(2, { bottom: '@new', bottomName: 'Broker' });
+  await participants(3, { top: 'participant_3' });
+  await participants(4, { top: 'participant_3', bottom: 'participant_1' });
+  await page.getByText('Connect elements', { exact: true }).click();
+  const flow = (source, target) => connect(page, 'sequenceFlow', source, target);
+  await flow('choreographyTask_1', 'exclusiveGateway_1');
+  await flow('exclusiveGateway_1', 'parallelGateway_1');
+  await flow('parallelGateway_1', 'choreographyTask_2');
+  await flow('parallelGateway_1', 'exclusiveGateway_2');
+  await flow('exclusiveGateway_2', 'choreographyTask_3');
+  await reject();
+  await participants(3, { initiator: 'bottom' });
+  await flow('exclusiveGateway_2', 'choreographyTask_3');
+  await flow('choreographyTask_2', 'parallelGateway_2');
+  await flow('choreographyTask_3', 'parallelGateway_2');
+  await flow('parallelGateway_2', 'choreographyTask_4');
+  assert.equal(await page.locator('[data-bpmn-id="sequenceFlow_8"]').count(), 1);
+  await participants(4, { initiator: 'bottom' });
+  await reject();
+  await participants(1, { bottom: '@new', bottomName: 'Auditor' });
+  await reject();
+
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent-choreography`);
+  const xml = await download(page);
+  const exchanged = await independent.evaluate(async xml => {
+    const modeler = new window.ChorJS({ container: '#viewer' });
+    try {
+      await modeler.importXML(xml);
+      const registry = modeler.get('elementRegistry');
+      const fork = registry.get('parallelGateway_1'), join = registry.get('parallelGateway_2');
+      const connections = [...fork.outgoing, ...join.incoming].map(flow => [flow.source.id, flow.target.id]);
+      const actors = ['choreographyTask_2', 'choreographyTask_3', 'choreographyTask_4'].map(id =>
+        registry.get(id).businessObject.initiatingParticipantRef.id);
+      modeler.get('modeling').updateLabel(join, 'Synchronize reservations');
+      return { connections, actors, ...(await modeler.saveXML({ format: true })) };
+    } finally {
+      modeler.destroy();
+    }
+  }, xml);
+  assert.deepEqual(exchanged.connections, [['parallelGateway_1', 'choreographyTask_2'], ['parallelGateway_1', 'exclusiveGateway_2'],
+    ['choreographyTask_2', 'parallelGateway_2'], ['choreographyTask_3', 'parallelGateway_2']]);
+  assert.deepEqual(exchanged.actors, ['participant_1', 'participant_2', 'participant_3']);
+  await page.locator('#open-file').setInputFiles({ name: 'parallel-roundtrip.bpmn', mimeType: 'application/xml', buffer: Buffer.from(exchanged.xml) });
+  await page.getByText('Synchronize reservations', { exact: true }).waitFor();
+  assert.equal(await page.locator('[data-bpmn-id="sequenceFlow_8"]').count(), 1);
+});
+
+test('exchange choreography inclusive gateways with common initiators and conditional flow', async t => {
+  const page = await openEditor(t);
+  await page.locator('#new-type').selectOption('choreography');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  for (const kind of ['choreographyTask', 'inclusiveGateway', 'choreographyTask', 'exclusiveGateway',
+    'choreographyTask', 'inclusiveGateway', 'choreographyTask']) await addElement(page, kind);
+  const apply = () => page.getByRole('button', { name: 'Apply changes' }).click();
+  const third = page.locator('[data-bpmn-id="choreographyTask_3"] .shape');
+  await third.click();
+  await page.locator('[name="choreography-top"]').selectOption('participant_2');
+  await page.locator('[name="choreography-bottom"]').selectOption('@new');
+  await page.locator('[name="choreography-bottom-name"]').fill('Broker');
+  await apply();
+  await page.getByText('Connect elements', { exact: true }).click();
+  const flow = (source, target) => connect(page, 'sequenceFlow', source, target);
+  await flow('choreographyTask_1', 'inclusiveGateway_1');
+  await flow('inclusiveGateway_1', 'choreographyTask_2');
+  await page.locator('[name="sequence-kind"]').selectOption('conditional');
+  await page.locator('[name="condition"]').fill('$capacity > 0');
+  await apply();
+  await flow('inclusiveGateway_1', 'exclusiveGateway_1');
+  await page.locator('[name="sequence-kind"]').selectOption('default');
+  await apply();
+  await flow('exclusiveGateway_1', 'choreographyTask_3');
+  await page.getByRole('status').filter({ hasText: 'inclusive split must have the same initiating participant' }).waitFor();
+  await third.click();
+  await page.locator('[name="choreography-top"]').selectOption('participant_1');
+  await apply();
+  await flow('exclusiveGateway_1', 'choreographyTask_3');
+  await flow('choreographyTask_2', 'inclusiveGateway_2');
+  await flow('choreographyTask_3', 'inclusiveGateway_2');
+  await flow('inclusiveGateway_2', 'choreographyTask_4');
+  assert.equal(await page.locator('[data-bpmn-id="sequenceFlow_7"]').count(), 1);
+  await page.locator('[data-bpmn-id="choreographyTask_4"] .shape').click();
+  await page.locator('[name="choreography-initiator"]').selectOption('bottom');
+  await apply();
+  await page.getByRole('status').filter({ hasText: 'initiator after an inclusive gateway must participate in every preceding' }).waitFor();
+
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent-choreography`);
+  const checked = await independent.evaluate(async xml => {
+    const modeler = new window.ChorJS({ container: '#viewer' });
+    try {
+      await modeler.importXML(xml);
+      const registry = modeler.get('elementRegistry');
+      const split = registry.get('inclusiveGateway_1'), join = registry.get('inclusiveGateway_2');
+      const branches = split.outgoing.map(edge => [edge.target.id, edge.businessObject.conditionExpression?.body ?? '',
+        split.businessObject.default === edge.businessObject]);
+      const incoming = join.incoming.map(edge => edge.source.id);
+      modeler.get('modeling').updateLabel(split, 'Select booking routes');
+      return { branches, incoming, ...(await modeler.saveXML({ format: true })) };
+    } finally {
+      modeler.destroy();
+    }
+  }, await download(page));
+  assert.deepEqual(checked.branches, [['choreographyTask_2', '$capacity > 0', false], ['exclusiveGateway_1', '', true]]);
+  assert.deepEqual(checked.incoming, ['choreographyTask_2', 'choreographyTask_3']);
+  await page.locator('#open-file').setInputFiles({ name: 'inclusive-roundtrip.bpmn', mimeType: 'application/xml', buffer: Buffer.from(checked.xml) });
+  await page.getByText('Select booking routes', { exact: true }).waitFor();
+  await page.locator('[data-bpmn-id="choreographyTask_3"] .shape').click();
+  await page.locator('[name="choreography-initiator"]').selectOption('bottom');
+  await apply();
+  await page.getByRole('status').filter({ hasText: 'inclusive split must have the same initiating participant' }).waitFor();
+});
+
+test('exchange a complex choreography gateway and its threshold and default flow', async t => {
+  const page = await openEditor(t);
+  await page.locator('#new-type').selectOption('choreography');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  for (const kind of ['choreographyTask', 'choreographyTask', 'choreographyTask', 'complexGateway',
+    'choreographyTask', 'endEvent']) await addElement(page, kind);
+  const apply = () => page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByText('Connect elements', { exact: true }).click();
+  const flow = (source, target) => connect(page, 'sequenceFlow', source, target);
+  await flow('choreographyTask_1', 'complexGateway_1');
+  await flow('choreographyTask_2', 'complexGateway_1');
+  await flow('choreographyTask_3', 'complexGateway_1');
+  const activation = '$sequenceFlow_1 + $sequenceFlow_2 + $sequenceFlow_3 >= 2';
+  const condition = '$waitingForStart = true()';
+  const gateway = page.locator('[data-bpmn-id="complexGateway_1"]');
+  await gateway.locator('polygon.shape').click();
+  assert.equal(await gateway.locator('path.symbol').count(), 1);
+  await page.locator('[name="complex-activation"]').fill(activation);
+  await page.locator('[name="gateway-direction"]').selectOption('Mixed');
+  await apply();
+  await flow('complexGateway_1', 'choreographyTask_4');
+  await page.locator('[name="sequence-kind"]').selectOption('conditional');
+  await page.locator('[name="condition"]').fill(condition);
+  await apply();
+  await flow('complexGateway_1', 'endEvent_1');
+  await page.locator('[name="sequence-kind"]').selectOption('default');
+  await apply();
+
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent-choreography`);
+  const checked = await independent.evaluate(async xml => {
+    const modeler = new window.ChorJS({ container: '#viewer' });
+    try {
+      await modeler.importXML(xml);
+      const registry = modeler.get('elementRegistry');
+      const threshold = registry.get('complexGateway_1');
+      const gateway = threshold.businessObject;
+      const model = {
+        type: gateway.$type,
+        direction: gateway.gatewayDirection,
+        activation: gateway.activationCondition.body,
+        incoming: threshold.incoming.map(edge => edge.id),
+        outgoing: threshold.outgoing.map(edge => [edge.target.id,
+          edge.businessObject.conditionExpression?.body ?? '', gateway.default === edge.businessObject])
+      };
+      modeler.get('modeling').updateLabel(threshold, 'Assess available quotes');
+      return { model, ...(await modeler.saveXML({ format: true })) };
+    } finally {
+      modeler.destroy();
+    }
+  }, await download(page));
+  assert.deepEqual(checked.model, {
+    type: 'bpmn:ComplexGateway',
+    direction: 'Mixed',
+    activation,
+    incoming: ['sequenceFlow_1', 'sequenceFlow_2', 'sequenceFlow_3'],
+    outgoing: [['choreographyTask_4', condition, false], ['endEvent_1', '', true]]
+  });
+  await page.locator('#open-file').setInputFiles({
+    name: 'complex-roundtrip.bpmn', mimeType: 'application/xml', buffer: Buffer.from(checked.xml)
+  });
+  await page.getByText('Assess available quotes', { exact: true }).waitFor();
+  await gateway.locator('polygon.shape').click();
+  assert.equal(await page.locator('[name="complex-activation"]').inputValue(), activation);
+  assert.equal(await page.locator('[name="gateway-direction"]').inputValue(), 'Mixed');
+  assert.match(await download(page), /default="sequenceFlow_5"/);
+});
+
+test('model named choreography links and verify the equivalent activity sequence', async t => {
+  const page = await openEditor(t);
+  await page.locator('#new-type').selectOption('choreography');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  for (const kind of ['choreographyTask', 'linkThrow', 'linkCatch', 'choreographyTask', 'linkThrow', 'linkCatch']) await addElement(page, kind);
+  const after = page.locator('[data-bpmn-id="choreographyTask_2"] .shape');
+  await after.click();
+  await page.locator('[name="choreography-top"]').selectOption('@new');
+  await page.locator('[name="choreography-top-name"]').fill('Independent reviewer');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'choreographyTask_1', 'intermediateThrowEvent_1');
+  await connect(page, 'sequenceFlow', 'intermediateThrowEvent_1', 'choreographyTask_2');
+  await page.getByRole('status').filter({ hasText: 'flows enter a throw link' }).waitFor();
+  await connect(page, 'sequenceFlow', 'choreographyTask_1', 'intermediateCatchEvent_1');
+  await page.getByRole('status').filter({ hasText: 'flows enter a throw link' }).waitFor();
+  await connect(page, 'sequenceFlow', 'intermediateCatchEvent_1', 'choreographyTask_2');
+  await page.getByRole('status').filter({ hasText: 'before the throw link' }).waitFor();
+  await after.click();
+  await page.locator('[name="choreography-top"]').selectOption('participant_1');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await connect(page, 'sequenceFlow', 'intermediateCatchEvent_1', 'choreographyTask_2');
+  assert.ok(await page.locator('[data-bpmn-id="sequenceFlow_2"]').count());
+  await page.locator('[data-bpmn-id="intermediateCatchEvent_2"] .shape').click();
+  assert.equal(await page.getByLabel('Link name').inputValue(), 'Link 2');
+  await page.getByLabel('Link name').fill('Link');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('status').filter({ hasText: 'Use one catch link with this name' }).waitFor();
+  const { BpmnModdle } = await import('bpmn-moddle');
+  const moddle = new BpmnModdle();
+  const parse = async () => {
+    const { rootElement, warnings } = await moddle.fromXML(await download(page));
+    assert.deepEqual(warnings, []);
+    const model = rootElement.rootElements.find(node => node.$type === 'bpmn:Choreography');
+    return { rootElement, definitions: new Map(model.flowElements.flatMap(node => node.eventDefinitions ? [[node.id, node.eventDefinitions[0]]] : [])) };
+  };
+  const { rootElement, definitions: pair } = await parse();
+  const catcher = pair.get('intermediateCatchEvent_1');
+  assert.deepEqual(catcher.source.map(node => node.id), ['linkEventDefinition_1', 'linkEventDefinition_3']);
+  assert.equal(pair.get('intermediateThrowEvent_2').target, catcher);
+  catcher.name = 'Resume shipment';
+  for (const definition of catcher.source) definition.name = catcher.name;
+  const { xml: independent } = await moddle.toXML(rootElement, { format: true });
+  await page.locator('#open-file').setInputFiles({ name: 'links-roundtrip.bpmn', mimeType: 'application/xml', buffer: Buffer.from(independent) });
+  await page.locator('[data-bpmn-id="intermediateThrowEvent_2"] .shape').click();
+  assert.equal(await page.getByLabel('Link name').inputValue(), 'Resume shipment');
+  await page.getByRole('button', { name: 'Delete element' }).click();
+  const { definitions: retained } = await parse();
+  assert.deepEqual(retained.get('intermediateCatchEvent_1').source.map(node => node.id), ['linkEventDefinition_1']);
+});
+
+test('attach choreography boundary events to the activity frame or a receiving band', async t => {
+  const page = await openEditor(t);
+  await page.locator('#new-type').selectOption('choreography');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await addElement(page, 'choreographyTask');
+  await addElement(page, 'choreographyTask');
+  const preceding = page.locator('[data-bpmn-id="choreographyTask_1"]');
+  const next = page.locator('[data-bpmn-id="choreographyTask_2"]');
+  await next.locator('.shape').click();
+  await page.locator('[name="choreography-bottom"]').selectOption('@new');
+  await page.locator('[name="choreography-bottom-name"]').fill('Auditor');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'choreographyTask_1', 'choreographyTask_2');
+  await addElement(page, 'boundaryTimer', 'choreographyTask_2');
+  await page.getByRole('status').filter({ hasText: 'All participants of an activity with a boundary timer' }).waitFor();
+  await next.locator('.shape').click();
+  await page.locator('[name="choreography-bottom"]').selectOption('participant_2');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await addElement(page, 'boundaryTimer', 'choreographyTask_2');
+  await page.getByLabel('Timer kind').selectOption('timeDuration');
+  await page.getByLabel('Trigger expression').fill('PT10M');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await addElement(page, 'boundaryMessageNonInterrupting', 'choreographyTask_1#participant_2');
+  await addElement(page, 'boundarySignal', 'choreographyTask_1');
+  const message = page.locator('[data-bpmn-id="boundaryEvent_2"] .shape');
+  const signal = page.locator('[data-bpmn-id="boundaryEvent_3"] .shape');
+  const frame = preceding.locator('.choreography-outline');
+  const numeric = async (element, names) => Promise.all(names.map(async name => Number(await element.getAttribute(name))));
+  const [x, y, width, height] = await numeric(frame, ['x', 'y', 'width', 'height']);
+  assert.equal((await numeric(message, ['cy']))[0], y + height);
+  const [sx, sy] = await numeric(signal, ['cx', 'cy']);
+  assert.equal(sx, x + width);
+  assert.ok(sy > y + 24 && sy < y + height - 24);
+  assert.match(await message.getAttribute('class'), /non-interrupting/);
+  await preceding.locator('.shape').click();
+  await page.locator('[name="shape-y"]').fill(String(y + 40));
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  assert.equal((await numeric(message, ['cy']))[0], y + height + 40);
+  assert.equal((await numeric(signal, ['cy']))[0], sy + 40);
+  const xml = await download(page);
+  const { BpmnModdle } = await import('bpmn-moddle');
+  const moddle = new BpmnModdle();
+  const { rootElement, warnings } = await moddle.fromXML(xml);
+  assert.deepEqual(warnings, []);
+  const choreography = rootElement.rootElements.find(node => node.$type === 'bpmn:Choreography');
+  const boundaries = choreography.flowElements.filter(node => node.$type === 'bpmn:BoundaryEvent');
+  assert.deepEqual(boundaries.map(node => [node.attachedToRef.id, node.eventDefinitions[0].$type]), [
+    ['choreographyTask_2', 'bpmn:TimerEventDefinition'], ['choreographyTask_1', 'bpmn:MessageEventDefinition'],
+    ['choreographyTask_1', 'bpmn:SignalEventDefinition']]);
+  assert.equal(boundaries[1].cancelActivity, false);
+  const { xml: independent } = await moddle.toXML(rootElement, { format: true });
+  await page.locator('#open-file').setInputFiles({ name: 'boundary-roundtrip.bpmn', mimeType: 'application/xml', buffer: Buffer.from(independent) });
+  await message.waitFor();
+  assert.equal((await numeric(message, ['cy']))[0], y + height + 40);
+
+  await addElement(page, 'boundaryCancel', 'choreographyTask_1#participant_1');
+  const cancel = page.locator('[data-bpmn-id="boundaryEvent_4"] .shape');
+  assert.equal((await numeric(cancel, ['cy']))[0], y + 40);
+  assert.doesNotMatch(await cancel.getAttribute('class'), /non-interrupting/);
+  await addElement(page, 'expandedSubChoreography');
+  await page.getByRole('button', { name: 'Add participant band' }).click();
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  const middleBand = page.locator('[data-bpmn-id="subChoreography_1"] [data-participant-band="participant_2"] rect');
+  const [middleY, middleHeight] = await numeric(middleBand, ['y', 'height']);
+  await addElement(page, 'boundaryCompensation', 'subChoreography_1#participant_2');
+  const compensate = page.locator('[data-bpmn-id="boundaryEvent_5"] .shape');
+  assert.equal((await numeric(compensate, ['cy']))[0], middleY + middleHeight / 2);
+  await connect(page, 'sequenceFlow', 'boundaryEvent_5', 'choreographyTask_2');
+  await page.getByRole('status').filter({ hasText: 'Use an association for a choreography compensation handler.' }).waitFor();
+  await connect(page, 'association', 'boundaryEvent_5', 'choreographyTask_2');
+  const saved = await moddle.fromXML(await download(page));
+  assert.deepEqual(saved.warnings, []);
+  const model = saved.rootElement.rootElements.find(node => node.$type === 'bpmn:Choreography');
+  const cancellation = model.flowElements.find(node => node.id === 'boundaryEvent_4');
+  const compensation = model.flowElements.find(node => node.id === 'boundaryEvent_5');
+  assert.equal(cancellation.eventDefinitions[0].$type, 'bpmn:CancelEventDefinition');
+  assert.equal(compensation.eventDefinitions[0].$type, 'bpmn:CompensateEventDefinition');
+  assert.equal(Object.hasOwn(compensation, 'cancelActivity'), false);
+  assert.ok(model.artifacts.some(item => item.sourceRef === compensation && item.targetRef.id === 'choreographyTask_2'));
+});
+
+test('create reusable choreography tasks and exchange linked calls with chor-js', async t => {
+  const page = await openEditor(t);
+  await page.locator('#new-type').selectOption('choreography');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await page.locator('#shape-kind').selectOption('callChoreography');
+  await page.getByRole('button', { name: 'Add element', exact: true }).click();
+  const first = page.locator('[data-bpmn-id="callChoreography_1"]');
+  await first.locator('.shape').click();
+  await page.getByLabel('Choreography definition').selectOption('@new');
+  await page.getByLabel('Reusable task name').fill('Request inspection');
+  await page.getByLabel('Initiating message', { exact: true }).fill('Inspection request');
+  await page.getByLabel('Return message', { exact: true }).fill('Inspection report');
+  await page.getByRole('checkbox', { name: 'Show return message', exact: true }).check();
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  assert.equal(await first.locator('.choreography-border.call').count(), 1);
+  assert.deepEqual(await first.locator('[data-choreography-message] text').allTextContents(),
+    ['Inspection request', 'Inspection report']);
+  await page.getByRole('button', { name: 'Add element', exact: true }).click();
+  await page.locator('[data-bpmn-id="callChoreography_2"] .shape').click();
+  assert.ok(await page.getByLabel('Choreography definition').locator('option', { hasText: 'Request inspection' }).count());
+  const exported = await download(page);
+  assert.match(exported, /<bpmn:globalChoreographyTask[^>]*name="Request inspection"/);
+  assert.match(exported, /<bpmn:innerParticipantRef>participant_3<\/bpmn:innerParticipantRef>/);
+  assert.match(exported, /<bpmn:outerParticipantRef>participant_1<\/bpmn:outerParticipantRef>/);
+  const { BpmnModdle } = await import('bpmn-moddle');
+  const moddle = new BpmnModdle({ bpmn: await bpmnSchemaParticipantDescriptor() });
+  const { rootElement, warnings } = await moddle.fromXML(exported);
+  assert.deepEqual(warnings, []);
+  const definition = rootElement.rootElements.find(node => node.$type === 'bpmn:Choreography');
+  const call = definition.flowElements.find(node => node.id === 'callChoreography_1');
+  assert.deepEqual(call.participantAssociations.map(pair => [pair.innerParticipantRef.id, pair.outerParticipantRef.id]),
+    [['participant_3', 'participant_1'], ['participant_4', 'participant_2']]);
+
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent-choreography`);
+  const profile = await independentCall(independent, exported, 'callChoreography_1', 'callChoreography_2');
+  assert.equal(profile.first.type, 'bpmn:GlobalChoreographyTask');
+  assert.equal(profile.first.initiator, 'participant_3');
+  assert.equal(profile.second, profile.first.id);
+  assert.ok(profile.rendered);
+  assert.match(profile.exported, /innerParticipantRef="participant_3"[^>]*outerParticipantRef="participant_1"|outerParticipantRef="participant_1"[^>]*innerParticipantRef="participant_3"/);
+  await page.locator('#open-file').setInputFiles({ name: 'independent-calls.bpmn', mimeType: 'application/xml', buffer: Buffer.from(profile.exported) });
+  await page.locator('#element').selectOption({ label: 'Independent call edit (callChoreography)' });
+  assert.equal(await page.getByLabel('Choreography definition').inputValue(), 'globalChoreographyTask_1');
+  assert.equal(await page.getByLabel('Caller participant for Participant 1').inputValue(), '0');
+  await page.getByLabel('Edit reusable task definition').check();
+  await page.getByLabel('Reusable task name').fill('Request revised inspection');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  const revised = await download(page);
+  assert.match(revised, /<bpmn:globalChoreographyTask[^>]*name="Request revised inspection"/);
+  assert.equal([...revised.matchAll(/calledChoreographyRef="globalChoreographyTask_1"/g)].length, 2);
+});
+
+test('edit imported choreography call mappings and preserve QName and band geometry', async t => {
+  const page = await openEditor(t);
+  await page.locator('#open-folder').setInputFiles(path.join(__dirname, 'fixtures', 'choreography-calls'));
+  await page.locator('#document').selectOption('booking.bpmn');
+  const shape = page.locator('[data-bpmn-id="CallReserve"]');
+  await shape.locator('.shape').click();
+  assert.equal(await page.getByLabel('Choreography definition').inputValue(), 'library:Reservation');
+  assert.equal(await page.getByLabel('Caller participant for Buyer').inputValue(), '0');
+  assert.equal(await page.getByLabel('Caller participant for Provider').inputValue(), '1');
+  assert.deepEqual(await shape.locator('[data-choreography-message] text').allTextContents(), ['Booking request', 'Booking confirmed']);
+  const mappings = page.locator('#call-choreography-mappings select');
+  await mappings.nth(1).selectOption('0');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByText('Each called participant must map to a distinct caller participant.').waitFor();
+  const rows = page.locator('#subchoreography-members .choreography-member');
+  await rows.nth(1).getByRole('radio').check();
+  await mappings.nth(0).selectOption('1');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  const xml = await download(page);
+  assert.match(xml, /calledChoreographyRef="library:Reservation" initiatingParticipantRef="Courier"/);
+  assert.match(xml, /<bpmn:innerParticipantRef>library:Buyer<\/bpmn:innerParticipantRef>\s*<bpmn:outerParticipantRef>Courier<\/bpmn:outerParticipantRef>/);
+  assert.match(xml, /Retain participant contract/);
+  assert.match(xml, /x="158" y="186" width="76" height="18"/);
+  await page.getByLabel('Choreography definition').selectOption('library:Tracking');
+  await page.getByLabel('Caller participant for Requester').selectOption('1');
+  await page.getByLabel('Caller participant for Tracker').selectOption('0');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  assert.equal(await shape.locator('.choreography-marker').count(), 1);
+  assert.equal(await shape.locator('[data-choreography-message]').count(), 0);
+  assert.match(await download(page), /calledChoreographyRef="library:Tracking"/);
+});
+
+test('expand a local called choreography and exchange its scoped diagram', async t => {
+  const page = await openEditor(t);
+  await page.locator('#open-file').setInputFiles(path.join(__dirname, 'fixtures', 'expanded-call.bpmn'));
+  const selectCall = name => page.locator('#element').selectOption({ label: `${name} (callChoreography)` });
+  const toggle = page.getByLabel('Expand called choreography');
+  const apply = () => page.getByRole('button', { name: 'Apply changes' }).click();
+  const call = page.locator('[data-bpmn-id="Reserve"]');
+  const projected = page.locator('[data-bpmn-id="CheckStock"]');
+  await selectCall('Reserve stock');
+  assert.equal(await projected.count(), 0);
+  assert.equal(await call.locator('.choreography-marker').count(), 1);
+  await toggle.check();
+  await apply();
+  assert.equal(await projected.locator('[data-participant-band]').count(), 2);
+  assert.equal(await call.locator('.choreography-marker').count(), 0);
+  const before = Number(await projected.locator('.choreography-outline').getAttribute('x'));
+  await page.locator('[name="shape-x"]').fill('100');
+  await apply();
+  assert.equal(Number(await projected.locator('.choreography-outline').getAttribute('x')), before + 40);
+  const independentPage = await page.context().newPage();
+  await independentPage.goto(`${origin}/independent-choreography`);
+  const visual = await independentChoreography(independentPage, await download(page), 'Reserve');
+  assert.equal(visual.collapsed, false);
+  await selectCall('Reserve stock again');
+  await toggle.check();
+  await apply();
+  await page.getByRole('status').filter({ hasText: 'only once in the same BPMN diagram' }).waitFor();
+  await selectCall('Reserve stock');
+  await toggle.uncheck();
+  await apply();
+  assert.equal(await projected.count(), 0);
+  const xml = await download(page);
+  const { BpmnModdle } = await import('bpmn-moddle');
+  const moddle = new BpmnModdle({ bpmn: await bpmnSchemaParticipantDescriptor() });
+  const { rootElement, warnings } = await moddle.fromXML(xml);
+  assert.deepEqual(warnings, []);
+  const [caller, standalone] = rootElement.diagrams.map(diagram => diagram.plane);
+  const firstView = caller.planeElement.find(shape => shape.bpmnElement?.id === 'CheckStock');
+  assert.equal(firstView.bounds.x, before + 40);
+  assert.equal(standalone.planeElement.find(shape => shape.id === 'CheckStockShape').bounds.x, 160);
+  const copiedBand = caller.planeElement.find(shape => shape.bpmnElement?.id === 'Buyer');
+  assert.equal(copiedBand.choreographyActivityShape.id, firstView.id);
+  assert.equal(copiedBand.label.bounds.width, 70);
+  assert.equal(caller.planeElement.find(edge => edge.bpmnElement?.id === 'CheckFirst').waypoint.length, 2);
+
+  const { xml: independent } = await moddle.toXML(rootElement, { format: true });
+  await page.locator('#open-file').setInputFiles({ name: 'expanded-call-roundtrip.bpmn', mimeType: 'application/xml', buffer: Buffer.from(independent) });
+  await selectCall('Reserve stock');
+  await toggle.check();
+  await apply();
+  assert.equal(await projected.locator('[data-participant-band]').count(), 2);
+  assert.equal(Number(await projected.locator('.choreography-outline').getAttribute('x')), before + 40);
+  await page.getByRole('button', { name: 'Delete element' }).click();
+  await selectCall('Reserve stock again');
+  await page.getByRole('button', { name: 'Delete element' }).click();
+  const remaining = await moddle.fromXML(await download(page));
+  assert.deepEqual(remaining.warnings, []);
+  assert.equal(remaining.rootElement.diagrams[0].plane.planeElement?.length ?? 0, 0);
+  assert.ok(remaining.rootElement.diagrams[1].plane.planeElement.some(shape => shape.bpmnElement?.id === 'CheckStock'));
+});
+
+test('exchange a combined choreography, pools, and mapped message route', async t => {
+  const page = await openEditor(t);
+  await page.locator('#new-type').selectOption('collaboration');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await page.getByText('Choreography in collaboration', { exact: true }).click();
+  await page.getByRole('button', { name: 'Include choreography' }).click();
+  for (const name of ['Sender pool', 'Carrier pool']) {
+    await addElement(page, 'participant');
+    await page.locator('[name="label"]').fill(name);
+    await page.getByRole('button', { name: 'Apply changes' }).click();
+  }
+  await addElement(page, 'choreographyTask', 'choreography_1');
+  const task = page.locator('[data-bpmn-id="choreographyTask_1"]');
+  assert.equal(await task.locator('.choreography-participant-label').count(), 2);
+  assert.equal(await task.locator('[data-choreography-message]').count(), 1);
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'messageFlow', 'participant_1', 'participant_2');
+  await connect(page, 'messageFlow', 'participant_2', 'participant_1');
+  const mapping = async (inner, outer) => {
+    await page.locator('#choreography-mapping-inner').selectOption(inner);
+    await page.locator('#choreography-mapping-outer').selectOption(outer);
+    await page.getByRole('button', { name: 'Apply mapping' }).click();
+  };
+  await mapping('participant_3', 'participant_1');
+  await mapping('participant_4', 'participant_2');
+  assert.equal(await task.locator('.choreography-participant-label').count(), 0);
+  await page.locator('#choreography-mapping-kind').selectOption('message');
+  await mapping('messageFlow_1', 'messageFlow_3');
+  await page.getByRole('status').filter({ hasText: 'The message direction must match the mapped pools.' }).waitFor();
+  await mapping('messageFlow_1', 'messageFlow_2');
+  assert.equal(await task.locator('[data-choreography-message]').count(), 0);
+  const edge = page.locator('[data-bpmn-id="messageFlow_2"] .edge');
+  assert.equal(await edge.evaluate(line => line.points.numberOfItems), 4);
+  const before = await edge.getAttribute('points');
+  await task.locator('.shape').click();
+  await page.locator('[name="shape-x"]').fill('210');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  assert.notEqual(await edge.getAttribute('points'), before);
+  const xml = await download(page);
+  const { BpmnModdle } = await import('bpmn-moddle');
+  const moddle = new BpmnModdle({ bpmn: await bpmnSchemaParticipantDescriptor() });
+  const { rootElement, warnings } = await moddle.fromXML(xml);
+  assert.deepEqual(warnings, []);
+  const collaboration = rootElement.rootElements.find(node => node.$type === 'bpmn:Collaboration');
+  assert.equal(collaboration.choreographyRef[0].id, 'choreography_1');
+  assert.deepEqual(collaboration.participantAssociations.map(pair => [pair.innerParticipantRef.id, pair.outerParticipantRef.id]),
+    [['participant_3', 'participant_1'], ['participant_4', 'participant_2']]);
+  assert.deepEqual(collaboration.messageFlowAssociations.map(pair => [pair.innerMessageFlowRef.id, pair.outerMessageFlowRef.id]),
+    [['messageFlow_1', 'messageFlow_2']]);
+  const { plane } = rootElement.diagrams[0];
+  assert.ok(plane.planeElement.some(element => element.bpmnElement?.id === 'choreographyTask_1'));
+  assert.equal(plane.planeElement.find(element => element.bpmnElement?.id === 'messageFlow_2').waypoint.length, 4);
+  const independent = await moddle.toXML(rootElement, { format: true });
+  await page.locator('#open-file').setInputFiles({ name: 'combined-roundtrip.bpmn', mimeType: 'application/xml', buffer: Buffer.from(independent.xml) });
+  await task.locator('.shape').waitFor();
+  assert.equal(await task.locator('.choreography-participant-label').count(), 0);
+  assert.equal(await edge.evaluate(line => line.points.numberOfItems), 4);
+
+  await page.locator('#open-file').setInputFiles(path.join(__dirname, 'fixtures', 'combined-choreography.bpmn'));
+  await page.locator('#diagram').selectOption({ label: 'Another collaboration' });
+  await page.locator('#collaboration-choreography-choice').selectOption('Delivery');
+  await page.getByRole('button', { name: 'Include choreography' }).click();
+  const copied = page.locator('[data-bpmn-id="AskDelivery"]');
+  assert.equal(await copied.locator('[data-participant-band]').count(), 2);
+  assert.equal(await copied.locator('[data-choreography-message]').count(), 1);
+  const copy = await download(page);
+  const parsedCopy = await moddle.fromXML(copy);
+  assert.deepEqual(parsedCopy.warnings, []);
+  const allDi = parsedCopy.rootElement.diagrams.flatMap(diagram => [diagram.plane, ...diagram.plane.planeElement]);
+  assert.equal(new Set(allDi.map(node => node.id)).size, allDi.length);
+  const attachedPlane = allDi.find(node => node.id === 'OtherPlane');
+  const copiedBand = attachedPlane.planeElement.find(node => node.bpmnElement?.id === 'SenderRole');
+  assert.deepEqual([copiedBand.label.bounds.x, copiedBand.label.bounds.y, copiedBand.label.bounds.width, copiedBand.label.bounds.height],
+    [229, 122, 122, 18]);
+  assert.notEqual(copiedBand.label.id, 'StandaloneBandLabel');
+  assert.equal(copiedBand.choreographyActivityShape.bpmnElement.id, 'AskDelivery');
+});
+
+test('author expanded and collapsed sub-choreography with scoped participants and nested tasks', async t => {
+  const page = await openEditor(t);
+  await page.locator('#new-type').selectOption('choreography');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  const add = async (kind, scope) => {
+    await page.locator('#shape-kind').selectOption(kind);
+    if (scope) await page.locator('#shape-scope').selectOption(scope);
+    await page.getByRole('button', { name: 'Add element', exact: true }).click();
+  };
+  await add('expandedSubChoreography');
+  const expanded = page.locator('[data-bpmn-id="subChoreography_1"]');
+  await expanded.locator('.shape').click();
+  await page.getByRole('button', { name: 'Add participant band' }).click();
+  const rows = page.locator('#subchoreography-members .choreography-member');
+  await rows.nth(2).locator('input[type="text"]').fill('Broker');
+  await rows.nth(1).locator('input[type="radio"]').check();
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  assert.equal(await expanded.locator('[data-participant-band]').count(), 3);
+  assert.equal(await expanded.locator('[data-participant-band="participant_2"]').getAttribute('data-initiating'), 'true');
+  await add('choreographyTask', 'subChoreography_1');
+  await add('choreographyTask', 'subChoreography_1');
+  const next = page.locator('[data-bpmn-id="choreographyTask_2"]');
+  await next.locator('.shape').click();
+  await page.locator('select[name="choreography-bottom"]').selectOption('participant_3');
+  await page.locator('select[name="choreography-initiator"]').selectOption('bottom');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByText('Connect elements', { exact: true }).click();
+  const connect = async () => {
+    await page.locator('#edge-source').selectOption({ label: 'Choreography task (choreographyTask_1)' });
+    await page.locator('#edge-target').selectOption({ label: 'Choreography task (choreographyTask_2)' });
+    await page.getByRole('button', { name: 'Add connection', exact: true }).click();
+  };
+  await connect();
+  assert.match(await page.getByRole('status').textContent(), /next initiator must participate/);
+  await next.locator('.shape').click();
+  await page.locator('select[name="choreography-initiator"]').selectOption('top');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await connect();
+  assert.equal(await page.locator('[data-bpmn-id="sequenceFlow_1"]').count(), 1);
+  await add('collapsedSubChoreography', 'Choreography_1');
+  const collapsed = page.locator('[data-bpmn-id="subChoreography_2"]');
+  assert.equal(await collapsed.locator('.choreography-marker').count(), 1);
+  await collapsed.locator('.shape').click();
+  await page.getByLabel('Expand in this diagram').check();
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await add('choreographyTask', 'subChoreography_2');
+  assert.equal(await page.locator('[data-bpmn-id="choreographyTask_3"]').count(), 1);
+  await page.locator('#element').selectOption({ label: 'Collapsed sub-choreography (subChoreography)' });
+  await page.getByLabel('Expand in this diagram').uncheck();
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  assert.equal(await page.locator('[data-bpmn-id="choreographyTask_3"]').count(), 0);
+  const xml = await download(page);
+  assert.match(xml, /bpmnElement="subChoreography_2"/);
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent-choreography`);
+  const reference = await independentChoreography(independent, xml, 'subChoreography_1');
+  assert.equal(reference.collapsed, false);
+  assert.deepEqual(reference.bands.map(band => band.slice(0, 2)),
+    [['participant_1', 'top_non_initiating'], ['participant_2', 'middle_initiating'], ['participant_3', 'bottom_non_initiating']]);
+  assert.deepEqual(reference.nested, ['choreographyTask_1', 'choreographyTask_2']);
+  const collapsedView = await independentChoreography(independent, reference.exported, 'subChoreography_2');
+  assert.equal(collapsedView.collapsed, true);
+  await page.locator('#open-file').setInputFiles({
+    name: 'independent-sub-choreography.bpmn', mimeType: 'application/xml', buffer: Buffer.from(reference.exported)
+  });
+  await page.locator('#element').selectOption({ label: 'Collapsed sub-choreography (subChoreography)' });
+  assert.equal(await page.locator('[data-bpmn-id="choreographyTask_3"]').count(), 0);
+  await page.getByLabel('Expand in this diagram').check();
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  assert.equal(await page.locator('[data-bpmn-id="choreographyTask_3"]').count(), 1);
+  await page.getByRole('button', { name: 'Delete element', exact: true }).click();
+  const removed = await download(page);
+  assert.doesNotMatch(removed, /id="subChoreography_2"|id="choreographyTask_3"/);
+  assert.match(removed, /id="subChoreography_1"/);
+  assert.match(removed, /id="choreographyTask_1"/);
+  const bands = await page.evaluate(xml => {
+    const model = new DOMParser().parseFromString(xml, 'application/xml');
+    return [...model.querySelectorAll('[choreographyActivityShape]')].every(band =>
+      model.querySelector(`[id="${band.getAttribute('choreographyActivityShape')}"]`));
+  }, removed);
+  assert.ok(bands);
+});
+
+async function clickFlow(page, id) {
+  const coordinates = await page.locator(`[data-bpmn-id="${id}"] .edge-hit`).evaluate(line => {
+    const first = line.points.getItem(0);
+    const second = line.points.getItem(1);
+    const center = new DOMPoint((first.x + second.x) / 2, (first.y + second.y) / 2);
+    const { x, y } = center.matrixTransform(line.getScreenCTM());
+    return { x, y };
+  });
+  await page.mouse.click(coordinates.x, coordinates.y);
+}
+
+const startId = '_93c466ab-b271-4376-a427-f4c353d55ce8';
+const routeId = '_e16564d7-0c4c-413e-95f6-f668a3f851fb';
+
+async function inspectIndependent(page, xml) {
+  return page.evaluate(async ({ xml, startId, routeId }) => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      const { warnings } = await viewer.importXML(xml);
+      viewer.get('canvas').zoom('fit-viewport');
+      const registry = viewer.get('elementRegistry');
+      const start = registry.get(startId);
+      const edge = registry.get(routeId);
+      const label = registry.get(`${startId}_label`);
+      const diLabel = viewer.getDefinitions().diagrams[0].plane.planeElement.find(
+        element => element.bpmnElement?.id === startId)?.label?.bounds;
+      const renderedLabel = registry.getGraphics(label).querySelector('text').textContent;
+      const { xml: exported } = await viewer.saveXML({ format: true });
+      return {
+        warnings: warnings.map(warning => warning.message),
+        label: start.businessObject.name, renderedLabel,
+        bounds: [start.x, start.y, start.width, start.height],
+        labelBounds: diLabel ? [diLabel.x, diLabel.y, diLabel.width, diLabel.height] : null,
+        waypoints: edge.waypoints.map(({ x, y }) => [x, y]),
+        sequence: [edge.source.id, edge.target.id],
+        startOutline: !!registry.getGraphics(start).querySelector('circle'),
+        visibleWatermark: !!document.querySelector('.bjs-powered-by')?.getClientRects().length,
+        exported
+      };
+    } finally {
+      viewer.destroy();
+    }
+  }, { xml, startId, routeId });
+}
+
+test('MIWG A.1.0 labels, bounds, and a route round-trip between two Chromium renderers', async t => {
+  const fixture = path.join(__dirname, 'fixtures', 'A.1.0.bpmn');
+  const page = await openEditor(t);
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent`);
+  const original = await inspectIndependent(independent, await fs.readFile(fixture, 'utf8'));
+  assert.deepEqual(original.warnings, ['unsupported document encoding <ISO-8859-1>, falling back to UTF-8']);
+  assert.equal(original.renderedLabel, 'Start Event');
+  assert.deepEqual(original.bounds, [186, 336, 30, 30]);
+  assert.deepEqual(original.waypoints, [[216, 351], [234, 351], [258, 351]]);
+  assert.ok(original.startOutline);
+  assert.ok(original.visibleWatermark);
+
+  await page.locator('#open-file').setInputFiles(fixture);
+  const start = page.locator(`[data-bpmn-id="${startId}"]`);
+  await start.locator('.shape').click();
+  assert.equal(await start.locator('.label').textContent(), 'Start Event');
+  const label = page.locator('input[name="label"]');
+  assert.equal(await label.inputValue(), 'Start Event');
+  assert.equal(await page.locator('[name="label-x"]').inputValue(), '153.67766754457273');
+  assert.equal(await page.locator('[name="label-width"]').inputValue(), '94.93333333333335');
+  await label.fill('Accept request & notify');
+  await page.locator('[name="shape-x"]').fill('190');
+  await page.locator('[name="label-y"]').fill('382');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  assert.equal(await start.locator('.shape').getAttribute('cx'), '205');
+  assert.equal(await start.locator('.label').textContent(), 'Accept request & notify');
+
+  const route = page.locator(`[data-bpmn-id="${routeId}"]`);
+  await clickFlow(page, routeId);
+  assert.equal(await page.getByLabel('Point 1 X').inputValue(), '220');
+  await page.getByLabel('Point 2 Y').fill('365');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  assert.equal(await route.locator('.edge').getAttribute('points'), '220,351 234,365 258,351');
+  await route.locator('.waypoint-handle').hover();
+  const handle = await route.locator('.waypoint-handle').boundingBox();
+  const handleX = handle.x + handle.width / 2;
+  const handleY = handle.y + handle.height / 2;
+  await page.mouse.move(handleX, handleY);
+  await page.mouse.down();
+  await page.mouse.move(handleX + 15, handleY + 9, { steps: 3 });
+  await page.mouse.up();
+  const bend = [Number(await page.getByLabel('Point 2 X').inputValue()), Number(await page.getByLabel('Point 2 Y').inputValue())];
+  assert.ok(bend[0] > 234 && bend[1] > 365);
+
+  const edited = await download(page);
+  assert.match(edited, /Accept request &amp; notify/);
+  const result = await inspectIndependent(independent, edited);
+  assert.deepEqual(result.warnings, []);
+  assert.equal(result.label, 'Accept request & notify');
+  assert.equal(result.renderedLabel, 'Accept request & notify');
+  assert.deepEqual(result.bounds, [190, 336, 30, 30]);
+  assert.deepEqual(result.labelBounds, [153.67766754457273, 382, 94.93333333333335, 12.804751171875008]);
+  assert.deepEqual(result.waypoints, [[220, 351], bend, [258, 351]]);
+  assert.deepEqual(result.sequence, original.sequence);
+
+  await page.locator('#open-file').setInputFiles({
+    name: 'independent-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(result.exported)
+  });
+  await page.locator('#document option:checked').filter({ hasText: 'independent-export.bpmn' }).waitFor({ state: 'attached' });
+  assert.equal(await start.locator('.label').textContent(), 'Accept request & notify');
+  assert.equal(await route.locator('.edge').getAttribute('points'), `220,351 ${bend.join(',')} 258,351`);
+});
+
+test('importing and exporting a folder preserves local BPMN imports, notation, and opaque XML', async t => {
+  const page = await openEditor(t, true);
+  const fixtures = path.resolve(__dirname, '../fixtures/document');
+  await page.locator('#open-folder').setInputFiles(fixtures);
+  await page.getByRole('status').filter({ hasText: 'order.bpmn' }).waitFor();
+  const selector = page.locator('#document');
+  assert.equal(await selector.inputValue(), 'order.bpmn');
+  const call = page.locator('[data-bpmn-id="reviewOrder"]');
+  await call.locator('.shape').click();
+  assert.equal(await call.locator('.shape').getAttribute('class'), 'shape call-activity');
+  await page.locator('[name="label"]').fill('Review from folder');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await clickFlow(page, 'release');
+  await page.getByRole('button', { name: 'Add bend' }).click();
+  await page.getByLabel('Point 2 Y').fill('100');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.evaluate(() => {
+    const prototype = FileSystemFileHandle.prototype;
+    const createWritable = prototype.createWritable;
+    prototype.createWritable = function (...args) {
+      if (this.name === 'review.bpmn') {
+        prototype.createWritable = createWritable;
+        throw new DOMException('Test destination write failure', 'QuotaExceededError');
+      }
+      return createWritable.apply(this, args);
+    };
+  });
+  await page.getByRole('button', { name: 'Export folder' }).click();
+  await page.getByRole('status').filter({ hasText: 'Test destination write failure' }).waitFor();
+  const leftovers = await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const names = [];
+    for await (const name of root.keys()) names.push(name);
+    return names;
+  });
+  assert.deepEqual(leftovers, []);
+  await page.getByRole('button', { name: 'Export folder' }).click();
+  await page.getByRole('status').filter({ hasText: 'Exported 4 BPMN documents.' }).waitFor();
+  const exported = await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const library = await root.getDirectoryHandle('library');
+    const read = async (directory, name) => (await (await directory.getFileHandle(name)).getFile()).text();
+    return {
+      order: await read(root, 'order.bpmn'),
+      imported: await read(library, 'review.bpmn'),
+      required: await read(root, 'required-extension.bpmn')
+    };
+  });
+  assert.match(exported.order, /calledElement="review:reviewRequest"/);
+  assert.match(exported.order, /location="library\/review.bpmn"/);
+  assert.match(exported.order, /notes:audience="operators"/);
+  assert.match(exported.order, /bpmnElement="local:reviewOrder"/);
+  assert.match(exported.order, /<di:waypoint x="255" y="100"\/>/);
+  assert.match(exported.order, /name="Review from folder"/);
+  assert.equal(exported.imported, await fs.readFile(path.join(fixtures, 'library', 'review.bpmn'), 'utf8'));
+  assert.equal(exported.required, await fs.readFile(path.join(fixtures, 'required-extension.bpmn'), 'utf8'));
+  await page.getByRole('button', { name: 'Export folder' }).click();
+  await page.getByRole('status').filter({ hasText: 'Choose an empty export folder' }).waitFor();
+  await selector.selectOption('library/review.bpmn');
+  await page.getByRole('status').filter({ hasText: 'no supported diagram elements' }).waitFor();
+  await selector.selectOption('order.bpmn');
+  assert.equal(await call.locator('.label').textContent(), 'Review from folder');
+});
+
+async function addElement(page, type, scope) {
+  await page.locator('#shape-kind').selectOption(type);
+  if (scope) await page.locator('#shape-scope').selectOption(scope);
+  await page.getByRole('button', { name: 'Add element', exact: true }).click();
+}
+
+async function connect(page, type, source, target) {
+  await page.locator('#edge-kind').selectOption(type);
+  for (const [side, id] of [['source', source], ['target', target]]) {
+    const select = page.locator(`#edge-${side}`);
+    const value = await select.locator('option').evaluateAll((choices, key) =>
+      choices.find(option => option.textContent.endsWith(`(${key})`))?.value, id);
+    assert.ok(value, `Diagram shape ${id} is missing`);
+    await select.selectOption(value);
+  }
+  await page.getByRole('button', { name: 'Add connection', exact: true }).click();
+}
+
+test('author a collaboration, enforce flow constraints and exchange it with an independent BPMN tool', async t => {
+  const page = await openEditor(t);
+  await page.locator('#new-type').selectOption('collaboration');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  for (const name of ['Buyer', 'Supplier']) {
+    await addElement(page, 'participant');
+    await page.locator('[name="label"]').fill(name);
+    await page.locator('[name="process"]').selectOption('?new');
+    await page.getByRole('button', { name: 'Apply changes' }).click();
+  }
+  await addElement(page, 'participant');
+  await page.locator('[name="label"]').fill('Carrier');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+
+  await addElement(page, 'startEvent', 'Process_1');
+  await addElement(page, 'userTask', 'Process_1');
+  await page.locator('[name="label"]').fill('Send purchase order');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await addElement(page, 'endEvent', 'Process_1');
+  await addElement(page, 'serviceTask', 'Process_2');
+  await page.locator('[name="label"]').fill('Accept order');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await addElement(page, 'parallelGateway', 'Process_2');
+  await addElement(page, 'task', 'Process_2');
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'startEvent_1', 'userTask_1');
+  await connect(page, 'sequenceFlow', 'userTask_1', 'endEvent_1');
+  await connect(page, 'sequenceFlow', 'task_1', 'parallelGateway_1');
+  await connect(page, 'sequenceFlow', 'userTask_1', 'serviceTask_1');
+  await page.getByRole('status').filter({ hasText: 'within one process' }).waitFor();
+  await connect(page, 'sequenceFlow', 'endEvent_1', 'userTask_1');
+  await page.getByRole('status').filter({ hasText: 'cannot leave an end event' }).waitFor();
+  await connect(page, 'messageFlow', 'participant_1', 'userTask_1');
+  await page.getByRole('status').filter({ hasText: 'must join separate pools' }).waitFor();
+  await connect(page, 'messageFlow', 'userTask_1', 'serviceTask_1');
+  await page.locator('[name="label"]').fill('Purchase order');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await connect(page, 'messageFlow', 'participant_2', 'participant_3');
+  assert.equal(await page.locator('.message-flow').count(), 2);
+  assert.ok(await page.locator('[data-bpmn-id="parallelGateway_1"] .symbol').count());
+
+  await page.locator('[data-bpmn-id="task_1"] .shape').click();
+  await page.getByRole('button', { name: 'Delete element' }).click();
+  assert.equal(await page.locator('[data-bpmn-id="task_1"],[data-bpmn-id="sequenceFlow_3"]').count(), 0);
+
+  const xml = await download(page);
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent`);
+  const verified = await independent.evaluate(async xml => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      const { warnings } = await viewer.importXML(xml);
+      const definitions = viewer.getDefinitions();
+      const collaboration = definitions.rootElements.find(element => element.$type === 'bpmn:Collaboration');
+      const registry = viewer.get('elementRegistry');
+      const flow = registry.get('messageFlow_1');
+      return {
+        warnings: warnings.map(warning => warning.message),
+        pools: collaboration.participants.map(participant => [participant.name, participant.processRef?.id ?? null]),
+        sequenceFlows: definitions.rootElements.filter(element => element.$type === 'bpmn:Process').map(process =>
+          process.flowElements.filter(element => element.$type === 'bpmn:SequenceFlow')
+            .map(element => [element.sourceRef.id, element.targetRef.id])),
+        messageFlows: collaboration.messageFlows.map(element => [element.sourceRef.id, element.targetRef.id, element.name ?? null]),
+        marker: registry.getGraphics(flow).querySelector('path').getAttribute('style'),
+        gatewayRendered: !!registry.getGraphics('parallelGateway_1').querySelector('polygon'),
+        exported: (await viewer.saveXML()).xml
+      };
+    } finally { viewer.destroy(); }
+  }, xml);
+  assert.deepEqual(verified.warnings, []);
+  assert.deepEqual(verified.pools, [['Buyer', 'Process_1'], ['Supplier', 'Process_2'], ['Carrier', null]]);
+  assert.deepEqual(verified.sequenceFlows, [[['startEvent_1', 'userTask_1'], ['userTask_1', 'endEvent_1']], []]);
+  assert.deepEqual(verified.messageFlows, [['userTask_1', 'serviceTask_1', 'Purchase order'], ['participant_2', 'participant_3', null]]);
+  assert.match(verified.marker, /stroke-dasharray/);
+  assert.ok(verified.gatewayRendered);
+  await page.locator('#open-file').setInputFiles({
+    name: 'independent-collaboration.bpmn', mimeType: 'application/xml', buffer: Buffer.from(verified.exported)
+  });
+  await page.locator('#document option:checked').filter({ hasText: 'independent-collaboration.bpmn' }).waitFor({ state: 'attached' });
+  assert.equal(await page.locator('.pool').count(), 3);
+  assert.equal(await page.locator('.message-flow').count(), 2);
+  assert.equal(await page.locator('[data-bpmn-id="messageFlow_1"] .label').textContent(), 'Purchase order');
+});
+
+test('exchange nested subprocess diagrams, call targets and text associations', async t => {
+  const page = await openEditor(t);
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await addElement(page, 'expandedSubProcess', 'Process_1');
+  await addElement(page, 'startEvent', 'subProcess_1');
+  await addElement(page, 'serviceTask', 'subProcess_1');
+  await addElement(page, 'endEvent', 'subProcess_1');
+  await addElement(page, 'collapsedSubProcess', 'Process_1');
+  await addElement(page, 'exclusiveGateway', 'Process_1');
+  await page.locator('[name="exclusive-marker"]').check();
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await addElement(page, 'callActivity', 'Process_1');
+  await page.locator('[name="called-element"]').fill('missing');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('status').filter({ hasText: 'ID or QName from the bundle' }).waitFor();
+  await page.locator('[name="called-element"]').fill('Process_1');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await addElement(page, 'textAnnotation', 'Process_1');
+  await page.locator('[name="annotation"]').fill('Verify the order\nKeep the review record');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'startEvent_1', 'serviceTask_1');
+  await connect(page, 'sequenceFlow', 'serviceTask_1', 'endEvent_1');
+  await connect(page, 'sequenceFlow', 'serviceTask_1', 'callActivity_1');
+  await page.getByRole('status').filter({ hasText: 'within one process or subprocess' }).waitFor();
+  await connect(page, 'association', 'textAnnotation_1', 'callActivity_1');
+  await page.locator('[name="association-direction"]').selectOption('Both');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  assert.equal(await page.locator('.association.two-way').count(), 1);
+  await page.locator('#diagram').selectOption({ label: 'Collapsed subprocess' });
+  await addElement(page, 'task', 'subProcess_2');
+  assert.equal(await page.locator('[data-bpmn-id="task_1"]').count(), 1);
+  await page.locator('#diagram').selectOption('0');
+  assert.equal(await page.locator('[data-bpmn-id="task_1"]').count(), 0);
+
+  const xml = await download(page);
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent`);
+  const evidence = await independent.evaluate(async xml => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      const { warnings } = await viewer.importXML(xml);
+      const definitions = viewer.getDefinitions();
+      const process = definitions.rootElements[0];
+      const expanded = process.flowElements.find(element => element.id === 'subProcess_1');
+      const collapsed = process.flowElements.find(element => element.id === 'subProcess_2');
+      const activity = process.flowElements.find(element => element.$type === 'bpmn:CallActivity');
+      const annotation = process.artifacts.find(element => element.$type === 'bpmn:TextAnnotation');
+      const association = process.artifacts.find(element => element.$type === 'bpmn:Association');
+      const shapes = definitions.diagrams[0].plane.planeElement;
+      return {
+        warnings: warnings.map(warning => warning.message),
+        children: [expanded.flowElements.map(element => element.id), collapsed.flowElements.map(element => element.id)],
+        expandedValues: [expanded, collapsed].map(element => shapes.find(shape => shape.bpmnElement === element).isExpanded ?? false),
+        gatewayMarker: shapes.find(shape => shape.bpmnElement.id === 'exclusiveGateway_1').isMarkerVisible,
+        calledElement: activity.calledElement,
+        annotation: annotation.text,
+        association: [association.sourceRef.id, association.targetRef.id, association.associationDirection],
+        collapsedPlane: definitions.diagrams[1].plane.bpmnElement.id,
+        exported: (await viewer.saveXML()).xml
+      };
+    } finally { viewer.destroy(); }
+  }, xml);
+  assert.deepEqual(evidence.warnings, []);
+  assert.deepEqual(evidence.expandedValues, [true, false]);
+  assert.equal(evidence.gatewayMarker, true);
+  assert.deepEqual(evidence.children, [
+    ['startEvent_1', 'serviceTask_1', 'endEvent_1', 'sequenceFlow_1', 'sequenceFlow_2'], ['task_1']
+  ]);
+  assert.equal(evidence.calledElement, 'Process_1');
+  assert.equal(evidence.annotation, 'Verify the order\nKeep the review record');
+  assert.deepEqual(evidence.association, ['textAnnotation_1', 'callActivity_1', 'Both']);
+  assert.equal(evidence.collapsedPlane, 'subProcess_2');
+
+  await page.locator('#open-file').setInputFiles({
+    name: 'compound-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(evidence.exported)
+  });
+  await page.locator('#document option:checked').filter({ hasText: 'compound-export.bpmn' }).waitFor({ state: 'attached' });
+  assert.equal(await page.locator('.subprocess').count(), 1);
+  assert.equal(await page.locator('.association.two-way').count(), 1);
+  await page.locator('#diagram').selectOption('1');
+  assert.equal(await page.locator('[data-bpmn-id="task_1"] .label').textContent(), 'Task');
+});
+
+test('exchange nested lane membership and sequence flows crossing lanes', async t => {
+  const page = await openEditor(t);
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  for (const [scope, label] of [['Process_1', 'Operations'], ['lane_1', 'Intake'], ['lane_1', 'Review']]) {
+    await addElement(page, 'lane', scope);
+    await page.locator('[name="label"]').fill(label);
+    await page.getByRole('button', { name: 'Apply changes' }).click();
+  }
+  await addElement(page, 'startEvent', 'lane_2');
+  await addElement(page, 'userTask', 'lane_3');
+  await addElement(page, 'endEvent', 'lane_3');
+  await addElement(page, 'task', 'lane_3');
+  await page.getByRole('button', { name: 'Delete element' }).click();
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'startEvent_1', 'userTask_1');
+  await connect(page, 'sequenceFlow', 'userTask_1', 'endEvent_1');
+  await page.locator('[data-bpmn-id="userTask_1"]').press('Enter');
+  const membership = page.locator('[name="lane-membership"]');
+  assert.equal(await membership.inputValue(), 'lane_3');
+  await membership.selectOption(['lane_2']);
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  assert.equal(await membership.inputValue(), 'lane_2');
+  const laneShape = page.locator('[data-bpmn-id="lane_2"] .shape');
+  const taskShape = page.locator('[data-bpmn-id="userTask_1"] .shape');
+  const laneTop = Number(await laneShape.getAttribute('y'));
+  const laneBottom = laneTop + Number(await laneShape.getAttribute('height'));
+  const taskTop = Number(await taskShape.getAttribute('y'));
+  assert.ok(taskTop >= laneTop && taskTop + Number(await taskShape.getAttribute('height')) <= laneBottom);
+  assert.equal(await page.locator('.lane').count(), 3);
+  const xml = await download(page);
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent`);
+  const evidence = await independent.evaluate(async xml => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      const { warnings } = await viewer.importXML(xml);
+      const { rootElements, diagrams } = viewer.getDefinitions();
+      const process = rootElements[0];
+      const laneSet = process.laneSets[0];
+      const lane = laneSet.lanes[0];
+      return {
+        warnings: warnings.map(warning => warning.message),
+        lane: [laneSet.id, lane.name, lane.childLaneSet.id],
+        children: lane.childLaneSet.lanes.map(member => [member.name, member.flowNodeRef.map(node => node.id)]),
+        orientations: diagrams[0].plane.planeElement.filter(element => element.bpmnElement.$type === 'bpmn:Lane')
+          .map(element => element.isHorizontal),
+        flows: process.flowElements.filter(element => element.$type === 'bpmn:SequenceFlow')
+          .map(element => [element.sourceRef.id, element.targetRef.id]),
+        exported: (await viewer.saveXML()).xml
+      };
+    } finally { viewer.destroy(); }
+  }, xml);
+  assert.deepEqual(evidence.warnings, []);
+  assert.deepEqual(evidence.lane, ['laneSet_1', 'Operations', 'childLaneSet_1']);
+  assert.deepEqual(evidence.children, [['Intake', ['startEvent_1', 'userTask_1']], ['Review', ['endEvent_1']]]);
+  assert.deepEqual(evidence.orientations, [true, true, true]);
+  assert.deepEqual(evidence.flows, [['startEvent_1', 'userTask_1'], ['userTask_1', 'endEvent_1']]);
+  await page.locator('#open-file').setInputFiles({
+    name: 'lane-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(evidence.exported)
+  });
+  await page.locator('#document option:checked').filter({ hasText: 'lane-export.bpmn' }).waitFor({ state: 'attached' });
+  assert.equal(await page.locator('.lane').count(), 3);
+  assert.equal(await page.locator('[data-bpmn-id="lane_2"] .label').textContent(), 'Intake');
+});
+
+test('exchange data associations with explicit activity input and output structures', async t => {
+  const page = await openEditor(t);
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await addElement(page, 'dataObjectReference', 'Process_1');
+  await page.locator('[name="label"]').fill('Purchase order');
+  await page.locator('[name="object-name"]').fill('Order document');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await addElement(page, 'userTask', 'Process_1');
+  await addElement(page, 'dataStoreReference', 'Process_1');
+  await page.locator('[name="label"]').fill('Order ledger');
+  await page.locator('[name="store"]').selectOption('?new');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'dataInputAssociation', 'userTask_1', 'dataObjectReference_1');
+  await page.getByRole('status').filter({ hasText: 'joins an activity and a data object or store' }).waitFor();
+  await connect(page, 'dataInputAssociation', 'dataObjectReference_1', 'userTask_1');
+  await connect(page, 'dataOutputAssociation', 'userTask_1', 'dataStoreReference_1');
+  assert.equal(await page.locator('.data-association').count(), 2);
+  const xml = await download(page);
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent`);
+  const evidence = await independent.evaluate(async xml => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      const { warnings } = await viewer.importXML(xml);
+      const { rootElements } = viewer.getDefinitions();
+      const { flowElements } = rootElements.find(element => element.$type === 'bpmn:Process');
+      const object = flowElements.find(element => element.$type === 'bpmn:DataObjectReference');
+      const store = flowElements.find(element => element.$type === 'bpmn:DataStoreReference');
+      const task = flowElements.find(element => element.$type === 'bpmn:UserTask');
+      const input = task.dataInputAssociations[0];
+      const output = task.dataOutputAssociations[0];
+      return {
+        warnings: warnings.map(warning => warning.message),
+        object: [object.id, object.name, object.dataObjectRef.id, object.dataObjectRef.name],
+        store: [store.id, store.dataStoreRef.id, store.dataStoreRef.name],
+        input: [input.sourceRef[0].id, input.targetRef.id, task.ioSpecification.inputSets[0].dataInputRefs[0].id],
+        output: [output.sourceRef[0].id, output.targetRef.id, task.ioSpecification.outputSets[0].dataOutputRefs[0].id],
+        rendered: !!viewer.get('elementRegistry').getGraphics(input.id).querySelector('path'),
+        exported: (await viewer.saveXML()).xml
+      };
+    } finally { viewer.destroy(); }
+  }, xml);
+  assert.deepEqual(evidence.warnings, []);
+  assert.deepEqual(evidence.object, ['dataObjectReference_1', 'Purchase order', 'dataObject_1', 'Order document']);
+  assert.deepEqual(evidence.store, ['dataStoreReference_1', 'dataStore_2', 'Order ledger']);
+  assert.deepEqual(evidence.input, ['dataObjectReference_1', 'dataInput_1', 'dataInput_1']);
+  assert.deepEqual(evidence.output, ['dataOutput_1', 'dataStoreReference_1', 'dataOutput_1']);
+  assert.ok(evidence.rendered);
+  await page.locator('#open-file').setInputFiles({
+    name: 'data-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(evidence.exported)
+  });
+  await page.locator('#document option:checked').filter({ hasText: 'data-export.bpmn' }).waitFor({ state: 'attached' });
+  assert.equal(await page.locator('.data-association').count(), 2);
+  await page.locator('[data-bpmn-id="dataObjectReference_1"]').press('Enter');
+  await page.getByRole('button', { name: 'Delete element' }).click();
+  assert.equal(await page.locator('.data-association').count(), 1);
+});
+
+test('exchange analytic flow conditions, loop markers and event-based gateway settings', async t => {
+  const page = await openEditor(t);
+  const apply = () => page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await addElement(page, 'exclusiveGateway', 'Process_1');
+  await page.locator('[name="gateway-direction"]').selectOption('Diverging');
+  await apply();
+  await addElement(page, 'inclusiveGateway', 'Process_1');
+  await addElement(page, 'sendTask', 'Process_1');
+  await page.locator('[name="loop-kind"]').selectOption('standard');
+  await page.locator('[name="loop-condition"]').fill('$remaining > 0');
+  await page.locator('[name="task-implementation"]').fill('##WebService');
+  await page.getByText('Documentation', { exact: true }).click();
+  await page.locator('[name="documentation"]').fill('Send confirmation through the order service.');
+  await apply();
+  await addElement(page, 'receiveTask', 'Process_1');
+  await page.locator('[name="loop-kind"]').selectOption('sequential');
+  await page.locator('[name="loop-cardinality"]').fill('$count');
+  await page.locator('[name="loop-completion"]').fill('$finished = true()');
+  await apply();
+  await addElement(page, 'receiveTask', 'Process_1');
+  await addElement(page, 'receiveTask', 'Process_1');
+  await addElement(page, 'eventBasedGateway', 'Process_1');
+  await page.locator('[name="event-gateway-type"]').selectOption('Parallel');
+  await apply();
+  await page.getByRole('status').filter({ hasText: 'must instantiate the process' }).waitFor();
+  await page.locator('[name="gateway-instantiation"]').check();
+  await apply();
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'sendTask_1');
+  await page.locator('[name="sequence-kind"]').selectOption('conditional');
+  const expression = '$approved and $stock > 0';
+  await page.locator('[name="condition"]').fill(expression);
+  await apply();
+  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'receiveTask_1');
+  await page.locator('[name="sequence-kind"]').selectOption('default');
+  await apply();
+  await page.locator('[data-bpmn-id="exclusiveGateway_1"]').press('Enter');
+  await page.locator('[name="gateway-direction"]').selectOption('Converging');
+  await apply();
+  await page.getByRole('status').filter({ hasText: 'converging gateway cannot have multiple outgoing' }).waitFor();
+  await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'sendTask_1');
+  await page.getByRole('status').filter({ hasText: 'to a receive task' }).waitFor();
+  await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'receiveTask_2');
+  await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'receiveTask_3');
+  await addElement(page, 'boundaryTimer', 'receiveTask_2');
+  await page.getByRole('status').filter({ hasText: 'cannot have an attached boundary event' }).waitFor();
+  await connect(page, 'sequenceFlow', 'inclusiveGateway_1', 'receiveTask_2');
+  await page.getByRole('status').filter({ hasText: 'cannot have other incoming' }).waitFor();
+  await connect(page, 'sequenceFlow', 'inclusiveGateway_1', 'eventBasedGateway_1');
+  await page.getByRole('status').filter({ hasText: 'cannot have an incoming' }).waitFor();
+  assert.equal(await page.locator('.loop-marker.standard').count(), 1);
+  assert.equal(await page.locator('.loop-marker.sequential').count(), 1);
+  assert.equal(await page.locator('.flow-marker.default').count(), 1);
+  assert.equal(await page.locator('[data-bpmn-id="inclusiveGateway_1"] .symbol').count(), 1);
+
+  const xml = await download(page);
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent`);
+  const evidence = await independent.evaluate(async xml => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      const { warnings } = await viewer.importXML(xml);
+      const registry = viewer.get('elementRegistry');
+      const activity = id => registry.get(id).businessObject;
+      const eventGateway = activity('eventBasedGateway_1');
+      const send = activity('sendTask_1');
+      const receive = activity('receiveTask_1');
+      const condition = activity('sequenceFlow_1').conditionExpression;
+      return {
+        warnings: warnings.map(warning => warning.message),
+        gateway: [eventGateway.eventGatewayType, eventGateway.instantiate],
+        flow: [activity('exclusiveGateway_1').default.id, condition.$type, condition.body],
+        activities: [send.$type, send.loopCharacteristics.$type, send.documentation[0].text,
+          receive.$type, receive.loopCharacteristics.$type, receive.loopCharacteristics.isSequential],
+        authoredDetails: [activity('exclusiveGateway_1').gatewayDirection, send.implementation, send.loopCharacteristics.loopCondition.body,
+          receive.loopCharacteristics.loopCardinality.body, receive.loopCharacteristics.completionCondition.body],
+        notation: ['sendTask_1', 'inclusiveGateway_1', 'eventBasedGateway_1'].map(id =>
+          registry.getGraphics(id).querySelectorAll('path, circle').length),
+        exported: (await viewer.saveXML()).xml
+      };
+    } finally { viewer.destroy(); }
+  }, xml);
+  assert.deepEqual(evidence.warnings, []);
+  assert.deepEqual(evidence.gateway, ['Parallel', true]);
+  assert.deepEqual(evidence.flow, ['sequenceFlow_2', 'bpmn:FormalExpression', expression]);
+  assert.deepEqual(evidence.activities, ['bpmn:SendTask', 'bpmn:StandardLoopCharacteristics',
+    'Send confirmation through the order service.', 'bpmn:ReceiveTask', 'bpmn:MultiInstanceLoopCharacteristics', true]);
+  assert.deepEqual(evidence.authoredDetails, ['Diverging', '##WebService', '$remaining > 0', '$count', '$finished = true()']);
+  assert.ok(evidence.notation.every(count => count > 0));
+  await page.locator('#open-file').setInputFiles({
+    name: 'analytic-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(evidence.exported)
+  });
+  await page.locator('#document option:checked').filter({ hasText: 'analytic-export.bpmn' }).waitFor({ state: 'attached' });
+  assert.equal(await page.locator('.flow-marker.default').count(), 1);
+  assert.equal(await page.locator('.loop-marker').count(), 2);
+});
+
+test('exchange analytic event definitions and non-interrupting boundary attachments', async t => {
+  const page = await openEditor(t);
+  const apply = () => page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await addElement(page, 'messageStartEvent', 'Process_1');
+  await addElement(page, 'userTask', 'Process_1');
+  await addElement(page, 'boundaryTimerNonInterrupting', 'userTask_1');
+  await page.locator('[name="trigger-timer-kind"]').selectOption('timeDuration');
+  await page.locator('[name="trigger-expression"]').fill('PT15M');
+  await apply();
+  const boundary = page.locator('[data-bpmn-id="boundaryEvent_1"] .shape');
+  assert.match(await boundary.getAttribute('class'), /non-interrupting/);
+  const originalX = Number(await boundary.getAttribute('cx'));
+  await page.locator('[data-bpmn-id="userTask_1"]').press('Enter');
+  const hostX = page.locator('[name="shape-x"]');
+  await hostX.fill(String(Number(await hostX.inputValue()) + 27));
+  await apply();
+  assert.equal(Number(await boundary.getAttribute('cx')), originalX + 27);
+  await addElement(page, 'signalCatch', 'Process_1');
+  await addElement(page, 'conditionalCatch', 'Process_1');
+  const condition = '$reviewed = true()';
+  await page.locator('[name="trigger-expression"]').fill(condition);
+  await apply();
+  await addElement(page, 'linkThrow', 'Process_1');
+  await page.locator('[name="trigger-link"]').fill('Retry section');
+  await apply();
+  await addElement(page, 'linkCatch', 'Process_1');
+  await page.locator('[name="trigger-link"]').fill('Retry section');
+  await apply();
+  await addElement(page, 'terminateEndEvent', 'Process_1');
+
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'startEvent_1', 'userTask_1');
+  await connect(page, 'sequenceFlow', 'startEvent_1', 'boundaryEvent_1');
+  await page.getByRole('status').filter({ hasText: 'cannot leave an end event or enter a start or boundary event' }).waitFor();
+  await connect(page, 'sequenceFlow', 'boundaryEvent_1', 'intermediateCatchEvent_1');
+  await connect(page, 'sequenceFlow', 'intermediateCatchEvent_1', 'endEvent_1');
+  assert.ok(await page.locator('.event-trigger').count() >= 7);
+
+  const xml = await download(page);
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent`);
+  const evidence = await independent.evaluate(async xml => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      const { warnings } = await viewer.importXML(xml);
+      const registry = viewer.get('elementRegistry');
+      const event = id => registry.get(id).businessObject;
+      const definition = id => event(id).eventDefinitions[0];
+      return {
+        warnings: warnings.map(warning => warning.message),
+        boundary: [event('boundaryEvent_1').attachedToRef.id, event('boundaryEvent_1').cancelActivity,
+          definition('boundaryEvent_1').$type, definition('boundaryEvent_1').timeDuration.body],
+        flow: [event('sequenceFlow_2').sourceRef.id, event('sequenceFlow_2').targetRef.id],
+        links: [definition('intermediateThrowEvent_1').name, definition('intermediateCatchEvent_3').name],
+        condition: definition('intermediateCatchEvent_2').condition.body,
+        definitions: ['startEvent_1', 'intermediateCatchEvent_1', 'endEvent_1'].map(id => definition(id).$type),
+        outlines: registry.getGraphics('boundaryEvent_1').querySelectorAll('circle').length,
+        exported: (await viewer.saveXML()).xml
+      };
+    } finally { viewer.destroy(); }
+  }, xml);
+  assert.deepEqual(evidence.warnings, []);
+  assert.deepEqual(evidence.boundary, ['userTask_1', false, 'bpmn:TimerEventDefinition', 'PT15M']);
+  assert.deepEqual(evidence.flow, ['boundaryEvent_1', 'intermediateCatchEvent_1']);
+  assert.deepEqual(evidence.links, ['Retry section', 'Retry section']);
+  assert.equal(evidence.condition, condition);
+  assert.deepEqual(evidence.definitions, ['bpmn:MessageEventDefinition', 'bpmn:SignalEventDefinition', 'bpmn:TerminateEventDefinition']);
+  assert.ok(evidence.outlines >= 2);
+  await page.locator('#open-file').setInputFiles({
+    name: 'event-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(evidence.exported)
+  });
+  await page.locator('#document option:checked').filter({ hasText: 'event-export.bpmn' }).waitFor({ state: 'attached' });
+  assert.equal(await boundary.count(), 1);
+  await page.locator('[data-bpmn-id="userTask_1"]').press('Enter');
+  await page.getByRole('button', { name: 'Delete element' }).click();
+  assert.equal(await boundary.count(), 0);
+  assert.equal(await page.locator('[data-bpmn-id="sequenceFlow_2"]').count(), 0);
+});
+
+test('exchange group categories and named messages connecting analytic event endpoints', async t => {
+  const page = await openEditor(t);
+  const apply = () => page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.locator('#new-type').selectOption('collaboration');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  for (const name of ['Sender', 'Receiver']) {
+    await addElement(page, 'participant');
+    await page.locator('[name="label"]').fill(name);
+    await page.locator('[name="process"]').selectOption('?new');
+    await apply();
+  }
+  await addElement(page, 'messageEndEvent', 'Process_1');
+  await addElement(page, 'messageStartEvent', 'Process_2');
+  await addElement(page, 'group', 'Collaboration_1');
+  await page.locator('[name="label"]').fill('Order exchange');
+  await apply();
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'messageFlow', 'startEvent_1', 'endEvent_1');
+  await page.getByRole('status').filter({ hasText: 'compatible message events' }).waitFor();
+  await connect(page, 'messageFlow', 'endEvent_1', 'startEvent_1');
+  await page.locator('[name="message"]').selectOption('?new');
+  await page.locator('[name="message-name"]').fill('Purchase order');
+  await apply();
+  for (const id of ['startEvent_1', 'endEvent_1']) {
+    await page.locator(`[data-bpmn-id="${id}"]`).press('Enter');
+    await page.locator('[name="trigger-reference"]').fill('message_1');
+    await apply();
+  }
+  await addElement(page, 'dataObjectReference', 'Process_1');
+  await addElement(page, 'dataObjectReference', 'Process_2');
+  await connect(page, 'dataInputAssociation', 'dataObjectReference_2', 'startEvent_1');
+  await page.getByRole('status').filter({ hasText: 'compatible message event' }).waitFor();
+  await connect(page, 'dataInputAssociation', 'dataObjectReference_1', 'endEvent_1');
+  await connect(page, 'dataOutputAssociation', 'startEvent_1', 'dataObjectReference_2');
+  assert.equal(await page.locator('.data-association').count(), 2);
+  assert.equal(await page.locator('.group-shape').count(), 1);
+  assert.equal(await page.locator('.message-flow').count(), 1);
+  const xml = await download(page);
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent`);
+  const evidence = await independent.evaluate(async xml => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      const { warnings } = await viewer.importXML(xml);
+      const root = viewer.getDefinitions().rootElements;
+      const collaboration = root.find(element => element.$type === 'bpmn:Collaboration');
+      const group = collaboration.artifacts.find(element => element.$type === 'bpmn:Group');
+      const flow = collaboration.messageFlows[0];
+      const input = flow.sourceRef.dataInputAssociations[0];
+      const output = flow.targetRef.dataOutputAssociations[0];
+      return {
+        warnings: warnings.map(warning => warning.message),
+        category: [group.categoryValueRef.id, group.categoryValueRef.value],
+        flow: [flow.sourceRef.id, flow.targetRef.id, flow.messageRef.id, flow.messageRef.name],
+        triggers: [flow.sourceRef, flow.targetRef].map(event => event.eventDefinitions[0].messageRef.id),
+        input: [input.sourceRef[0].id, input.targetRef.id, flow.sourceRef.inputSet.dataInputRefs[0].id],
+        output: [output.sourceRef[0].id, output.targetRef.id, flow.targetRef.outputSet.dataOutputRefs[0].id],
+        rendered: !!viewer.get('elementRegistry').getGraphics(group.id).querySelector('rect'),
+        exported: (await viewer.saveXML()).xml
+      };
+    } finally { viewer.destroy(); }
+  }, xml);
+  assert.deepEqual(evidence.warnings, []);
+  assert.deepEqual(evidence.category, ['categoryValue_1', 'Order exchange']);
+  assert.deepEqual(evidence.flow, ['endEvent_1', 'startEvent_1', 'message_1', 'Purchase order']);
+  assert.deepEqual(evidence.triggers, ['message_1', 'message_1']);
+  assert.deepEqual(evidence.input, ['dataObjectReference_1', 'dataInput_1', 'dataInput_1']);
+  assert.deepEqual(evidence.output, ['dataOutput_1', 'dataObjectReference_2', 'dataOutput_1']);
+  assert.ok(evidence.rendered);
+  await page.locator('#open-file').setInputFiles({
+    name: 'messages-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(evidence.exported)
+  });
+  await page.locator('#document option:checked').filter({ hasText: 'messages-export.bpmn' }).waitFor({ state: 'attached' });
+  assert.equal(await page.locator('[data-bpmn-id="group_1"] .label').textContent(), 'Order exchange');
+  assert.equal(await page.locator('.message-flow').count(), 1);
+  assert.equal(await page.locator('.data-association').count(), 2);
+});
+
+test('edit and exchange the MIWG A.3.0 boundary exception-flow reference', async t => {
+  const page = await openEditor(t);
+  const file = path.join(__dirname, 'fixtures', 'A.3.0.bpmn');
+  await page.locator('#open-file').setInputFiles(file);
+  const id = '_428dcbf5-8e5e-48e0-9c0c-d93003fa8c82';
+  const boundary = page.locator(`[data-bpmn-id="${id}"]`);
+  await boundary.press('Enter');
+  assert.equal(await boundary.locator('.shape.non-interrupting').count(), 1);
+  await page.locator('[name="label"]').fill('Review new instructions');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await addElement(page, 'parallelGateway', 'WFP-6-');
+  assert.equal(await page.locator('[data-bpmn-id="parallelGateway_1"] .symbol').count(), 1);
+  const xml = await download(page);
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent`);
+  const result = await independent.evaluate(async ({ xml, id }) => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      const { warnings } = await viewer.importXML(xml);
+      const registry = viewer.get('elementRegistry');
+      const boundary = registry.get(id).businessObject;
+      const path = registry.get('_fe023d13-58bc-4f08-b60a-ebe4489f4190');
+      return {
+        warnings: warnings.map(warning => warning.message),
+        boundary: [boundary.name, boundary.attachedToRef.id, boundary.cancelActivity, boundary.eventDefinitions[0].$type],
+        route: [path.source.id, path.target.id],
+        gatewayMarker: !!registry.getGraphics('parallelGateway_1').querySelector('polygon'),
+        exported: (await viewer.saveXML()).xml
+      };
+    } finally { viewer.destroy(); }
+  }, { xml, id });
+  assert.deepEqual(result.warnings, []);
+  assert.deepEqual(result.boundary, ['Review new instructions', '_1ae31d1b-2559-4f78-a3ec-47986a49db48', false, 'bpmn:MessageEventDefinition']);
+  assert.deepEqual(result.route, [id, '_72204cd7-709c-4656-9554-3ae29b3844ce']);
+  assert.ok(result.gatewayMarker);
+  await page.locator('#open-file').setInputFiles({
+    name: 'boundary-reference-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(result.exported)
+  });
+  await page.locator('#document option:checked').filter({ hasText: 'boundary-reference-export.bpmn' }).waitFor({ state: 'attached' });
+  assert.equal(await boundary.locator('.label').textContent(), 'Review new instructions');
+  assert.equal(await boundary.locator('.shape.non-interrupting').count(), 1);
+});
+
+test('exchange local XML Schema and WSDL 2.0 references with an editable XPath assignment', async t => {
+  const page = await openEditor(t, true);
+  const fixture = path.join(__dirname, 'fixtures', 'typed-service');
+  await page.locator('#open-folder').setInputFiles(fixture);
+  await page.locator('#document option:checked').filter({ hasText: 'order.bpmn' }).waitFor({ state: 'attached' });
+  assert.match(await page.getByRole('status').textContent(), /order\.bpmn · \d+ diagram elements/);
+  await page.locator('[data-bpmn-id="Task_Order"]').press('Enter');
+  const apply = () => page.getByRole('button', { name: 'Apply changes' }).click();
+  const operation = page.locator('[name="service-operation"]');
+  assert.equal(await operation.inputValue(), 'Operation_Check');
+  assert.equal(await page.locator('#service-binding').textContent(), 'services/order.wsdl · OrderOperations / checkOrder');
+  await operation.fill('Operation_NotDefined');
+  await apply();
+  await page.getByRole('status').filter({ hasText: 'resolved in an imported WSDL' }).waitFor();
+  await operation.fill('Operation_Expedite');
+  await apply();
+  assert.equal(await page.locator('#service-binding').textContent(), 'services/order.wsdl · OrderOperations / expediteOrder');
+  await page.locator('[data-bpmn-id="Reference_Order"]').press('Enter');
+  const schema = page.locator('[name="schema-type"]');
+  assert.equal(await schema.inputValue(), 'order:OrderType');
+  await schema.fill('order:NoSuchOrder');
+  await apply();
+  await page.getByRole('status').filter({ hasText: 'declared XML Schema' }).waitFor();
+  await schema.fill('order:ExpressOrderType');
+  await apply();
+  await page.locator('[data-bpmn-id="Mapping_Order"]').press('Enter');
+  const from = page.locator('[name="xpath-from"]');
+  const to = page.locator('[name="xpath-to"]');
+  assert.equal(await from.inputValue(), 'order:orderId/text()');
+  await to.fill('');
+  await apply();
+  await page.getByRole('status').filter({ hasText: 'needs both From and To' }).waitFor();
+  await from.fill('order:priority/text()');
+  await to.fill('order:priority');
+  await page.getByRole('button', { name: 'Add assignment', exact: true }).click();
+  await page.locator('[name="xpath-from-2"]').fill('order:orderId/text()');
+  await page.locator('[name="xpath-to-2"]').fill('order:orderId');
+  await page.locator('[name="xpath-transformation"]').fill('./order:ExpressOrder');
+  await apply();
+
+  await page.getByRole('button', { name: 'Export folder' }).click();
+  await page.getByRole('status').filter({ hasText: 'Exported 3 bundle files.' }).waitFor();
+  const bundle = await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const bytes = async (directory, name) => (await (await directory.getFileHandle(name)).getFile()).text();
+    return {
+      xml: await bytes(root, 'order.bpmn'),
+      schema: await bytes(await root.getDirectoryHandle('types'), 'order.xsd'),
+      service: await bytes(await root.getDirectoryHandle('services'), 'order.wsdl')
+    };
+  });
+  assert.equal(bundle.schema, await fs.readFile(path.join(fixture, 'types', 'order.xsd'), 'utf8'));
+  assert.equal(bundle.service, await fs.readFile(path.join(fixture, 'services', 'order.wsdl'), 'utf8'));
+
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent`);
+  const evidence = await independent.evaluate(async xml => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      const { warnings } = await viewer.importXML(xml);
+      const registry = viewer.get('elementRegistry');
+      const task = registry.get('Task_Order').businessObject;
+      const data = registry.get('Reference_Order').businessObject.dataObjectRef;
+      const [mapping] = task.dataInputAssociations;
+      return {
+        warnings: warnings.map(warning => warning.message),
+        imports: viewer.getDefinitions().imports.map(item => [item.importType, item.location]),
+        operation: [task.operationRef.id, task.operationRef.implementationRef, task.operationRef.$parent.implementationRef],
+        item: [data.itemSubjectRef.id, data.itemSubjectRef.structureRef],
+        endpoints: [mapping.sourceRef[0].id, mapping.targetRef.id],
+        assignments: mapping.assignment.map(assignment => [assignment.from.body, assignment.to.body,
+          assignment.from.language, assignment.to.language]),
+        transformation: [mapping.transformation.body, mapping.transformation.language],
+        exported: (await viewer.saveXML()).xml
+      };
+    } finally { viewer.destroy(); }
+  }, bundle.xml);
+  assert.deepEqual(evidence.warnings, []);
+  assert.deepEqual(evidence.imports, [
+    ['http://www.w3.org/2001/XMLSchema', 'types/order.xsd'], ['http://www.w3.org/TR/wsdl20/', 'services/order.wsdl']
+  ]);
+  assert.deepEqual(evidence.operation, ['Operation_Expedite', 'svc:expediteOrder', 'svc:OrderOperations']);
+  assert.deepEqual(evidence.item, ['itemDefinition_1', 'order:ExpressOrderType']);
+  assert.deepEqual(evidence.endpoints, ['Reference_Order', 'Input_Order']);
+  const xpath = 'http://www.w3.org/1999/XPath';
+  assert.deepEqual(evidence.assignments, [
+    ['order:priority/text()', 'order:priority', xpath, xpath], ['order:orderId/text()', 'order:orderId', xpath, xpath]
+  ]);
+  assert.deepEqual(evidence.transformation, ['./order:ExpressOrder', xpath]);
+  await page.locator('#open-file').setInputFiles({
+    name: 'typed-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(evidence.exported)
+  });
+  await page.locator('#document option:checked').filter({ hasText: 'typed-export.bpmn' }).waitFor({ state: 'attached' });
+  assert.match(await page.getByRole('status').textContent(), /Missing local imports:/);
+  assert.match(await page.getByRole('status').textContent(), /Task_Order WSDL operation/);
+  await page.locator('[data-bpmn-id="Mapping_Order"]').press('Enter');
+  assert.equal(await to.inputValue(), 'order:priority');
+  await page.getByRole('button', { name: 'Remove assignment 1' }).click();
+  await apply();
+  assert.equal(await to.inputValue(), 'order:orderId');
+});
+
+test('exchange collaboration conversations, grouped messages and nested participant links', async t => {
+  const page = await openEditor(t);
+  const apply = () => page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.locator('#new-type').selectOption('collaboration');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  for (const name of ['Designer', 'Supplier']) {
+    await addElement(page, 'participant');
+    await page.locator('[name="label"]').fill(name);
+    await page.locator('[name="process"]').selectOption('?new');
+    await apply();
+  }
+  await addElement(page, 'sendTask', 'Process_1');
+  await addElement(page, 'receiveTask', 'Process_2');
+  await addElement(page, 'conversation', 'Collaboration_1');
+  await page.getByRole('status').filter({ hasText: 'Conversation needs at least two participants' }).waitFor();
+  await page.locator('[name="label"]').fill('Design exchange');
+  await apply();
+  await addElement(page, 'subConversation', 'Collaboration_1');
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'messageFlow', 'sendTask_1', 'receiveTask_1');
+  await page.locator('[name="label"]').fill('Design feedback');
+  await page.locator('[name="message"]').selectOption('?new');
+  await page.locator('[name="message-name"]').fill('Design feedback payload');
+  await apply();
+  await connect(page, 'conversationLink', 'participant_1', 'participant_2');
+  await page.getByRole('status').filter({ hasText: 'link' }).filter({ hasText: 'connect a conversation' }).waitFor();
+  await connect(page, 'conversationLink', 'sendTask_1', 'conversation_1');
+  await connect(page, 'conversationLink', 'conversation_1', 'participant_2');
+  await page.locator('[data-bpmn-id="conversation_1"]').press('Enter');
+  await page.locator('[name="conversation-messages"]').selectOption('messageFlow_1');
+  await apply();
+  await page.locator('[name="correlation-name"]').fill('Design identifier');
+  await page.locator('[name="correlation-xpath"]').fill('designId/text()');
+  await page.getByRole('button', { name: 'Add correlation key' }).click();
+  assert.match(await page.locator('#correlation-keys').textContent(), /Design identifier/);
+  await connect(page, 'conversationLink', 'participant_1', 'subConversation_1');
+  await connect(page, 'conversationLink', 'participant_2', 'subConversation_1');
+  await addElement(page, 'conversation', 'subConversation_1');
+  await connect(page, 'conversationLink', 'participant_1', 'conversation_2');
+  await connect(page, 'conversationLink', 'participant_2', 'conversation_2');
+  assert.equal(await page.locator('.conversation-link-center').count(), 6);
+  assert.equal(await page.locator('.conversation-marker').count(), 1);
+  const xml = await download(page);
+  const { BpmnModdle } = await import('bpmn-moddle');
+  const original = await new BpmnModdle().fromXML(xml);
+  assert.equal(original.warnings.length, 1);
+  assert.match(original.warnings[0].message, /unknown type <bpmn:MessageFlowRef>/);
+  const descriptor = await bpmnSchemaParticipantDescriptor();
+  const messageReference = descriptor.types.find(type => type.name === 'ConversationNode').properties
+    .find(property => property.name === 'messageFlowRefs');
+  // Semantic.xsd spells the XML child of tConversationNode in the singular.
+  messageReference.name = 'messageFlowRef';
+  const messagePath = descriptor.types.find(type => type.name === 'CorrelationPropertyRetrievalExpression').properties
+    .find(property => property.name === 'messagePath');
+  // The concrete expression still uses the property tag in Semantic.xsd.
+  messagePath.xml = { serialize: 'property' };
+  const moddle = new BpmnModdle({ bpmn: descriptor });
+  const { rootElement: definitions, warnings } = await moddle.fromXML(xml);
+  const collaboration = definitions.rootElements.find(element => element.$type === 'bpmn:Collaboration');
+  const [atomic, compound] = collaboration.conversations;
+  assert.deepEqual(warnings, []);
+  assert.deepEqual([atomic.name, ...atomic.participantRef.map(party => party.id), ...atomic.messageFlowRef.map(flow => flow.id)],
+    ['Design exchange', 'participant_1', 'participant_2', 'messageFlow_1']);
+  const [key] = atomic.correlationKeys;
+  const [retrieval] = key.correlationPropertyRef[0].correlationPropertyRetrievalExpression;
+  assert.deepEqual([key.name, retrieval.messageRef.id, retrieval.messagePath.body, retrieval.messagePath.language],
+    ['Design identifier', 'message_1', 'designId/text()', 'http://www.w3.org/1999/XPath']);
+  assert.deepEqual(compound.conversationNodes.map(node => [node.id, ...node.participantRef.map(party => party.id)]),
+    [['conversation_2', 'participant_1', 'participant_2']]);
+  assert.deepEqual(collaboration.conversationLinks.map(link => [link.sourceRef.id, link.targetRef.id]), [
+    ['sendTask_1', 'conversation_1'], ['conversation_1', 'participant_2'],
+    ['participant_1', 'subConversation_1'], ['participant_2', 'subConversation_1'],
+    ['participant_1', 'conversation_2'], ['participant_2', 'conversation_2']
+  ]);
+  assert.deepEqual(definitions.diagrams[0].plane.planeElement
+    .filter(drawing => drawing.bpmnElement.$type === 'bpmn:ConversationLink').map(drawing => drawing.waypoint.length), Array(6).fill(2));
+  definitions.rootElements.push(moddle.create('bpmn:GlobalConversation', {
+    id: 'Reusable_1',
+    name: 'Reusable exchange',
+    participants: [
+      moddle.create('bpmn:Participant', { id: 'Role_Design', name: 'Design role' }),
+      moddle.create('bpmn:Participant', { id: 'Role_Supply', name: 'Supply role' })
+    ]
+  }));
+  const { xml: exported } = await moddle.toXML(definitions, { format: true });
+  await page.locator('#open-file').setInputFiles({
+    name: 'conversation-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(exported)
+  });
+  await page.locator('#document option:checked').filter({ hasText: 'conversation-export.bpmn' }).waitFor({ state: 'attached' });
+  assert.equal(await page.locator('.conversation-link-center').count(), 6);
+  await addElement(page, 'callConversation', 'Collaboration_1');
+  await page.locator('[name="called-collaboration"]').fill('Reusable_1');
+  await apply();
+  assert.match(await page.getByRole('status').textContent(), /Edited conversation-export\.bpmn/);
+  assert.equal(await page.locator('[data-bpmn-id="callConversation_1"] .conversation-marker').count(), 0);
+  await connect(page, 'conversationLink', 'participant_1', 'callConversation_1');
+  await connect(page, 'conversationLink', 'participant_2', 'callConversation_1');
+  await page.locator('[data-bpmn-id="callConversation_1"]').press('Enter');
+  await page.locator('[name="inner-participant"]').selectOption('Role_Design');
+  await page.locator('[name="outer-participant"]').selectOption('participant_1');
+  await page.getByRole('button', { name: 'Add participant mapping' }).click();
+  assert.match(await page.locator('#participant-mappings').textContent(), /Design role → Designer/);
+  assert.equal(await page.locator('[data-bpmn-id="conversationLink_7"] .label').textContent(), 'Design role');
+  await page.locator('[data-bpmn-id="conversationLink_1"]').press('Enter');
+  await page.getByRole('button', { name: 'Delete element' }).click();
+  const edited = await download(page);
+  assert.match(edited, /calledCollaborationRef="Reusable_1"/);
+  const { rootElement: rewritten, warnings: remaining } = await moddle.fromXML(edited);
+  const [rewrittenAtomic, , call] = rewritten.rootElements.find(element => element.$type === 'bpmn:Collaboration').conversations;
+  assert.deepEqual(remaining, []);
+  assert.equal(call.calledCollaborationRef.id, 'Reusable_1');
+  assert.deepEqual(call.participantAssociations.map(pair => [pair.innerParticipantRef.id, pair.outerParticipantRef.id]),
+    [['Role_Design', 'participant_1']]);
+  assert.deepEqual(rewrittenAtomic.participantRef.map(party => party.id), ['participant_2']);
+  assert.deepEqual(rewrittenAtomic.messageFlowRef ?? [], []);
+  await page.locator('#new-type').selectOption('globalConversation');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await page.locator('#document option:checked').filter({ hasText: 'globalConversation.bpmn' }).waitFor({ state: 'attached' });
+  assert.deepEqual(await page.locator('#shape-kind option').allTextContents(), ['Pool']);
+  await addElement(page, 'participant');
+  assert.equal(await page.locator('[name="process"]').isVisible(), false);
+});
+
+test('create reusable BPMN service, message and item bindings from a local WSDL 2.0 operation', async t => {
+  const page = await openEditor(t);
+  const fixture = path.join(__dirname, 'fixtures', 'typed-service');
+  await page.locator('#open-folder').setInputFiles(fixture);
+  await page.locator('#document option:checked').filter({ hasText: 'order.bpmn' }).waitFor({ state: 'attached' });
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await page.locator('#document option:checked').filter({ hasText: 'process.bpmn' }).waitFor({ state: 'attached' });
+  await addElement(page, 'serviceTask', 'Process_1');
+  const binding = page.locator('[name="wsdl-operation"]');
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    await binding.selectOption({ label: 'OrderOperations / amendOrder · services/order.wsdl' });
+    await page.getByRole('button', { name: 'Apply changes' }).click();
+    assert.equal(await page.locator('#service-binding').textContent(), 'services/order.wsdl · OrderOperations / amendOrder');
+  }
+  const xml = await download(page);
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent`);
+  const output = await independent.evaluate(async xml => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      const { warnings } = await viewer.importXML(xml);
+      const model = viewer.getDefinitions();
+      const task = viewer.get('elementRegistry').get('serviceTask_1').businessObject;
+      const operation = task.operationRef;
+      return {
+        warnings: warnings.map(warning => warning.message),
+        imports: model.imports.map(source => [source.importType, source.location]),
+        interface: [operation.$parent.implementationRef, operation.$parent.operations.length],
+        messaging: [operation.inMessageRef, operation.outMessageRef].map(message => message.itemRef.structureRef),
+        binding: [operation.implementationRef, operation.name],
+        ports: [task.ioSpecification.dataInputs, task.ioSpecification.dataOutputs]
+          .map(ports => ports.map(port => [port.name, port.itemSubjectRef.structureRef])),
+        sets: [task.ioSpecification.inputSets[0].dataInputRefs[0].id, task.ioSpecification.outputSets[0].dataOutputRefs[0].id]
+      };
+    } finally { viewer.destroy(); }
+  }, xml);
+  assert.deepEqual(output.warnings, []);
+  assert.deepEqual(output.imports, [
+    ['http://www.w3.org/TR/wsdl20/', 'services/order.wsdl'], ['http://www.w3.org/2001/XMLSchema', 'types/order.xsd']
+  ]);
+  assert.deepEqual(output.interface, ['wsdl1:OrderOperations', 1]);
+  assert.deepEqual(output.messaging, ['types1:Order', 'types1:ExpressOrder']);
+  assert.deepEqual(output.binding, ['wsdl1:amendOrder', 'amendOrder']);
+  assert.deepEqual(output.ports, [[['amendOrder input', 'types1:Order']], [['amendOrder output', 'types1:ExpressOrder']]]);
+  assert.deepEqual(output.sets, ['dataInput_1', 'dataOutput_1']);
+});
+
+test('author and exchange process transaction cancellation', async t => {
+  const page = await openEditor(t);
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await addElement(page, 'startEvent', 'Process_1');
+  await addElement(page, 'transaction', 'Process_1');
+  await addElement(page, 'task', 'Process_1');
+  await addElement(page, 'expandedSubProcess', 'Process_1');
+  await addElement(page, 'endEvent', 'Process_1');
+  await addElement(page, 'endEvent', 'Process_1');
+  await addElement(page, 'startEvent', 'transaction_1');
+
+  const attachmentOptions = () => page.locator('#shape-scope option').evaluateAll(options =>
+    options.map(option => option.value).filter(Boolean));
+  await page.locator('#shape-kind').selectOption('cancelEndEvent');
+  assert.deepEqual(await attachmentOptions(), ['transaction_1']);
+  await addElement(page, 'cancelEndEvent', 'transaction_1');
+  await page.locator('#shape-kind').selectOption('boundaryCancel');
+  assert.deepEqual(await attachmentOptions(), ['transaction_1']);
+  await addElement(page, 'boundaryCancel', 'transaction_1');
+  const rollback = page.locator('[data-bpmn-id="boundaryEvent_1"]');
+  const abort = page.locator('[data-bpmn-id="endEvent_3"]');
+  assert.equal(await rollback.locator('path.symbol.event-trigger').count(), 1);
+  assert.equal(await rollback.locator('ellipse.non-interrupting').count(), 0);
+  assert.equal(await abort.locator('path.filled-symbol.event-trigger').count(), 1);
+
+  await page.getByText('Connect elements', { exact: true }).click();
+  const flow = (source, target) => connect(page, 'sequenceFlow', source, target);
+  await flow('transaction_1', 'boundaryEvent_1');
+  await page.getByRole('status').filter({ hasText: 'cannot leave an end event or enter a start or boundary event' }).waitFor();
+  await flow('endEvent_3', 'endEvent_1');
+  await page.getByRole('status').filter({ hasText: 'cannot leave an end event or enter a start or boundary event' }).waitFor();
+  await flow('boundaryEvent_1', 'endEvent_3');
+  await page.getByRole('status').filter({ hasText: 'Sequence flows must stay within one process or subprocess' }).waitFor();
+  await flow('startEvent_1', 'transaction_1');
+  await flow('transaction_1', 'endEvent_1');
+  await flow('startEvent_2', 'endEvent_3');
+  await flow('boundaryEvent_1', 'task_1');
+  await flow('task_1', 'endEvent_2');
+
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent-choreography`);
+  const choreographyXml = await fs.readFile(path.join(__dirname, 'fixtures', 'chor-js', 'oneTask.bpmn'), 'utf8');
+  const exchange = await independent.evaluate(async ({ processXml, choreographyXml }) => {
+    const parser = new DOMParser();
+    const process = parser.parseFromString(processXml, 'application/xml');
+    const choreography = parser.parseFromString(choreographyXml, 'application/xml');
+    const diagram = process.getElementsByTagNameNS('http://www.omg.org/spec/BPMN/20100524/DI', 'BPMNDiagram')[0];
+    for (const element of choreography.documentElement.children) {
+      const imported = process.importNode(element, true);
+      if (imported.localName === 'BPMNDiagram') process.documentElement.append(imported);
+      else process.documentElement.insertBefore(imported, diagram);
+    }
+    const modeler = new window.ChorJS({ container: '#viewer' });
+    try {
+      await modeler.importXML(new XMLSerializer().serializeToString(process), 'Choreography');
+      const independentTask = modeler.get('elementRegistry').get('ChoreographyTask_Activity');
+      modeler.get('modeling').updateLabel(independentTask, 'Reviewed choreography');
+      return { diagram: diagram.getAttribute('id'), ...(await modeler.saveXML({ format: true })) };
+    } finally {
+      modeler.destroy();
+    }
+  }, { processXml: await download(page), choreographyXml });
+  assert.match(exchange.xml, /name="Reviewed choreography"/);
+  await independent.goto(`${origin}/independent`);
+  const checked = await independent.evaluate(async ({ xml, diagram }) => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      await viewer.importXML(xml, diagram);
+      const registry = viewer.get('elementRegistry');
+      const transaction = registry.get('transaction_1');
+      const cancellation = registry.get('endEvent_3');
+      const boundary = registry.get('boundaryEvent_1');
+      return {
+        transaction: transaction.businessObject.$type,
+        cancellation: [cancellation.parent.id, cancellation.businessObject.eventDefinitions[0].$type,
+          cancellation.incoming.map(edge => edge.source.id), cancellation.outgoing.length],
+        boundary: [boundary.host.id, boundary.businessObject.attachedToRef.id, boundary.businessObject.eventDefinitions[0].$type,
+          boundary.businessObject.cancelActivity, boundary.incoming.length, boundary.outgoing.map(edge => edge.target.id)],
+        normal: transaction.outgoing.map(edge => edge.target.id),
+        boundaryOnOutline: boundary.y + boundary.height / 2 === transaction.y + transaction.height
+      };
+    } finally {
+      viewer.destroy();
+    }
+  }, exchange);
+  assert.deepEqual(checked, {
+    transaction: 'bpmn:Transaction',
+    cancellation: ['transaction_1', 'bpmn:CancelEventDefinition', ['startEvent_2'], 0],
+    boundary: ['transaction_1', 'transaction_1', 'bpmn:CancelEventDefinition', true, 0, ['task_1']],
+    normal: ['endEvent_1'],
+    boundaryOnOutline: true
+  });
+  await page.locator('#open-file').setInputFiles({
+    name: 'transaction-and-choreography.bpmn', mimeType: 'application/xml', buffer: Buffer.from(exchange.xml)
+  });
+  await rollback.locator('path.event-trigger').waitFor();
+  await abort.locator('path.event-trigger').waitFor();
+  await page.locator('#open-file').setInputFiles(path.join(__dirname, 'fixtures', 'transaction-cancellation.bpmn'));
+  await page.locator('[data-bpmn-id="Rollback"] path.event-trigger').waitFor();
+  assert.match(await download(page), /<bpmn:eventDefinitionRef>CancelBookingDefinition<\/bpmn:eventDefinitionRef>/);
+});
+
+test('author and exchange a process compensation handler', async t => {
+  const page = await openEditor(t);
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await addElement(page, 'transaction', 'Process_1');
+  await addElement(page, 'startEvent', 'transaction_1');
+  await addElement(page, 'serviceTask', 'transaction_1');
+  await addElement(page, 'serviceTask', 'transaction_1');
+  await addElement(page, 'endEvent', 'transaction_1');
+  await addElement(page, 'boundaryCompensation', 'serviceTask_1');
+
+  const apply = () => page.getByRole('button', { name: 'Apply changes' }).click();
+  const compensated = page.locator('[name="compensation"]');
+  const reserve = page.locator('[data-bpmn-id="serviceTask_1"] .shape');
+  const handler = page.locator('[data-bpmn-id="serviceTask_2"]');
+  const boundary = page.locator('[data-bpmn-id="boundaryEvent_1"]');
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'startEvent_1', 'serviceTask_1');
+  await connect(page, 'sequenceFlow', 'serviceTask_1', 'endEvent_1');
+  await reserve.click();
+  await compensated.check();
+  await apply();
+  const outsideNormal = page.getByRole('status').filter({ hasText: 'Keep a compensation activity outside normal sequence flow' });
+  await outsideNormal.waitFor();
+  await connect(page, 'association', 'boundaryEvent_1', 'serviceTask_2');
+  await page.getByRole('status').filter({ hasText: 'Choose a marked compensation activity' }).waitFor();
+  await handler.locator('.shape').click();
+  await compensated.check();
+  await page.locator('[name="loop-kind"]').selectOption('standard');
+  await apply();
+  assert.equal(await handler.locator('.compensation-marker').count(), 1);
+  assert.equal(await handler.locator('.loop-marker.standard').count(), 1);
+  assert.equal(await boundary.locator('.event-trigger').count(), 1);
+  assert.equal(await boundary.locator('ellipse.non-interrupting').count(), 0);
+
+  await connect(page, 'association', 'serviceTask_2', 'boundaryEvent_1');
+  await page.getByRole('status').filter({ hasText: 'Start the compensation association at the boundary event' }).waitFor();
+  await connect(page, 'sequenceFlow', 'boundaryEvent_1', 'endEvent_1');
+  await page.getByRole('status').filter({ hasText: 'Use an association from a Compensation Boundary event' }).waitFor();
+  await connect(page, 'sequenceFlow', 'serviceTask_2', 'endEvent_1');
+  await outsideNormal.waitFor();
+  await connect(page, 'association', 'boundaryEvent_1', 'serviceTask_2');
+  assert.equal(await page.locator('[name="association-direction"]').inputValue(), 'One');
+  await handler.locator('.shape').click();
+  await compensated.uncheck();
+  await apply();
+  await page.getByRole('status').filter({ hasText: 'Remove the compensation association before clearing' }).waitFor();
+
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent`);
+  const checked = await independent.evaluate(async xml => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      await viewer.importXML(xml);
+      const registry = viewer.get('elementRegistry');
+      const catchEvent = registry.get('boundaryEvent_1');
+      const handler = registry.get('serviceTask_2');
+      const association = registry.get('association_1');
+      return {
+        attachment: [catchEvent.host.id, catchEvent.businessObject.eventDefinitions[0].$type],
+        handler: [handler.businessObject.isForCompensation, handler.businessObject.loopCharacteristics.$type,
+          handler.incoming.map(edge => edge.id), handler.outgoing.length],
+        link: [association.source.id, association.target.id, association.businessObject.associationDirection],
+        ...(await viewer.saveXML({ format: true }))
+      };
+    } finally {
+      viewer.destroy();
+    }
+  }, await download(page));
+  assert.deepEqual(checked.attachment, ['serviceTask_1', 'bpmn:CompensateEventDefinition']);
+  assert.deepEqual(checked.handler, [true, 'bpmn:StandardLoopCharacteristics', ['association_1'], 0]);
+  assert.deepEqual(checked.link, ['boundaryEvent_1', 'serviceTask_2', 'One']);
+  await page.locator('#open-file').setInputFiles({
+    name: 'compensation-exchange.bpmn', mimeType: 'application/xml', buffer: Buffer.from(checked.xml)
+  });
+  await handler.locator('.compensation-marker').waitFor();
+  await handler.locator('.shape').click();
+  assert.equal(await compensated.isChecked(), true);
+  await page.locator('#open-file').setInputFiles(path.join(__dirname, 'fixtures', 'transaction-compensation.bpmn'));
+  await page.locator('[data-bpmn-id="Compensation"] path.event-trigger').waitFor();
+  await page.locator('[data-bpmn-id="ReleaseRoom"] .compensation-marker').waitFor();
+  assert.match(await download(page), /<bpmn:eventDefinitionRef>UndoDefinition<\/bpmn:eventDefinitionRef>/);
+});
+
+test('exchange additional process tasks, complex branching and specialized subprocesses', async t => {
+  const page = await openEditor(t);
+  const apply = () => page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await addElement(page, 'manualTask', 'Process_1');
+  await addElement(page, 'complexGateway', 'Process_1');
+  await page.locator('[name="complex-activation"]').fill('$approvedCount >= 2');
+  await apply();
+  await addElement(page, 'eventSubProcess', 'Process_1');
+  await addElement(page, 'startEvent', 'subProcess_1');
+  await page.getByRole('status').filter({ hasText: 'needs one start event with a trigger' }).waitFor();
+  await addElement(page, 'signalStartEvent', 'subProcess_1');
+  await addElement(page, 'userTask', 'subProcess_1');
+  await addElement(page, 'messageStartEvent', 'subProcess_1');
+  await page.getByRole('status').filter({ hasText: 'needs one start event with a trigger' }).waitFor();
+  await addElement(page, 'adHocSubProcess', 'Process_1');
+  await page.locator('[name="ad-hoc-ordering"]').selectOption('Sequential');
+  await page.locator('[name="ad-hoc-completion"]').fill('$reviewed = true()');
+  await apply();
+  await addElement(page, 'endEvent', 'adHocSubProcess_1');
+  await page.getByRole('status').filter({ hasText: 'cannot contain start or end events' }).waitFor();
+  await addElement(page, 'businessRuleTask', 'adHocSubProcess_1');
+  await addElement(page, 'scriptTask', 'adHocSubProcess_1');
+  await page.locator('[name="script-format"]').fill('application/javascript');
+  await page.locator('[name="script-body"]').fill('orderStatus = "reviewed";');
+  await apply();
+  await addElement(page, 'transaction', 'Process_1');
+  await page.locator('[name="transaction-method"]').fill('##Store');
+  await apply();
+  await addElement(page, 'serviceTask', 'transaction_1');
+
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'manualTask_1', 'subProcess_1');
+  await page.getByRole('status').filter({ hasText: 'cannot have incoming or outgoing sequence flows' }).waitFor();
+  await connect(page, 'sequenceFlow', 'startEvent_1', 'userTask_1');
+  await connect(page, 'sequenceFlow', 'complexGateway_1', 'transaction_1');
+  await page.locator('[name="sequence-kind"]').selectOption('conditional');
+  await page.locator('[name="condition"]').fill('$hasCapacity = true()');
+  await apply();
+  assert.equal(await page.locator('.event-subprocess').count(), 1);
+  assert.equal(await page.locator('.transaction-outline').count(), 1);
+  assert.equal(await page.locator('.ad-hoc-marker').count(), 1);
+  const xml = await download(page);
+
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent`);
+  const output = await independent.evaluate(async xml => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      const { warnings } = await viewer.importXML(xml);
+      const registry = viewer.get('elementRegistry');
+      const model = id => registry.get(id).businessObject;
+      const script = model('scriptTask_1');
+      const adHoc = model('adHocSubProcess_1');
+      const event = model('subProcess_1');
+      const transaction = model('transaction_1');
+      return {
+        warnings: warnings.map(warning => warning.message),
+        script: [script.$type, script.scriptFormat, script.script],
+        kinds: [model('manualTask_1').$type, model('businessRuleTask_1').$type],
+        scopes: [event, adHoc, transaction].map(parent => parent.flowElements.map(element => element.id)),
+        event: [event.triggeredByEvent, model('startEvent_1').eventDefinitions[0].$type],
+        adHoc: [adHoc.ordering, adHoc.completionCondition.body],
+        transaction: transaction.method,
+        gateway: [model('complexGateway_1').activationCondition.body, model('sequenceFlow_2').conditionExpression.body],
+        expanded: viewer.getDefinitions().diagrams[0].plane.planeElement.filter(drawing =>
+          ['subProcess_1', 'adHocSubProcess_1', 'transaction_1'].includes(drawing.bpmnElement.id)).map(drawing => drawing.isExpanded),
+        exported: (await viewer.saveXML()).xml
+      };
+    } finally { viewer.destroy(); }
+  }, xml);
+  assert.deepEqual(output.warnings, []);
+  assert.deepEqual(output.script, ['bpmn:ScriptTask', 'application/javascript', 'orderStatus = "reviewed";']);
+  assert.deepEqual(output.kinds, ['bpmn:ManualTask', 'bpmn:BusinessRuleTask']);
+  assert.deepEqual(output.scopes, [['startEvent_1', 'userTask_1', 'sequenceFlow_1'], ['businessRuleTask_1', 'scriptTask_1'], ['serviceTask_1']]);
+  assert.deepEqual(output.event, [true, 'bpmn:SignalEventDefinition']);
+  assert.deepEqual(output.adHoc, ['Sequential', '$reviewed = true()']);
+  assert.equal(output.transaction, '##Store');
+  assert.deepEqual(output.gateway, ['$approvedCount >= 2', '$hasCapacity = true()']);
+  assert.deepEqual(output.expanded, [true, true, true]);
+  await page.locator('#open-file').setInputFiles({
+    name: 'extra-process-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(output.exported)
+  });
+  await page.locator('#document option:checked').filter({ hasText: 'extra-process-export.bpmn' }).waitFor({ state: 'attached' });
+  assert.equal(await page.locator('.transaction-outline').count(), 1);
+  assert.equal(await page.locator('.event-subprocess').count(), 1);
+  assert.equal(await page.locator('.ad-hoc-marker').count(), 1);
+});
+
+test('author and exchange every Analytic event palette variant', async t => {
+  const page = await openEditor(t);
+  const variants = [
+    ['messageStartEvent', 'StartEvent', 'Message'],
+    ['timerStartEvent', 'StartEvent', 'Timer'],
+    ['signalStartEvent', 'StartEvent', 'Signal'],
+    ['conditionalStartEvent', 'StartEvent', 'Conditional'],
+    ['messageEndEvent', 'EndEvent', 'Message'],
+    ['signalEndEvent', 'EndEvent', 'Signal'],
+    ['terminateEndEvent', 'EndEvent', 'Terminate'],
+    ['errorEndEvent', 'EndEvent', 'Error'],
+    ['escalationEndEvent', 'EndEvent', 'Escalation'],
+    ['messageCatch', 'IntermediateCatchEvent', 'Message'],
+    ['messageThrow', 'IntermediateThrowEvent', 'Message'],
+    ['timerCatch', 'IntermediateCatchEvent', 'Timer'],
+    ['signalCatch', 'IntermediateCatchEvent', 'Signal'],
+    ['signalThrow', 'IntermediateThrowEvent', 'Signal'],
+    ['escalationThrow', 'IntermediateThrowEvent', 'Escalation'],
+    ['conditionalCatch', 'IntermediateCatchEvent', 'Conditional'],
+    ['linkCatch', 'IntermediateCatchEvent', 'Link'],
+    ['linkThrow', 'IntermediateThrowEvent', 'Link'],
+    ['boundaryMessage', 'BoundaryEvent', 'Message', true],
+    ['boundaryMessageNonInterrupting', 'BoundaryEvent', 'Message', false],
+    ['boundaryTimer', 'BoundaryEvent', 'Timer', true],
+    ['boundaryTimerNonInterrupting', 'BoundaryEvent', 'Timer', false],
+    ['boundarySignal', 'BoundaryEvent', 'Signal', true],
+    ['boundarySignalNonInterrupting', 'BoundaryEvent', 'Signal', false],
+    ['boundaryConditional', 'BoundaryEvent', 'Conditional', true],
+    ['boundaryConditionalNonInterrupting', 'BoundaryEvent', 'Conditional', false],
+    ['boundaryError', 'BoundaryEvent', 'Error', true],
+    ['boundaryEscalationNonInterrupting', 'BoundaryEvent', 'Escalation', false]
+  ];
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await page.locator('#document option:checked').filter({ hasText: 'process.bpmn' }).waitFor({ state: 'attached' });
+  const authored = await page.evaluate(cases => {
+    const palette = document.getElementById('shape-kind');
+    const scope = document.getElementById('shape-scope');
+    const form = document.getElementById('shape-maker');
+    const props = document.getElementById('properties');
+    function add(type, context) {
+      palette.value = type;
+      palette.dispatchEvent(new Event('change'));
+      scope.value = context;
+      form.requestSubmit();
+      const selected = document.querySelector('#drawing .selected');
+      if (!selected) throw new Error(`Could not add ${type}: ${document.getElementById('status').textContent}`);
+      return selected.dataset.bpmnId;
+    }
+
+    return cases.map(([variant, kind, trigger]) => {
+      const attached = kind === 'BoundaryEvent' ? add('task', 'Process_1') : null;
+      const id = add(variant, attached ?? 'Process_1');
+      if (trigger === 'Timer') {
+        props.elements.namedItem('trigger-timer-kind').value = 'timeDuration';
+        props.elements.namedItem('trigger-expression').value = 'PT5M';
+        props.requestSubmit();
+      } else if (trigger === 'Conditional') {
+        props.elements.namedItem('trigger-expression').value = 'true()';
+        props.requestSubmit();
+      }
+      const element = document.querySelector(`#drawing [data-bpmn-id="${id}"]`);
+      return { id, attached, marker: element.querySelector('.event-trigger') !== null };
+    });
+  }, variants);
+  assert.equal(new Set(authored.map(element => element.id)).size, variants.length);
+  assert.ok(authored.every(element => element.marker));
+  const xml = await download(page);
+  const { BpmnModdle } = await import('bpmn-moddle');
+  const independent = new BpmnModdle();
+  const { rootElement: model, elementsById, warnings } = await independent.fromXML(xml);
+  assert.deepEqual(warnings, []);
+  for (const [index, [variant, kind, trigger, interrupting]] of variants.entries()) {
+    const { id, attached } = authored[index];
+    const event = elementsById[id];
+    const definition = event.eventDefinitions[0];
+    assert.equal(event.$type, `bpmn:${kind}`, variant);
+    assert.equal(definition.$type, `bpmn:${trigger}EventDefinition`, variant);
+    if (attached) {
+      assert.equal(event.attachedToRef.id, attached, variant);
+      assert.equal(event.cancelActivity ?? true, interrupting, variant);
+    }
+    if (trigger === 'Timer') assert.equal(definition.timeDuration.body, 'PT5M', variant);
+    if (trigger === 'Conditional') assert.equal(definition.condition.body, 'true()', variant);
+  }
+  const { xml: returned } = await independent.toXML(model);
+  await page.locator('#open-file').setInputFiles({
+    name: 'analytic-palette-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(returned)
+  });
+  await page.locator('#document option:checked').filter({ hasText: 'analytic-palette-export.bpmn' }).waitFor({ state: 'attached' });
+  for (const { id } of authored) assert.ok(await page.locator(`[data-bpmn-id="${id}"] .event-trigger`).count());
+});
+
+test('exchange edited and authored vertical lanes with independent modeling evidence', async t => {
+  const page = await openEditor(t);
+  const fixture = path.join(__dirname, 'fixtures', 'A.4.1.bpmn');
+  const laneId = 'sid-4F568BD0-1CB0-4F1C-8729-9DD775B5B37D';
+  await page.locator('#open-file').setInputFiles(fixture);
+  await page.locator(`[data-bpmn-id="${laneId}"]`).press('Enter');
+  const orientation = page.locator('[name="orientation"]');
+  assert.equal(await orientation.inputValue(), 'false');
+  await page.locator('[name="label"]').fill('Vertical intake lane');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  const edited = await download(page);
+  const { BpmnModdle } = await import('bpmn-moddle');
+  const independent = new BpmnModdle();
+  const original = await independent.fromXML(await fs.readFile(fixture, 'utf8'));
+  const exchanged = await independent.fromXML(edited);
+  assert.deepEqual(exchanged.warnings.map(warning => warning.message), original.warnings.map(warning => warning.message));
+  const lanePerspective = parsed => {
+    const lane = parsed.elementsById[laneId];
+    const drawing = parsed.rootElement.diagrams[0].plane.planeElement.find(shape => shape.bpmnElement === lane);
+    const { x, y, width, height } = drawing.bounds;
+    return { name: lane.name, horizontal: drawing.isHorizontal, bounds: [x, y, width, height],
+      members: lane.flowNodeRef.map(node => node.id) };
+  };
+  assert.deepEqual(lanePerspective(exchanged), { ...lanePerspective(original), name: 'Vertical intake lane' });
+  const { xml: returned } = await independent.toXML(exchanged.rootElement);
+  await page.locator('#open-file').setInputFiles({
+    name: 'vertical-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(returned)
+  });
+  await page.locator('#document option:checked').filter({ hasText: 'vertical-export.bpmn' }).waitFor({ state: 'attached' });
+  await page.locator(`[data-bpmn-id="${laneId}"]`).press('Enter');
+  assert.equal(await orientation.inputValue(), 'false');
+  assert.equal(await page.locator('[name="label"]').inputValue(), 'Vertical intake lane');
+
+  await page.locator('#new-type').selectOption('collaboration');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await page.locator('#document option:checked').filter({ hasText: 'collaboration.bpmn' }).waitFor({ state: 'attached' });
+  await addElement(page, 'participant');
+  await orientation.selectOption('false');
+  await page.locator('[name="process"]').selectOption('?new');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await addElement(page, 'lane', 'Process_1');
+  assert.equal(await orientation.inputValue(), 'false');
+  const authored = await independent.fromXML(await download(page));
+  assert.deepEqual(authored.warnings, []);
+  const shapes = authored.rootElement.diagrams[0].plane.planeElement;
+  assert.deepEqual(shapes.map(drawing => [drawing.bpmnElement.id, drawing.isHorizontal]),
+    [['participant_1', false], ['lane_1', false]]);
+});
