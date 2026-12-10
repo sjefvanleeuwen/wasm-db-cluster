@@ -1595,6 +1595,9 @@ test('exchange analytic flow conditions, loop markers and event-based gateway se
   await page.locator('[name="loop-completion"]').fill('$finished = true()');
   await apply();
   await addElement(page, 'receiveTask', 'Process_1');
+  await page.locator('[name="loop-kind"]').selectOption('parallel');
+  await page.locator('[name="loop-cardinality"]').fill('3');
+  await apply();
   await addElement(page, 'receiveTask', 'Process_1');
   await addElement(page, 'eventBasedGateway', 'Process_1');
   await page.locator('[name="event-gateway-type"]').selectOption('Parallel');
@@ -1626,6 +1629,7 @@ test('exchange analytic flow conditions, loop markers and event-based gateway se
   await connect(page, 'sequenceFlow', 'inclusiveGateway_1', 'eventBasedGateway_1');
   await page.getByRole('status').filter({ hasText: 'cannot have an incoming' }).waitFor();
   assert.equal(await page.locator('.loop-marker.standard').count(), 1);
+  assert.equal(await page.locator('.loop-marker.parallel').count(), 1);
   assert.equal(await page.locator('.loop-marker.sequential').count(), 1);
   assert.equal(await page.locator('.flow-marker.default').count(), 1);
   assert.equal(await page.locator('[data-bpmn-id="inclusiveGateway_1"] .symbol').count(), 1);
@@ -1642,16 +1646,19 @@ test('exchange analytic flow conditions, loop markers and event-based gateway se
       const eventGateway = activity('eventBasedGateway_1');
       const send = activity('sendTask_1');
       const receive = activity('receiveTask_1');
+      const parallel = activity('receiveTask_2');
       const condition = activity('sequenceFlow_1').conditionExpression;
       return {
         warnings: warnings.map(warning => warning.message),
         gateway: [eventGateway.eventGatewayType, eventGateway.instantiate],
         flow: [activity('exclusiveGateway_1').default.id, condition.$type, condition.body],
         activities: [send.$type, send.loopCharacteristics.$type, send.documentation[0].text,
-          receive.$type, receive.loopCharacteristics.$type, receive.loopCharacteristics.isSequential],
+          receive.$type, receive.loopCharacteristics.$type, receive.loopCharacteristics.isSequential,
+          parallel.$type, parallel.loopCharacteristics.$type, parallel.loopCharacteristics.isSequential],
         authoredDetails: [activity('exclusiveGateway_1').gatewayDirection, send.implementation, send.loopCharacteristics.loopCondition.body,
-          receive.loopCharacteristics.loopCardinality.body, receive.loopCharacteristics.completionCondition.body],
-        notation: ['sendTask_1', 'inclusiveGateway_1', 'eventBasedGateway_1'].map(id =>
+          receive.loopCharacteristics.loopCardinality.body, receive.loopCharacteristics.completionCondition.body,
+          parallel.loopCharacteristics.loopCardinality.body],
+        notation: ['sendTask_1', 'inclusiveGateway_1', 'eventBasedGateway_1', 'receiveTask_2'].map(id =>
           registry.getGraphics(id).querySelectorAll('path, circle').length),
         exported: (await viewer.saveXML()).xml
       };
@@ -1661,15 +1668,17 @@ test('exchange analytic flow conditions, loop markers and event-based gateway se
   assert.deepEqual(evidence.gateway, ['Parallel', true]);
   assert.deepEqual(evidence.flow, ['sequenceFlow_2', 'bpmn:FormalExpression', expression]);
   assert.deepEqual(evidence.activities, ['bpmn:SendTask', 'bpmn:StandardLoopCharacteristics',
-    'Send confirmation through the order service.', 'bpmn:ReceiveTask', 'bpmn:MultiInstanceLoopCharacteristics', true]);
-  assert.deepEqual(evidence.authoredDetails, ['Diverging', '##WebService', '$remaining > 0', '$count', '$finished = true()']);
+    'Send confirmation through the order service.', 'bpmn:ReceiveTask', 'bpmn:MultiInstanceLoopCharacteristics', true,
+    'bpmn:ReceiveTask', 'bpmn:MultiInstanceLoopCharacteristics', false]);
+  assert.deepEqual(evidence.authoredDetails, ['Diverging', '##WebService', '$remaining > 0', '$count', '$finished = true()', '3']);
   assert.ok(evidence.notation.every(count => count > 0));
   await page.locator('#open-file').setInputFiles({
     name: 'analytic-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(evidence.exported)
   });
   await page.locator('#document option:checked').filter({ hasText: 'analytic-export.bpmn' }).waitFor({ state: 'attached' });
   assert.equal(await page.locator('.flow-marker.default').count(), 1);
-  assert.equal(await page.locator('.loop-marker').count(), 2);
+  assert.equal(await page.locator('.loop-marker').count(), 3);
+  assert.equal(await page.locator('.loop-marker.parallel').count(), 1);
 });
 
 test('exchange analytic event definitions and non-interrupting boundary attachments', async t => {
