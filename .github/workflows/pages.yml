@@ -22,6 +22,7 @@ on:
       - 'workflow/replicated_*.hpp'
       - 'workflow/replicated_*.inc'
       - 'workflow/native_*.inc'
+      - 'raft-node.cpp'
       - 'analytics_profile.py'
       - '.github/workflows/pages.yml'
   workflow_run:
