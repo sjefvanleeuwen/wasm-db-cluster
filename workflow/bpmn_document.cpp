@@ -417,6 +417,22 @@ BpmnInspection BpmnBundle::inspect() const {
      }
     }
    }
+   if (semantic(node,"startEvent") && (semantic(node->parent,"choreography") || semantic(node->parent,"subChoreography"))) {
+    std::size_t count=0;
+    bool alternatives=true;
+    for (auto* definition=node->children; definition; definition=definition->next) {
+     if (!in_namespace(definition,model_namespace)) continue;
+     const std::string kind=reinterpret_cast<const char*>(definition->name);
+     const bool reference=semantic(definition,"eventDefinitionRef");
+     if (!reference && (kind.size()<15 || kind.compare(kind.size()-15,15,"EventDefinition")!=0)) continue;
+     ++count;
+     auto* target=reference ? target_of(definition,trim_space(content(definition))) : definition;
+     if (!semantic(target,"signalEventDefinition") && !semantic(target,"timerEventDefinition")) alternatives=false;
+    }
+    const auto parallel=trim_space(property(node,"parallelMultiple"));
+    if (count>1 && (!alternatives || parallel=="true" || parallel=="1"))
+     issue("invalid-choreography-multiple-start","Use timer or signal alternatives that can each start the choreography");
+   }
    if (semantic(node,"collaboration")) {
     std::set<xmlNode*> included;
     std::map<xmlNode*,xmlNode*> pool_mappings;

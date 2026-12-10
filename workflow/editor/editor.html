@@ -229,6 +229,12 @@
         <label id="trigger-expression" hidden>Trigger expression <textarea name="trigger-expression" rows="2"></textarea></label>
         <label id="trigger-reference" hidden>Event reference <input name="trigger-reference"></label>
         <label id="trigger-link" hidden>Link name <input name="trigger-link"></label>
+        <fieldset id="multiple-start" hidden>
+          <legend>Alternative start triggers</legend>
+          <label>Trigger type <select name="multiple-start-type"><option value="timer">Timers</option><option value="signal">Signals</option></select></label>
+          <div id="multiple-start-rows"></div>
+          <button type="button" id="multiple-start-add">Add alternative</button>
+        </fieldset>
         <details>
           <summary>Documentation</summary>
           <label>Documentation text <textarea name="documentation" rows="2"></textarea></label>

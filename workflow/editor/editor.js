@@ -158,6 +158,9 @@
       case 'link':
         group.append(svg('path', { d: 'M -9,-3 H 0 V -8 L 9,0 L 0,8 V 3 H -9 Z', class: solid, transform }));
         break;
+      case 'multiple':
+        group.append(svg('path', { d: 'M 0,-10 L 9,-3 L 6,8 H -6 L -9,-3 Z', class: outline, transform }));
+        break;
       case 'error':
         group.append(svg('path', { d: 'M 0,-9 L -9,1 H -1 L -4,9 L 9,-3 H 1 Z', class: solid, transform }));
         break;
@@ -581,6 +584,8 @@
       control('trigger-expression').hidden = eventProperties.trigger !== 'conditional' && !eventProperties.expressionType;
       field('trigger-reference').value = eventProperties.ref ?? '';
       field('trigger-link').value = eventProperties.linkName ?? '';
+      control('multiple-start').hidden = !eventProperties.multiple;
+      if (eventProperties.multiple) showMultipleStart(eventProperties.multiple);
       field('documentation').value = documentModel.child(entry.model, documentModel.MODEL, 'documentation')?.textContent ?? '';
     }
     if (draw) render();
@@ -611,6 +616,49 @@
   function fillBandMultiplicity(side, participant) {
     const cardinality = choreography.multiplicity(participant);
     for (const [key, value] of Object.entries(cardinality)) field(`choreography-${side}-${key}`).value = value;
+  }
+
+  function readMultipleStart() {
+    const type = field('multiple-start-type').value;
+    const rows = [...control('multiple-start-rows').children].map(row => ({
+      kind: row.querySelector('select')?.value ?? '', value: row.querySelector('input').value, source: row.dataset.source
+    }));
+    return { type, rows };
+  }
+
+  function showMultipleStart(values) {
+    field('multiple-start-type').value = values.type;
+    const timers = values.type === 'timer';
+    control('multiple-start-rows').replaceChildren(...values.rows.map((item, index) => {
+      const row = document.createElement('div');
+      row.className = 'choreography-member';
+      if (item.source !== undefined) row.dataset.source = item.source;
+      if (timers) {
+        const label = document.createElement('label');
+        label.textContent = `Timer ${index + 1} kind`;
+        const select = document.createElement('select');
+        select.append(option('', 'Unspecified'), option('timeDate', 'Date'), option('timeDuration', 'Duration'), option('timeCycle', 'Cycle'));
+        select.value = item.kind;
+        label.append(select);
+        row.append(label);
+      }
+      const label = document.createElement('label');
+      label.textContent = timers ? `Timer ${index + 1} expression` : `Signal ${index + 1} reference`;
+      const input = document.createElement('input');
+      input.value = item.value;
+      label.append(input);
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = 'Remove alternative';
+      remove.disabled = values.rows.length <= 2;
+      remove.addEventListener('click', () => {
+        const current = readMultipleStart();
+        current.rows.splice(index, 1);
+        showMultipleStart(current);
+      });
+      row.append(label, remove);
+      return row;
+    }));
   }
 
   function readChoreography() {
@@ -1244,6 +1292,15 @@
   field('trigger-timer-kind').addEventListener('change', () => {
     control('trigger-expression').hidden = !field('trigger-timer-kind').value;
   });
+  field('multiple-start-type').addEventListener('change', () => {
+    const values = readMultipleStart();
+    showMultipleStart({ type: values.type, rows: values.rows.map(() => ({ kind: '', value: '' })) });
+  });
+  control('multiple-start-add').addEventListener('click', () => {
+    const values = readMultipleStart();
+    values.rows.push({ kind: '', value: '' });
+    showMultipleStart(values);
+  });
   field('message').addEventListener('change', refreshMessageName);
   field('service-operation').addEventListener('input', refreshServiceBinding);
   field('loop-kind').addEventListener('change', refreshLoopFields);
@@ -1311,6 +1368,8 @@
       if (sequence) authoring.verifySequenceProperties(entry, field('sequence-kind').value, field('condition').value);
       if (eventGateway) authoring.verifyEventGateway(current, entry.model, gatewayType, instantiate);
       if (eventProperties.definition) events.verifyProperties(current, documents, eventProperties, eventChanges);
+      const multipleStart = eventProperties.multiple && readMultipleStart();
+      if (multipleStart) events.verifyMultipleStart(current, documents, entry.model, multipleStart);
       choreography.verifyTimerEdit(entry, eventProperties, eventChanges);
       choreography.verifyLinkEdit(entry, eventProperties, eventChanges);
       const typeChanged = typed && executable.validateType(current, documents, typed, structure);
@@ -1417,6 +1476,7 @@
       }
       if (eventGateway) authoring.setEventGateway(entry.model, gatewayType, instantiate);
       if (eventProperties.definition) events.setProperties(eventProperties, eventChanges);
+      if (multipleStart) events.writeMultipleStart(entry.model, multipleStart);
       if (eventProperties.trigger === 'link' && choreography.isScope(entry.model.parentElement))
         authoring.applyChoreographyLinks(entry, eventProperties.linkName, eventChanges.linkName.trim());
       if (typeChanged) executable.setType(current, typed, structure);

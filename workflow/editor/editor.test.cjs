@@ -353,6 +353,52 @@ test('model choreography catch events and enforce relative timer visibility', as
   assert.match(profile.exported, /<bpmn:timeDate[^>]*>2027-01-01T10:00:00Z<\/bpmn:timeDate>/);
 });
 
+test('exchange multiple choreography starts with timer or signal alternatives', async t => {
+  const page = await openEditor(t);
+  await page.locator('#new-type').selectOption('choreography');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await addElement(page, 'choreographyMultipleStart');
+  const shape = page.locator('[data-bpmn-id="startEvent_1"]');
+  assert.equal(await shape.locator('.event-trigger').count(), 1);
+  const type = page.locator('#multiple-start select[name="multiple-start-type"]');
+  await type.waitFor();
+  assert.equal(await type.inputValue(), 'timer');
+  await page.getByLabel('Timer 1 kind').selectOption('timeDate');
+  await page.getByLabel('Timer 1 expression').fill('2027-01-01T10:00:00Z');
+  await page.getByLabel('Timer 2 kind').selectOption('timeCycle');
+  await page.getByLabel('Timer 2 expression').fill('R3/PT5M');
+  await page.getByRole('button', { name: 'Add alternative' }).click();
+  await page.getByLabel('Timer 3 kind').selectOption('timeDuration');
+  await page.getByLabel('Timer 3 expression').fill('PT10M');
+  await page.getByRole('button', { name: 'Remove alternative' }).nth(1).click();
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  const { BpmnModdle } = await import('bpmn-moddle');
+  const moddle = new BpmnModdle();
+  const { rootElement, warnings } = await moddle.fromXML(await download(page));
+  assert.deepEqual(warnings, []);
+  const choreography = rootElement.rootElements.find(node => node.$type === 'bpmn:Choreography');
+  const start = choreography.flowElements.find(node => node.id === 'startEvent_1');
+  assert.equal(start.parallelMultiple, false);
+  assert.deepEqual(start.eventDefinitions.map(node => node.timeDate?.body ?? node.timeDuration?.body), ['2027-01-01T10:00:00Z', 'PT10M']);
+  rootElement.rootElements.unshift(moddle.create('bpmn:Signal', { id: 'QuoteReady', name: 'Quote ready' }),
+    moddle.create('bpmn:Signal', { id: 'OrderReady', name: 'Order ready' }));
+  const { xml: independent } = await moddle.toXML(rootElement, { format: true });
+  await page.locator('#open-file').setInputFiles({ name: 'multiple-start-roundtrip.bpmn', mimeType: 'application/xml', buffer: Buffer.from(independent) });
+  await shape.locator('.shape').click();
+  assert.equal(await page.getByLabel('Timer 2 expression').inputValue(), 'PT10M');
+  await type.selectOption('signal');
+  await page.getByLabel('Signal 1 reference').fill('MissingSignal');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('status').filter({ hasText: 'Enter a signal ID or QName from the bundle.' }).waitFor();
+  await page.getByLabel('Signal 1 reference').fill('QuoteReady');
+  await page.getByLabel('Signal 2 reference').fill('OrderReady');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  const signals = await moddle.fromXML(await download(page));
+  assert.deepEqual(signals.warnings, []);
+  assert.deepEqual(signals.rootElement.rootElements.find(node => node.$type === 'bpmn:Choreography')
+    .flowElements[0].eventDefinitions.map(node => node.signalRef.id), ['QuoteReady', 'OrderReady']);
+});
+
 test('model choreography event-based gateway branches with shared roles', async t => {
   const page = await openEditor(t);
   await page.locator('#new-type').selectOption('choreography');

@@ -7,6 +7,7 @@ const BpmnEditorEvents = (() => {
     timerStartEvent: ['Timer start event', 'startEvent', 'timer'],
     signalStartEvent: ['Signal start event', 'startEvent', 'signal'],
     conditionalStartEvent: ['Conditional start event', 'startEvent', 'conditional'],
+    choreographyMultipleStart: ['Multiple start event', 'startEvent', 'multiple'],
     messageEndEvent: ['Message end event', 'endEvent', 'message'],
     signalEndEvent: ['Signal end event', 'endEvent', 'signal'],
     terminateEndEvent: ['Terminate end event', 'endEvent', 'terminate'],
@@ -38,6 +39,7 @@ const BpmnEditorEvents = (() => {
   const triggers = new Set(Object.values(types).map(([, , trigger]) => trigger));
   const timerKinds = ['timeDate', 'timeDuration', 'timeCycle'];
   const declarationTypes = new Set(['message', 'signal', 'error', 'escalation']);
+  const multipleStartTypes = new Set(['timer', 'signal']);
 
   function isEvent(node) {
     return node?.namespaceURI === MODEL && semanticTypes.has(node.localName);
@@ -47,18 +49,27 @@ const BpmnEditorEvents = (() => {
     if (!isEvent(model)) return null;
     const inline = Array.from(model.children).filter(node => node.namespaceURI === MODEL && node.localName.endsWith('EventDefinition'));
     const refs = children(model, MODEL, 'eventDefinitionRef');
-    const count = inline.length + refs.length;
-    const definition = inline[0] ?? (refs.length ? resolve(document, refs[0], refs[0].textContent) : null);
-    const trigger = definition?.localName.replace(/EventDefinition$/, '') ?? '';
+    const definitions = [...inline, ...refs.map(ref => resolve(document, ref, ref.textContent))];
+    const count = definitions.length;
+    const multiple = count > 1 && model.localName === 'startEvent' && model.parentElement.namespaceURI === MODEL &&
+      ['choreography', 'subChoreography'].includes(model.parentElement.localName) &&
+      !['true', '1'].includes(attribute(model, 'parallelMultiple')) && definitions.every(definition => multipleStartTypes.has(triggerFor(definition)));
+    const definition = definitions[0];
+    const trigger = multiple ? 'multiple' : triggerFor(definition);
     return {
       trigger,
       definition,
-      known: count === 0 || count === 1 && triggers.has(trigger),
+      known: multiple || count === 0 || count === 1 && trigger !== 'multiple' && triggers.has(trigger),
+      multiple: multiple ? definitions : null,
       throwing: ['endEvent', 'intermediateThrowEvent'].includes(model.localName),
       boundary: model.localName === 'boundaryEvent',
       nonInterrupting: model.localName === 'boundaryEvent' ? trigger !== 'compensate' && ['false', '0'].includes(attribute(model, 'cancelActivity'))
         : model.localName === 'startEvent' && ['false', '0'].includes(attribute(model, 'isInterrupting'))
     };
+  }
+
+  function triggerFor(definition) {
+    return definition?.localName.replace(/EventDefinition$/, '') ?? '';
   }
 
   function writeExpression(definition, key, value) {
@@ -73,6 +84,11 @@ const BpmnEditorEvents = (() => {
   }
 
   function createDefinition(model, trigger) {
+    if (trigger === 'multiple') {
+      createDefinition(model, 'timer');
+      createDefinition(model, 'timer');
+      return;
+    }
     const definition = model.appendChild(create(model, MODEL, 'bpmn', `${trigger}EventDefinition`));
     if (trigger === 'conditional') writeExpression(definition, 'condition', '');
     if (trigger === 'link') definition.setAttribute('name', 'Link');
@@ -80,6 +96,16 @@ const BpmnEditorEvents = (() => {
 
   function editorProperties(document, model) {
     const event = descriptor(document, model);
+    if (event?.multiple) {
+      const type = triggerFor(event.definition);
+      if (event.multiple.every(node => node.parentElement === model && triggerFor(node) === type)) return { multiple: {
+        type, rows: event.multiple.map((node, source) => {
+          const kind = timerKinds.find(key => child(node, MODEL, key)) ?? '';
+          return { kind, source, value: type === 'timer' ? child(node, MODEL, kind)?.textContent ?? '' : attribute(node, 'signalRef') };
+        })
+      } };
+      return {};
+    }
     if (event?.definition?.parentElement !== model) return {};
     const { trigger, definition } = event;
     const expressionType = trigger === 'timer'
@@ -116,6 +142,29 @@ const BpmnEditorEvents = (() => {
     }
   }
 
+  function verifyMultipleStart(document, documents, model, values) {
+    if (!multipleStartTypes.has(values.type) || values.rows.length < 2) throw new Error('Provide at least two timer or signal alternatives.');
+    for (const row of values.rows) {
+      if (values.type === 'timer') {
+        if (row.kind && !timerKinds.includes(row.kind)) throw new Error('Choose a timer kind for each alternative.');
+      } else if (row.value && BpmnEditorDocument.resolveImported(document, documents, model, row.value.trim())?.localName !== 'signal')
+        throw new Error('Enter a signal ID or QName from the bundle.');
+    }
+  }
+
+  function writeMultipleStart(model, values) {
+    const same = children(model, MODEL, `${values.type}EventDefinition`);
+    const other = values.type === 'timer' ? 'signal' : 'timer';
+    children(model, MODEL, `${other}EventDefinition`).forEach(node => node.remove());
+    const retained = new Set();
+    for (const row of values.rows) {
+      const definition = same[row.source] ?? model.appendChild(create(model, MODEL, 'bpmn', `${values.type}EventDefinition`));
+      retained.add(definition);
+      setProperties({ definition, trigger: values.type }, { expressionType: row.kind, expression: row.value, ref: row.value.trim() });
+    }
+    for (const definition of same) if (!retained.has(definition)) definition.remove();
+  }
+
   function isEventGatewayTarget(document, target, siblingTargets) {
     const type = target.localName;
     const trigger = descriptor(document, target)?.trigger;
@@ -129,5 +178,6 @@ const BpmnEditorEvents = (() => {
       mix === 'message' && candidate?.localName === 'receiveTask'));
   }
 
-  return { types, isEvent, descriptor, createDefinition, editorProperties, verifyProperties, setProperties, isEventGatewayTarget };
+  return { types, isEvent, descriptor, createDefinition, editorProperties, verifyProperties, setProperties, isEventGatewayTarget,
+    verifyMultipleStart, writeMultipleStart };
 })();

@@ -48,11 +48,12 @@ const BpmnEditorAuthoring = (() => {
     'inclusiveGateway', 'eventBasedGateway', 'complexGateway', 'choreographyTask', 'subChoreography', 'callChoreography']);
   const choreographyTypes = new Set(['choreographyTask', 'expandedSubChoreography', 'collapsedSubChoreography', 'callChoreography']);
   const choreographyOnlyBoundaries = new Set(['boundaryCancel', 'boundaryCompensation']);
+  const choreographyOnly = new Set([...choreographyTypes, ...choreographyOnlyBoundaries, 'choreographyMultipleStart']);
   const choreographyBandTriggers = new Set(['message', 'cancel', 'compensate']);
   const choreographyBoundaries = new Set(['boundaryMessage', 'boundaryMessageNonInterrupting', 'boundaryTimer',
     'boundaryTimerNonInterrupting', 'boundarySignal', 'boundarySignalNonInterrupting', 'boundaryConditional',
     'boundaryConditionalNonInterrupting', ...choreographyOnlyBoundaries]);
-  const choreographyPalette = new Set(['startEvent', 'endEvent', 'timerStartEvent', 'signalStartEvent', 'conditionalStartEvent',
+  const choreographyPalette = new Set(['startEvent', 'endEvent', 'timerStartEvent', 'signalStartEvent', 'conditionalStartEvent', 'choreographyMultipleStart',
     'timerCatch', 'signalCatch', 'conditionalCatch', 'linkCatch', 'linkThrow', 'terminateEndEvent', ...choreographyTypes, 'exclusiveGateway', 'parallelGateway',
     'eventBasedGateway', 'textAnnotation', ...choreographyBoundaries]);
   const artifacts = new Set(['association', 'textAnnotation', 'group']);
@@ -436,7 +437,7 @@ const BpmnEditorAuthoring = (() => {
         ...entries.filter(entry => choreography.isSub(entry.model) && choreography.expanded(entry) && linked.some(model => model.contains(entry.model)))
           .map(entry => [entry.id, semanticName(entry.model)]));
     }
-    if (choreographyTypes.has(shapeKind)) return choices;
+    if (choreographyOnly.has(shapeKind)) return choices;
     if (local(scope, 'process') || isSubProcess(scope) || (isCollaboration(scope) && artifacts.has(shapeKind)))
       choices.push([indexId(scope), semanticName(scope)]);
     for (const entry of entries) {
@@ -457,10 +458,10 @@ const BpmnEditorAuthoring = (() => {
     const { scope } = diagramScope(document, diagramIndex);
     if (choreography.isScope(scope)) return Object.entries(types).filter(([type]) => choreographyPalette.has(type));
     if (local(scope, 'globalConversation')) return [['participant', types.participant]];
-    if (isCollaboration(scope)) return Object.entries(types).filter(([type]) => (!choreographyTypes.has(type) && !choreographyOnlyBoundaries.has(type)) ||
+    if (isCollaboration(scope)) return Object.entries(types).filter(([type]) => !choreographyOnly.has(type) ||
       linkedChoreographies(document, scope).length);
     if (local(scope, 'process') || isSubProcess(scope)) return Object.entries(types).filter(([type]) =>
-      type !== 'participant' && !choreographyTypes.has(type) && !choreographyOnlyBoundaries.has(type) && !conversations.has(type));
+      type !== 'participant' && !choreographyOnly.has(type) && !conversations.has(type));
     return [];
   }
 

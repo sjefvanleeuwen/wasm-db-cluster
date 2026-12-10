@@ -293,6 +293,23 @@ int main(int argc,char** argv) {
   check(has_issue(false_cancel.inspect().diagnostics,"CancelBooking","invalid-choreography-cancel-mode"),
         "A choreography cancellation must interrupt its attached activity");
 
+  const std::string multiple_start_file="choreography-multiple-start.bpmn";
+  const auto multiple=BpmnBundle::read(choreography_path.parent_path()/multiple_start_file,"choreography-multiple-start");
+  const auto multiple_model=multiple.inspect();
+  check(multiple_model.diagnostics.empty() &&
+        resolves(multiple_model,multiple_start_file,"QuoteSignal","signalRef",multiple_start_file,"QuoteReady") &&
+        resolves(multiple_model,multiple_start_file,"OrderSignal","signalRef",multiple_start_file,"OrderReady"),
+        "A multiple choreography start should accept independent timer or signal alternatives");
+  auto parallel_start=multiple.xml_documents().at(multiple_start_file);
+  const auto start=parallel_start.find("id=\"ScheduledStart\"");
+  check(start!=std::string::npos,"Expected the scheduled alternatives in the multiple-start fixture");
+  parallel_start.insert(start,"parallelMultiple=\"true\" ");
+  const auto parallel_file=scratch.directory/"choreography-multiple-start-parallel.bpmn";
+  std::ofstream(parallel_file,std::ios::binary)<<parallel_start;
+  const auto rejected_parallel=BpmnBundle::read(parallel_file,"choreography-multiple-start-parallel");
+  check(has_issue(rejected_parallel.inspect().diagnostics,"ScheduledStart","invalid-choreography-multiple-start"),
+        "A multiple choreography start must accept any one of its triggers instead of waiting for all of them");
+
   std::cout<<"PASS: native BPMN document export, local imports, ID and QName resolution, DI and extensions, and draft versus deployment\n";
  } catch (const std::exception& e) {
   std::cerr<<e.what()<<'\n';
