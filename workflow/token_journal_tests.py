@@ -38,12 +38,13 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     ontology_data = json.dumps(ontology, separators=(',', ':')).encode()
     ontology_parts = [ontology_data[i:i+96].hex() for i in range(0, len(ontology_data), 96)]
     request({'op': 'ontologyDraft', 'tenant': 'A', 'catalog': 'impact-procurement', 'version': 'v1',
-             'draft': 'impact-procurement-v1', 'parts': len(ontology_parts), 'source': 'urn:test:token-impact'})
+             'draft': 'impact-procurement-v1', 'parts': len(ontology_parts), 'source': 'urn:test:token-impact',
+             'ik': 'token-impact-ontology-draft'})
     for index, chunk in enumerate(ontology_parts):
         request({'op': 'ontologyPart', 'tenant': 'A', 'draft': 'impact-procurement-v1',
-                 'index': index, 'hex': chunk})
+                 'index': index, 'hex': chunk, 'ik': f'token-impact-ontology-part-{index}'})
     for op in ('ontologyValidate', 'ontologyReview', 'ontologyPublish'):
-        request({'op': op, 'tenant': 'A', 'draft': 'impact-procurement-v1'})
+        request({'op': op, 'tenant': 'A', 'draft': 'impact-procurement-v1', 'ik': f'token-impact-{op}'})
     def deploy(file, definition, draft, bindings=None):
         raw = subprocess.check_output([executor, '--package', str(fixtures / file), 'v1']).strip()
         package = json.loads(raw)
