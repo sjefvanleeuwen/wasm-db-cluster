@@ -17,7 +17,7 @@ export async function readText(stream, limit) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-export function gateway(origin, bearer, ca) {
+export function gateway(origin, bearer, ca, requestLimit = 256) {
   const endpoint = new URL('/v1/execute', origin);
   if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password) {
     throw new TypeError('RaftDB requires an HTTPS origin without embedded credentials');
@@ -25,7 +25,7 @@ export function gateway(origin, bearer, ca) {
   if (!/^Bearer [A-Za-z0-9._-]{1,16384}$/.test(bearer)) throw new TypeError('Invalid RaftDB bearer credential');
   let requests = 0;
   return command => new Promise((resolve, reject) => {
-    if (++requests > 256) return reject(new Error('Request exceeds its RaftDB call budget'));
+    if (++requests > requestLimit) return reject(new Error('Request exceeds its RaftDB call budget'));
     const body = JSON.stringify(command);
     const size = Buffer.byteLength(body);
     if (size > 65536) return reject(new GatewayError(413));

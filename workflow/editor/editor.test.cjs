@@ -17,6 +17,7 @@ const routes = new Map([
   ['/events.js', ['events.js', 'text/javascript']],
   ['/executable.js', ['executable.js', 'text/javascript']],
   ['/editor.css', ['editor.css', 'text/css']],
+  ['/workflow-bindings.js', ['workflow-bindings.js', 'text/javascript']],
   ['/viewer.js', [require.resolve('bpmn-js/dist/bpmn-viewer.development.js'), 'text/javascript']],
   ['/choreography-viewer.js', [require.resolve('chor-js/dist/chor-js-modeler.development.js'), 'text/javascript']]
 ]);

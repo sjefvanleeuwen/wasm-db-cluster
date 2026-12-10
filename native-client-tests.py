@@ -20,6 +20,7 @@ with tempfile.TemporaryDirectory() as d:
     def openssl(*args):subprocess.run(['openssl',*map(str,args)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     openssl('req','-x509','-newkey','rsa:2048','-nodes','-days','2','-subj','/CN=Test CA','-keyout',p/'ca.key','-out',p/'ca.pem')
     graphql_test = '--ontology-graphql' in sys.argv[2:]
+    workflow_editor_test = '--workflow-publication' in sys.argv[2:] or '--ontology-catalog' in sys.argv[2:]
     memory_mcp = '--ontology-memory' in sys.argv[2:] and '--mcp' in sys.argv[2:]
     impact_mcp = '--ontology-impact' in sys.argv[2:] and '--mcp' in sys.argv[2:]
     workflow_mcp = '--workflow-mcp' in sys.argv[2:]
@@ -27,7 +28,7 @@ with tempfile.TemporaryDirectory() as d:
     for i in range(3):
         openssl('req','-newkey','rsa:2048','-nodes','-subj',f'/CN=node{i}','-keyout',p/f'node{i}.key','-out',p/f'node{i}.csr')
         extra = []
-        if vault_fixture or graphql_test or memory_mcp or impact_mcp or workflow_mcp:
+        if vault_fixture or graphql_test or memory_mcp or impact_mcp or workflow_mcp or workflow_editor_test:
             extensions = p/'gateway.cnf'
             extensions.write_text('subjectAltName=IP:127.0.0.1\n')
             extra = ['-extfile', extensions]
@@ -94,7 +95,10 @@ with tempfile.TemporaryDirectory() as d:
         submit('secPolicy',actor='root',key='deny-secret',value={'effect':'deny','action':'read','role':'writer','table':'records','columns':['secret']})
         if '--workflow-publication' in sys.argv[2:]:
             from workflow.publication_tests import verify_publication
-            verify_publication(api,submit,token,leader,until,call,start,stop)
+            def verify_editor_gateway(alice, ontology_scope, workflow_scope, definition, denied):
+                from workflow.editor.https_tests import verify_gateway
+                verify_gateway(port+3+until(leader),p/'ca.pem',alice,ontology_scope,workflow_scope,definition,denied)
+            verify_publication(api,submit,token,leader,until,call,start,stop,verify_editor_gateway)
             sys.exit(0)
         if '--bpmn-token-journal' in sys.argv[2:]:
             from workflow.token_journal_tests import verify_token_journal
@@ -121,6 +125,9 @@ with tempfile.TemporaryDirectory() as d:
                 assert len(rows)==1,(relation,key,revision,rows)
                 return json.loads(rows[0][0])
             verify_catalog(api,token,leader,until,call,start,stop,temporal_record)
+            from workflow.editor.https_tests import verify_gateway
+            verify_gateway(port+3+until(leader),p/'ca.pem',token('model-reader'),
+                           {'tenant':'A','catalog':'purchasing','version':'v1'},None,None,token('tenant-b-author'))
             sys.exit(0)
         if '--ontology-memory' in sys.argv[2:]:
             from ontology_memory_tests import verify_memory

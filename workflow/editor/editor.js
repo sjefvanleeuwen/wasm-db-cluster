@@ -7,6 +7,7 @@
   const executable = BpmnEditorExecutable;
   const conversations = BpmnEditorConversations;
   const choreography = BpmnEditorChoreography;
+  const workflowBindings = BpmnWorkflowBindings;
   const svgNS = 'http://www.w3.org/2000/svg';
   const control = id => document.getElementById(id);
   const canvas = control('canvas');
@@ -29,6 +30,122 @@
   let selection = -1;
   let drag = null;
   let loadId = 0;
+  let publishedOntology = null;
+  let projectBindings = null;
+
+  const workflowField = id => control(`workflow-${id}`);
+
+  function workflowMessage(message) {
+    workflowField('status').textContent = message;
+  }
+
+  function workflowToken() {
+    return workflowField('token').value.trim();
+  }
+
+  async function workflowRequest(path, body) {
+    const token = workflowToken();
+    if (!token) throw new Error('Enter your RaftDB bearer token for this request.');
+    workflowField('token').value = '';
+    const response = await fetch(path, { method: 'POST', credentials: 'omit', cache: 'no-store', redirect: 'error',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      throw new Error(error.diagnostic || error.error || `RaftDB request failed (${response.status}).`);
+    }
+    return response.json();
+  }
+
+  function currentTaskIds() {
+    return new Set(current ? workflowBindings.tasks(current).map(task => task.id) : []);
+  }
+
+  function refreshWorkflowTasks() {
+    const picker = workflowField('task');
+    const previous = picker.value;
+    picker.replaceChildren(...(current ? workflowBindings.tasks(current) : []).map(task => option(task.id, `${task.label} · ${task.kind}`)));
+    if (Array.from(picker.options).some(item => item.value === previous)) picker.value = previous;
+    refreshWorkflowRules();
+    control('workflow-bindings').hidden = !publishedOntology || !current;
+  }
+
+  function refreshWorkflowRules() {
+    const rules = publishedOntology?.definition?.rules ?? [];
+    workflowField('rule').replaceChildren(...rules.map(rule => option(rule.id, `${rule.name || rule.id} · ${rule.id}`)));
+    const properties = publishedOntology?.definition?.properties ?? [];
+    workflowField('property').replaceChildren(...properties.map(property => option(property.id,
+      `${property.name || property.id} · ${property.class} · ${property.type}`)));
+    workflowPropertyType();
+    renderWorkflowMappings();
+  }
+
+  function workflowPropertyType() {
+    const item = (publishedOntology?.definition?.properties ?? []).find(value => value.id === workflowField('property').value);
+    workflowField('property-type').value = item?.type ?? '';
+  }
+
+  function activeTaskBinding() {
+    return projectBindings?.tasks?.find(item => item.element === workflowField('task').value);
+  }
+
+  function renderWorkflowMappings() {
+    const binding = activeTaskBinding();
+    const list = workflowField('mapping-list');
+    const rows = [];
+    for (const direction of ['inputs', 'outputs']) for (const [name, mapping] of Object.entries(binding?.[direction] ?? {})) {
+      const item = document.createElement('li');
+      const label = document.createElement('span');
+      label.textContent = `${direction}.${name} → ${mapping.property} (${mapping.type})`;
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = 'Remove';
+      remove.dataset.direction = direction;
+      remove.dataset.mapping = name;
+      item.append(label, ' ', remove);
+      rows.push(item);
+    }
+    list.replaceChildren(...rows);
+    workflowField('rule').value = binding?.rule ?? '';
+  }
+
+  function projectScope() {
+    return { tenant: workflowField('tenant').value.trim(), catalog: workflowField('catalog').value.trim(),
+      ontologyVersion: workflowField('ontology-version').value.trim(), definition: workflowField('definition').value.trim(),
+      version: workflowField('version').value.trim() };
+  }
+
+  function validWorkflowScope(scope) {
+    const id = /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/;
+    return id.test(scope.tenant) && id.test(scope.catalog) && id.test(scope.ontologyVersion) &&
+      id.test(scope.definition) && id.test(scope.version);
+  }
+
+  async function base64File(blob) {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    let binary = '';
+    for (let offset = 0; offset < bytes.length; offset += 0x8000)
+      binary += String.fromCharCode(...bytes.subarray(offset, Math.min(offset + 0x8000, bytes.length)));
+    return btoa(binary);
+  }
+
+  function fromBase64(value) {
+    const binary = atob(value);
+    return Uint8Array.from(binary, char => char.charCodeAt(0));
+  }
+
+  async function projectFiles() {
+    const files = {};
+    for (const file of documents.values()) files[file.path] = await base64File(documentModel.exportFile(file));
+    return files;
+  }
+
+  function canonicalToRaw(bindings) {
+    if (!bindings) return null;
+    return { ontology: { catalog: bindings.ontology.catalog, version: bindings.ontology.version },
+      tasks: (bindings.tasks ?? []).map(task => ({ element: task.element, rule: task.rule,
+        inputs: Object.fromEntries(Object.entries(task.inputs ?? {}).map(([key, value]) => [key, { ...value }])),
+        outputs: Object.fromEntries(Object.entries(task.outputs ?? {}).map(([key, value]) => [key, { ...value }])) })) };
+  }
 
   function status(message) {
     control('status').textContent = message;
@@ -1027,6 +1144,7 @@
     control('save-file').disabled = false;
     control('save-folder').disabled = typeof window.showDirectoryPicker !== 'function';
     openDiagram();
+    refreshWorkflowTasks();
   }
 
   function setDocuments(loaded, selected) {
@@ -1052,6 +1170,123 @@
     } catch (error) {
       if (id === loadId) status(error.message);
     }
+  }
+
+  function downloadBlob(blob, filename) {
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = filename;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+
+  async function saveWorkflowProject() {
+    if (!current) throw new Error('Open or create a BPMN document first.');
+    const scope = projectScope();
+    if (!validWorkflowScope(scope)) throw new Error('Enter valid tenant, catalog, ontology version, definition ID and workflow version.');
+    const project = { format: 'raftdb-workflow-project-v1', tenant: scope.tenant, catalog: scope.catalog,
+      ontologyVersion: scope.ontologyVersion, definition: scope.definition, version: scope.version,
+      entry: current.path, bindings: projectBindings, files: await projectFiles() };
+    downloadBlob(new Blob([JSON.stringify(project, null, 2)], { type: 'application/json' }), `${scope.definition}-${scope.version}.raftdb-workflow.json`);
+    workflowMessage('Saved the editable project package. Its token is not included.');
+  }
+
+  async function openWorkflowProject(file) {
+    if (!file || file.size > 5 * 1024 * 1024) throw new Error('Project package must be at most 5 MiB.');
+    const project = JSON.parse(await file.text());
+    if (project?.format !== 'raftdb-workflow-project-v1' || !project.files || typeof project.files !== 'object' ||
+        Array.isArray(project.files) || Object.keys(project.files).length < 1 || Object.keys(project.files).length > 64 ||
+        typeof project.entry !== 'string' || project.entry.startsWith('/') || project.entry.includes('..') || project.entry.includes('\\'))
+      throw new Error('This is not a valid RaftDB workflow project package.');
+    const scope = { tenant: project.tenant, catalog: project.catalog, ontologyVersion: project.ontologyVersion,
+      definition: project.definition, version: project.version };
+    if (!validWorkflowScope(scope) || !Object.hasOwn(project.files, project.entry)) throw new Error('Project scope or entry document is invalid.');
+    const loaded = await Promise.all(Object.entries(project.files).map(async ([path, encoded]) => {
+      if (path.startsWith('/') || path.includes('..') || path.includes('\\') || typeof encoded !== 'string')
+        throw new Error('Project contains an unsafe file path or payload.');
+      const source = new Blob([fromBase64(encoded)]);
+      return executable.schemaAsset(path) ? executable.parseAsset(path, source) : documentModel.parse(path, source);
+    }));
+    const entry = loaded.find(fileEntry => fileEntry.path === project.entry && fileEntry.kind === 'bpmn');
+    if (!entry) throw new Error('Project entry must be a BPMN document.');
+    workflowField('tenant').value = scope.tenant;
+    workflowField('catalog').value = scope.catalog;
+    workflowField('ontology-version').value = scope.ontologyVersion;
+    workflowField('definition').value = scope.definition;
+    workflowField('version').value = scope.version;
+    projectBindings = project.bindings ? canonicalToRaw(project.bindings) : null;
+    publishedOntology = null;
+    setDocuments(loaded, entry);
+    workflowMessage('Project package reopened. Load its published ontology to validate bindings before publishing.');
+  }
+
+  async function loadPublishedOntology() {
+    const scope = projectScope();
+    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(scope.tenant) ||
+        !/^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(scope.catalog) ||
+        !/^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(scope.ontologyVersion))
+      throw new Error('Enter valid tenant, catalog and published ontology version.');
+    const previous = projectBindings;
+    const loaded = await workflowRequest('/v1/execute', { op: 'ontologyGet', tenant: scope.tenant,
+      catalog: scope.catalog, version: scope.ontologyVersion });
+    if (!loaded?.definition || !Array.isArray(loaded.definition.rules) || !Array.isArray(loaded.definition.properties))
+      throw new Error('The published ontology response is incomplete.');
+    publishedOntology = loaded;
+    if (previous?.ontology) {
+      const changes = workflowBindings.compare(previous, loaded.definition);
+      workflowField('compatibility').textContent = `Version compatibility check: ${changes.join(' ')}`;
+    } else workflowField('compatibility').textContent = 'New workflow draft: no previous ontology pin to compare.';
+    projectBindings ??= { ontology: {}, tasks: [] };
+    projectBindings.ontology = { catalog: scope.catalog, version: scope.ontologyVersion };
+    refreshWorkflowRules();
+    control('workflow-bindings').hidden = !current;
+    workflowMessage(`Loaded ${scope.catalog}@${scope.ontologyVersion} (published at revision ${loaded.publicationRevision}).`);
+  }
+
+  async function openPublishedWorkflow() {
+    const tenant = workflowField('tenant').value.trim();
+    const definition = workflowField('definition').value.trim();
+    const version = workflowField('version').value.trim();
+    if (![tenant, definition, version].every(value => /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(value)))
+      throw new Error('Enter valid tenant, definition ID and workflow version.');
+    const publication = await workflowRequest('/v1/execute', { op: 'workflowDefinition', tenant, definition, version });
+    if (!publication?.bundle?.files || !publication.bindings?.ontology)
+      throw new Error('Published workflow has no ontology-bound source package.');
+    const loaded = await Promise.all(Object.entries(publication.bundle.files).map(async ([path, encoded]) => {
+      const source = new Blob([fromBase64(encoded)]);
+      return executable.schemaAsset(path) ? executable.parseAsset(path, source) : documentModel.parse(path, source);
+    }));
+    const entry = loaded.find(fileEntry => fileEntry.path === publication.bundle.entry && fileEntry.kind === 'bpmn');
+    if (!entry) throw new Error('Published workflow entry is not a BPMN document.');
+    workflowField('tenant').value = tenant;
+    workflowField('definition').value = definition;
+    workflowField('version').value = version;
+    workflowField('catalog').value = publication.bindings.ontology.catalog;
+    workflowField('ontology-version').value = publication.bindings.ontology.version;
+    projectBindings = canonicalToRaw(publication.bindings);
+    publishedOntology = null;
+    setDocuments(loaded, entry);
+    workflowMessage(`Opened immutable workflow ${definition}@${version}; load its pinned ontology to inspect bindings.`);
+  }
+
+  async function publishWorkflowDefinition() {
+    const scope = projectScope();
+    if (!current || !validWorkflowScope(scope)) throw new Error('Open a BPMN document and enter valid workflow and ontology scope.');
+    if (!publishedOntology || publishedOntology.catalog !== scope.catalog || publishedOntology.version !== scope.ontologyVersion)
+      throw new Error('Load the exact published ontology version selected for this workflow.');
+    if (!projectBindings?.ontology) throw new Error('Select a published ontology before publishing.');
+    const errors = workflowBindings.validate(projectBindings, publishedOntology.definition, currentTaskIds());
+    if (errors.length) throw new Error(errors.join(' '));
+    const draft = `draft-${crypto.randomUUID().replaceAll('-', '')}`;
+    const result = await workflowRequest('/v1/workflow/publish', {
+      tenant: scope.tenant, definition: scope.definition, version: scope.version, draft,
+      entry: current.path, files: await projectFiles(), bindings: workflowBindings.raw(projectBindings)
+    });
+    if (!result?.publication || !result.definition) throw new Error('The publish service did not return the immutable definition.');
+    projectBindings = canonicalToRaw(result.definition.bindings);
+    workflowMessage(`Published ${scope.definition}@${scope.version} at Raft revision ${result.publication.publicationRevision}.`);
   }
 
   function download() {
@@ -1211,6 +1446,55 @@
   });
   control('save-file').addEventListener('click', download);
   control('save-folder').addEventListener('click', writeFolder);
+  control('workflow-load-ontology').addEventListener('click', () => loadPublishedOntology().catch(error => workflowMessage(error.message)));
+  control('workflow-open-definition').addEventListener('click', () => openPublishedWorkflow().catch(error => workflowMessage(error.message)));
+  control('workflow-save-project').addEventListener('click', () => saveWorkflowProject().catch(error => workflowMessage(error.message)));
+  control('workflow-open-project').addEventListener('change', event => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (file) openWorkflowProject(file).catch(error => workflowMessage(error.message));
+  });
+  control('workflow-publish').addEventListener('click', () => publishWorkflowDefinition().catch(error => workflowMessage(error.message)));
+  workflowField('task').addEventListener('change', renderWorkflowMappings);
+  workflowField('property').addEventListener('change', workflowPropertyType);
+  control('workflow-apply-binding').addEventListener('click', () => {
+    const element = workflowField('task').value;
+    const rule = workflowField('rule').value;
+    if (!element || !rule) return workflowMessage('Select a task and published ontology rule.');
+    projectBindings ??= { ontology: { catalog: workflowField('catalog').value.trim(),
+      version: workflowField('ontology-version').value.trim() }, tasks: [] };
+    let task = projectBindings.tasks.find(item => item.element === element);
+    if (!task) {
+      task = { element, rule, inputs: {}, outputs: {} };
+      projectBindings.tasks.push(task);
+    }
+    task.rule = rule;
+    renderWorkflowMappings();
+    workflowMessage(`Bound ${element} to rule ${rule}.`);
+  });
+  control('workflow-add-mapping').addEventListener('click', () => {
+    const element = workflowField('task').value, rule = workflowField('rule').value;
+    const name = workflowField('mapping-name').value.trim();
+    const property = (publishedOntology?.definition?.properties ?? []).find(item => item.id === workflowField('property').value);
+    if (!element || !rule || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(name) || !property)
+      return workflowMessage('Choose a task, rule and property, then enter a valid mapping name.');
+    projectBindings ??= { ontology: { catalog: workflowField('catalog').value.trim(),
+      version: workflowField('ontology-version').value.trim() }, tasks: [] };
+    let task = projectBindings.tasks.find(item => item.element === element);
+    if (!task) { task = { element, rule, inputs: {}, outputs: {} }; projectBindings.tasks.push(task); }
+    task.rule = rule;
+    task[workflowField('direction').value][name] = { property: property.id, class: property.class, type: property.type };
+    workflowField('mapping-name').value = '';
+    renderWorkflowMappings();
+    workflowMessage(`Added typed ${workflowField('direction').value} mapping ${name}.`);
+  });
+  workflowField('mapping-list').addEventListener('click', event => {
+    const button = event.target.closest('button[data-direction][data-mapping]');
+    if (!button) return;
+    const binding = activeTaskBinding();
+    if (binding) delete binding[button.dataset.direction][button.dataset.mapping];
+    renderWorkflowMappings();
+  });
   documentPicker.addEventListener('change', openDocument);
   diagramPicker.addEventListener('change', () => openDiagram());
   elementPicker.addEventListener('change', () => select(Number(elementPicker.value)));

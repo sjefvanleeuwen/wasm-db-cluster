@@ -1,12 +1,16 @@
 # RaftDB BPMN Editor
 
-From the repository root, serve the editor on loopback.
+For standalone BPMN authoring without product access, serve the editor on loopback.
 
 ```sh
 python -m http.server 8000 --bind 127.0.0.1 --directory workflow/editor
 ```
 
-Open [RaftDB BPMN Editor](http://127.0.0.1:8000/editor.html) in Chromium. The page needs only the local static files. It reads your models through the browser's file picker. The renderer and editing controls run in the browser.
+Open [RaftDB BPMN Editor](http://127.0.0.1:8000/editor.html) in Chromium. The page reads models through the browser's file picker. The renderer and editing controls run in the browser.
+
+For authenticated RaftDB catalog reads and immutable workflow publication, run the same-origin editor gateway described in [`interfaces/workflow-editor/README.md`](../../interfaces/workflow-editor/README.md). In the **RaftDB workflow publication** panel, enter the tenant, catalog, exact published ontology version, workflow definition/version, and bearer token. Load the ontology to bind a supported BPMN task to a rule and typed properties. The token is cleared before each request and is not included in the saved project. **Save project package** and **Open project package** preserve the BPMN source bundle and binding metadata. **Publish workflow version** creates the immutable version; changing the workflow version is required to publish edits.
+
+Switching ontology versions compares the project's recorded task bindings with the selected published rules and properties. This check is limited to those pinned definitions. It does not report impact on running cases. The native workflow publisher still determines whether the BPMN model is in its supported linear execution profile and validates all binding IDs and types at deploy.
 
 1. Use **Open BPMN** for one document or **Open folder** for locally imported `.bpmn` and `.bpmn20.xml` documents. Choose **Create BPMN** to start a model. Switch between documents and their diagrams using the selectors.
 2. Use **Add element** to create a node. In a collaboration, create a pool and use its **Pool process** property to create or link a process for that pool. A pool can also stay a black box. Use **Connect elements** to add a sequence flow within a process or a message flow between pools and their activities.

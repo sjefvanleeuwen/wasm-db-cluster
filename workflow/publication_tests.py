@@ -39,7 +39,7 @@ def package():
     return payload, xml, steps, transitions
 
 
-def verify_publication(api, submit, token, leader, until, call, start, stop):
+def verify_publication(api, submit, token, leader, until, call, start, stop, editor_gateway=None):
     alice = token('alice')
     submit('secIdentity', actor='root', subject='outside', value={'tenant': 'B', 'roles': ['writer']})
     outside = token('outside')
@@ -215,6 +215,9 @@ def verify_publication(api, submit, token, leader, until, call, start, stop):
     state = {'op': 'workflowState', 'tenant': 'A', 'instance': case['instance']}
     assert request(state)['state']['state'] == steps[1]
     assert request({**state, 'revision': started['revision']})['state']['state'] == steps[0]
+    if editor_gateway:
+        editor_gateway(alice, {'tenant': 'A', 'catalog': 'procurement', 'version': 'v1'},
+                       {'tenant': 'A', 'definition': graph['id'], 'version': graph['version']}, definition, outside)
     elected = until(leader)
     snapshot = call(elected, 'compact')['base']
     assert snapshot >= advanced['revision']
