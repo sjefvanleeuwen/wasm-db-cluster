@@ -73,6 +73,8 @@
     }
     if (expanded(entry) || entry.model.localName === 'group')
       return { x: box.x + 5, y: box.y + 3, width: box.width - 10, height: 20 };
+    if (authoring.isConversation(entry.model))
+      return { x: box.x + box.width / 2 - 60, y: box.y + box.height + 5, width: 120, height: 18 };
     return entry.event || ['exclusiveGateway', 'parallelGateway', 'inclusiveGateway', 'eventBasedGateway', 'dataObjectReference',
       'dataStoreReference'].includes(entry.model.localName)
       ? { x: box.x + box.width / 2 - 60, y: box.y + box.height + 5, width: 120, height: 18 }
@@ -154,6 +156,20 @@
     const cy = y + height / 2;
     if (entry.event) {
       drawEvent(group, entry, box);
+      return;
+    }
+    if (authoring.isConversation(entry.model)) {
+      const shoulder = width * .22;
+      const points = [
+        [x + shoulder, y], [x + width - shoulder, y], [x + width, cy],
+        [x + width - shoulder, y + height], [x + shoulder, y + height], [x, cy]
+      ].map(point => point.join(',')).join(' ');
+      group.append(svg('polygon', { points,
+        class: entry.model.localName === 'callConversation' ? 'shape conversation call-conversation' : 'shape conversation' }));
+      if (entry.model.localName !== 'conversation') group.append(svg('path', {
+        class: 'symbol conversation-marker', transform: `translate(${cx - 6},${y + height - 15})`,
+        d: 'M 0,0 h 12 v 12 h -12 z M 2.5,6 h 7 M 6,2.5 v 7'
+      }));
       return;
     }
     switch (entry.model.localName) {
@@ -296,12 +312,15 @@
         const line = points.map(p => `${p.x},${p.y}`).join(' ');
         let style = 'edge';
         if (entry.model.localName === 'messageFlow') style += ' message-flow';
+        else if (entry.model.localName === 'conversationLink') style += ' conversation-link';
         else if (documentModel.isDataAssociation(entry.model)) style += ' association one-way data-association';
         else if (entry.model.localName === 'association') {
           const direction = documentModel.attribute(entry.model, 'associationDirection');
           style += direction === 'One' ? ' association one-way' : direction === 'Both' ? ' association two-way' : ' association';
         }
         group.append(svg('polyline', { points: line, class: style }), svg('polyline', { points: line, class: 'edge-hit' }));
+        if (entry.model.localName === 'conversationLink')
+          group.append(svg('polyline', { points: line, class: 'conversation-link-center' }));
         drawFlowMarker(group, entry, points);
         if (active) {
           for (let i = 1; i < points.length - 1; i += 1)
@@ -396,6 +415,18 @@
       }
       control('call-link').hidden = entry.model.localName !== 'callActivity';
       field('called-element').value = documentModel.attribute(entry.model, 'calledElement');
+      const callConversation = entry.model.localName === 'callConversation';
+      control('call-conversation').hidden = !callConversation;
+      field('called-collaboration').value = documentModel.attribute(entry.model, 'calledCollaborationRef');
+      const conversation = authoring.isConversation(entry.model) && !callConversation;
+      control('conversation-messages').hidden = !conversation;
+      if (conversation) {
+        const selected = authoring.selectedConversationMessages(current, entry.model);
+        field('conversation-messages').replaceChildren(...authoring.availableConversationMessages(current, entry.model).map(flow => {
+          const id = documentModel.attribute(flow, 'id');
+          return new Option(documentModel.attribute(flow, 'name') || id, id, false, selected.includes(flow));
+        }));
+      }
       const object = documentModel.resolve(current, entry.model, documentModel.attribute(entry.model, 'dataObjectRef'));
       control('object-name').hidden = object?.localName !== 'dataObject';
       field('object-name').value = documentModel.attribute(object, 'name');
@@ -529,6 +560,8 @@
     if (missing.length) hints.push(`Missing local imports: ${missing.join('; ')}.`);
     const references = executable.diagnostics(current, documents);
     if (references.length) hints.push(`Unresolved executable references: ${references.join('; ')}.`);
+    const incomplete = authoring.incompleteConversations(current);
+    if (incomplete.length) hints.push(`Conversation needs at least two participants: ${incomplete.join(', ')}.`);
     status(hints.join(' ') || `${current.path} · ${entries.length} diagram elements`);
     listElements();
     authoringControls();
@@ -784,6 +817,8 @@
       let label = useLabelBounds.checked ? readBounds('label') : null;
       const pool = entry.model.localName === 'participant';
       const call = entry.model.localName === 'callActivity';
+      const callConversation = entry.model.localName === 'callConversation';
+      const conversation = authoring.isConversation(entry.model) && !callConversation;
       const sequence = entry.model.localName === 'sequenceFlow';
       const eventGateway = entry.model.localName === 'eventBasedGateway';
       const eventProperties = events.editorProperties(current, entry.model);
@@ -798,6 +833,8 @@
       const [gatewayType, instantiate] = [field('event-gateway-type').value, field('gateway-instantiation').checked];
       if (pool) authoring.verifyPoolChange(current, entry.model, field('process').value, entries);
       const calledElement = call ? authoring.verifyCalledElement(current, documents, entry.model, field('called-element').value) : null;
+      const calledCollaboration = callConversation ? authoring.verifyCalledCollaboration(current, documents,
+        entry.model, field('called-collaboration').value) : null;
       if (sequence) authoring.verifySequenceProperties(entry, field('sequence-kind').value, field('condition').value);
       if (eventGateway) authoring.verifyEventGateway(current, entry.model, gatewayType, instantiate);
       if (eventProperties.definition) events.verifyProperties(current, documents, eventProperties, eventChanges);
@@ -830,6 +867,12 @@
         if (calledElement) entry.model.setAttribute('calledElement', calledElement);
         else entry.model.removeAttribute('calledElement');
       }
+      if (callConversation) {
+        if (calledCollaboration) entry.model.setAttribute('calledCollaborationRef', calledCollaboration);
+        else entry.model.removeAttribute('calledCollaborationRef');
+      }
+      if (conversation) authoring.setConversationMessages(current, entry.model,
+        Array.from(field('conversation-messages').selectedOptions, option => option.value));
       if (!control('object-name').hidden) {
         if (documentModel.attribute(object, 'name') !== field('object-name').value)
           object.setAttribute('name', field('object-name').value);

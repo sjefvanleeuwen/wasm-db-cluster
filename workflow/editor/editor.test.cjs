@@ -905,3 +905,95 @@ test('exchange local XML Schema and WSDL 2.0 references with an editable XPath a
   await page.locator('[data-bpmn-id="Mapping_Order"]').press('Enter');
   assert.equal(await to.inputValue(), 'order:priority');
 });
+
+test('exchange collaboration conversations, grouped messages and nested participant links', async t => {
+  const page = await openEditor(t);
+  const apply = () => page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.locator('#new-type').selectOption('collaboration');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  for (const name of ['Designer', 'Supplier']) {
+    await addElement(page, 'participant');
+    await page.locator('[name="label"]').fill(name);
+    await page.locator('[name="process"]').selectOption('?new');
+    await apply();
+  }
+  await addElement(page, 'sendTask', 'Process_1');
+  await addElement(page, 'receiveTask', 'Process_2');
+  await addElement(page, 'conversation', 'Collaboration_1');
+  await page.getByRole('status').filter({ hasText: 'Conversation needs at least two participants' }).waitFor();
+  await page.locator('[name="label"]').fill('Design exchange');
+  await apply();
+  await addElement(page, 'subConversation', 'Collaboration_1');
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'messageFlow', 'sendTask_1', 'receiveTask_1');
+  await page.locator('[name="label"]').fill('Design feedback');
+  await apply();
+  await connect(page, 'conversationLink', 'participant_1', 'participant_2');
+  await page.getByRole('status').filter({ hasText: 'link' }).filter({ hasText: 'connect a conversation' }).waitFor();
+  await connect(page, 'conversationLink', 'sendTask_1', 'conversation_1');
+  await connect(page, 'conversationLink', 'conversation_1', 'participant_2');
+  await page.locator('[data-bpmn-id="conversation_1"]').press('Enter');
+  await page.locator('[name="conversation-messages"]').selectOption('messageFlow_1');
+  await apply();
+  await connect(page, 'conversationLink', 'participant_1', 'subConversation_1');
+  await connect(page, 'conversationLink', 'participant_2', 'subConversation_1');
+  await addElement(page, 'conversation', 'subConversation_1');
+  await connect(page, 'conversationLink', 'participant_1', 'conversation_2');
+  await connect(page, 'conversationLink', 'participant_2', 'conversation_2');
+  assert.equal(await page.locator('.conversation-link-center').count(), 6);
+  assert.equal(await page.locator('.conversation-marker').count(), 1);
+  const xml = await download(page);
+  const { BpmnModdle } = await import('bpmn-moddle');
+  const original = await new BpmnModdle().fromXML(xml);
+  assert.equal(original.warnings.length, 1);
+  assert.match(original.warnings[0].message, /unknown type <bpmn:MessageFlowRef>/);
+  const descriptor = JSON.parse(await fs.readFile(require.resolve('bpmn-moddle/resources/bpmn/json/bpmn.json')));
+  const messageReference = descriptor.types.find(type => type.name === 'ConversationNode').properties
+    .find(property => property.name === 'messageFlowRefs');
+  // Semantic.xsd spells the XML child of tConversationNode in the singular.
+  messageReference.name = 'messageFlowRef';
+  const moddle = new BpmnModdle({ bpmn: descriptor });
+  const { rootElement: definitions, warnings } = await moddle.fromXML(xml);
+  const collaboration = definitions.rootElements.find(element => element.$type === 'bpmn:Collaboration');
+  const [atomic, compound] = collaboration.conversations;
+  assert.deepEqual(warnings, []);
+  assert.deepEqual([atomic.name, ...atomic.participantRef.map(party => party.id), ...atomic.messageFlowRef.map(flow => flow.id)],
+    ['Design exchange', 'participant_1', 'participant_2', 'messageFlow_1']);
+  assert.deepEqual(compound.conversationNodes.map(node => [node.id, ...node.participantRef.map(party => party.id)]),
+    [['conversation_2', 'participant_1', 'participant_2']]);
+  assert.deepEqual(collaboration.conversationLinks.map(link => [link.sourceRef.id, link.targetRef.id]), [
+    ['sendTask_1', 'conversation_1'], ['conversation_1', 'participant_2'],
+    ['participant_1', 'subConversation_1'], ['participant_2', 'subConversation_1'],
+    ['participant_1', 'conversation_2'], ['participant_2', 'conversation_2']
+  ]);
+  assert.deepEqual(definitions.diagrams[0].plane.planeElement
+    .filter(drawing => drawing.bpmnElement.$type === 'bpmn:ConversationLink').map(drawing => drawing.waypoint.length), Array(6).fill(2));
+  definitions.rootElements.push(moddle.create('bpmn:GlobalConversation', {
+    id: 'Reusable_1',
+    name: 'Reusable exchange',
+    participants: [
+      moddle.create('bpmn:Participant', { id: 'Role_Design', name: 'Design role' }),
+      moddle.create('bpmn:Participant', { id: 'Role_Supply', name: 'Supply role' })
+    ]
+  }));
+  const { xml: exported } = await moddle.toXML(definitions, { format: true });
+  await page.locator('#open-file').setInputFiles({
+    name: 'conversation-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(exported)
+  });
+  await page.locator('#document option:checked').filter({ hasText: 'conversation-export.bpmn' }).waitFor({ state: 'attached' });
+  assert.equal(await page.locator('.conversation-link-center').count(), 6);
+  await addElement(page, 'callConversation', 'Collaboration_1');
+  await page.locator('[name="called-collaboration"]').fill('Reusable_1');
+  await apply();
+  assert.match(await page.getByRole('status').textContent(), /Edited conversation-export\.bpmn/);
+  await page.locator('[data-bpmn-id="conversationLink_1"]').press('Enter');
+  await page.getByRole('button', { name: 'Delete element' }).click();
+  const edited = await download(page);
+  assert.match(edited, /calledCollaborationRef="Reusable_1"/);
+  const { rootElement: rewritten, warnings: remaining } = await moddle.fromXML(edited);
+  const [rewrittenAtomic, , call] = rewritten.rootElements.find(element => element.$type === 'bpmn:Collaboration').conversations;
+  assert.deepEqual(remaining, []);
+  assert.equal(call.calledCollaborationRef.id, 'Reusable_1');
+  assert.deepEqual(rewrittenAtomic.participantRef.map(party => party.id), ['participant_2']);
+  assert.deepEqual(rewrittenAtomic.messageFlowRef ?? [], []);
+});
