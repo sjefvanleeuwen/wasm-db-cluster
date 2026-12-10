@@ -44,6 +44,16 @@ int raise(int signal_number) {
   return -1;
 }
 EOF
+  cat > "$iconv_source/srclib/sigprocmask.c" <<'EOF'
+#include <errno.h>
+int sigprocmask(int how, const void *set, void *old_set) {
+  (void)how;
+  (void)set;
+  (void)old_set;
+  errno = ENOSYS;
+  return -1;
+}
+EOF
   (
     cd "$iconv_source"
     CC="$WASI_SDK_PATH/bin/clang" AR="$WASI_SDK_PATH/bin/llvm-ar" \
