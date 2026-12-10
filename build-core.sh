@@ -25,6 +25,11 @@ python3 native-client-tests.py core-dist/raftdb-raft-local --ontology-interchang
 python3 native-client-tests.py core-dist/raftdb-raft-local --ontology-dependencies
 python3 native-client-tests.py core-dist/raftdb-raft-local --ontology-impact
 python3 native-client-tests.py core-dist/raftdb-raft-local --ontology-memory
+"${CXX:-clang++}" -O2 -std=c++17 vault-envelope-test.cpp -pthread -lcrypto -lcurl -o core-dist/vault-envelope-test
+core-dist/vault-envelope-test
+"${CXX:-clang++}" -O2 -std=c++17 -I/usr/include/p11-kit-1 vault-pkcs11-test.cpp -pthread -lcrypto -ldl -o core-dist/vault-pkcs11-test
+bash vault-pkcs11-test.sh core-dist/vault-pkcs11-test
+python3 native-client-tests.py core-dist/raftdb-raft-local --vault-fixture core-dist/vault-envelope-test
 "${CXX:-clang++}" -O2 -std=c++17 -DRAFTDB_DYNAMIC_MEMBERSHIP native-raft-runtime.cpp raft-node.cpp query-kernel.cpp -pthread -lsqlite3 -lssl -lcrypto -o core-dist/raftdb-raft-dynamic
 python3 native-membership-tests.py core-dist/raftdb-raft-dynamic
 core-dist/state-machine-native-test
