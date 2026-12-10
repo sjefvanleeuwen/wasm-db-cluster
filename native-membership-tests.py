@@ -641,8 +641,9 @@ with tempfile.TemporaryDirectory() as d:
                                             proof_request=None,der=None,key=None):
                 """Submit an identity CAS, reconciling transient 503s from state."""
                 baseline=None
+                used_proof=None
                 def attempt():
-                    nonlocal baseline
+                    nonlocal baseline,used_proof
                     observed=observed_membership()
                     if observed is None:return None
                     current,term,membership=observed
@@ -671,12 +672,15 @@ with tempfile.TemporaryDirectory() as d:
                         if signed is None:return None
                         _,proof=signed
                         body={**proof,**operation}
+                        used_proof=body
                     code,reply=api(current,body,root_token)
                     if transient_proof_response(code,reply):return None
                     if code==409 and reply.get('error')=='Authorization fence superseded':return None
                     assert code==202 and reply.get('accepted') and not reply.get('committed'),(code,reply,operation)
                     return reply
-                return until(attempt)
+                accepted=until(attempt)
+                if used_proof is not None:accepted['_proofRequest']=used_proof
+                return accepted
             def acknowledged_proposal(current,term,reply):
                 index=reply['proposalIndex']
                 assert index==reply['authorizationRevision']+1,(index,reply)
@@ -832,6 +836,7 @@ with tempfile.TemporaryDirectory() as d:
                           'publicKeyFingerprint':verified['publicKeyFingerprint']}
             staged=propose_identity_transition(stage_fields,registry['records'][3],expected_records[3],7,
                                                proof_request=request,der=der,key='candidate.key')
+            stage=staged.pop('_proofRequest')
             assert staged['accepted'] and not staged['committed'] and not staged['admissionEnabled'],staged
             assert staged['proposalIndex']==staged['authorizationRevision']+1
             def all_staged():
