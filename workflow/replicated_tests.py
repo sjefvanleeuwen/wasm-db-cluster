@@ -186,7 +186,7 @@ with tempfile.TemporaryDirectory() as d:
         assert call(l,'submit 502 '+wf('order','approve',1,200))=={'accepted':502}
         assert until(lambda:all_receipts(502))['revision']==w2
         assert 'error' in call(l,'submit 502 '+wf('order','reject',1,200))
-        reserved=json.dumps({'op':'temporal','ts':1,'changes':[{'op':'set','table':'Workflow_Events','key':'bad','from':0,'value':{}}]})
+        reserved=json.dumps({'op':'temporal','ts':1,'changes':[{'op':'set','table':'@operator/workflow_events','key':'bad','from':0,'value':{}}]})
         assert 'error' in call(l,'submit 510 '+reserved)
         assert call(l,'submit 101 '+cmd(100)) == {'accepted':101}
         rev1 = until(lambda: all_receipts(101))['revision']
@@ -378,6 +378,16 @@ with tempfile.TemporaryDirectory() as d:
         print('PASS: durable timers, atomic schedule and fire, early/wrong event rejection, stale fencing, leader failover and snapshot recovery')
         print('PASS: committed workflow transitions, immutable definitions, rejected receipts, historical reads, failover, minority isolation and compacted snapshot recovery')
         print('PASS: native snapshot auto-compaction, chunked catch-up beyond retained log, historical equality, atomic durable snapshot recovery and retained suffix replay')
+        app_value={'instance':'order','revision':1,'note':'application record'}
+        app_row={'op':'set','table':'workflow_events','key':'order:1','from':0,'value':app_value}
+        app_command=json.dumps({'op':'temporal','ts':2000,'changes':[app_row]},separators=(',',':'))
+        l=until(leader)
+        assert call(l,'submit 123450 '+app_command)=={'accepted':123450}
+        app_revision=until(lambda:all_receipts(123450))['revision']
+        for i in nodes:
+            assert call(i,f'get workflow_events order:1 {app_revision} 100')[0]['value']==app_value
+            assert call(i,f'get @operator/workflow_events order:1 {app_revision} 100')[0]['value']['definition']==graph['id']
+        print('PASS: application rows coexist with operator workflow events under the same entity key')
         assert subprocess.run([local,paths[0],'init'],capture_output=True).returncode!=0
         if tls:
             for i in list(nodes):stop(i)

@@ -1,5 +1,6 @@
 #pragma once
 #include "engine.hpp"
+#include "replicated_journal.hpp"
 #include <sqlite3.h>
 #include <memory>
 #include <utility>
@@ -56,7 +57,7 @@ SELECT json_extract(value_json,'$.instance'),json_extract(value_json,'$.definiti
  json_extract(value_json,'$.event'),json_extract(value_json,'$.from'),
  json_extract(value_json,'$.to'),json_extract(value_json,'$.revision'),
  json_extract(value_json,'$.terminal'),valid_from
-FROM temporal_versions WHERE relation='workflow_events'
+FROM temporal_versions WHERE relation='@operator/workflow_events'
  AND json_extract(value_json,'$.instance')=? AND tx_from<=?
  AND (tx_to IS NULL OR tx_to>?) AND valid_from<=?
  AND (valid_to IS NULL OR valid_to>?)
@@ -86,6 +87,7 @@ public:
         sqlite3_busy_timeout(raw,5000);
         if(scalar("PRAGMA application_id")!=1380205108 || scalar("PRAGMA user_version")!=1)
             throw std::runtime_error("not a supported standalone local RaftDB");
+        exec(storage::migrate_operator_rows);
     }
     void times(sqlite3_int64 effective,sqlite3_int64 recorded){
         validate_time(effective);validate_time(recorded);effective_=effective;recorded_=recorded;
@@ -129,9 +131,9 @@ public:
              if(!s.row())throw std::runtime_error("JSON serialization failed");json=s.s(0);}
             if(json.size()>65536)throw std::invalid_argument("workflow record too large");
             const auto key=r.instance+":"+std::to_string(r.revision);
-            {Sql s(db_.get(),"SELECT COUNT(*) FROM temporal_versions WHERE relation='workflow_events' AND entity_key=?");
+            {Sql s(db_.get(),"SELECT COUNT(*) FROM temporal_versions WHERE relation='@operator/workflow_events' AND entity_key=?");
              s.bind(1,key);if(!s.row()||s.n(0)!=0)throw std::runtime_error("event key already exists");}
-            {Sql s(db_.get(),"INSERT INTO temporal_versions(relation,entity_key,valid_from,valid_to,tx_from,tx_to,value_json) VALUES('workflow_events',?,?,NULL,?,NULL,?)");
+            {Sql s(db_.get(),"INSERT INTO temporal_versions(relation,entity_key,valid_from,valid_to,tx_from,tx_to,value_json) VALUES('@operator/workflow_events',?,?,NULL,?,NULL,?)");
              s.bind(1,key);s.bind(2,effective_);s.bind(3,tx);s.bind(4,json);s.done();}
             {Sql s(db_.get(),"INSERT INTO local_receipts VALUES(?,?,?,'applied')");
              s.bind(1,-tx);s.bind(2,tx);s.bind(3,json);s.done();}

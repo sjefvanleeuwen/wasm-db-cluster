@@ -31,6 +31,8 @@ if(WORKFLOW_REPLICATED AND WORKFLOW_LOCAL_SQLITE)
   find_package(OpenSSL REQUIRED)
   find_package(Threads REQUIRED)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_test(NAME workflow_journal_upgrade COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/journal_upgrade_tests.py $<TARGET_FILE:workflow_raftdb_local>)
   add_executable(workflow_raftdb_cluster ../native-raft-runtime.cpp ../raft-node.cpp)
   target_compile_features(workflow_raftdb_cluster PRIVATE cxx_std_17)
   target_link_libraries(workflow_raftdb_cluster PRIVATE SQLite::SQLite3 OpenSSL::SSL OpenSSL::Crypto Threads::Threads nlohmann_json::nlohmann_json workflow_query_kernel)

@@ -5,7 +5,7 @@ static void workflow_metrics(Db& db,const std::string& id,const std::string& ver
  if(tx>db.scalar("SELECT COALESCE(MAX(tx),0) FROM temporal_transactions"))throw std::runtime_error("Revision unavailable");
  Statement q(db.db,R"SQL(SELECT json_extract(value_json,'$.instance'),json_extract(value_json,'$.from'),
  json_extract(value_json,'$.to'),json_extract(value_json,'$.revision'),valid_from,tx_from,json_extract(value_json,'$.terminal')
- FROM temporal_versions WHERE relation='workflow_events' AND tx_from<=? AND (tx_to IS NULL OR tx_to>?)
+ FROM temporal_versions WHERE relation='@operator/workflow_events' AND tx_from<=? AND (tx_to IS NULL OR tx_to>?)
  AND valid_from<=? AND (valid_to IS NULL OR valid_to>?)
  AND json_extract(value_json,'$.definition')=? AND json_extract(value_json,'$.version')=?
  ORDER BY entity_key LIMIT 100001)SQL");
@@ -27,7 +27,7 @@ static void workflow_simulate(Db& db,const std::string& instance,I tx,I valid,co
  workflow_replication::name(instance);
  if(tx>db.scalar("SELECT COALESCE(MAX(tx),0) FROM temporal_transactions"))throw std::runtime_error("Revision unavailable");
  Statement q(db.db,R"SQL(SELECT json_extract(value_json,'$.to'),json_extract(value_json,'$.graph'),json_extract(value_json,'$.revision')
- FROM temporal_versions WHERE relation='workflow_events' AND tx_from<=? AND (tx_to IS NULL OR tx_to>?)
+ FROM temporal_versions WHERE relation='@operator/workflow_events' AND tx_from<=? AND (tx_to IS NULL OR tx_to>?)
  AND valid_from<=? AND (valid_to IS NULL OR valid_to>?) AND json_extract(value_json,'$.instance')=?
  ORDER BY CAST(json_extract(value_json,'$.revision') AS INTEGER))SQL");
  q.integer(1,tx);q.integer(2,tx);q.integer(3,valid);q.integer(4,valid);q.text(5,instance);

@@ -9,11 +9,11 @@ static int scheduler_tick(I now){
  {
   Statement t(db.db,R"SQL(SELECT json_extract(p.value_json,'$.instance'),json_extract(p.value_json,'$.id'),
  json_extract(p.value_json,'$.event'),json_extract(p.value_json,'$.expected')
- FROM temporal_versions p WHERE p.relation='workflow_timers' AND p.tx_to IS NULL
+ FROM temporal_versions p WHERE p.relation='@operator/workflow_timers' AND p.tx_to IS NULL
  AND json_extract(p.value_json,'$.status')='pending' AND json_extract(p.value_json,'$.due')<=?
  AND NOT EXISTS(SELECT 1 FROM temporal_versions f WHERE f.relation=p.relation AND f.tx_to IS NULL
  AND f.entity_key=substr(p.entity_key,1,length(p.entity_key)-1)||'2')
- AND NOT EXISTS(SELECT 1 FROM temporal_versions e WHERE e.relation='workflow_events' AND e.tx_to IS NULL
+ AND NOT EXISTS(SELECT 1 FROM temporal_versions e WHERE e.relation='@operator/workflow_events' AND e.tx_to IS NULL
  AND json_extract(e.value_json,'$.instance')=json_extract(p.value_json,'$.instance') AND e.valid_from>?)
  ORDER BY CAST(json_extract(p.value_json,'$.due') AS INTEGER),p.entity_key LIMIT 1)SQL");
   t.integer(1,now);t.integer(2,now);
@@ -24,11 +24,11 @@ static int scheduler_tick(I now){
  if(raw.empty()){
   Statement a(db.db,R"SQL(SELECT json_extract(v.value_json,'$.instance'),json_extract(v.value_json,'$.id'),
  json_extract(v.value_json,'$.worker'),json_extract(v.value_json,'$.fence')
- FROM temporal_versions v WHERE v.relation='workflow_activities' AND v.tx_to IS NULL
+ FROM temporal_versions v WHERE v.relation='@operator/workflow_activities' AND v.tx_to IS NULL
  AND json_extract(v.value_json,'$.status')='leased' AND json_extract(v.value_json,'$.expires')<=?
  AND NOT EXISTS(SELECT 1 FROM temporal_versions n WHERE n.relation=v.relation AND n.tx_to IS NULL AND n.tx_from>v.tx_from
  AND json_extract(n.value_json,'$.instance')=json_extract(v.value_json,'$.instance') AND json_extract(n.value_json,'$.id')=json_extract(v.value_json,'$.id'))
- AND NOT EXISTS(SELECT 1 FROM temporal_versions e WHERE e.relation='workflow_events' AND e.tx_to IS NULL
+ AND NOT EXISTS(SELECT 1 FROM temporal_versions e WHERE e.relation='@operator/workflow_events' AND e.tx_to IS NULL
  AND json_extract(e.value_json,'$.instance')=json_extract(v.value_json,'$.instance') AND e.valid_from>?)
  ORDER BY CAST(json_extract(v.value_json,'$.expires') AS INTEGER),v.entity_key LIMIT 1)SQL");
   a.integer(1,now);a.integer(2,now);

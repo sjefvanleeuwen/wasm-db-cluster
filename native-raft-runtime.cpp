@@ -273,6 +273,7 @@ static void install_application(Db& db,const Snapshot& snap){
     db.scalar("SELECT COUNT(*) FROM temporal_versions v LEFT JOIN temporal_transactions a ON a.tx=v.tx_from LEFT JOIN temporal_transactions b ON b.tx=v.tx_to WHERE a.tx IS NULL OR (v.tx_to IS NOT NULL AND b.tx IS NULL) OR v.valid_from NOT BETWEEN -8640000000000000 AND 8640000000000000 OR (v.valid_to IS NOT NULL AND v.valid_to NOT BETWEEN -8640000000000000 AND 8640000000000000) OR NOT json_valid(v.value_json)")||
     db.scalar("SELECT COUNT(*) FROM temporal_versions WHERE json_type(value_json)!='object'"))
    throw std::runtime_error("Invalid snapshot application history");
+ db.exec(raftdb::workflow::storage::migrate_operator_rows);
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
  for(const auto& [index,intent]:localCompletions)
   if(identity_authorization(db,index)!=intent)throw std::runtime_error("Identity snapshot changes committed authorization");

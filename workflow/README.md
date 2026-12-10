@@ -36,6 +36,12 @@ For example, publish `{"id":"OrderApproval","version":"v1","initial":"review","s
 
 Grant publication through `WorkflowDefinition` write policy and case commands through `WorkflowCase` write policy. A state lookup requires a current read grant. A pinned time or revision also requires history access for each returned field. The gateway applies each caller's current identity and tenant when reading a case or retrying a command. An authorized retry with the same actor, exact command and `ik` retrieves its original applied or workflow-conflict receipt across leader changes. The enclosing Raft command supports up to 511 bytes including gateway fields. This adapter currently accepts compact executable graphs. BPMN document editing and exchange have their own acceptance tests.
 
+### Existing application and operator journals
+
+The authenticated adapter keeps its case history private to the tenant. The trusted operator workflow uses separate internal relations under `@operator/`. Applications can create or continue writing ordinary tables named `workflow_events`, `workflow_timers` and `workflow_activities`. On opening an older database or installing a snapshot, RaftDB identifies each earlier operator record by its originating transaction and receipt. Its entity key, original revision and value are preserved.
+
+An operator can read an internal event explicitly with `get @operator/workflow_events order:1 REVISION VALID_TIME`. The older short name `get workflow_events …` resolves the application table when that table contains records. Otherwise it resolves the operator journal. Authorized application queries always use the application table.
+
 ## Database integration contract
 
 Use the authoritative replicated state machine, not direct writes to a follower's SQLite file. A single quorum-committed command must validate expected revision, enforce per-instance command uniqueness, persist transition history and current projection, and (when implemented) commit business mutations and outbox entries atomically. The database assigns transaction time; business valid time must be explicit and separate. Authorization must be evaluated using current policy before executing or inspecting a workflow. Never replay external effects when reconstructing historical state.

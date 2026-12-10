@@ -31,7 +31,7 @@ static Status activity_effect(Db& db,const ActivityCommand& c,int request,I inde
  if(history.empty())return Status::missing;
  if(history.back().revision!=static_cast<std::uint64_t>(a->expected)){
    // No stale worker may mutate the process; retire only at/after the superseding valid time.
-   Statement t(db.db,"SELECT valid_from FROM temporal_versions WHERE relation='workflow_events' AND entity_key=? AND tx_to IS NULL");
+   Statement t(db.db,"SELECT valid_from FROM temporal_versions WHERE relation='@operator/workflow_events' AND entity_key=? AND tx_to IS NULL");
    t.text(1,c.instance+":"+std::to_string(history.back().revision));
    if(!t.row())throw std::runtime_error("Missing workflow revision");
    if(c.now>=t.number(0)&&(a->status=="ready"||a->status=="leased")){
@@ -76,7 +76,7 @@ static void apply_activity(Db& db,int request,int index,const std::string& raw){
 // Local diagnostic only: a worker must wait for a committed claim receipt.
 static void ready_activities(Db& db,I now,I limit){
  Statement q(db.db,R"SQL(WITH latest AS (
- SELECT v.value_json,v.tx_from FROM temporal_versions v WHERE v.relation='workflow_activities' AND v.tx_to IS NULL
+ SELECT v.value_json,v.tx_from FROM temporal_versions v WHERE v.relation='@operator/workflow_activities' AND v.tx_to IS NULL
  AND NOT EXISTS(SELECT 1 FROM temporal_versions n WHERE n.relation=v.relation AND n.tx_to IS NULL AND n.tx_from>v.tx_from
  AND json_extract(n.value_json,'$.instance')=json_extract(v.value_json,'$.instance')
  AND json_extract(n.value_json,'$.id')=json_extract(v.value_json,'$.id')))

@@ -91,13 +91,13 @@ static std::optional<Activity> load_activity(Db& db,const std::string& instance,
  json_extract(value_json,'$.expected'),json_extract(value_json,'$.attempt'),json_extract(value_json,'$.maxAttempts'),
  json_extract(value_json,'$.backoff'),json_extract(value_json,'$.available'),json_extract(value_json,'$.expires'),
  json_extract(value_json,'$.fence'),json_extract(value_json,'$.changed') FROM temporal_versions
- WHERE relation='workflow_activities' AND tx_to IS NULL AND json_extract(value_json,'$.instance')=? AND json_extract(value_json,'$.id')=? ORDER BY tx_from DESC LIMIT 1)SQL");
+ WHERE relation='@operator/workflow_activities' AND tx_to IS NULL AND json_extract(value_json,'$.instance')=? AND json_extract(value_json,'$.id')=? ORDER BY tx_from DESC LIMIT 1)SQL");
  q.text(1,instance);q.text(2,id);if(!q.row())return {};
  return Activity{q.str(0),q.str(1),q.str(2),q.str(3),q.str(4),q.number(5),q.number(6),q.number(7),q.number(8),q.number(9),q.number(10),q.number(11),q.number(12)};
 }
 static void record_activity(Db& db,const std::string& instance,const std::string& id,I index,const Activity& a){
  Statement q(db.db,R"SQL(INSERT INTO temporal_versions(relation,entity_key,valid_from,valid_to,tx_from,tx_to,value_json)
- VALUES('workflow_activities',?,?,NULL,?,NULL,json_object('instance',?,'id',?,'kind',?,'success',?,'failure',?,'worker',?,'status',?,'expected',?,'attempt',?,'maxAttempts',?,'backoff',?,'available',?,'expires',?,'fence',?,'changed',?)))SQL");
+ VALUES('@operator/workflow_activities',?,?,NULL,?,NULL,json_object('instance',?,'id',?,'kind',?,'success',?,'failure',?,'worker',?,'status',?,'expected',?,'attempt',?,'maxAttempts',?,'backoff',?,'available',?,'expires',?,'fence',?,'changed',?)))SQL");
  q.text(1,instance+":"+id+":"+std::to_string(index));q.integer(2,a.changed);q.integer(3,index);
  q.text(4,instance);q.text(5,id);q.text(6,a.kind);q.text(7,a.success);q.text(8,a.failure);q.text(9,a.worker);q.text(10,a.status);
  q.integer(11,a.expected);q.integer(12,a.attempt);q.integer(13,a.max_attempts);q.integer(14,a.backoff);
@@ -108,19 +108,19 @@ static std::string timer_key(const std::string& instance,const std::string& id,i
  return instance+":"+id+":"+std::to_string(n);
 }
 static bool timer_exists(Db& db,const std::string& key){
- Statement q(db.db,"SELECT 1 FROM temporal_versions WHERE relation='workflow_timers' AND entity_key=? AND tx_to IS NULL");
+ Statement q(db.db,"SELECT 1 FROM temporal_versions WHERE relation='@operator/workflow_timers' AND entity_key=? AND tx_to IS NULL");
  q.text(1,key);return q.row();
 }
 static std::optional<TimerState> pending_timer(Db& db,const Command& c){
  if(timer_exists(db,timer_key(c.instance,c.fire,2)))return {};
- Statement q(db.db,"SELECT json_extract(value_json,'$.event'),json_extract(value_json,'$.due'),json_extract(value_json,'$.expected') FROM temporal_versions WHERE relation='workflow_timers' AND entity_key=? AND tx_to IS NULL");
+ Statement q(db.db,"SELECT json_extract(value_json,'$.event'),json_extract(value_json,'$.due'),json_extract(value_json,'$.expected') FROM temporal_versions WHERE relation='@operator/workflow_timers' AND entity_key=? AND tx_to IS NULL");
  q.text(1,timer_key(c.instance,c.fire,1));
  if(!q.row())return {};
  return TimerState{q.str(0),q.number(1),q.number(2)};
 }
 static void timer_record(Db& db,const Command& c,I index,const std::string& id,const TimerState& t,const std::string& status){
  Statement q(db.db,R"SQL(INSERT INTO temporal_versions(relation,entity_key,valid_from,valid_to,tx_from,tx_to,value_json)
- VALUES('workflow_timers',?,?,NULL,?,NULL,json_object('instance',?,'id',?,'event',?,'due',?,'expected',?,'status',?)))SQL");
+ VALUES('@operator/workflow_timers',?,?,NULL,?,NULL,json_object('instance',?,'id',?,'event',?,'due',?,'expected',?,'status',?)))SQL");
  q.text(1,timer_key(c.instance,id,status=="pending"?1:2));q.integer(2,c.effective);q.integer(3,index);
  q.text(4,c.instance);q.text(5,id);q.text(6,t.event);q.integer(7,t.due);q.integer(8,t.revision);q.text(9,status);q.done();
 }
@@ -128,7 +128,7 @@ static void timer_record(Db& db,const Command& c,I index,const std::string& id,c
 // Duplicate or stale observations cannot bypass committed state validation.
 static void due_timers(Db& db,I now,I limit){
  Statement q(db.db,R"SQL(SELECT p.value_json FROM temporal_versions p
- WHERE p.relation='workflow_timers' AND p.tx_to IS NULL
+ WHERE p.relation='@operator/workflow_timers' AND p.tx_to IS NULL
  AND json_extract(p.value_json,'$.status')='pending' AND json_extract(p.value_json,'$.due')<=?
  AND NOT EXISTS(SELECT 1 FROM temporal_versions f WHERE f.relation=p.relation AND f.tx_to IS NULL
  AND f.entity_key=substr(p.entity_key,1,length(p.entity_key)-1)||'2')
@@ -139,7 +139,7 @@ static void due_timers(Db& db,I now,I limit){
 struct Journal : Store {
  Db& db;const Command& cmd;I index;std::string graph;
  const char* relation;std::string actor;
- Journal(Db& d,const Command& c,I rev,const char* table="workflow_events",std::string writer={}):
+ Journal(Db& d,const Command& c,I rev,const char* table="@operator/workflow_events",std::string writer={}):
   db(d),cmd(c),index(rev),relation(table),actor(std::move(writer)){}
  std::vector<Record> load(const std::string& id) override {
    Statement s(db.db,R"SQL(SELECT json_extract(value_json,'$.instance'),json_extract(value_json,'$.definition'),
@@ -220,7 +220,7 @@ static void apply(Db& db,int request,int index,const std::string& raw){
        journal.graph=c.graph;
        // Global immutable definition versions: identical normalized structure is required.
        auto d=definition(db,c.graph);bool conflict=false;
-       Statement versions(db.db,"SELECT json_extract(value_json,'$.graph') FROM temporal_versions WHERE relation='workflow_events' AND tx_to IS NULL AND json_extract(value_json,'$.revision')=1 AND json_extract(value_json,'$.definition')=? AND json_extract(value_json,'$.version')=?");
+       Statement versions(db.db,"SELECT json_extract(value_json,'$.graph') FROM temporal_versions WHERE relation='@operator/workflow_events' AND tx_to IS NULL AND json_extract(value_json,'$.revision')=1 AND json_extract(value_json,'$.definition')=? AND json_extract(value_json,'$.version')=?");
        versions.text(1,d.id);versions.text(2,d.version);
        while(versions.row()){
          auto prior=definition(db,versions.str(0));
@@ -267,7 +267,7 @@ static void apply(Db& db,int request,int index,const std::string& raw){
        auto current=journal.load(c.instance);
        if(!current.empty()&&current.back().revision!=static_cast<std::uint64_t>(firing->revision)){
          // Do not record staleness at an effective time preceding its cause.
-         Statement v(db.db,"SELECT valid_from FROM temporal_versions WHERE relation='workflow_events' AND entity_key=? AND tx_to IS NULL");
+         Statement v(db.db,"SELECT valid_from FROM temporal_versions WHERE relation='@operator/workflow_events' AND entity_key=? AND tx_to IS NULL");
          v.text(1,c.instance+":"+std::to_string(current.back().revision));
          if(!v.row())throw std::runtime_error("Missing superseding workflow event");
          if(c.effective>=v.number(0))timer_record(db,c,index,c.fire,*firing,"stale");

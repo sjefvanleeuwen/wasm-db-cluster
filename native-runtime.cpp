@@ -13,6 +13,7 @@
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include "state-machine.cpp"
+#include "workflow/replicated_journal.hpp"
 using I=sqlite3_int64;
 static constexpr I SAFE=9007199254740991LL, TIME=8640000000000000LL;
 #if defined(RAFTDB_NATIVE_CLUSTER)
@@ -60,6 +61,7 @@ struct Db {
      "CREATE INDEX temporal_current ON temporal_versions(relation,entity_key,valid_from) WHERE tx_to IS NULL;"
      "CREATE TABLE local_receipts(request_id INTEGER PRIMARY KEY,log_index INTEGER NOT NULL,command TEXT NOT NULL,outcome TEXT NOT NULL);");
    }else if(id!=FORMAT||scalar("PRAGMA user_version")!=1)throw std::runtime_error("Unsupported local database format");
+   exec(raftdb::workflow::storage::migrate_operator_rows);
    exec("COMMIT");
   }catch(...){exec("ROLLBACK");throw;}
  }
@@ -159,11 +161,11 @@ static void validate_names(const std::string& relation,const std::string& key){
  if(relation.empty()||relation.size()>48||!letter(relation[0]))throw std::runtime_error("Invalid relation");
  std::string lower;
  for(char c:relation){if(!letter(c)&&!(c>='0'&&c<='9')&&c!='_')throw std::runtime_error("Invalid relation");lower+=c>='A'&&c<='Z'?c+32:c;}
- if(lower=="inventory"||lower=="securityidentity"||lower=="securitypolicy"||lower=="temporalconstraint"||lower=="sqlschema"||workflow_relation(lower))throw std::runtime_error("Reserved relation");
+ if(lower=="inventory"||lower=="securityidentity"||lower=="securitypolicy"||lower=="temporalconstraint"||lower=="sqlschema")throw std::runtime_error("Reserved relation");
  if(key.empty()||key.size()>100)throw std::runtime_error("Invalid key (1-100 UTF-8 bytes)");
 }
 static void validate_read_names(const std::string& relation,const std::string& key){
- if(relation=="inventory"||workflow_relation(relation)){if(key.empty()||key.size()>100||key.find('\0')!=std::string::npos)throw std::runtime_error("Invalid key");return;}
+ if(relation=="inventory"){if(key.empty()||key.size()>100||key.find('\0')!=std::string::npos)throw std::runtime_error("Invalid key");return;}
  validate_names(relation,key);
 }
 static std::string quote(const std::string& s){
@@ -207,10 +209,23 @@ static void mutate(Db& db,Host& c,bool emit=true){
  if(emit)std::cout<<"{\"revision\":"<<c.revision<<",\"outcome\":"<<quote(c.outcome)<<"}\n";
 }
 static void read(Db& db,const std::string& relation,const std::string& key,I revision,I at,bool history){
- validate_read_names(relation,key);
+ // Historical operator clients can use an old workflow table name when
+ // there is no application relation by that name. Public query and write
+ // paths always resolve the application relation directly.
+ std::string table=relation;
+ if(relation.rfind("@operator/",0)==0&&workflow_relation(relation.substr(10))){
+  if(key.empty()||key.size()>100||key.find('\0')!=std::string::npos)throw std::runtime_error("Invalid key");
+ }else{
+  validate_read_names(relation,key);
+  if(workflow_relation(relation)){
+   Statement existing(db.db,"SELECT 1 FROM temporal_versions WHERE relation=? LIMIT 1");
+   existing.text(1,relation);
+   if(!existing.row())table="@operator/"+relation;
+  }
+ }
  if(!history&&revision>db.scalar("SELECT COALESCE(MAX(tx),0) FROM temporal_transactions"))throw std::runtime_error("Revision unavailable");
  Statement s(db.db,history?"SELECT valid_from,valid_to,tx_from,tx_to,value_json FROM temporal_versions WHERE relation=? AND entity_key=? ORDER BY tx_from,valid_from,version_id":"SELECT valid_from,valid_to,tx_from,tx_to,value_json FROM temporal_versions WHERE relation=? AND entity_key=? AND tx_from<=? AND (tx_to IS NULL OR tx_to>?) AND valid_from<=? AND (valid_to IS NULL OR valid_to>?) ORDER BY valid_from");
- s.text(1,relation);s.text(2,key);if(!history){s.integer(3,revision);s.integer(4,revision);s.integer(5,at);s.integer(6,at);}
+ s.text(1,table);s.text(2,key);if(!history){s.integer(3,revision);s.integer(4,revision);s.integer(5,at);s.integer(6,at);}
  std::cout<<"[";bool first=true;while(s.row()){if(!first)std::cout<<",";first=false;
   std::cout<<"{\"validFrom\":"<<s.number(0)<<",\"validTo\":"<<(s.null(1)?"null":std::to_string(s.number(1)))<<",\"txFrom\":"<<s.number(2)<<",\"txTo\":"<<(!history||s.null(3)?"null":std::to_string(s.number(3)))<<",\"value\":"<<s.str(4)<<"}";}
  std::cout<<"]\n";
