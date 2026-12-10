@@ -162,7 +162,7 @@ static void receive(Msg m){
  if(m.kind==3&&(m.a<0||m.b<0||m.c<0||m.d<0||m.d>m.term))return;
  if(m.kind==4&&(m.b<0||m.a<0||m.a>1))return;
  if(m.kind==5&&(m.a<=0||m.b<=0||m.b>m.term||m.d<0||m.e<=0||m.e>MAX_SNAPSHOT||m.f<=0||m.f>PAYLOAD||m.d>m.e-m.f))return;
- if(m.kind==6&&(m.a<=0||m.b<0||m.b>MAX_SNAPSHOT||m.c<0||m.c>1))return;
+ if(m.kind==6&&(m.a<=0||m.b<0||m.b>MAX_SNAPSHOT||m.c<0||m.c>1||m.d<0||m.d>MAX_SNAPSHOT))return;
  if((m.kind==1||m.kind==2)&&(!(members(configAt(s.len))&(1<<j))||!(members(configAt(s.len))&(1<<i))))return;
  if(m.term>s.term)follower(i,m.term);
  if(m.kind==1){bool grant=m.term==s.term&&(s.vote==-1||s.vote==j)&&(m.b>termAt(s.len)||(m.b==termAt(s.len)&&m.a>=s.len));if(grant){s.vote=j;timer(i);save();}event(grant?2:3,i,j,m.term);send(2,i,j,s.term,grant);}
@@ -199,21 +199,30 @@ static void receive(Msg m){
  }
  else if(m.kind==5){
   if(m.term<s.term)return;if(s.role!=0)follower(i,m.term);timer(i);
-  if(m.a<=s.commit){if(m.a>=s.base&&termAt(m.a)!=m.b){bad(5,i,m.a);return;}send(6,i,j,s.term,m.a,m.e,1);return;}
+  if(m.a<=s.commit){if(m.a>=s.base&&termAt(m.a)!=m.b){bad(5,i,m.a);return;}send(6,i,j,s.term,m.a,m.e,1,m.d+1);return;}
   int offset=host_snapshot_receive(j,m.term,m.a,m.b,m.c,m.d,m.e,m.payload,m.f);
   if(offset<0||offset>m.e)return;
-  if(offset<m.e){send(6,i,j,s.term,m.a,offset,0);return;}
+  // Echo the chunk offset plus one. Zero identifies replies from older voters.
+  if(offset<m.e){send(6,i,j,s.term,m.a,offset,0,m.d+1);return;}
   int remain=termAt(m.a)==m.b?s.len-m.a:0,old=s.base;
   for(int q=1;q<=remain;q++)s.log[q]=s.log[m.a-old+q];
   #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
   s.baseOld=host_snapshot_membership(0);s.baseNew=host_snapshot_membership(1);s.baseConfigIndex=host_snapshot_membership(2);
   if(!validConfig({s.baseOld,s.baseNew,s.baseConfigIndex})||s.baseConfigIndex>m.a){bad(7,i,m.a);return;}
 #endif
-  s.base=m.a;s.baseTerm=m.b;s.baseState=m.c;s.len=m.a+remain;s.applied=s.commit=m.a;s.state=m.c;s.log[0]={m.b,0,0};save();event(20,i,m.a,remain,m.b);send(6,i,j,s.term,m.a,m.e,1);
+  s.base=m.a;s.baseTerm=m.b;s.baseState=m.c;s.len=m.a+remain;s.applied=s.commit=m.a;s.state=m.c;s.log[0]={m.b,0,0};save();event(20,i,m.a,remain,m.b);send(6,i,j,s.term,m.a,m.e,1,m.d+1);
  }
  else if(m.kind==6&&m.term==s.term&&s.role==2&&m.a==s.base&&s.next[j]<=s.base){
-  if(m.c){s.match[j]=max(s.match[j],s.base);s.next[j]=s.match[j]+1;s.offset[j]=0;advance(i);replicate(i,j);}
-  else if(m.b<host_snapshot_size()){s.offset[j]=m.b;replicate(i,j);}
+  const int total=host_snapshot_size(),offset=s.offset[j];
+  if(total<=0)return;
+  if(m.c&&m.b==total){s.match[j]=max(s.match[j],s.base);s.next[j]=s.match[j]+1;s.offset[j]=0;advance(i);replicate(i,j);}
+  else if(!m.c&&m.b<total&&m.b!=offset&&(m.d==0||m.d==offset+1)){
+   s.offset[j]=m.b;
+   // A delayed reply may trail the active chunk. Current replies can also
+   // request a genuine rewind when a follower has restarted. A legacy rewind
+   // waits for the next heartbeat instead of feeding another reply loop.
+   if(m.d!=0||m.b>offset)replicate(i,j);
+  }
  }
 }
 #define API extern "C" __attribute__((visibility("default")))

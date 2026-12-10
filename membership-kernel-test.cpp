@@ -10,22 +10,67 @@ static std::vector<unsigned char> journal;
 static std::array<int,3> snapshotConfig{};
 static int snapshots=0;
 static Msg lastSent{};
+static int framesSent=0,snapshotBytes=0;
 extern "C" void host_send(const void* bytes,int size){
- assert(size==sizeof lastSent);std::memcpy(&lastSent,bytes,sizeof lastSent);
+ assert(size==sizeof lastSent);std::memcpy(&lastSent,bytes,sizeof lastSent);++framesSent;
 }
 extern "C" void host_event(int kind,int,int,int,int){assert(kind!=18);}
 extern "C" void host_persist(const void* p,int n){auto b=static_cast<const unsigned char*>(p);journal.assign(b,b+n);}
 extern "C" int host_seen(int){return 0;}
 extern "C" void host_mark(int){}
 extern "C" int host_snapshot_create(int,int,int){snapshotConfig={get(20,0),get(21,0),get(23,0)};++snapshots;return 1;}
-extern "C" int host_snapshot_size(){return 0;}
+extern "C" int host_snapshot_size(){return snapshotBytes;}
 extern "C" void host_snapshot_read(int,void*,int){}
-extern "C" int host_snapshot_receive(int,int,int,int,int,int,int,const void*,int){return -1;}
+extern "C" int host_snapshot_receive(int,int,int,int,int,int offset,int,const void*,int bytes){return offset+bytes;}
 extern "C" int host_snapshot_membership(int i){return snapshotConfig.at(i);}
 static void start(int id,int mask){
  assert(membership_bootstrap(mask));init(id,7,42);local.term=2;local.role=2;
  local.len=local.commit=local.applied=1;local.log[1]={2,0,0};local.state=0;
  for(int i=0;i<7;++i){local.next[i]=2;local.match[i]=0;}
+}
+static void verify_snapshot_ack_progress(){
+ snapshotBytes=3*PAYLOAD;
+ start(1,7);local.role=0;
+ receive(Msg{5,0,1,2,129,2,0,0,snapshotBytes,PAYLOAD});
+ const auto first=lastSent;
+ assert(first.kind==6&&first.a==129&&first.b==PAYLOAD&&first.c==0&&first.d==1);
+
+ start(0,7);local.base=local.len=local.applied=local.commit=129;local.baseTerm=2;
+ local.log[0]={2,0,0};local.next[1]=2;
+ sendSnapshot(0,1);
+ assert(lastSent.kind==5&&lastSent.d==0);
+ receive(first);
+ assert(local.offset[1]==PAYLOAD&&lastSent.kind==5&&lastSent.d==PAYLOAD);
+ auto second=first;second.b=2*PAYLOAD;second.d=PAYLOAD+1;
+ receive(second);
+ assert(local.offset[1]==2*PAYLOAD&&lastSent.d==2*PAYLOAD);
+ const auto sent=framesSent;
+ for(int i=0;i<100;++i){receive(first);receive(second);}
+ assert(framesSent==sent&&local.offset[1]==2*PAYLOAD);
+
+ // A restarted receiver can request a rewind using the current chunk reply.
+ auto rewind=second;rewind.b=0;rewind.d=2*PAYLOAD+1;
+ receive(rewind);
+ assert(local.offset[1]==0&&framesSent==sent+1&&lastSent.d==0);
+ receive(rewind);
+ assert(local.offset[1]==0&&framesSent==sent+1);
+
+ // An older receiver can still advance. An ambiguous rewind waits for
+ // the next heartbeat, which avoids multiplying duplicate legacy replies.
+ auto legacy=first;legacy.d=0;
+ receive(legacy);
+ assert(local.offset[1]==PAYLOAD&&framesSent==sent+2&&lastSent.d==PAYLOAD);
+ receive(legacy);
+ legacy.b=0;receive(legacy);
+ assert(local.offset[1]==0&&framesSent==sent+2);
+ sendSnapshot(0,1);
+ assert(lastSent.d==0&&framesSent==sent+3);
+
+ auto completed=legacy;completed.c=1;completed.b=snapshotBytes-1;
+ receive(completed);assert(local.match[1]==0&&framesSent==sent+3);
+ completed.b=snapshotBytes;receive(completed);
+ assert(local.match[1]==129&&local.next[1]==130&&lastSent.kind==3);
+ snapshotBytes=0;
 }
 int main(){
  unsigned combinations=0;
@@ -78,5 +123,7 @@ int main(){
  // Wrong bootstrap identity and damaged membership metadata fail closed.
  auto bad=legacy;init(0,7,42);assert(membership_bootstrap(15));std::memcpy(reinterpret_cast<void*>(state_ptr()),bad.data(),bad.size());assert(!restore(200,int(bad.size())));
  assert(membership_bootstrap(7));init(0,7,42);local.baseOld=15;assert(!restore(200,sizeFor(0)));
+ verify_snapshot_ack_progress();
  std::printf("PASS: dynamic C++ quorum intersection (%u pairs), dual-majority commit, outgoing leader finalization, snapshot configuration and v2 journal migration\n",combinations);
+ std::puts("PASS: snapshot chunk acknowledgments, duplicate suppression, restart rewind and legacy interoperability");
 }
