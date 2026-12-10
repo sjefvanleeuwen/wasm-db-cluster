@@ -1,6 +1,7 @@
 """Exercise published ontology schemas through the normal HTTPS Raft pipeline."""
 
 from ontology_catalog_tests import encoded_parts
+from ontology_assertions_tests import verify_assertions
 
 
 def verify_schema(api, token, leader, until, call, start, stop):
@@ -123,7 +124,8 @@ def verify_schema(api, token, leader, until, call, start, stop):
     second = {**first, "classes": [*first["classes"], {"id": "supplier", "name": "Supplier"}],
               "properties": [*first["properties"], {"id": "name", "class": "supplier", "name": "Name",
                                                       "type": "string", "required": True}],
-              "relationships": [{"id": "supplier-link", "name": "Supplied by", "source": "order", "target": "supplier"}]}
+              "relationships": [{"id": "supplier-link", "name": "Supplied by", "source": "order", "target": "supplier",
+                                 "maxTargets": 1}]}
     model("v2", second)
     stage("v2", "bad-v2", {"supplier": {"relation": "legacySupplier", "fields": {"name": "original"}}})
     invalid = write("ontologySchemaApply", tenant="A", draft="bad-v2", base=call(until(leader), "status")["commit"], status=409)
@@ -146,6 +148,7 @@ def verify_schema(api, token, leader, until, call, start, stop):
         "tenant": "A", "oldName": "Replacement", "original": True}, 10)])
     assert rows("legacySupplier", at=10) == [{"tenant": "A", "oldName": "Replacement", "original": True}]
     assert rows("legacySupplier", revision=before_legacy["revision"], at=10)[0]["oldName"] == "Office supply"
+    verify_after_snapshot = verify_assertions(request, write, token, relation, "legacySupplier")
 
     elected = until(leader)
     compacted = call(elected, "compact")["base"]
@@ -155,6 +158,7 @@ def verify_schema(api, token, leader, until, call, start, stop):
     stop(elected)
     assert get("v1") == current and get("v2")["schemaRevision"] == installed["schemaRevision"]
     assert rows(relation) == [good]
+    verify_after_snapshot()
     start(elected)
     write("secIdentity", subject="schema-admin", value={"tenant": "B", "roles": ["ontology-publisher"]})
     request(commit, schema_admin, 403)

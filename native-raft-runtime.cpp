@@ -1064,7 +1064,8 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
   native_domain::sec_name(J(actor));auto op=b.at("op").get<std::string>();
   const bool catalogLookup=native_ontology::lookup(op);
   const bool schemaLookup=native_ontology_schema::lookup(op);
-  bool reading=op=="query"||op=="export"||catalogLookup||schemaLookup;
+  const bool assertionLookup=native_ontology_assertions::lookup(op);
+  bool reading=op=="query"||op=="export"||catalogLookup||schemaLookup||assertionLookup;
   if(b.contains("actor")||b.contains("ts")||b.contains("lc"))throw std::runtime_error("Reserved field");
   J cmd={{"actor",actor},{"ts",ts}};
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
@@ -1081,6 +1082,7 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
    cmd["op"]="secFence";
    if(catalogLookup)b=native_ontology::lookup_body(b);
    else if(schemaLookup)b=native_ontology_schema::lookup_body(b);
+   else if(assertionLookup)b=native_ontology_assertions::lookup_body(b);
    else if(b.contains("view")){
     const bool snapshot=b.size()==4&&b.contains("at");
     const bool interval=b.size()==5&&b.contains("from")&&b.contains("to");
@@ -1090,7 +1092,8 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
    }else if(b.contains("plan")==b.contains("select"))throw std::runtime_error("Choose plan or SELECT");
    if(b.contains("select"))b["plan"]=native_select::compile(b.at("select").get<std::string>(),b.value("params",J::array()));
   }else{
-   if(op!="secWrite"&&op!="secIdentity"&&op!="secPolicy"&&op!="secConstraint"&&!native_ontology::mutation(op)&&!native_ontology_schema::mutation(op))
+   if(op!="secWrite"&&op!="secIdentity"&&op!="secPolicy"&&op!="secConstraint"&&
+      !native_ontology::mutation(op)&&!native_ontology_schema::mutation(op)&&!native_ontology_assertions::mutation(op))
     throw std::runtime_error("Unsupported operation");
    cmd=b;cmd["actor"]=actor;cmd["ts"]=ts;if(!cmd.contains("ik"))throw std::runtime_error("Idempotency key required");
   }
@@ -1196,6 +1199,10 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
   bool snapshot=!b.contains("from");if(b.contains("to")&&snapshot)throw std::runtime_error("Invalid interval");
   double from=snapshot?(b.contains("at")?double(native_query::instant(b["at"])):double(at)):double(native_query::instant(b["from"]));
   double to=snapshot?from+1:b.contains("to")&&!b["to"].is_null()?double(native_query::instant(b["to"])):INF;
+  if(native_ontology_assertions::lookup(b.at("op").get<std::string>())){
+   if(!policy.tenant_is(b.at("tenant").get<std::string>()))return client_error(403,"Authorization denied");
+   return client_result(200,native_ontology_assertions::read(node->db,b,policy,dataRev,from,to,historical));
+  }
   if(b.contains("view"))return client_materialized_view(b,{dataRev,from,to,snapshot},policy);
   bool exporting=b.at("op")=="export";
   auto result=native_query::query(node->db,dataRev,from,to,snapshot,b.at("plan").dump(),[&](const std::string& table,const J& row){return policy.read(table,row,historical,exporting);});

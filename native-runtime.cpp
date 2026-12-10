@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <memory>
 #include <cstring>
+#include <set>
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include "state-machine.cpp"
@@ -60,7 +61,15 @@ struct Db {
      "CREATE INDEX temporal_current ON temporal_versions(relation,entity_key,valid_from) WHERE tx_to IS NULL;"
      "CREATE TABLE local_receipts(request_id INTEGER PRIMARY KEY,log_index INTEGER NOT NULL,command TEXT NOT NULL,outcome TEXT NOT NULL);");
    }else if(id!=FORMAT||scalar("PRAGMA user_version")!=1)throw std::runtime_error("Unsupported local database format");
-   exec("COMMIT");
+   // Keep endpoint checks indexed when the same SQLite file is reopened by a
+   // newer build. These indexes derive only from existing temporal versions.
+   exec("CREATE INDEX IF NOT EXISTS ontology_assertion_subject ON temporal_versions("
+        "json_extract(value_json,'$.subjectRelation'),json_extract(value_json,'$.value.subject')) "
+        "WHERE relation='@ontology/assertions' AND tx_to IS NULL AND json_extract(value_json,'$.value.asserted')=1;"
+        "CREATE INDEX IF NOT EXISTS ontology_assertion_object ON temporal_versions("
+        "json_extract(value_json,'$.objectRelation'),json_extract(value_json,'$.value.object')) "
+        "WHERE relation='@ontology/assertions' AND tx_to IS NULL AND json_extract(value_json,'$.value.asserted')=1;"
+        "COMMIT");
   }catch(...){exec("ROLLBACK");throw;}
  }
 };
@@ -71,6 +80,7 @@ struct Host {
  std::vector<Version> rows;std::string error;bool open=false;I forcedRevision=0;std::vector<Change> changes;
  nlohmann::json body;I previous=0,at=0,proposedLogical=0;int operation=2,securityOp=-1;
  nlohmann::json inventoryBefore=nlohmann::json::array(),inventoryAfter=nlohmann::json::array();
+ std::set<std::pair<std::string,std::string>> touched;
 };
 static Host* active=nullptr;
 static i32 domain_execute(Host&,i32);static i32 domain_integrity(Host&);static i32 domain_replay(Host&);static i32 sql_generic_guard(Host&);
@@ -82,6 +92,7 @@ static Host& h(){return *active;}
 static void insert(double from,double to,const std::string& json){
  auto& c=h();Statement s(c.db.db,"INSERT INTO temporal_versions(relation,entity_key,valid_from,valid_to,tx_from,tx_to,value_json) VALUES(?,?,?,?,?,NULL,?)");
  s.text(1,c.change.relation);s.text(2,c.change.key);s.integer(3,static_cast<I>(from));s.end(4,to);s.integer(5,c.revision);s.text(6,json);s.done();
+ c.touched.emplace(c.change.relation,c.change.key);
 }
 extern "C" i32 host_scan(){return guard([]{
  auto& c=h();c.rows.clear();Statement s(c.db.db,"SELECT version_id,tx_from,valid_from,valid_to,value_json FROM temporal_versions WHERE relation=? AND entity_key=? AND tx_to IS NULL AND (valid_to IS NULL OR valid_to>?) AND (? IS NULL OR valid_from<?) ORDER BY valid_from");
@@ -94,7 +105,8 @@ extern "C" double host_row_to(i32 i){return h().rows.at(i).to;}
 extern "C" double host_row_tx(i32 i){return h().rows.at(i).tx;}
 extern "C" i32 host_close_version(i32 i,i32 discard){return guard([&]{
  auto& c=h();Statement s(c.db.db,discard?"DELETE FROM temporal_versions WHERE version_id=?":"UPDATE temporal_versions SET tx_to=? WHERE version_id=?");
- if(!discard)s.integer(1,c.revision);s.integer(discard?1:2,c.rows.at(i).id);s.done();return 0;
+ if(!discard)s.integer(1,c.revision);s.integer(discard?1:2,c.rows.at(i).id);s.done();
+ c.touched.emplace(c.change.relation,c.change.key);return 0;
 });}
 extern "C" i32 host_insert_fragment(i32 i,double a,double b){return guard([&]{insert(a,b,h().rows.at(i).json);return 0;});}
 extern "C" i32 host_insert_replacement(){return guard([]{auto& c=h();insert(c.change.from,c.change.to,c.change.json);return 0;});}

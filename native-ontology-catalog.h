@@ -169,10 +169,12 @@ static Definition definition(const std::string& source){
   text(term.at("name"),120);
  }
  for(const auto& term:contents.at("relationships")){
-  require(term.is_object()&&term.size()==4,"Invalid relationship fields");
+  require(term.is_object()&&term.size()==4+term.contains("maxTargets"),"Invalid relationship fields");
   auto from=sec_name(term.at("source")),to=sec_name(term.at("target"));
   require(refers(from,"class")&&refers(to,"class"),"Invalid relationship endpoints");
-  add(sec_name(term.at("id")),J{{"kind","relationship"},{"source",from},{"target",to}});
+  J identity={{"kind","relationship"},{"source",from},{"target",to}};
+  if(term.contains("maxTargets"))identity["maxTargets"]=count(term.at("maxTargets"),1,64);
+  add(sec_name(term.at("id")),std::move(identity));
   text(term.at("name"),120);
  }
  for(const auto& term:contents.at("rules")){
