@@ -28,60 +28,16 @@ if [[ "$mode" == wasi ]]; then
     https://ftp.gnu.org/gnu/libiconv/libiconv-1.18.tar.gz -o "$iconv_archive"
   printf '%s  %s\n' '3b08f5f4f9b4eb82f151a7040bfd6fe6c6fb922efe4b1659c66ea933276965e8' "$iconv_archive" | sha256sum --check
   tar -xzf "$iconv_archive" -C "$build_root"
-  # libiconv always compiles this gnulib fallback, even when configure's
-  # function cache says the host has getdtablesize(). WASI has no getrlimit;
-  # the fixed return value is sufficient for this descriptor-limit query.
-  cat > "$iconv_source/srclib/getdtablesize.c" <<'EOF'
-int getdtablesize(void) { return 256; }
-EOF
-  # POSIX signal delivery has no WASI implementation. Iconv conversion does
-  # not require raising signals; fail explicitly if another path requests it.
-  cat > "$iconv_source/srclib/raise.c" <<'EOF'
-#include <errno.h>
-int raise(int signal_number) {
-  (void)signal_number;
-  errno = ENOSYS;
-  return -1;
-}
-EOF
-  cat > "$iconv_source/srclib/sigprocmask.c" <<'EOF'
-#include <errno.h>
-int sigprocmask(int how, const void *set, void *old_set) {
-  (void)how;
-  (void)set;
-  (void)old_set;
-  errno = ENOSYS;
-  return -1;
-}
-EOF
   (
     cd "$iconv_source"
     CC="$WASI_SDK_PATH/bin/clang" AR="$WASI_SDK_PATH/bin/llvm-ar" \
       RANLIB="$WASI_SDK_PATH/bin/llvm-ranlib" \
-      ac_cv_func_getdtablesize=yes ./configure \
+      ./configure \
       --host=wasm32-wasi --prefix="$iconv_prefix" --enable-static --disable-shared --disable-nls
-    make -j2
-    make install
-    cat > wasi_printf_compat.c <<'EOF'
-#include <stdarg.h>
-#include <stdio.h>
-int rpl_printf(const char *format, ...) {
-  va_list args;
-  va_start(args, format);
-  int result = vprintf(format, args);
-  va_end(args);
-  return result;
-}
-int rpl_fprintf(FILE *stream, const char *format, ...) {
-  va_list args;
-  va_start(args, format);
-  int result = vfprintf(stream, format, args);
-  va_end(args);
-  return result;
-}
-EOF
-    "$WASI_SDK_PATH/bin/clang" -c wasi_printf_compat.c -o wasi_printf_compat.o
-    "$WASI_SDK_PATH/bin/llvm-ar" rcs "$iconv_prefix/lib/libiconv.a" wasi_printf_compat.o
+    make -C lib --jobs=2 libiconv.la
+    mkdir -p "$iconv_prefix/lib" "$iconv_prefix/include"
+    cp lib/.libs/libiconv.a "$iconv_prefix/lib/libiconv.a"
+    cp include/iconv.h "$iconv_prefix/include/iconv.h"
   )
 elif [[ "$mode" == emscripten ]]; then
   cpp_flags=''
