@@ -20,6 +20,12 @@ bool semantic(xmlNode* node, const char* name) {
  return in_namespace(node, model_namespace) && is(node, name);
 }
 
+bool process_activity(xmlNode* node) {
+ static const std::set<std::string> types={"task","userTask","serviceTask","sendTask","receiveTask","manualTask",
+                                         "scriptTask","businessRuleTask","callActivity","subProcess","adHocSubProcess","transaction"};
+ return in_namespace(node,model_namespace) && types.count(reinterpret_cast<const char*>(node->name));
+}
+
 bool model_element(xmlNode* node) {
  return in_namespace(node, model_namespace) || in_namespace(node, diagram_namespace) ||
         in_namespace(node, drawing_namespace) || in_namespace(node, geometry_namespace);
@@ -40,6 +46,12 @@ BpmnElement address(const std::string& file, xmlNode* node) {
 std::string trim_space(const std::string& value) {
  const auto first=value.find_first_not_of(" \t\r\n");
  return first==std::string::npos ? "" : value.substr(first,value.find_last_not_of(" \t\r\n")-first+1);
+}
+
+bool is_for_compensation(xmlNode* node) {
+ if (!process_activity(node)) return false;
+ const auto value=trim_space(property(node,"isForCompensation"));
+ return value=="true" || value=="1";
 }
 
 std::optional<int> nonnegative_integer(const std::string& source) {
@@ -335,6 +347,27 @@ BpmnInspection BpmnBundle::inspect() const {
            !semantic(event->parent,"choreography") && !semantic(event->parent,"subChoreography") &&
            event_definition(event,"cancelEventDefinition");
    };
+   auto process_compensation_boundary=[&](xmlNode* event) {
+    return semantic(event,"boundaryEvent") && !semantic(event->parent,"choreography") &&
+           !semantic(event->parent,"subChoreography") && event_definition(event,"compensateEventDefinition");
+   };
+   if (process_compensation_boundary(node)) {
+    auto* host=target_of(node,property(node,"attachedToRef"));
+    if (!process_activity(host) || host->parent!=node->parent)
+     issue("invalid-process-compensation-attachment","Attach the Compensation Boundary event to an activity in its own flow scope");
+   }
+   if (semantic(node,"association")) {
+    auto* from=target_of(node,property(node,"sourceRef"));
+    auto* to=target_of(node,property(node,"targetRef"));
+    if (process_compensation_boundary(to) && process_activity(from))
+     issue("invalid-process-compensation-association","The compensation association starts at the boundary event");
+    else if (process_compensation_boundary(from) && process_activity(to)) {
+     const auto triggered=trim_space(property(to,"triggeredByEvent"));
+     if (!is_for_compensation(to) || from->parent!=node->parent || to->parent!=node->parent ||
+         triggered=="true" || triggered=="1")
+      issue("invalid-process-compensation-association","Choose a marked compensation activity in the same process or subprocess");
+    }
+   }
    if (process_cancel(node)) {
     if (semantic(node,"boundaryEvent")) {
      auto* host=target_of(node,property(node,"attachedToRef"));
@@ -350,6 +383,9 @@ BpmnInspection BpmnBundle::inspect() const {
    if (semantic(node,"sequenceFlow")) {
     auto* from=target_of(node,property(node,"sourceRef"));
     auto* to=target_of(node,property(node,"targetRef"));
+    if (is_for_compensation(from) || is_for_compensation(to) ||
+        process_compensation_boundary(from) || process_compensation_boundary(to))
+     issue("invalid-process-compensation-flow","Compensation activities and their boundary catches stay outside normal sequence flow");
     if ((process_cancel(from) && (semantic(from,"endEvent") || from->parent!=node->parent ||
                                   (to && to->parent!=node->parent))) ||
         (process_cancel(to) && (semantic(to,"boundaryEvent") || to->parent!=node->parent ||

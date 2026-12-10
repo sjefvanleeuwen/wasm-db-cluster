@@ -47,12 +47,11 @@ const BpmnEditorAuthoring = (() => {
   const flowNodes = new Set([...activities, 'startEvent', 'endEvent', 'exclusiveGateway', 'parallelGateway',
     'inclusiveGateway', 'eventBasedGateway', 'complexGateway', 'choreographyTask', 'subChoreography', 'callChoreography']);
   const choreographyTypes = new Set(['choreographyTask', 'expandedSubChoreography', 'collapsedSubChoreography', 'callChoreography']);
-  const choreographyOnlyBoundaries = new Set(['boundaryCompensation']);
-  const choreographyOnly = new Set([...choreographyTypes, ...choreographyOnlyBoundaries, 'choreographyMultipleStart']);
+  const choreographyOnly = new Set([...choreographyTypes, 'choreographyMultipleStart']);
   const choreographyBandTriggers = new Set(['message', 'cancel', 'compensate']);
   const choreographyBoundaries = new Set(['boundaryMessage', 'boundaryMessageNonInterrupting', 'boundaryTimer',
     'boundaryTimerNonInterrupting', 'boundarySignal', 'boundarySignalNonInterrupting', 'boundaryConditional',
-    'boundaryConditionalNonInterrupting', 'boundaryCancel', ...choreographyOnlyBoundaries]);
+    'boundaryConditionalNonInterrupting', 'boundaryCancel', 'boundaryCompensation']);
   const choreographyPalette = new Set(['startEvent', 'endEvent', 'timerStartEvent', 'signalStartEvent', 'conditionalStartEvent', 'choreographyMultipleStart',
     'timerCatch', 'signalCatch', 'conditionalCatch', 'linkCatch', 'linkThrow', 'terminateEndEvent', ...choreographyTypes, 'exclusiveGateway', 'parallelGateway',
     'inclusiveGateway', 'eventBasedGateway', 'complexGateway', 'textAnnotation', ...choreographyBoundaries]);
@@ -75,6 +74,26 @@ const BpmnEditorAuthoring = (() => {
   function isCollaboration(node) { return local(node, 'collaboration') || local(node, 'globalConversation'); }
   function isSubProcess(node) { return node?.namespaceURI === MODEL && subprocesses.has(node.localName); }
   function isEventSubProcess(node) { return isSubProcess(node) && ['true', '1'].includes(attribute(node, 'triggeredByEvent')); }
+  function isCompensationActivity(node) {
+    return node?.namespaceURI === MODEL && activities.has(node.localName) &&
+      ['true', '1'].includes(attribute(node, 'isForCompensation'));
+  }
+
+  function isProcessCompensationBoundary(document, node) {
+    return local(node, 'boundaryEvent') && !choreography.isScope(node.parentElement) &&
+      BpmnEditorEvents.descriptor(document, node)?.trigger === 'compensate';
+  }
+
+  function verifyCompensationChange(document, node, enabled) {
+    if (enabled === isCompensationActivity(node)) return;
+    const id = indexId(node);
+    if (enabled && (incomingSequenceFlows(document, id).length || outgoingSequenceFlows(document, id).length))
+      throw new Error('Keep a compensation activity outside normal sequence flow.');
+    if (!enabled && Array.from(document.index.values()).some(association => local(association, 'association') &&
+        readRef(document, association, 'targetRef') === node &&
+        isProcessCompensationBoundary(document, readRef(document, association, 'sourceRef'))))
+      throw new Error('Remove the compensation association before clearing the compensation marker.');
+  }
 
   function indexId(node) {
     return attribute(node, 'id');
@@ -414,7 +433,7 @@ const BpmnEditorAuthoring = (() => {
     if (eventType?.[1] === 'boundaryEvent') {
       const hosts = [];
       for (const entry of entries) {
-        if (activities.has(entry.model.localName) && !choreographyOnlyBoundaries.has(shapeKind) &&
+        if (activities.has(entry.model.localName) &&
             (eventType[2] !== 'cancel' || local(entry.model, 'transaction'))) hosts.push([entry.id, semanticName(entry.model)]);
         if (!choreographyBoundaries.has(shapeKind) || !choreography.isActivity(entry.model)) continue;
         if (!choreographyBandTriggers.has(eventType[2])) hosts.push([entry.id, semanticName(entry.model)]);
@@ -1014,12 +1033,17 @@ const BpmnEditorAuthoring = (() => {
       throw new Error('Select two diagram shapes.');
     let parent;
     let model;
+    let compensation = false;
     if (type === 'sequenceFlow') {
       if (![source, target].every(entry => flowNodes.has(entry.model.localName) || BpmnEditorEvents.isEvent(entry.model)) ||
           local(source.model, 'endEvent') || local(target.model, 'startEvent') || local(target.model, 'boundaryEvent'))
         throw new Error('Sequence flows join flow nodes and cannot leave an end event or enter a start or boundary event.');
       if (isEventSubProcess(source.model) || isEventSubProcess(target.model))
         throw new Error('An event subprocess cannot have incoming or outgoing sequence flows.');
+      if (isCompensationActivity(source.model) || isCompensationActivity(target.model))
+        throw new Error('Keep a compensation activity outside normal sequence flow.');
+      if (isProcessCompensationBoundary(document, source.model))
+        throw new Error('Use an association from a Compensation Boundary event to its handler.');
       if (choreography.isScope(source.model.parentElement) && source.event?.boundary && source.event.trigger === 'compensate')
         throw new Error('Use an association for a choreography compensation handler.');
       if (local(source.model, 'eventBasedGateway') && !choreography.isScope(source.model.parentElement)) {
@@ -1054,6 +1078,14 @@ const BpmnEditorAuthoring = (() => {
       parent = scope;
     } else if (type === 'association') {
       if (source === target) throw new Error('Choose distinct endpoints for an association.');
+      compensation = isProcessCompensationBoundary(document, source.model) && activities.has(target.model.localName);
+      if (isProcessCompensationBoundary(document, target.model) && activities.has(source.model.localName))
+        throw new Error('Start the compensation association at the boundary event.');
+      if (compensation && (!isCompensationActivity(target.model) || isEventSubProcess(target.model) ||
+          source.model.parentElement !== target.model.parentElement))
+        throw new Error('Choose a marked compensation activity in the same process or subprocess.');
+      if (compensation && (incomingSequenceFlows(document, target.id).length || outgoingSequenceFlows(document, target.id).length))
+        throw new Error('Keep a compensation activity outside normal sequence flow.');
       parent = source.model.parentElement === target.model.parentElement ? source.model.parentElement : scope;
       if (!local(parent, 'process') && !isSubProcess(parent) && !isCollaboration(parent) && !choreography.isScope(parent))
         throw new Error('Add the association to a process, subprocess, collaboration or choreography.');
@@ -1075,6 +1107,7 @@ const BpmnEditorAuthoring = (() => {
       throw new Error('Choose a supported connection type.');
     }
     model ??= addModel(document, parent, type, { sourceRef: source.id, targetRef: target.id });
+    if (compensation) model.setAttribute('associationDirection', 'One');
     const edge = addDi(document, plane, model, 'BPMNEdge');
     for (const point of route(source, target)) setNumbers(edge.appendChild(create(edge, DI, 'di', 'waypoint')), point);
     changed(document);
@@ -1348,6 +1381,7 @@ const BpmnEditorAuthoring = (() => {
   }
 
   return { newDocument, palette, scopes, addShape, moveShape, addConnection, availableProcesses, participantProcess,
+    isCompensationActivity, verifyCompensationChange,
     choreographyCollaboration, choreographyChoices, attachChoreography, choreographyMappingOptions, setChoreographyMapping,
     verifyPoolChange, setPool, deletion, verifyCalledElement, dataStores, setDataStore, sequenceProperties, verifySequenceProperties,
     setSequenceProperties, verifyEventGateway, setEventGateway, verifyGatewayDirection, messages, setMessage, isActivity: model => activities.has(model?.localName),

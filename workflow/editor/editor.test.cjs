@@ -2246,6 +2246,89 @@ test('author and exchange process transaction cancellation', async t => {
   assert.match(await download(page), /<bpmn:eventDefinitionRef>CancelBookingDefinition<\/bpmn:eventDefinitionRef>/);
 });
 
+test('author and exchange a process compensation handler', async t => {
+  const page = await openEditor(t);
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await addElement(page, 'transaction', 'Process_1');
+  await addElement(page, 'startEvent', 'transaction_1');
+  await addElement(page, 'serviceTask', 'transaction_1');
+  await addElement(page, 'serviceTask', 'transaction_1');
+  await addElement(page, 'endEvent', 'transaction_1');
+  await addElement(page, 'boundaryCompensation', 'serviceTask_1');
+
+  const apply = () => page.getByRole('button', { name: 'Apply changes' }).click();
+  const compensated = page.locator('[name="compensation"]');
+  const reserve = page.locator('[data-bpmn-id="serviceTask_1"] .shape');
+  const handler = page.locator('[data-bpmn-id="serviceTask_2"]');
+  const boundary = page.locator('[data-bpmn-id="boundaryEvent_1"]');
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'startEvent_1', 'serviceTask_1');
+  await connect(page, 'sequenceFlow', 'serviceTask_1', 'endEvent_1');
+  await reserve.click();
+  await compensated.check();
+  await apply();
+  const outsideNormal = page.getByRole('status').filter({ hasText: 'Keep a compensation activity outside normal sequence flow' });
+  await outsideNormal.waitFor();
+  await connect(page, 'association', 'boundaryEvent_1', 'serviceTask_2');
+  await page.getByRole('status').filter({ hasText: 'Choose a marked compensation activity' }).waitFor();
+  await handler.locator('.shape').click();
+  await compensated.check();
+  await page.locator('[name="loop-kind"]').selectOption('standard');
+  await apply();
+  assert.equal(await handler.locator('.compensation-marker').count(), 1);
+  assert.equal(await handler.locator('.loop-marker.standard').count(), 1);
+  assert.equal(await boundary.locator('.event-trigger').count(), 1);
+  assert.equal(await boundary.locator('ellipse.non-interrupting').count(), 0);
+
+  await connect(page, 'association', 'serviceTask_2', 'boundaryEvent_1');
+  await page.getByRole('status').filter({ hasText: 'Start the compensation association at the boundary event' }).waitFor();
+  await connect(page, 'sequenceFlow', 'boundaryEvent_1', 'endEvent_1');
+  await page.getByRole('status').filter({ hasText: 'Use an association from a Compensation Boundary event' }).waitFor();
+  await connect(page, 'sequenceFlow', 'serviceTask_2', 'endEvent_1');
+  await outsideNormal.waitFor();
+  await connect(page, 'association', 'boundaryEvent_1', 'serviceTask_2');
+  assert.equal(await page.locator('[name="association-direction"]').inputValue(), 'One');
+  await handler.locator('.shape').click();
+  await compensated.uncheck();
+  await apply();
+  await page.getByRole('status').filter({ hasText: 'Remove the compensation association before clearing' }).waitFor();
+
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent`);
+  const checked = await independent.evaluate(async xml => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      await viewer.importXML(xml);
+      const registry = viewer.get('elementRegistry');
+      const catchEvent = registry.get('boundaryEvent_1');
+      const handler = registry.get('serviceTask_2');
+      const association = registry.get('association_1');
+      return {
+        attachment: [catchEvent.host.id, catchEvent.businessObject.eventDefinitions[0].$type],
+        handler: [handler.businessObject.isForCompensation, handler.businessObject.loopCharacteristics.$type,
+          handler.incoming.map(edge => edge.id), handler.outgoing.length],
+        link: [association.source.id, association.target.id, association.businessObject.associationDirection],
+        ...(await viewer.saveXML({ format: true }))
+      };
+    } finally {
+      viewer.destroy();
+    }
+  }, await download(page));
+  assert.deepEqual(checked.attachment, ['serviceTask_1', 'bpmn:CompensateEventDefinition']);
+  assert.deepEqual(checked.handler, [true, 'bpmn:StandardLoopCharacteristics', ['association_1'], 0]);
+  assert.deepEqual(checked.link, ['boundaryEvent_1', 'serviceTask_2', 'One']);
+  await page.locator('#open-file').setInputFiles({
+    name: 'compensation-exchange.bpmn', mimeType: 'application/xml', buffer: Buffer.from(checked.xml)
+  });
+  await handler.locator('.compensation-marker').waitFor();
+  await handler.locator('.shape').click();
+  assert.equal(await compensated.isChecked(), true);
+  await page.locator('#open-file').setInputFiles(path.join(__dirname, 'fixtures', 'transaction-compensation.bpmn'));
+  await page.locator('[data-bpmn-id="Compensation"] path.event-trigger').waitFor();
+  await page.locator('[data-bpmn-id="ReleaseRoom"] .compensation-marker').waitFor();
+  assert.match(await download(page), /<bpmn:eventDefinitionRef>UndoDefinition<\/bpmn:eventDefinitionRef>/);
+});
+
 test('exchange additional process tasks, complex branching and specialized subprocesses', async t => {
   const page = await openEditor(t);
   const apply = () => page.getByRole('button', { name: 'Apply changes' }).click();

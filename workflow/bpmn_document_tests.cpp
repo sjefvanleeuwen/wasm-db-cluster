@@ -161,6 +161,32 @@ int main(int argc,char** argv) {
                   "CancelReservation","invalid-transaction-cancel-placement"),
         "A Cancel End must be contained in a transaction");
 
+  const std::string compensation_file="transaction-compensation.bpmn";
+  auto compensation=BpmnBundle::read(choreography_path.parent_path()/compensation_file,"transaction-compensation");
+  const auto compensation_model=compensation.inspect();
+  check(compensation_model.diagnostics.empty() &&
+        resolves(compensation_model,compensation_file,"Compensation","eventDefinitionRef",compensation_file,"UndoDefinition") &&
+        resolves(compensation_model,compensation_file,"UndoAssociation","targetRef",compensation_file,"ReleaseRoom"),
+        "Resolve the process compensation catch and its marked handler association");
+  compensation.set_reference(compensation_file,"Compensation","attachedToRef","CancelReservation");
+  check(has_issue(compensation.inspect().diagnostics,"Compensation","invalid-process-compensation-attachment"),
+        "A Compensation Boundary must be attached to a process activity");
+  compensation.set_reference(compensation_file,"Compensation","attachedToRef","ReserveRoom");
+  compensation.set_reference(compensation_file,"UndoAssociation","targetRef","ReserveRoom");
+  check(has_issue(compensation.inspect().diagnostics,"UndoAssociation","invalid-process-compensation-association"),
+        "A compensation association must target a marked handler");
+  compensation.set_reference(compensation_file,"UndoAssociation","sourceRef","ReleaseRoom");
+  compensation.set_reference(compensation_file,"UndoAssociation","targetRef","Compensation");
+  check(has_issue(compensation.inspect().diagnostics,"UndoAssociation","invalid-process-compensation-association"),
+        "A compensation association must lead from the boundary event");
+  compensation.set_reference(compensation_file,"RejectBooking","sourceRef","Compensation");
+  check(has_issue(compensation.inspect().diagnostics,"RejectBooking","invalid-process-compensation-flow"),
+        "The compensation catch cannot start a sequence flow");
+  compensation.set_reference(compensation_file,"RejectBooking","sourceRef","ReserveRoom");
+  compensation.set_reference(compensation_file,"RejectBooking","targetRef","ReleaseRoom");
+  check(has_issue(compensation.inspect().diagnostics,"RejectBooking","invalid-process-compensation-flow"),
+        "A handler cannot enter normal sequence flow");
+
   auto choreography=BpmnBundle::read(choreography_path,"shipment-v1");
   const auto choreography_model=choreography.inspect();
   check(choreography_model.diagnostics.empty(),"The choreography fixture must resolve participants, flows, and DI");

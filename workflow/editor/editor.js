@@ -287,21 +287,26 @@
     }
     const collapsed = entry.model.localName === 'callActivity' || (authoring.isSubProcess(entry.model) && !expanded(entry));
     const loop = authoring.loopType(entry.model);
-    if (collapsed) group.append(svg('path', { class: 'symbol', transform: `translate(${cx - (loop === 'none' ? 6 : 14)},${y + height - 16})`,
-      d: 'M 0,0 h 12 v 12 h -12 z M 2.5,6 h 7 M 6,2.5 v 7' }));
+    const markers = [];
+    if (collapsed) markers.push({ style: 'expand-marker', width: 12, path: 'M 0,0 h 12 v 12 h -12 z M 2.5,6 h 7 M 6,2.5 v 7' });
     if (loop !== 'none') {
       const marker = {
         standard: 'M 3,9 a 5,5 0 1 1 5,1 M 4,6 l -1,3 l -4,-.5',
         parallel: 'M 2,0 v 11 M 6,0 v 11 M 10,0 v 11',
         sequential: 'M 0,2 h 11 M 0,6 h 11 M 0,10 h 11'
       };
-      group.append(svg('path', { class: `symbol loop-marker ${loop}`, transform: `translate(${cx + (collapsed ? 2 : -6)},${y + height - 16})`,
-        d: marker[loop] }));
+      markers.push({ style: `loop-marker ${loop}`, width: 12, path: marker[loop] });
     }
-    if (entry.model.localName === 'adHocSubProcess') group.append(svg('path', {
-      class: 'symbol ad-hoc-marker', transform: `translate(${cx + (collapsed || loop !== 'none' ? 18 : -7)},${y + height - 14})`,
-      d: 'M 0,6 C 4,-2 7,14 14,6'
-    }));
+    if (entry.model.localName === 'adHocSubProcess')
+      markers.push({ style: 'ad-hoc-marker', width: 14, path: 'M 0,8 C 4,0 7,16 14,8' });
+    if (authoring.isCompensationActivity(entry.model))
+      markers.push({ style: 'compensation-marker', width: 16, path: 'M 0,6 L 8,1 V 11 Z M 8,6 L 16,1 V 11 Z' });
+    let markerX = cx - (markers.reduce((total, marker) => total + marker.width, 0) + (markers.length - 1) * 4) / 2;
+    for (const marker of markers) {
+      group.append(svg('path', { class: `symbol ${marker.style}`, transform: `translate(${markerX},${y + height - 16})`,
+        d: marker.path }));
+      markerX += marker.width + 4;
+    }
   }
 
   function drawFlowMarker(group, entry, points) {
@@ -547,6 +552,8 @@
       control('condition').hidden = sequenceProperties?.type !== 'conditional';
       field('sequence-kind').value = sequenceProperties?.type ?? 'unconditional';
       field('condition').value = sequenceProperties?.expression ?? '';
+      control('compensation').hidden = !authoring.isActivity(entry.model);
+      field('compensation').checked = authoring.isCompensationActivity(entry.model);
       control('loop-kind').hidden = !authoring.isActivity(entry.model);
       field('loop-kind').value = authoring.loopType(entry.model);
       const expressions = executable.loopExpressions(entry.model);
@@ -1377,6 +1384,8 @@
       const newBinding = service && wsdl ? executable.verifyNewService(documents, wsdl) : null;
       const serviceChanged = service && !newBinding && executable.validateService(current, documents, entry.model, operation);
       if (mapping) executable.validateMapping(entry.model, mapping);
+      const compensation = authoring.isActivity(entry.model) ? field('compensation').checked : null;
+      if (compensation !== null) authoring.verifyCompensationChange(current, entry.model, compensation);
       const direction = entry.model.localName.endsWith('Gateway') ? field('gateway-direction').value : null;
       if (direction) authoring.verifyGatewayDirection(current, entry.model, direction);
       if (entry.kind === 'shape') {
@@ -1432,6 +1441,10 @@
       }
       if (sequence) authoring.setSequenceProperties(entry, field('sequence-kind').value, field('condition').value);
       if (authoring.isActivity(entry.model)) {
+        if (compensation !== authoring.isCompensationActivity(entry.model)) {
+          if (compensation) entry.model.setAttribute('isForCompensation', 'true');
+          else entry.model.removeAttribute('isForCompensation');
+        }
         authoring.setLoop(entry.model, field('loop-kind').value);
         executable.setLoopExpressions(entry.model, { condition: field('loop-condition').value,
           cardinality: field('loop-cardinality').value, completion: field('loop-completion').value });

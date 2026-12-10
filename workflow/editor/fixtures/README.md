@@ -8,6 +8,8 @@
 
 `transaction-cancellation.bpmn` models a room reservation with a successful booking path and a cancellation path that offers another date. The Cancel End is inside the transaction. The Cancel Boundary refers to a root-level Cancel Event definition. The fixture includes the attachment and both paths in BPMN DI. [BPMN transaction subprocesses](https://www.omg.org/spec/BPMN/2.0.2/PDF#page=208)
 
+`transaction-compensation.bpmn` models releasing a room after its booking transaction is canceled. The Compensation Boundary is on the reservation task, and its association leads to the marked release task. Native tests mutate the association and its sequence-flow endpoints to check the modeling rules. [BPMN compensation handlers](https://www.omg.org/spec/BPMN/2.0.2/PDF#page=332)
+
 `choreography.bpmn` is a RaftDB fixture with one-way and two-way shipment exchanges, two tasks that share participants, explicit band and label bounds, and an extension. The two tasks place the initiator in opposite positions.
 
 `choreography-calls/booking.bpmn` calls a reusable task in a separate `library.bpmn`. The bundle uses qualified references to the callee and its participants, and includes a second full choreography as an alternate target. The caller has explicit band and label bounds and an extension on one participant mapping.
