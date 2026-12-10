@@ -1084,6 +1084,12 @@ def verify_ode(archive, catalina, fixture, artifact, work, cases, final_delay=0,
                 trace = [traffic.get(timeout=15) for _ in operations]
                 # A one-way dispatch can reach the receiving server out of activity order.
                 assert sorted(entry[1] for entry in trace) == sorted('urn:raftdb:bpel:' + entry for entry in operations), trace
+                if 'finish' in operations:
+                    finish_time = next(entry[-1] for entry in trace if entry[1] == 'urn:raftdb:bpel:finish')
+                    assert all(entry[-1] < finish_time for entry in trace if entry[1] != 'urn:raftdb:bpel:finish'), trace
+                if work.name == 'exclusive-routing':
+                    # This branch and the common path are sequential, not concurrent.
+                    assert [entry[1] for entry in trace] == ['urn:raftdb:bpel:' + entry for entry in operations], trace
                 for path, action, tag, received, arrived in trace:
                     final = action == 'urn:raftdb:bpel:finish'
                     enriched = service and final
