@@ -178,7 +178,7 @@ test('MIWG A.1.0 labels, bounds, and a route round-trip between two Chromium ren
   await page.locator('#open-file').setInputFiles({
     name: 'independent-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(result.exported)
   });
-  await page.waitForFunction(() => document.getElementById('document').value === 'independent-export.bpmn');
+  await page.locator('#document option:checked').filter({ hasText: 'independent-export.bpmn' }).waitFor({ state: 'attached' });
   assert.equal(await start.locator('.label').textContent(), 'Accept request & notify');
   assert.equal(await route.locator('.edge').getAttribute('points'), `220,351 ${bend.join(',')} 258,351`);
 });
@@ -343,7 +343,7 @@ test('author a collaboration, enforce flow constraints and exchange it with an i
   await page.locator('#open-file').setInputFiles({
     name: 'independent-collaboration.bpmn', mimeType: 'application/xml', buffer: Buffer.from(verified.exported)
   });
-  await page.waitForFunction(() => document.getElementById('document').value === 'independent-collaboration.bpmn');
+  await page.locator('#document option:checked').filter({ hasText: 'independent-collaboration.bpmn' }).waitFor({ state: 'attached' });
   assert.equal(await page.locator('.pool').count(), 3);
   assert.equal(await page.locator('.message-flow').count(), 2);
   assert.equal(await page.locator('[data-bpmn-id="messageFlow_1"] .label').textContent(), 'Purchase order');
@@ -423,7 +423,7 @@ test('exchange nested subprocess diagrams, call targets and text associations', 
   await page.locator('#open-file').setInputFiles({
     name: 'compound-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(evidence.exported)
   });
-  await page.waitForFunction(() => document.getElementById('document').value === 'compound-export.bpmn');
+  await page.locator('#document option:checked').filter({ hasText: 'compound-export.bpmn' }).waitFor({ state: 'attached' });
   assert.equal(await page.locator('.subprocess').count(), 1);
   assert.equal(await page.locator('.association.two-way').count(), 1);
   await page.locator('#diagram').selectOption('1');
@@ -478,7 +478,7 @@ test('exchange nested lane membership and sequence flows crossing lanes', async 
   await page.locator('#open-file').setInputFiles({
     name: 'lane-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(evidence.exported)
   });
-  await page.waitForFunction(() => document.getElementById('document').value === 'lane-export.bpmn');
+  await page.locator('#document option:checked').filter({ hasText: 'lane-export.bpmn' }).waitFor({ state: 'attached' });
   assert.equal(await page.locator('.lane').count(), 3);
   assert.equal(await page.locator('[data-bpmn-id="lane_2"] .label').textContent(), 'Intake');
 });
@@ -535,7 +535,7 @@ test('exchange data associations with explicit activity input and output structu
   await page.locator('#open-file').setInputFiles({
     name: 'data-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(evidence.exported)
   });
-  await page.waitForFunction(() => document.getElementById('document').value === 'data-export.bpmn');
+  await page.locator('#document option:checked').filter({ hasText: 'data-export.bpmn' }).waitFor({ state: 'attached' });
   assert.equal(await page.locator('.data-association').count(), 2);
   await page.locator('[data-bpmn-id="dataObjectReference_1"]').press('Enter');
   await page.getByRole('button', { name: 'Delete element' }).click();
@@ -620,7 +620,7 @@ test('exchange analytic flow conditions, loop markers and event-based gateway se
   await page.locator('#open-file').setInputFiles({
     name: 'analytic-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(evidence.exported)
   });
-  await page.waitForFunction(() => document.getElementById('document').value === 'analytic-export.bpmn');
+  await page.locator('#document option:checked').filter({ hasText: 'analytic-export.bpmn' }).waitFor({ state: 'attached' });
   assert.equal(await page.locator('.flow-marker.default').count(), 1);
   assert.equal(await page.locator('.loop-marker').count(), 2);
 });
