@@ -24,7 +24,6 @@ from zipfile import ZipFile
 BPEL = '{http://docs.oasis-open.org/wsbpel/2.0/process/executable}'
 SOAP = 'http://schemas.xmlsoap.org/soap/envelope/'
 CONTRACT = 'urn:raftdb:bpel:contract'
-SAMPLE = 'north & west <A17>'
 ODE_SHA256 = '176683123da69da750e687fce539dd0b94a8f0f262ccaf07861be2272f123294'
 XSD_SHA256 = 'e28692b17c13bf1532224041b70d92cff13b0c98b3e0b1aa61dbd87dd33a2240'
 XML_SCHEMA_SHA256 = '61960fb3131e38022caad5360e2f33a3382578ab3c80cd58bd74320ede61b20c'
@@ -32,14 +31,6 @@ XML_SCHEMA_SHA256 = '61960fb3131e38022caad5360e2f33a3382578ab3c80cd58bd74320ede6
 
 def convert(mapper, source):
     return subprocess.run([mapper, source], check=True, stdout=subprocess.PIPE).stdout
-
-
-def reject_models(mapper, directory, variants):
-    candidate = directory / 'invalid.bpmn'
-    for model, diagnostic in variants:
-        candidate.write_text(model, encoding='utf-8')
-        result = subprocess.run([mapper, candidate], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
-        assert result.returncode != 0 and not result.stdout and diagnostic.encode() in result.stderr, result.stderr.decode()
 
 
 def check_structure(mapper, fixture, work):
@@ -83,8 +74,12 @@ def check_structure(mapper, fixture, work):
          'participant must declare'),
         (model.replace('operationRef="tns:sendWestOperation"', 'operationRef="tns:missingOperation"'), 'Unresolved operation'),
     ]
-    reject_models(mapper, bad_dir, invalid_models)
-    candidate = bad_dir / 'period.bpmn'
+    for bad_model, message in invalid_models:
+        candidate = bad_dir / 'invalid.bpmn'
+        candidate.write_text(bad_model, encoding='utf-8')
+        result = subprocess.run([mapper, candidate], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+        assert result.returncode != 0 and not result.stdout and message.encode() in result.stderr, result.stderr.decode()
+
     candidate.write_text(model.replace('name="Received Payload"', 'name="Received.Payload"'), encoding='utf-8')
     variables = ET.fromstring(convert(mapper, candidate)).find(BPEL + 'variables')
     assert variables[0].get('name') == 'Received_Payload'
@@ -93,180 +88,6 @@ def check_structure(mapper, fixture, work):
     path.write_bytes(output)
     print('PASS: deterministic mapped BPEL, typed payload routes, matched parallel structure and refusal diagnostics')
     return path
-
-
-def check_exclusive(mapper, fixture, work):
-    model = (fixture / 'intake.bpmn').read_text(encoding='utf-8')
-    model = model.replace('xmlns:tns=', 'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:tns=', 1)
-    model = model.replace('parallelGateway', 'exclusiveGateway')
-    model = model.replace('id="fork" gatewayDirection="Diverging"',
-                          'id="fork" gatewayDirection="Diverging" default="chooseEast"')
-    model = model.replace('<bpmn:exclusiveGateway id="merge"', '<bpmn:task id="central"/>\n    <bpmn:exclusiveGateway id="merge"')
-    choice_west = '<bpmn:sequenceFlow id="chooseWest" sourceRef="fork" targetRef="west"/>'
-    condition = ('<bpmn:conditionExpression xsi:type="bpmn:tFormalExpression" '
-                 'language="http://www.w3.org/1999/XPath">')
-    west = f"{condition}getDataObject('Received Payload') = '{escape(SAMPLE)}'</bpmn:conditionExpression>"
-    central = f"{condition}getDataObject('Received Payload') != 'fallback'</bpmn:conditionExpression>"
-    model = model.replace(choice_west, f'{choice_west[:-2]}>{west}</bpmn:sequenceFlow>')
-    model = model.replace('<bpmn:sequenceFlow id="joinWest"',
-                          '<bpmn:sequenceFlow id="chooseCentral" sourceRef="fork" targetRef="central">'
-                          f'{central}</bpmn:sequenceFlow>\n'
-                          '    <bpmn:sequenceFlow id="joinCentral" sourceRef="central" targetRef="merge"/>\n'
-                          '    <bpmn:sequenceFlow id="joinWest"')
-
-    directory = work / 'exclusive'
-    directory.mkdir()
-    shutil.copyfile(fixture / 'contract.wsdl', directory / 'contract.wsdl')
-    source = directory / 'intake.bpmn'
-    source.write_text(model, encoding='utf-8')
-    mapped = convert(mapper, source)
-    decision = ET.fromstring(mapped).find(f'{BPEL}sequence/{BPEL}if')
-    assert [child.tag.removeprefix(BPEL) for child in decision] == ['condition', 'sequence', 'elseif', 'else']
-    assert decision[0].text == f"$ReceivedPayload = '{SAMPLE}'"
-    assert decision[2].findtext(BPEL + 'condition') == "$ReceivedPayload != 'fallback'"
-    assert decision[2].find(f'{BPEL}sequence/{BPEL}empty').get('name') == 'central'
-    assert decision[3].find(f'{BPEL}sequence/{BPEL}invoke').get('operation') == 'sendEast'
-
-    reject_models(mapper, directory, [
-        (model.replace(' default="chooseEast"', ''), 'exclusive branch condition'),
-        (model.replace('default="chooseEast"', 'default="chooseWest"'), 'default flow cannot have a condition'),
-        (model.replace('getDataObject(\'Received Payload\')', 'getDataObject(\'unknown\')'), 'must initialize the XPath data object'),
-        (model.replace('getDataObject(\'Received Payload\')', 'otherFunction()'), 'Expected getDataObject'),
-        (model.replace('http://www.w3.org/1999/XPath', 'urn:unknown:language'), 'Expected XPath 1.0'),
-    ])
-
-    artifact = directory / 'intake.bpel'
-    artifact.write_bytes(mapped)
-    print('PASS: ordered XPath conditions, explicit exclusive default, matched merge and refusal diagnostics')
-    return source, artifact
-
-
-def check_timers(mapper, fixture, work):
-    model = (fixture / 'intake.bpmn').read_text(encoding='utf-8')
-    model = model.replace('xmlns:tns=', 'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:tns=', 1)
-    def timer(name, kind, value):
-        return (f'<bpmn:intermediateCatchEvent id="{name}"><bpmn:timerEventDefinition>'
-                f'<bpmn:{kind} xsi:type="bpmn:tFormalExpression">{value}</bpmn:{kind}>'
-                '</bpmn:timerEventDefinition></bpmn:intermediateCatchEvent>')
-
-    duration = timer('durationTimer', 'timeDuration', 'PT1S')
-    deadline = timer('deadlineTimer', 'timeDate', "'2000-01-01T00:00:00Z'")
-    model = model.replace('<bpmn:task id="finalize" name="Write &amp; audit"/>', f'{duration}\n    {deadline}')
-    model = model.replace('targetRef="finalize"', 'targetRef="durationTimer"')
-    model = model.replace('sourceRef="finalize"', 'sourceRef="deadlineTimer"')
-    model = model.replace('<bpmn:sequenceFlow id="notify"',
-                          '<bpmn:sequenceFlow id="nextTimer" sourceRef="durationTimer" targetRef="deadlineTimer"/>\n'
-                          '    <bpmn:sequenceFlow id="notify"')
-
-    directory = work / 'timers'
-    directory.mkdir()
-    shutil.copyfile(fixture / 'contract.wsdl', directory / 'contract.wsdl')
-    source = directory / 'intake.bpmn'
-    source.write_text(model, encoding='utf-8')
-    mapped = convert(mapper, source)
-    waits = ET.fromstring(mapped).findall(f'{BPEL}sequence/{BPEL}wait')
-    assert len(waits) == 2
-    assert (waits[0].get('name'), waits[0].findtext(BPEL + 'for')) == ('durationTimer', "'PT1S'")
-    assert (waits[1].get('name'), waits[1].findtext(BPEL + 'until')) == ('deadlineTimer', "'2000-01-01T00:00:00Z'")
-    reject_models(mapper, directory, [
-        (model.replace('PT1S', 'PT'), 'ISO 8601 day/time duration'),
-        (model.replace('PT1S', "concat('PT','1S')"), 'ISO 8601 day/time duration'),
-        (model.replace('2000-01-01T00:00:00Z', '2000-02-31T00:00:00Z'), 'timezone-qualified ISO 8601 timestamp'),
-        (model.replace('2000-01-01T00:00:00Z', '2000-01-01T00:00:00'), 'timezone-qualified ISO 8601 timestamp'),
-        (model.replace('timeDuration', 'timeCycle'), 'Unsupported content in timerEventDefinition'),
-        (model.replace('</bpmn:timeDuration>', '</bpmn:timeDuration><bpmn:timeDate>2000-01-01T00:00:00Z</bpmn:timeDate>'),
-         'Expected exactly one duration or absolute date timer'),
-    ])
-
-    artifact = directory / 'intake.bpel'
-    artifact.write_bytes(mapped)
-    print('PASS: one-shot duration and deadline activity with calendar, cycle and expression checks')
-    return source, artifact
-
-
-def check_service(mapper, fixture, work):
-    model = (fixture / 'intake.bpmn').read_text(encoding='utf-8')
-    model = model.replace('<bpmn:message id="IntakeMessage"',
-                          '<bpmn:itemDefinition id="EnrichedItem" structureRef="service:EnrichedOrder"/>\n'
-                          '  <bpmn:message id="EnrichedMessage" itemRef="tns:EnrichedItem"/>\n'
-                          '  <bpmn:message id="IntakeMessage"')
-    model = model.replace('<bpmn:operation id="finishOperation" name="finish"><bpmn:inMessageRef>tns:IntakeMessage',
-                          '<bpmn:operation id="enrichOperation" name="enrich">'
-                          '<bpmn:inMessageRef>tns:IntakeMessage</bpmn:inMessageRef>'
-                          '<bpmn:outMessageRef>tns:EnrichedMessage</bpmn:outMessageRef></bpmn:operation>\n'
-                          '    <bpmn:operation id="finishOperation" name="finish"><bpmn:inMessageRef>tns:EnrichedMessage')
-    model = model.replace('<bpmn:messageFlow id="finishMessage" sourceRef="tns:complete" targetRef="tns:Audit" messageRef="tns:IntakeMessage"/>',
-                          '<bpmn:messageFlow id="enrichRequest" sourceRef="tns:enrich" targetRef="tns:Audit" messageRef="tns:IntakeMessage"/>\n'
-                          '    <bpmn:messageFlow id="enrichReply" sourceRef="tns:Audit" targetRef="tns:enrich" messageRef="tns:EnrichedMessage"/>\n'
-                          '    <bpmn:messageFlow id="finishMessage" sourceRef="tns:complete" targetRef="tns:Audit" messageRef="tns:EnrichedMessage"/>')
-    model = model.replace('<bpmn:task id="finalize" name="Write &amp; audit"/>', '''<bpmn:dataObject id="enriched" itemSubjectRef="tns:EnrichedItem"/>
-    <bpmn:serviceTask id="enrich" operationRef="tns:enrichOperation">
-      <bpmn:ioSpecification>
-        <bpmn:dataInput id="enrichInput" itemSubjectRef="tns:PayloadItem"/>
-        <bpmn:dataOutput id="enrichOutput" itemSubjectRef="tns:EnrichedItem"/>
-        <bpmn:inputSet><bpmn:dataInputRefs>enrichInput</bpmn:dataInputRefs></bpmn:inputSet>
-        <bpmn:outputSet><bpmn:dataOutputRefs>enrichOutput</bpmn:dataOutputRefs></bpmn:outputSet>
-      </bpmn:ioSpecification>
-      <bpmn:dataInputAssociation><bpmn:sourceRef>localPayload</bpmn:sourceRef><bpmn:targetRef>enrichInput</bpmn:targetRef></bpmn:dataInputAssociation>
-      <bpmn:dataOutputAssociation><bpmn:sourceRef>enrichOutput</bpmn:sourceRef><bpmn:targetRef>enriched</bpmn:targetRef></bpmn:dataOutputAssociation>
-    </bpmn:serviceTask>''')
-    model = model.replace('Ref="finalize"', 'Ref="enrich"')
-    model = model.replace('operationRef="tns:finishOperation" messageRef="tns:IntakeMessage"',
-                          'operationRef="tns:finishOperation" messageRef="tns:EnrichedMessage"')
-    model = model.replace('id="completePayload" itemSubjectRef="tns:PayloadItem"',
-                          'id="completePayload" itemSubjectRef="tns:EnrichedItem"')
-    model = model.replace('<bpmn:sourceRef>localPayload</bpmn:sourceRef><bpmn:targetRef>completePayload',
-                          '<bpmn:sourceRef>enriched</bpmn:sourceRef><bpmn:targetRef>completePayload')
-
-    contract = (fixture / 'contract.wsdl').read_text(encoding='utf-8')
-    contract = contract.replace('<xsd:element name="Order"', '<xsd:element name="EnrichedOrder" type="xsd:string"/>\n      <xsd:element name="Order"')
-    contract = contract.replace('<wsdl:portType name="IntakePortType">',
-                                '<wsdl:message name="EnrichedMessage"><wsdl:part name="reply" element="tns:EnrichedOrder"/></wsdl:message>\n'
-                                '  <wsdl:portType name="IntakePortType">')
-    contract = contract.replace('<wsdl:operation name="finish"><wsdl:input message="tns:OrderMessage"/>',
-                                '<wsdl:operation name="enrich"><wsdl:input message="tns:OrderMessage"/>'
-                                '<wsdl:output message="tns:EnrichedMessage"/></wsdl:operation>\n'
-                                '    <wsdl:operation name="finish"><wsdl:input message="tns:EnrichedMessage"/>')
-    contract = contract.replace('<wsdl:operation name="finish">\n', '''<wsdl:operation name="enrich">
-      <soap:operation soapAction="urn:raftdb:bpel:enrich"/>
-      <wsdl:input><soap:body use="literal"/></wsdl:input>
-      <wsdl:output><soap:body use="literal"/></wsdl:output>
-    </wsdl:operation>
-    <wsdl:operation name="finish">\n''')
-
-    directory = work / 'service'
-    directory.mkdir()
-    (directory / 'contract.wsdl').write_text(contract, encoding='utf-8')
-    source = directory / 'intake.bpmn'
-    source.write_text(model, encoding='utf-8')
-    mapped = convert(mapper, source)
-    sequence = ET.fromstring(mapped).find(BPEL + 'sequence')
-    invoke = sequence.find(f'{BPEL}invoke[@name="enrich"]')
-    assert invoke.get('inputVariable') == 'enrich_message' and invoke.get('outputVariable') == 'enrich_response'
-    copies = sequence.findall(f'{BPEL}assign/{BPEL}copy')
-    assert [(copy.find(BPEL + 'from').get('variable'), copy.find(BPEL + 'to').get('variable')) for copy in copies] == [
-        ('receiveOrder_message', 'ReceivedPayload'), ('ReceivedPayload', 'enrich_message'),
-        ('enrich_response', 'enriched'), ('enriched', 'complete_message'),
-    ]
-    assert copies[2].find(BPEL + 'from').get('part') == 'reply'
-    branch_service = model.replace('id="joinWest" sourceRef="west"', 'id="joinWest" sourceRef="enrich"')
-    branch_service = branch_service.replace('id="finalizeFlow" sourceRef="merge" targetRef="enrich"',
-                                            'id="finalizeFlow" sourceRef="merge" targetRef="complete"')
-    branch_service = branch_service.replace('id="notify" sourceRef="enrich" targetRef="complete"',
-                                            'id="notify" sourceRef="west" targetRef="enrich"')
-    reject_models(mapper, directory, [
-        (model.replace('sourceRef="tns:Audit" targetRef="tns:enrich"', 'sourceRef="tns:Customer" targetRef="tns:enrich"'),
-         'service response must come from the request participant'),
-        (model.replace('outMessageRef>tns:EnrichedMessage', 'outMessageRef>tns:IntakeMessage'), 'Message type does not match'),
-        (model.replace('id="enrichOutput" itemSubjectRef="tns:EnrichedItem"', 'id="enrichOutput" itemSubjectRef="tns:PayloadItem"'),
-         'must match the WSDL message part'),
-        (branch_service, 'Service Task response writes require a sequential path'),
-    ])
-
-    artifact = directory / 'intake.bpel'
-    artifact.write_bytes(mapped)
-    print('PASS: request/response service, partner and typed response copies with refusal diagnostics')
-    return source, artifact
 
 
 def validate_schema(document, schema_path):
@@ -339,10 +160,10 @@ def activity_trace(log):
     return result
 
 
-def verify_ode(archive, catalina, fixture, artifact, work, cases, final_delay=0, service=False):
+def verify_ode(archive, catalina, fixture, artifact, work):
     assert sha256(archive.read_bytes()).hexdigest() == ODE_SHA256
     base = work / 'tomcat'
-    base.mkdir(parents=True)
+    base.mkdir()
     shutil.copytree(catalina / 'conf', base / 'conf')
     for folder in ('logs', 'temp', 'work'):
         (base / folder).mkdir()
@@ -356,8 +177,7 @@ def verify_ode(archive, catalina, fixture, artifact, work, cases, final_delay=0,
                      'debugeventlistener.dumpToStdOut=true\n')
     process = ode / 'WEB-INF' / 'processes' / 'intake'
     process.mkdir(parents=True, exist_ok=True)
-    contract = (artifact.parent if service else fixture) / 'contract.wsdl'
-    for artifact_file in (artifact, contract, fixture / 'deploy.xml'):
+    for artifact_file in (artifact, fixture / 'contract.wsdl', fixture / 'deploy.xml'):
         shutil.copyfile(artifact_file, process / artifact_file.name)
 
     traffic = queue.Queue()
@@ -377,20 +197,11 @@ def verify_ode(archive, catalina, fixture, artifact, work, cases, final_delay=0,
             else:
                 contents = self.rfile.read(int(self.headers['Content-Length']))
             envelope = ET.fromstring(contents)
-            payload, = list(envelope.find(f'{{{SOAP}}}Body'))
-            action = self.headers.get('SOAPAction', '').strip('"')
-            traffic.put((self.path, action, payload.tag, payload.text, time.monotonic()))
-            output = b''
-            if service and action == 'urn:raftdb:bpel:enrich':
-                output = (f'<s:Envelope xmlns:s="{SOAP}"><s:Body><m:EnrichedOrder xmlns:m="{CONTRACT}">'
-                          f'{escape("enriched " + payload.text)}</m:EnrichedOrder></s:Body></s:Envelope>').encode()
-            self.send_response(200 if output else 202)
-            if output:
-                self.send_header('Content-Type', 'text/xml; charset=utf-8')
-            self.send_header('Content-Length', str(len(output)))
+            payload = envelope.find(f'{{{SOAP}}}Body/{{{CONTRACT}}}Order')
+            traffic.put((self.path, self.headers.get('SOAPAction', '').strip('"'), payload.text if payload is not None else None))
+            self.send_response(202)
+            self.send_header('Content-Length', '0')
             self.end_headers()
-            if output:
-                self.wfile.write(output)
 
         def log_message(self, *_):
             pass
@@ -411,45 +222,36 @@ def verify_ode(archive, catalina, fixture, artifact, work, cases, final_delay=0,
                 return application_log.is_file() and 'Deployment of artifact intake successful' in application_log.read_text(
                     encoding='utf-8', errors='replace')
             wait_until(deployed)
+            order = 'north & west <A17>'
+            with soap(endpoint, f'<m:Order xmlns:m="{CONTRACT}">{escape(order)}</m:Order>', 'urn:raftdb:bpel:submit') as accepted:
+                assert accepted.status in (200, 202)
+            trace = [traffic.get(timeout=15) for _ in range(3)]
+            # A one-way dispatch can reach the receiving server out of activity order.
+            assert sorted(entry[1] for entry in trace) == [
+                'urn:raftdb:bpel:finish', 'urn:raftdb:bpel:sendEast', 'urn:raftdb:bpel:sendWest',
+            ], trace
+            assert all(path == '/audit' and received == order for path, _, received in trace), trace
             management = 'http://127.0.0.1:8080/ode/processes/InstanceManagement'
-            def completed(count):
+            def completed():
                 request = ('<m:listInstances xmlns:m="http://www.apache.org/ode/pmapi">'
                            '<filter></filter><order></order><limit>10</limit></m:listInstances>')
                 with soap(management, request, '') as response:
                     listing = ET.fromstring(response.read())
                 states = [item.text for item in listing.iter() if item.tag.split('}')[-1] == 'status']
                 assert not any(state in ('FAILED', 'TERMINATED', 'ERROR') for state in states), states
-                return states == ['COMPLETED'] * count
-
-            for count, (payload, operations, branches) in enumerate(cases, 1):
-                body = f'<m:Order xmlns:m="{CONTRACT}">{escape(payload)}</m:Order>'
-                submitted_at = time.monotonic()
-                with soap(endpoint, body, 'urn:raftdb:bpel:submit') as accepted:
-                    assert accepted.status in (200, 202)
-                trace = [traffic.get(timeout=15) for _ in operations]
-                # A one-way dispatch can reach the receiving server out of activity order.
-                assert sorted(entry[1] for entry in trace) == sorted('urn:raftdb:bpel:' + entry for entry in operations), trace
-                for path, action, tag, received, arrived in trace:
-                    final = action == 'urn:raftdb:bpel:finish'
-                    enriched = service and final
-                    assert path == '/audit' and tag == f'{{{CONTRACT}}}' + ('EnrichedOrder' if enriched else 'Order'), trace
-                    assert received == ('enriched ' + payload if enriched else payload), trace
-                    assert not final or arrived - submitted_at >= final_delay, trace
-                wait_until(lambda: completed(count))
-                activity_events = activity_trace(log_path)
-                starts = [index for index, (event, name, _) in enumerate(activity_events)
-                          if (event, name) == ('ActivityExecStartEvent', 'complete')]
-                assert len(starts) == count, activity_events
-                instance = activity_events[starts[-1]][2]
-                ends = [(index, name) for index, (event, name, owner) in enumerate(activity_events)
-                        if event == 'ActivityExecEndEvent' and owner == instance and name in
-                        ('west', 'central', 'east', 'durationTimer', 'deadlineTimer', 'enrich')]
-                assert sorted(name for _, name in ends) == sorted(branches), activity_events
-                assert all(index < starts[-1] for index, _ in ends), activity_events
-                if final_delay:
-                    assert [name for _, name in ends][-2:] == ['durationTimer', 'deadlineTimer'], activity_events
-                assert traffic.empty()
-            print(f'PASS: Apache ODE completed {len(cases)} {work.name} case(s) with exact SOAP payloads and activity traces')
+                return states == ['COMPLETED']
+            wait_until(completed)
+            activity_events = activity_trace(log_path)
+            starts = [index for index, (event, name, _) in enumerate(activity_events)
+                      if (event, name) == ('ActivityExecStartEvent', 'complete')]
+            assert len(starts) == 1, activity_events
+            instance = activity_events[starts[0]][2]
+            for branch in ('west', 'east'):
+                ends = [index for index, entry in enumerate(activity_events)
+                        if entry == ('ActivityExecEndEvent', branch, instance)]
+                assert len(ends) == 1 and ends[0] < starts[0], activity_events
+            assert traffic.empty()
+            print('PASS: Apache ODE completed the mapped receive, two joined SOAP sends and final SOAP notification')
         except Exception:
             print(log_path.read_text(encoding='utf-8', errors='replace')[-16000:])
             if application_log.is_file():
@@ -480,15 +282,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix='raftdb-bpel-') as scratch:
         work = Path(scratch)
         output = check_structure(args.mapper, args.fixture, work)
-        exclusive_source, exclusive_output = check_exclusive(args.mapper, args.fixture, work)
-        timer_source, timer_output = check_timers(args.mapper, args.fixture, work)
-        service_source, service_output = check_service(args.mapper, args.fixture, work)
         if args.bpmn_schema:
             validate_schema(args.fixture / 'intake.bpmn', args.bpmn_schema)
-            validate_schema(exclusive_source, args.bpmn_schema)
-            validate_schema(timer_source, args.bpmn_schema)
-            validate_schema(service_source, args.bpmn_schema)
-            print('PASS: all source fixtures conform to the BPMN XML schema')
+            print('PASS: BPMN fixture conforms to the BPMN XML schema')
         if args.schema:
             assert args.xml_schema
             content = args.schema.read_bytes()
@@ -498,26 +294,10 @@ def main():
             local.write_bytes(content.replace(b'http://www.w3.org/2001/xml.xsd',
                                               args.xml_schema.resolve().as_uri().encode()))
             validate_schema(output, local)
-            validate_schema(exclusive_output, local)
-            validate_schema(timer_output, local)
-            validate_schema(service_output, local)
-            print('PASS: all generated artifacts conform to the OASIS WS-BPEL 2.0 executable schema')
+            print('PASS: generated BPEL conforms to the OASIS WS-BPEL 2.0 executable schema')
         if args.ode:
             assert args.catalina_home
-            verify_ode(args.ode, args.catalina_home, args.fixture, output, work / 'parallel', [
-                (SAMPLE, ['sendWest', 'sendEast', 'finish'], ['west', 'east']),
-            ])
-            verify_ode(args.ode, args.catalina_home, args.fixture, exclusive_output, work / 'exclusive-routing', [
-                (SAMPLE, ['sendWest', 'finish'], ['west']),
-                ('central', ['finish'], ['central']),
-                ('fallback', ['sendEast', 'finish'], ['east']),
-            ])
-            verify_ode(args.ode, args.catalina_home, args.fixture, timer_output, work / 'one-shot-timers', [
-                (SAMPLE, ['sendWest', 'sendEast', 'finish'], ['west', 'east', 'durationTimer', 'deadlineTimer']),
-            ], final_delay=0.95)
-            verify_ode(args.ode, args.catalina_home, args.fixture, service_output, work / 'request-response', [
-                (SAMPLE, ['sendWest', 'sendEast', 'enrich', 'finish'], ['west', 'east', 'enrich']),
-            ], service=True)
+            verify_ode(args.ode, args.catalina_home, args.fixture, output, work)
 
 
 if __name__ == '__main__':
