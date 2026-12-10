@@ -67,9 +67,10 @@ def verify_timeline(request, write, insert, exact, scope, order_binding, root, r
 
     insert('order', 'p1', {'total': exact('decimal', '10.10')}, start=10, end=20)
     insert('supplier', 's1', {'label': 'Updated'}, start=12, end=16)
+    latest = None
     for assertion in ('purchase-supplier', 'purchase-contract') if test_mcp else ('purchase-supplier',):
-        write('ontologyRetract', **scope, predicate='supplier-link', subject='p1', object='s1', assertion=assertion,
-              source='urn:graphql:withdrawn', **{'from': 17})
+        latest = write('ontologyRetract', **scope, predicate='supplier-link', subject='p1', object='s1', assertion=assertion,
+                       source='urn:graphql:withdrawn', **{'from': 17})
     history = '''{
       _history_order(key:"p1", from:"1970-01-01T00:00:00.005Z", to:"1970-01-01T00:00:00.022Z", first:1) {
         nodes { total _revision _validFrom _validTo supplier_hlink {
@@ -102,3 +103,4 @@ def verify_timeline(request, write, insert, exact, scope, order_binding, root, r
     assert not final['hasNext'] and final['nextCursor'] is None
     assert result(history)['data']['_history_order']['nodes'] == []
     print('PASS: GraphQL current-only cursor, newest policy and nested temporal interval intersections')
+    return latest['revision']
