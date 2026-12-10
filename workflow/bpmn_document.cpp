@@ -234,7 +234,9 @@ void BpmnBundle::set_reference(const std::string& file, const std::string& id,
 
 BpmnInspection BpmnBundle::inspect() const {
  BpmnInspection result{{},import_diagnostics_};
- for (const auto& [file,source]:files_) {
+ for (const auto& entry:files_) {
+  const auto& file=entry.first;
+  const auto& source=entry.second;
   for (const auto& id:source.duplicate_ids)
    result.diagnostics.push_back({address(file,source.ids.at(id)),"duplicate-id","ID occurs multiple times in this document"});
   visit_model(xmlDocGetRootElement(source.document.get()),[&](xmlNode* node) {
