@@ -1264,6 +1264,9 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
     return client_result(200,std::move(record));
    }
    if(native_vault::lookup(b.at("op").get<std::string>())){
+    if(b.contains("revision")&&!b.at("revision").is_number_integer())return client_error(400,"Invalid revision");
+    const auto dataRev=b.value("revision",rev);
+    if(dataRev<0||dataRev>rev)return client_error(400,"Unavailable revision");
     auto metadata=native_vault::read(node->db,policy,b,dataRev,b.value("at",at));
     return metadata.is_null()?client_error(404,"Vault version unavailable"):client_result(200,std::move(metadata));
    }
