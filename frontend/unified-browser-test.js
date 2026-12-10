@@ -397,6 +397,79 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    ]},409);
    const afterRollback=validate(rejected.revision);
    if(afterRollback.checked!==2||!afterRollback.conforms)throw Error('Browser graph savepoint left a partial row');
+
+   // The bounded datatype-property profile executes in the unified C++/WASM
+   // engine too: exact decimal and >2^53 integer bounds, temporal snapshots,
+   // and atomic correction rollback.
+   const numericModel=iri('numeric-model'),numericShapes=iri('numeric-shapes');
+   const numericRdf=[
+    [iri('numeric-order'),type,'<'+owl+'Class>',numericModel],
+    [iri('numeric-total'),type,'<'+owl+'DatatypeProperty>',numericModel],
+    [iri('numeric-total'),'<'+rdfs+'domain>',iri('numeric-order'),numericModel],
+    [iri('numeric-total'),'<'+rdfs+'range>','<'+xs+'decimal>',numericModel],
+    [iri('numeric-sequence'),type,'<'+owl+'DatatypeProperty>',numericModel],
+    [iri('numeric-sequence'),'<'+rdfs+'domain>',iri('numeric-order'),numericModel],
+    [iri('numeric-sequence'),'<'+rdfs+'range>','<'+xs+'integer>',numericModel],
+    [iri('numeric-shape'),type,'<'+sh+'NodeShape>',numericShapes],
+    [iri('numeric-shape'),'<'+sh+'targetClass>',iri('numeric-order'),numericShapes],
+    [iri('numeric-shape'),'<'+sh+'property>','_:numeric-total-bounds',numericShapes],
+    [iri('numeric-shape'),'<'+sh+'property>','_:numeric-sequence-bounds',numericShapes],
+    ['_:numeric-total-bounds','<'+sh+'path>',iri('numeric-total'),numericShapes],
+    ['_:numeric-total-bounds','<'+sh+'minInclusive>','"0.10"^^<'+xs+'decimal>',numericShapes],
+    ['_:numeric-total-bounds','<'+sh+'maxInclusive>','"10.00"^^<'+xs+'decimal>',numericShapes],
+    ['_:numeric-sequence-bounds','<'+sh+'path>',iri('numeric-sequence'),numericShapes],
+    ['_:numeric-sequence-bounds','<'+sh+'minInclusive>','"9007199254740993"^^<'+xs+'integer>',numericShapes],
+    ['_:numeric-sequence-bounds','<'+sh+'maxInclusive>','"9007199254740995"^^<'+xs+'integer>',numericShapes]
+   ].map(line=>line.join(' ')+' .').join('\n');
+   const numericScope={tenant:'A',catalog:'numeric-bounds',version:'v1'};
+   const numericDraft={tenant:'A',draft:'numeric-interchange'};
+   const numericInput=new TextEncoder().encode(numericRdf);
+   write('ontologyDraft',{...numericScope,...numericDraft,format:'nquads-v1',source:'urn:numeric:browser',parts:Math.ceil(numericInput.length/96)});
+   for(let index=0;index*96<numericInput.length;index++){
+    const hex=Array.from(numericInput.slice(index*96,(index+1)*96),b=>b.toString(16).padStart(2,'0')).join('');
+    write('ontologyPart',{...numericDraft,index,hex});
+   }
+   for(const op of ['ontologyValidate','ontologyReview','ontologyPublish'])write(op,numericDraft);
+   const numericSchemaDraft={tenant:'A',draft:'numeric-schema'};
+   write('ontologySchemaDraft',{...numericScope,...numericSchemaDraft,parts:0});
+   const numericPlan=client(c,{op:'ontologySchemaPreview',...numericSchemaDraft});
+   const numericAdoption=write('ontologySchemaApply',{...numericSchemaDraft,base:numericPlan.base});
+   const numericTable=numericPlan.classes['numeric-order'].relation;
+   const numericProperties=Object.fromEntries(numericPlan.classes['numeric-order'].properties.map(p=>[p.id,p.field]));
+   const scalar=(kind,value)=>({'$raftdb.scalar/v1':{type:kind,value}});
+   const setNumeric=(key,from,total,sequence,to=null)=>({op:'set',table:numericTable,key,from,to,
+    value:{tenant:'A',[numericProperties['numeric-total']]:scalar('decimal',total),
+      [numericProperties['numeric-sequence']]:scalar('bigint',sequence)}});
+   const numericBase=write('secWrite',{changes:[setNumeric('numeric-order-1',0,'0.10','9007199254740993')]});
+   const numericReport=(revision,at)=>client(c,{op:'ontologyValidateSnapshot',...numericScope,revision,at,facts:'asserted'});
+   if(!numericReport(numericBase.revision,5).conforms)throw Error('Chromium exact inclusive numeric boundaries failed');
+   const numericGraph={...numericScope,schemaRevision:numericAdoption.schemaRevision,dataRevision:numericBase.revision,
+    from:10,to:20};
+   const numericRejected=write('ontologyGraphWrite',{...numericGraph,edits:[
+    ['correct','numeric-order','numeric-order-1',{'numeric-total':scalar('decimal','0.0999'),
+      'numeric-sequence':scalar('bigint','9007199254740992')}]
+   ]},409);
+   if(numericRejected.outcome!=='rejected: ontology graph constraint'||!numericReport(numericRejected.revision,15).conforms)
+    throw Error('Chromium atomic numeric-bound correction rollback failed');
+   const numericBad=write('secWrite',{changes:[setNumeric('numeric-order-1',10,'0.0999','9007199254740992',20)]});
+   const numericFailure=numericReport(numericBad.revision,10);
+   if(numericFailure.conforms||numericFailure.results.length!==2||
+      numericFailure.results.some(issue=>issue.component!==sh+'MinInclusiveConstraintComponent')||
+      !numericReport(numericBad.revision,20).conforms||!numericReport(numericBase.revision,10).conforms)
+    throw Error('Chromium numeric SHACL valid-time or recording-revision result mismatch');
+   const numericHigh=write('secWrite',{changes:[setNumeric('numeric-order-1',20,'10.0001','9007199254740996',30)]});
+   const numericHighReport=numericReport(numericHigh.revision,20);
+   if(numericHighReport.conforms||numericHighReport.results.length!==2||
+      numericHighReport.results.some(issue=>issue.component!==sh+'MaxInclusiveConstraintComponent')||
+      !numericReport(numericHigh.revision,30).conforms||!numericReport(numericBase.revision,20).conforms)
+    throw Error('Chromium numeric SHACL upper bounds or half-open interval mismatch');
+   const numericCorrected=write('ontologyGraphWrite',{...numericGraph,dataRevision:numericHigh.revision,edits:[
+    ['correct','numeric-order','numeric-order-1',{'numeric-total':scalar('decimal','10.00'),
+      'numeric-sequence':scalar('bigint','9007199254740995')}]
+   ]});
+   if(!numericReport(numericCorrected.revision,10).conforms||numericReport(numericBad.revision,10).conforms)
+    throw Error('Chromium exact numeric correction or historical revision preservation failed');
+   console.log('PASS: Chromium exact decimal and wide-integer SHACL bounds, bitemporal reads and atomic rollback');
   }finally{c.close();}
  });
  console.log('PASS: Chromium named assertions, bitemporal provenance, cardinality and checkpoint');
@@ -474,3 +547,4 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
  assert.equal(count,100);assert.deepEqual(errors,[]);
  await page.evaluate(()=>globalThis.parityCluster.close());
 }finally{await browser.close()}})().catch(e=>{console.error(e);process.exitCode=1});
+

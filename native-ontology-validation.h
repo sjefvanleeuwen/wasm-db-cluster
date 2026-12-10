@@ -56,6 +56,23 @@ static std::vector<std::string> focus_entities(Db& db,const std::string& table,c
  }
  return result;
 }
+static J entity_at(Db& db,const std::string& table,const std::string& key,const std::string& tenant,I rev,I at){
+ Statement query(db.db,"SELECT value_json FROM temporal_versions WHERE relation=? AND entity_key=? AND tx_from<=? "
+  "AND (tx_to IS NULL OR tx_to>?) AND valid_from<=? AND (valid_to IS NULL OR valid_to>?) "
+  "AND json_extract(value_json,'$.tenant')=? LIMIT 2");
+ query.text(1,table);query.text(2,key);query.integer(3,rev);query.integer(4,rev);query.integer(5,at);
+ query.integer(6,at);query.text(7,tenant);
+ if(!query.row())return nullptr;
+ auto result=J::parse(query.str(0));
+ require(!query.row(),"Overlapping ontology entity versions");
+ return result;
+}
+static const J& property_descriptor(const J& classes,const std::string& class_id,const std::string& property_id){
+ const auto& properties=classes.at(class_id).at("properties");
+ auto found=std::find_if(properties.begin(),properties.end(),[&](const J& item){return item.at("id")==property_id;});
+ require(found!=properties.end(),"SHACL property is not adopted by its focus class");
+ return *found;
+}
 
 static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
  const auto tenant=body.at("tenant").get<std::string>();
@@ -93,6 +110,7 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
  };
  std::set<std::string> outputs,object_target_predicates;
  for(const auto& shape:published.at("shapes")){
+  if(shape.contains("property"))continue;
   outputs.insert(shape.at("predicate").get<std::string>());
   if(shape.contains("disjoint"))outputs.insert(shape.at("disjoint").get<std::string>());
   if(shape.contains("targetPredicate")){
@@ -117,6 +135,35 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
  std::size_t checks=0;
  for(const auto& shape:published.at("shapes")){
   const auto target=shape.at("class").get<std::string>();
+  if(shape.contains("property")){
+   const auto& class_schema=schema.at("classes").at(target);
+   const auto& descriptor=property_descriptor(schema.at("classes"),target,shape.at("property").get<std::string>());
+   const auto table=class_schema.at("relation").get<std::string>();
+   const auto field=descriptor.at("field").get<std::string>();
+   for(const auto& subject:members(target)){
+    require(++checks<=1000,"Ontology validation check limit");
+    const auto row=entity_at(db,table,subject,tenant,revision,at);
+    if(row.is_null()||!row.contains(field)||row.at(field).is_null())continue;
+    const auto scalar=typed_values::scalar(row.at(field));
+    const auto expected_kind=shape.at("propertyType")=="decimal"?typed_values::Kind::decimal:typed_values::Kind::bigint;
+    require(scalar&&scalar.kind==expected_kind,"Stored value does not match SHACL numeric property type");
+    const auto add_issue=[&](const char* component,const char* bound){
+     require(results.size()<4000,"Ontology validation result limit");
+     J issue={{"shape",shape.at("id")},{"shapeIri",shape.at("shapeIri")},{"focus",subject},
+              {"property",shape.at("property")},{"value",row.at(field)},
+              {"component",native_ontology_interchange::iri(native_ontology_interchange::shacl,component)},
+              {"severity",shape.value("severity",native_ontology_interchange::iri(native_ontology_interchange::shacl,"Violation"))}};
+     if(shape.contains("messages"))issue["messages"]=shape.at("messages");
+     issue[bound]=shape.at(bound);
+     results.push_back(std::move(issue));
+    };
+    if(shape.contains("minInclusive")&&typed_values::compare(scalar,typed_values::scalar(shape.at("minInclusive")))<0)
+     add_issue("MinInclusiveConstraintComponent","minInclusive");
+    if(shape.contains("maxInclusive")&&typed_values::compare(scalar,typed_values::scalar(shape.at("maxInclusive")))>0)
+     add_issue("MaxInclusiveConstraintComponent","maxInclusive");
+   }
+   continue;
+  }
   const auto predicate=shape.at("predicate").get<std::string>();
   const auto range=terms.at(predicate).at("target").get<std::string>();
   std::set<std::string> linked_subjects;
@@ -195,4 +242,5 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
          {"results",std::move(results)}};
 }
 }
+
 

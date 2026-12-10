@@ -271,12 +271,41 @@ static void check_shape(Host& host,const J& scope_body,const J& shape,const J& c
   }
  }
 }
+static void check_property_shape(Host& host,const J& shape,const J& classes,const std::string& subject,I from,double to){
+ const auto class_id=shape.at("class").get<std::string>();
+ const auto& class_schema=classes.at(class_id);
+ const auto& descriptor=native_ontology_validation::property_descriptor(classes,class_id,shape.at("property").get<std::string>());
+ const auto table=class_schema.at("relation").get<std::string>();
+ const auto field=descriptor.at("field").get<std::string>();
+ const auto tenant=host.body.at("tenant");
+ const auto rows=native_domain::facts(host.db,table,host.revision,from,to,subject);
+ std::size_t work=0;
+ for(const auto& row:rows){
+  if(++work>100000)throw Reject{invalid_graph};
+  if(row.value.value("tenant",J(nullptr))!=tenant||!row.value.contains(field)||row.value.at(field).is_null())continue;
+  const auto scalar=typed_values::scalar(row.value.at(field));
+  const auto expected_kind=shape.at("propertyType")=="decimal"?typed_values::Kind::decimal:typed_values::Kind::bigint;
+  if(!scalar||scalar.kind!=expected_kind)throw Reject{invalid_graph};
+  if(shape.contains("minInclusive")&&typed_values::compare(scalar,typed_values::scalar(shape.at("minInclusive")))<0)
+   throw Reject{invalid_graph};
+  if(shape.contains("maxInclusive")&&typed_values::compare(scalar,typed_values::scalar(shape.at("maxInclusive")))>0)
+   throw Reject{invalid_graph};
+ }
+}
 static void check_imported_shapes(Host& host,const J& publication,const J& classes,I from,double to){
  if(!publication.contains("shapes")||publication.at("shapes").empty())return;
  const auto types=native_ontology_validation::class_memberships(publication.at("definition"));
  const auto relationships=native_ontology_reasoning::relationship_terms(publication);
  std::size_t work=0;
  for(const auto& shape:publication.at("shapes")){
+  if(shape.contains("property")){
+   const auto type=shape.at("class").get<std::string>();
+   std::set<std::string> affected;
+   for(const auto& edit:host.body.at("edits"))if(entity_edit(edit)&&edit.at(1)==type)
+    affected.insert(edit.at(2).get<std::string>());
+   for(const auto& subject:affected)check_property_shape(host,shape,classes,subject,from,to);
+   continue;
+  }
   std::set<std::string> affected;
   const auto type=shape.at("class").get<std::string>(),predicate=shape.at("predicate").get<std::string>();
   const auto range=relationships.at(predicate).at("target").get<std::string>();
@@ -385,3 +414,4 @@ static J receipt(Db& db,const J& body,const std::string& actor,I request,I revis
  return {{"requestId",request},{"revision",revision},{"outcome",outcome}};
 }
 }
+

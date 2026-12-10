@@ -244,6 +244,7 @@ def verify_interchange(api, token, leader, until, call, start, stop):
     verify_object_targets(request, write, draft, publish)
     verify_has_value(request, write, draft, publish)
     verify_disjoint(request, write, draft, publish)
+    verify_numeric_bounds(request, write, draft, publish)
 
 
 def qualified_fixture():
@@ -942,3 +943,163 @@ def verify_disjoint(request, write, draft, publish):
     # The pinned pre-correction view retains its original relationship values.
     assert report(overlap, 12)["conforms"]
     print("PASS: SHACL disjoint exact relationship-value sets, import rejections, snapshots and temporal atomic correction")
+
+
+def numeric_bounds_fixture(*, shapes=True, total_range=XSD + "decimal", total_min=None,
+                           total_min_type=None, total_lexical=None, unsupported_datatype=False):
+    total_min = total_min if total_min is not None else "0.10"
+    total_min_type = total_min_type if total_min_type is not None else total_range
+    model = {"@id": MODEL, "@graph": [
+        {"@id": BASE + "order", "@type": [OWL + "Class"]},
+        {"@id": BASE + "total", "@type": [OWL + "DatatypeProperty"],
+         RDFS + "domain": [ref(BASE + "order")], RDFS + "range": [ref(total_range)]},
+        {"@id": BASE + "sequence", "@type": [OWL + "DatatypeProperty"],
+         RDFS + "domain": [ref(BASE + "order")], RDFS + "range": [ref(XSD + "integer")]},
+    ]}
+    if not shapes:
+        return [model]
+    total_shape = {"@id": "_:total-bounds", "@type": [SH + "PropertyShape"],
+                   SH + "path": [ref(BASE + "total")],
+                   SH + "minInclusive": [literal(total_lexical if total_lexical is not None else total_min,
+                                                   total_min_type)],
+                   SH + "maxInclusive": [literal("10.00", total_range)]}
+    if unsupported_datatype:
+        total_shape[SH + "datatype"] = [ref(total_range)]
+    sequence_shape = {"@id": "_:sequence-bounds", "@type": [SH + "PropertyShape"],
+                      SH + "path": [ref(BASE + "sequence")],
+                      SH + "minInclusive": [literal("9007199254740993", XSD + "integer")],
+                      SH + "maxInclusive": [literal("9007199254740995", XSD + "integer")]}
+    return [model, {"@id": SHAPES, "@graph": [
+        {"@id": BASE + "order-shape", "@type": [SH + "NodeShape"],
+         SH + "targetClass": [ref(BASE + "order")],
+         SH + "property": [ref("_:total-bounds"), ref("_:sequence-bounds")]},
+        total_shape, sequence_shape,
+    ]}]
+
+
+def verify_numeric_bounds(request, write, draft, publish):
+    scope = {"tenant": "A", "catalog": "numeric-bounds", "version": "v1"}
+
+    wrong_datatype = draft("numeric-wrong-datatype", "bad-datatype",
+                           numeric_bounds_fixture(total_min_type=XSD + "integer"), catalog=scope["catalog"])
+    assert not wrong_datatype["supported"] and "datatype must match" in wrong_datatype["diagnostic"]
+    unsupported_range = draft("numeric-unsupported-range", "bad-range",
+                               numeric_bounds_fixture(total_range=XSD + "double", total_min_type=XSD + "double"),
+                               catalog=scope["catalog"])
+    assert not unsupported_range["supported"] and "xsd:decimal or xsd:integer" in unsupported_range["diagnostic"]
+    malformed = draft("numeric-malformed-decimal", "bad-lexical",
+                      numeric_bounds_fixture(total_lexical="1e-1"), catalog=scope["catalog"])
+    assert not malformed["supported"] and "lexical form" in malformed["diagnostic"]
+    unsupported_facet = draft("numeric-unsupported-datatype-facet", "bad-facet",
+                              numeric_bounds_fixture(unsupported_datatype=True), catalog=scope["catalog"])
+    assert not unsupported_facet["supported"] and SH + "datatype" in unsupported_facet["diagnostic"]
+
+    # Publish/adopt a typed model first so old records can be validated after
+    # a later version introduces a shape.
+    model_draft = draft("numeric-unconstrained-model", "v1", numeric_bounds_fixture(shapes=False),
+                        catalog=scope["catalog"])
+    assert model_draft["supported"]
+    publish("numeric-unconstrained-model")
+    schema_key = {"tenant": "A", "draft": "numeric-v1-schema"}
+    write("ontologySchemaDraft", **{**scope, **schema_key}, parts=0)
+    schema_v1 = request({"op": "ontologySchemaPreview", **schema_key})
+    write("ontologySchemaApply", **schema_key, base=schema_v1["base"])
+    table_order = schema_v1["classes"]["order"]["relation"]
+    fields = {prop["id"]: prop["field"] for prop in schema_v1["classes"]["order"]["properties"]}
+    amount, sequence = fields["total"], fields["sequence"]
+
+    def scalar(kind, value):
+        return {"$raftdb.scalar/v1": {"type": kind, "value": value}}
+
+    def raw_set(key, start, end, total, serial):
+        change = {"op": "set", "table": table_order, "key": key, "from": start,
+                  "value": {"tenant": "A", amount: scalar("decimal", total), sequence: scalar("bigint", serial)}}
+        if end is not None:
+            change["to"] = end
+        return change
+
+    constrained = numeric_bounds_fixture()
+    preview = draft("numeric-constrained-model", "v2", constrained, catalog=scope["catalog"])
+    assert preview["supported"] and len(preview["shapes"]) == 2
+    assert all("predicate" not in shape and shape["propertyType"] in ("decimal", "bigint") for shape in preview["shapes"])
+    publication = publish("numeric-constrained-model")
+    exported = request({"op": "ontologyExport", **{**scope, "version": "v2"}, "format": "nquads-v1"})["document"]
+    imported = draft("numeric-roundtrip", "v3", exported, "nquads-v1", catalog=scope["catalog"])
+    assert imported == preview
+    publish("numeric-roundtrip")
+
+    schema_v2_key = {"tenant": "A", "draft": "numeric-v2-schema"}
+    write("ontologySchemaDraft", **{**scope, **schema_v2_key, "version": "v2"}, parts=0)
+    schema_v2 = request({"op": "ontologySchemaPreview", **schema_v2_key})
+    schema_revision = write("ontologySchemaApply", **schema_v2_key, base=schema_v2["base"])["schemaRevision"]
+
+    def report(revision, at):
+        return request({"op": "ontologyValidateSnapshot", **{**scope, "version": "v2"},
+                        "revision": revision, "at": at, "facts": "asserted"})
+
+    # Exact inclusive decimal and wide-integer boundaries are accepted.
+    boundary = write("ontologyGraphWrite", tenant="A", catalog=scope["catalog"], version="v2",
+                     schemaRevision=schema_revision, dataRevision=schema_revision, **{"from": 0, "to": 10},
+                     edits=[["create", "order", "order-1", {
+                         "total": scalar("decimal", "0.10"), "sequence": scalar("bigint", "9007199254740993")
+                     }]])["revision"]
+    assert report(boundary, 5)["conforms"]
+
+    def graph(revision, start, end):
+        return {"tenant": "A", "catalog": scope["catalog"], "version": "v2",
+                "schemaRevision": schema_revision, "dataRevision": revision, "from": start, "to": end}
+
+    rejected_create = write("ontologyGraphWrite", 409, **graph(boundary, 30, 40), edits=[
+        ["create", "order", "invalid-create", {"total": scalar("decimal", "10.0001"),
+                                                   "sequence": scalar("bigint", "9007199254740994")}]
+    ])
+    assert rejected_create["outcome"] == "rejected: ontology graph constraint"
+    assert request({"op": "query", "at": 35, "plan": {"op": "scan", "table": table_order,
+                                                        "key": "invalid-create"}})["rows"] == []
+
+    rejected_correction = write("ontologyGraphWrite", 409, **graph(boundary, 10, 20), edits=[
+        ["correct", "order", "order-1", {"total": scalar("decimal", "0.0999"),
+                                          "sequence": scalar("bigint", "9007199254740992")}]
+    ])
+    assert rejected_correction["outcome"] == "rejected: ontology graph constraint"
+    assert report(rejected_correction["revision"], 15)["conforms"]
+
+    # Model rows written before the shape was published remain readable and
+    # validation is pinned independently by effective and recording time.
+    below = write("secWrite", changes=[raw_set("order-1", 10, 20, "0.0999", "9007199254740992")])["revision"]
+    low_report = report(below, 10)
+    assert not low_report["conforms"]
+    assert {issue["component"] for issue in low_report["results"]} == {
+        SH + "MinInclusiveConstraintComponent"
+    }
+    assert {issue["value"]["$raftdb.scalar/v1"]["value"] for issue in low_report["results"]} == {
+        "0.0999", "9007199254740992"
+    }
+    assert report(below, 5)["conforms"] and report(below, 20)["conforms"]
+    assert report(boundary, 10)["conforms"]
+    at_low = report(below, 10)
+    assert at_low["checked"] == 2, ("numeric shape/focus checks", at_low)
+    assert low_report["publicationRevision"] == publication, (low_report["publicationRevision"], publication)
+
+    above = write("secWrite", changes=[raw_set("order-1", 20, 30, "10.0001", "9007199254740996")])["revision"]
+    high_report = report(above, 20)
+    assert not high_report["conforms"]
+    assert {issue["component"] for issue in high_report["results"]} == {
+        SH + "MaxInclusiveConstraintComponent"
+    }
+    assert {issue["value"]["$raftdb.scalar/v1"]["value"] for issue in high_report["results"]} == {
+        "10.0001", "9007199254740996"
+    }
+    assert report(above, 30)["conforms"] and report(below, 20)["conforms"]
+
+    # A corrected interval at the maximum endpoints passes, while prior
+    # recording revisions preserve the failing values.
+    corrected = write("ontologyGraphWrite", **graph(above, 10, 20), edits=[
+        ["correct", "order", "order-1", {"total": scalar("decimal", "10.00"),
+                                          "sequence": scalar("bigint", "9007199254740995")}]
+    ])["revision"]
+    assert report(corrected, 10)["conforms"] and report(corrected, 5)["conforms"]
+    assert not report(corrected, 20)["conforms"] and report(corrected, 30)["conforms"]
+    assert not report(below, 10)["conforms"]
+    print("PASS: exact SHACL numeric bounds, RDF roundtrip, pinned temporal snapshots, and atomic write rollback/correction")
+
