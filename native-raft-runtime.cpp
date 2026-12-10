@@ -274,7 +274,7 @@ static void install_application(Db& db,const Snapshot& snap){
       "'rejected: invalid RDF assertion dataset','rejected: incomplete assertion import','rejected: assertion import conflict','rejected: stale assertion import revision',"
       "'rejected: ontology schema conflict','rejected: invalid ontology schema','rejected: ontology schema constraint',"
       "'rejected: ontology dependency conflict','rejected: ontology dependency limit','rejected: ontology migration conflict',"
-      "'rejected: invalid ontology migration','rejected: ontology migration not reviewed','rejected: ontology memory conflict')")||
+      "'rejected: invalid ontology migration','rejected: ontology migration not reviewed','rejected: ontology memory conflict','rejected: vault envelope conflict')")||
     db.scalar("SELECT COUNT(*) FROM temporal_transactions t LEFT JOIN local_receipts r ON r.log_index=t.tx AND r.request_id=t.request_id WHERE r.request_id IS NULL")||
     db.scalar("SELECT COUNT(*) FROM temporal_versions v LEFT JOIN temporal_transactions a ON a.tx=v.tx_from LEFT JOIN temporal_transactions b ON b.tx=v.tx_to WHERE a.tx IS NULL OR (v.tx_to IS NOT NULL AND b.tx IS NULL) OR v.valid_from NOT BETWEEN -8640000000000000 AND 8640000000000000 OR (v.valid_to IS NOT NULL AND v.valid_to NOT BETWEEN -8640000000000000 AND 8640000000000000) OR NOT json_valid(v.value_json)")||
     db.scalar("SELECT COUNT(*) FROM temporal_versions WHERE json_type(value_json)!='object'"))
@@ -1066,6 +1066,7 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
 #endif
  try{
   native_domain::sec_name(J(actor));auto op=b.at("op").get<std::string>();
+  const bool vaultLookup=native_vault::lookup(op);
   const bool catalogLookup=native_ontology::lookup(op);
   const bool schemaLookup=native_ontology_schema::lookup(op);
   const bool assertionLookup=native_ontology_assertions::lookup(op);
@@ -1077,7 +1078,7 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
   const bool memoryLookup=native_ontology_memory::lookup(op);
   const bool entityLookup=native_ontology_read::lookup(op);
   bool reading=op=="query"||op=="export"||catalogLookup||schemaLookup||assertionLookup||dependencyLookup||
-               inferenceLookup||impactLookup||migrationLookup||validationLookup||memoryLookup||entityLookup;
+               inferenceLookup||impactLookup||migrationLookup||validationLookup||memoryLookup||entityLookup||vaultLookup;
   if(b.contains("actor")||b.contains("ts")||b.contains("lc"))throw std::runtime_error("Reserved field");
   J cmd={{"actor",actor},{"ts",ts}};
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
@@ -1092,7 +1093,8 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
 #endif
   if(reading){
    cmd["op"]="secFence";
-   if(catalogLookup)b=native_ontology::lookup_body(b);
+    if(vaultLookup)b=native_vault::lookup_body(b);
+    else if(catalogLookup)b=native_ontology::lookup_body(b);
    else if(schemaLookup)b=native_ontology_schema::lookup_body(b);
    else if(assertionLookup)b=native_ontology_assertions::lookup_body(b);
    else if(dependencyLookup)b=native_ontology_dependencies::lookup_body(b);
@@ -1114,7 +1116,8 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
    if(op!="secWrite"&&op!="secIdentity"&&op!="secPolicy"&&op!="secConstraint"&&
       !native_ontology::mutation(op)&&!native_ontology_schema::mutation(op)&&!native_ontology_assertions::mutation(op)&&
       !native_ontology_dependencies::mutation(op)&&!native_ontology_migration::mutation(op)&&!native_ontology_memory::mutation(op)&&
-      !native_ontology_graph_write::mutation(op)&&!native_ontology_assertion_import::mutation(op))
+      !native_ontology_graph_write::mutation(op)&&!native_ontology_assertion_import::mutation(op)&&
+      !native_vault::mutation(op))
     throw std::runtime_error("Unsupported operation");
    cmd=b;cmd["actor"]=actor;cmd["ts"]=ts;if(!cmd.contains("ik"))throw std::runtime_error("Idempotency key required");
    if(native_ontology_dependencies::mutation(op))cmd=native_ontology_dependencies::wire_command(cmd);
@@ -1239,6 +1242,8 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
   return client_result(status,native_ontology_graph_write::receipt(node->db,p.body,p.actor,id,rev,outcome));
  }
  if(outcome!="applied")return client_result(outcome=="rejected: authorization denied"?403:409,J{{"requestId",id},{"revision",rev},{"outcome",outcome}});
+  if(p.body.at("op")=="vaultAccess")return client_result(200,native_vault::access_receipt(node->db,p.body,p.actor,rev));
+  if(p.body.at("op")=="vaultAccessComplete")return client_result(200,native_vault::completion_receipt(node->db,p.body,rev));
  if(!p.reading){
   J receipt={{"requestId",id},{"revision",rev},{"outcome",outcome}};
   if(p.body.at("op")=="ontologyPublish")receipt["publicationRevision"]=native_ontology::publication_revision(node->db,p.body,rev);
@@ -1251,6 +1256,20 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
  try{
   native_domain::Policy policy(node->db,rev,at,p.actor);if(!policy.present())return client_error(403,"Authorization denied");
   auto& b=p.body;
+   if(b.at("op")=="vaultEnvelopeGet"){
+    if(get(4,0)!=rev||get(5,0)!=rev||get(6,0)!=rev)return client_error(409,"Vault authorization fence superseded");
+    auto record=native_vault::provider_read(node->db,policy,p.actor,b,rev,at);
+    if(record.is_null())return client_error(404,"Vault access unavailable");
+    record["term"]=p.term;
+    return client_result(200,std::move(record));
+   }
+   if(native_vault::lookup(b.at("op").get<std::string>())){
+    if(b.contains("revision")&&!b.at("revision").is_number_integer())return client_error(400,"Invalid revision");
+    const auto dataRev=b.value("revision",rev);
+    if(dataRev<0||dataRev>rev)return client_error(400,"Unavailable revision");
+    auto metadata=native_vault::read(node->db,policy,b,dataRev,b.value("at",at));
+    return metadata.is_null()?client_error(404,"Vault version unavailable"):client_result(200,std::move(metadata));
+   }
   if(native_ontology_memory::lookup(b.at("op").get<std::string>())){
    if(!native_ontology_memory::can_read(policy,b))return client_error(403,"Authorization denied");
    const auto revision=b.value("revision",rev);

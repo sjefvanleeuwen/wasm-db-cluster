@@ -21,10 +21,11 @@ with tempfile.TemporaryDirectory() as d:
     openssl('req','-x509','-newkey','rsa:2048','-nodes','-days','2','-subj','/CN=Test CA','-keyout',p/'ca.key','-out',p/'ca.pem')
     graphql_test = '--ontology-graphql' in sys.argv[2:]
     memory_mcp = '--ontology-memory' in sys.argv[2:] and '--mcp' in sys.argv[2:]
+    vault_fixture = '--vault-fixture' in sys.argv[2:]
     for i in range(3):
         openssl('req','-newkey','rsa:2048','-nodes','-subj',f'/CN=node{i}','-keyout',p/f'node{i}.key','-out',p/f'node{i}.csr')
         extra = []
-        if graphql_test or memory_mcp:
+        if vault_fixture or graphql_test or memory_mcp:
             extensions = p/'gateway.cnf'
             extensions.write_text('subjectAltName=IP:127.0.0.1\n')
             extra = ['-extfile', extensions]
@@ -89,6 +90,11 @@ with tempfile.TemporaryDirectory() as d:
         for action in ['read','write']:
             submit('secPolicy',actor='root',key=action,value={'effect':'allow','action':action,'role':'writer','table':'records','columns':'*'})
         submit('secPolicy',actor='root',key='deny-secret',value={'effect':'deny','action':'read','role':'writer','table':'records','columns':['secret']})
+        if vault_fixture:
+            from vault_replication_tests import verify_vault
+            fixture=str(Path(sys.argv[sys.argv.index('--vault-fixture')+1]).resolve())
+            verify_vault(api,token,leader,until,call,start,stop,p,fixture,port+3)
+            sys.exit(0)
         if '--ontology-catalog' in sys.argv[2:]:
             from ontology_catalog_tests import verify_catalog
             def temporal_record(relation, key, revision):
