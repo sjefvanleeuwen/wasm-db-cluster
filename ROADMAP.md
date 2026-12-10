@@ -2,7 +2,7 @@
 
 Security-first, provider-neutral, temporal-by-default architecture. Keep core and frontend CI independent. Every feature requires tests; do not promote a build with failing checks.
 
-Engine status below reflects main at `1ae4461`, which includes bounded SHACL property messages and the opt-in vault. [Main revision](https://github.com/sjefvanleeuwen/wasm-db-cluster/commit/1ae44615ef9fc49a99c7c7056ec257a2759d0070)
+Engine status below reflects main at `3d973df`, which includes bounded SHACL property messages and severity support, plus the opt-in vault. [Main revision](https://github.com/sjefvanleeuwen/wasm-db-cluster/commit/3d973df9a20a8eeaa9d81ddb4dc986f14d207e84)
 
 | Phase | Deliverable | Status |
 |---|---|---|
