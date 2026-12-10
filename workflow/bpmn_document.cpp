@@ -65,9 +65,9 @@ ReferenceKind attribute_reference(xmlNode* node, const std::string& field) {
  if (field=="default" || field=="inputDataRef" || field=="outputDataRef")
   return ReferenceKind::local_id;
  static const std::set<std::string> bpmn_qnames={
-  "attachedToRef","calledElement","conversationRef","correlationKeyRef","correlationPropertyRef","errorRef",
+  "attachedToRef","calledChoreographyRef","calledElement","conversationRef","correlationKeyRef","correlationPropertyRef","errorRef",
   "escalationRef","innerMessageFlowRef","innerParticipantRef","itemRef","itemSubjectRef",
-  "messageRef","operationRef","outerMessageFlowRef","outerParticipantRef",
+  "initiatingParticipantRef","messageRef","operationRef","outerMessageFlowRef","outerParticipantRef",
   "participantRef","partitionElementRef","processRef","signalRef"
  };
  return bpmn_qnames.count(field) ? ReferenceKind::qualified : ReferenceKind::none;
@@ -77,7 +77,7 @@ ReferenceKind text_reference(xmlNode* node) {
  if (!in_namespace(node,model_namespace)) return ReferenceKind::none;
  if (is(node,"flowNodeRef") || is(node,"sourceRef") || is(node,"targetRef"))
   return ReferenceKind::local_id;
- if (is(node,"incoming") || is(node,"outgoing") || is(node,"eventDefinitionRef") ||
+ if (is(node,"incoming") || is(node,"outgoing") || is(node,"choreographyRef") || is(node,"eventDefinitionRef") ||
      is(node,"correlationPropertyRef") || is(node,"interfaceRef") || is(node,"messageFlowRef") || is(node,"operationRef") ||
      is(node,"participantRef")) return ReferenceKind::qualified;
  return ReferenceKind::none;
@@ -276,6 +276,63 @@ BpmnInspection BpmnBundle::inspect() const {
    const auto kind=text_reference(node);
    if (kind!=ReferenceKind::none && node->parent && node->parent->type==XML_ELEMENT_NODE)
     record(node->parent,reinterpret_cast<const char*>(node->name),trim_space(content(node)),kind);
+   auto target_of=[&](xmlNode* scope,const std::string& value)->xmlNode* {
+    const auto target=resolve(file,scope,value,true);
+    return target ? element(target->file,target->id) : nullptr;
+   };
+   auto issue=[&](const char* code,const char* reason) {
+    result.diagnostics.push_back({address(file,node),code,reason});
+   };
+   if (semantic(node,"choreographyTask")) {
+    auto* scope=node->parent;
+    while (semantic(scope,"subChoreography")) scope=scope->parent;
+    std::set<xmlNode*> participants;
+    std::vector<xmlNode*> messages;
+    bool valid_members=true;
+    for (auto* member=node->children; member; member=member->next) {
+     if (semantic(member,"participantRef")) {
+      auto* participant=target_of(member,trim_space(content(member)));
+      if (!semantic(participant,"participant") || participant->parent!=scope ||
+          !participants.insert(participant).second) valid_members=false;
+     } else if (semantic(member,"messageFlowRef")) {
+      messages.push_back(target_of(member,trim_space(content(member))));
+     }
+    }
+    auto* initiator=target_of(node,property(node,"initiatingParticipantRef"));
+    if (!valid_members || participants.size()!=2 || !participants.count(initiator))
+     issue("invalid-choreography-participants","A choreography task needs two distinct participants and one initiator");
+    else {
+     std::set<xmlNode*> senders;
+     for (auto* message:messages) {
+      if (!semantic(message,"messageFlow") || message->parent!=scope) continue;
+      auto* sender=target_of(message,property(message,"sourceRef"));
+      auto* receiver=target_of(message,property(message,"targetRef"));
+      if (sender!=receiver && participants.count(sender) && participants.count(receiver)) senders.insert(sender);
+     }
+     if (messages.size()!=senders.size() || messages.size()>2 || !senders.count(initiator))
+      issue("invalid-choreography-exchange","The initiating message must leave the initiator and the optional return message must reverse that exchange");
+    }
+   }
+   if (in_namespace(node,diagram_namespace) && is(node,"BPMNShape") &&
+       !property(node,"choreographyActivityShape").empty()) {
+    auto* owner=target_of(node,property(node,"choreographyActivityShape"));
+    if (!in_namespace(owner,diagram_namespace) || !is(owner,"BPMNShape")) {
+     issue("invalid-choreography-band","A participant band must reference the owning choreography activity shape");
+     return;
+    }
+    auto* task=target_of(owner,property(owner,"bpmnElement"));
+    if (!semantic(task,"choreographyTask")) return;
+    auto* participant=target_of(node,property(node,"bpmnElement"));
+    auto* initiator=target_of(task,property(task,"initiatingParticipantRef"));
+    const auto role=property(node,"participantBandKind");
+    const auto matches_role=participant==initiator ? role=="top_initiating" || role=="bottom_initiating" :
+                                                    role=="top_non_initiating" || role=="bottom_non_initiating";
+    bool belongs=false;
+    for (auto* member=task->children; member; member=member->next)
+     if (semantic(member,"participantRef") && target_of(member,trim_space(content(member)))==participant) belongs=true;
+    if (!semantic(participant,"participant") || !belongs || !matches_role)
+     issue("invalid-choreography-band","The band's participant and initiating role must match the choreography task");
+   }
   });
  }
  return result;

@@ -6,6 +6,7 @@
   const events = BpmnEditorEvents;
   const executable = BpmnEditorExecutable;
   const conversations = BpmnEditorConversations;
+  const choreography = BpmnEditorChoreography;
   const svgNS = 'http://www.w3.org/2000/svg';
   const control = id => document.getElementById(id);
   const canvas = control('canvas');
@@ -70,6 +71,11 @@
       return { x: (left.x + right.x) / 2 - 60, y: (left.y + right.y) / 2 - 20, width: 120, height: 16 };
     }
     const box = documentModel.bounds(entry.geometry);
+    if (choreography.isTask(entry.model) && entry.bands?.length >= 2) {
+      const bands = entry.bands.map(band => documentModel.bounds(band.geometry)).sort((a, b) => a.y - b.y);
+      const head = bands[0].y + bands[0].height;
+      return { x: box.x + 5, y: head + 2, width: box.width - 10, height: Math.max(12, bands.at(-1).y - head - 4) };
+    }
     if (['participant', 'lane'].includes(entry.model.localName)) {
       return horizontalPool(entry)
         ? { x: box.x, y: box.y, width: 30, height: box.height }
@@ -97,7 +103,7 @@
 
   function fit() {
     const points = entries.flatMap(entry => {
-      const geometry = geometryFor(entry);
+      const geometry = choreography.isTask(entry.model) ? [...geometryFor(entry), ...choreography.decorations(entry)] : geometryFor(entry);
       if (!labelOf(entry)) return geometry;
       const { x, y, width, height } = textBounds(entry);
       return [...geometry, { x, y }, { x: x + width, y: y + height }];
@@ -155,6 +161,10 @@
   }
 
   function drawShape(group, entry, box) {
+    if (choreography.isTask(entry.model)) {
+      choreography.draw(svg, group, entry, box);
+      return;
+    }
     const { x, y, width, height } = box;
     const cx = x + width / 2;
     const cy = y + height / 2;
@@ -423,6 +433,8 @@
       control('annotation-field').hidden = !annotation;
       field('annotation').value = annotation ? labelOf(entry) : '';
       field('label').value = labelOf(entry);
+      control('choreography-fields').hidden = !choreography.isTask(entry.model);
+      if (choreography.isTask(entry.model)) choreographyFields(entry);
       control('shape-fields').hidden = entry.kind !== 'shape';
       control('route-fields').hidden = entry.kind !== 'edge';
       if (entry.kind === 'shape') fillBounds('shape', documentModel.bounds(entry.geometry));
@@ -558,6 +570,36 @@
       field('documentation').value = documentModel.child(entry.model, documentModel.MODEL, 'documentation')?.textContent ?? '';
     }
     if (draw) render();
+  }
+
+  function choreographyFields(entry) {
+    const config = choreography.fields(entry);
+    for (const side of ['top', 'bottom']) {
+      const select = field(`choreography-${side}`);
+      select.replaceChildren(option('', 'Choose a participant'), ...config.participants.map(participant => {
+        const id = documentModel.attribute(participant, 'id');
+        return option(id, documentModel.attribute(participant, 'name') || id);
+      }), option('@new', 'Create a participant'));
+      select.value = documentModel.attribute(config[side], 'id');
+      field(`choreography-${side}-name`).value =
+        documentModel.attribute(config[side], 'name') || documentModel.attribute(config[side], 'id');
+    }
+    field('choreography-initiator').value = config.initiating === config.bottom ? 'bottom' : 'top';
+    field('choreography-request').value = config.request;
+    field('choreography-request-visible').checked = config.requestVisible;
+    field('choreography-reply').value = config.response;
+    field('choreography-reply-present').checked = config.responsePresent;
+    field('choreography-reply-visible').checked = config.responseVisible;
+    field('choreography-loop').value = config.loop;
+  }
+
+  function readChoreography() {
+    return { top: field('choreography-top').value, bottom: field('choreography-bottom').value,
+      topName: field('choreography-top-name').value, bottomName: field('choreography-bottom-name').value,
+      initiating: field('choreography-initiator').value, request: field('choreography-request').value,
+      requestVisible: field('choreography-request-visible').checked, response: field('choreography-reply').value,
+      responsePresent: field('choreography-reply-present').checked,
+      responseVisible: field('choreography-reply-visible').checked, loop: field('choreography-loop').value };
   }
 
   function listElements() {
@@ -917,6 +959,10 @@
   documentPicker.addEventListener('change', openDocument);
   diagramPicker.addEventListener('change', () => openDiagram());
   elementPicker.addEventListener('change', () => select(Number(elementPicker.value)));
+  for (const side of ['top', 'bottom']) field(`choreography-${side}`).addEventListener('change', event => {
+    const participant = current.index.get(event.target.value);
+    field(`choreography-${side}-name`).value = documentModel.attribute(participant, 'name') || documentModel.attribute(participant, 'id');
+  });
   shapeKind.addEventListener('change', refreshScopes);
   control('shape-maker').addEventListener('submit', event => {
     event.preventDefault();
@@ -1007,6 +1053,8 @@
       const operation = field('service-operation').value.trim();
       const wsdl = field('wsdl-operation').value;
       const mapping = documentModel.isDataAssociation(entry.model) ? readMapping() : null;
+      const choreographyValues = choreography.isTask(entry.model) ? readChoreography() : null;
+      const choreographyTask = choreographyValues && choreography.verify(entry, choreographyValues);
       const [gatewayType, instantiate] = [field('event-gateway-type').value, field('gateway-instantiation').checked];
       if (pool) authoring.verifyPoolChange(current, entry.model, field('process').value, entries);
       const calledElement = call ? authoring.verifyCalledElement(current, documents, entry.model, field('called-element').value) : null;
@@ -1124,6 +1172,10 @@
       if (newBinding) executable.createServiceBinding(current, documents, entry.model, newBinding);
       if (mapping) executable.setMapping(entry.model, mapping);
       authoring.setDocumentation(entry.model, field('documentation').value);
+      if (choreographyTask) {
+        authoring.applyChoreography(entry, choreographyValues, choreographyTask);
+        openDiagram(entry.id);
+      }
       if (pool) {
         authoring.setPool(current, entry.model, field('process').value, entries);
         openDiagram(entry.id);

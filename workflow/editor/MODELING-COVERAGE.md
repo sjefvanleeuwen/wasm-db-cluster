@@ -60,3 +60,14 @@ Covered attributes refer to XML authoring or editing through the browser, plus i
 | Correlation keys | Author a key with a common XPath extraction for each grouped named message. Chromium checks the key, message reference and formal message path, and the final collaboration including participant mappings passed local .NET validation against the BPMN schemas. | Compound properties, independently editable retrieval paths, process correlation subscriptions and binding coverage. |
 
 [Process Modeling conformance and conversation rules](https://www.omg.org/spec/BPMN/2.0.2/PDF#page=32) · [Conversation DI](https://www.omg.org/spec/BPMN/2.0.2/PDF#page=450) · [Independent renderer](https://github.com/sourcentis/bpmn-editor) · [Chromium tests](editor.test.cjs)
+
+## W8.9 Choreography Modeling
+
+| Requirement area | Implementation and evidence | Remaining coverage |
+|---|---|---|
+| §11.5.1 choreography tasks | Create and delete standalone tasks. Assign two participants, choose the initiator, and edit initiating and optional return messages. Chromium and chor-js exchange tasks with top and bottom initiators, shared participants, and one-way and two-way exchanges. | Participant multiplicity authoring and broader interchange of adjunct task attributes. |
+| §12.2.3 and §12.3.2 participant-band notation | Bands reference their owning activity shape and style the initiator and responder differently. Visible envelopes attach to their sending bands. RaftDB moves and resizes band and label geometry with the activity. The independent modeler renders both bands and saves an initiating-role edit RaftDB can reopen. It normalizes the test's 22-unit bands to 20 units. | Additional band sizes and multiplicity markers across modelers. |
+| §11.4 sequence flow | The standalone palette connects tasks and choreography flow nodes in one diagram scope. A Chromium test authors a task and sequence flow, and verifies their removal with the participant-band DI. | Choreography-specific sequencing and gateway constraints, including visibility of decision data. |
+| §§11.5.2–11.5.4 and §11.8 reuse and collaboration | The document model retains unsupported XML and resolves call and choreography references. | Authoring and rendering global, call and sub-choreographies, participant mapping, and choreography inside a collaboration. |
+
+The pinned BPMN MIWG reference set contains no choreography task or participant-band fixture. The tests use an independently authored chor-js fixture and a schema-validated RaftDB shipment model. [BPMN 2.0.2 Chapter 11](https://www.omg.org/spec/BPMN/2.0.2/PDF#page=347) · [Choreography band depiction](https://www.omg.org/spec/BPMN/2.0.2/PDF#page=438) · [Chromium tests](editor.test.cjs) · [Fixture attribution](fixtures/README.md)

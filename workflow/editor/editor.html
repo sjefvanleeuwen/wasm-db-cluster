@@ -9,6 +9,7 @@
   <script defer src="document.js"></script>
   <script defer src="events.js"></script>
   <script defer src="executable.js"></script>
+  <script defer src="choreography.js"></script>
   <script defer src="authoring.js"></script>
   <script defer src="conversations.js"></script>
   <script defer src="editor.js"></script>
@@ -18,7 +19,7 @@
     <h1>RaftDB BPMN Editor</h1>
     <div class="toolbar">
       <label>New <select id="new-type"><option value="process">Process</option><option value="collaboration">Collaboration</option>
-        <option value="globalConversation">Global conversation</option></select></label>
+        <option value="globalConversation">Global conversation</option><option value="choreography">Choreography</option></select></label>
       <button id="new-model" type="button">Create BPMN</button>
       <label class="button">Open BPMN<input id="open-file" type="file" accept=".bpmn,.xml,application/xml,text/xml"></label>
       <label class="button">Open folder<input id="open-folder" type="file" webkitdirectory multiple></label>
@@ -88,6 +89,26 @@
         </select></label>
         <label id="lane-membership" hidden>Lane membership <select name="lane-membership" multiple></select></label>
         <label id="call-link" hidden>Called element <input name="called-element"></label>
+        <fieldset id="choreography-fields" hidden>
+          <legend>Choreography interaction</legend>
+          <label>Top participant <select name="choreography-top"></select></label>
+          <label>Top participant name <input name="choreography-top-name" maxlength="1024"></label>
+          <label>Bottom participant <select name="choreography-bottom"></select></label>
+          <label>Bottom participant name <input name="choreography-bottom-name" maxlength="1024"></label>
+          <label>Initiating participant <select name="choreography-initiator">
+            <option value="top">Top participant</option><option value="bottom">Bottom participant</option>
+          </select></label>
+          <label>Initiating message name <input name="choreography-request" maxlength="1024"></label>
+          <label class="toggle"><input name="choreography-request-visible" type="checkbox"> Show initiating message</label>
+          <label class="toggle"><input name="choreography-reply-present" type="checkbox"> Include return message</label>
+          <label>Return message name <input name="choreography-reply" maxlength="1024"></label>
+          <label class="toggle"><input name="choreography-reply-visible" type="checkbox"> Show return message</label>
+          <label>Choreography loop <select name="choreography-loop">
+            <option value="None">None</option><option value="Standard">Standard loop</option>
+            <option value="MultiInstanceParallel">Parallel multi-instance</option>
+            <option value="MultiInstanceSequential">Sequential multi-instance</option>
+          </select></label>
+        </fieldset>
         <label id="call-conversation" hidden>Called collaboration <input name="called-collaboration"></label>
         <label id="conversation-messages" hidden>Grouped message flows <select multiple name="conversation-messages"></select></label>
         <fieldset id="conversation-participants" hidden>

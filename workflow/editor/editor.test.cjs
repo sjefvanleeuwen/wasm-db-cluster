@@ -12,16 +12,23 @@ const routes = new Map([
   ['/editor.js', ['editor.js', 'text/javascript']],
   ['/authoring.js', ['authoring.js', 'text/javascript']],
   ['/conversations.js', ['conversations.js', 'text/javascript']],
+  ['/choreography.js', ['choreography.js', 'text/javascript']],
   ['/document.js', ['document.js', 'text/javascript']],
   ['/events.js', ['events.js', 'text/javascript']],
   ['/executable.js', ['executable.js', 'text/javascript']],
   ['/editor.css', ['editor.css', 'text/css']],
-  ['/viewer.js', [require.resolve('bpmn-js/dist/bpmn-viewer.development.js'), 'text/javascript']]
+  ['/viewer.js', [require.resolve('bpmn-js/dist/bpmn-viewer.development.js'), 'text/javascript']],
+  ['/choreography-viewer.js', [require.resolve('chor-js/dist/chor-js-modeler.development.js'), 'text/javascript']]
 ]);
 const server = http.createServer(async (request, response) => {
   if (request.url === '/independent') {
     response.writeHead(200, { 'Content-Type': 'text/html' });
     response.end('<!doctype html><title>Independent BPMN viewer</title><div id="viewer" style="height:600px"></div><script src="/viewer.js"></script>');
+    return;
+  }
+  if (request.url === '/independent-choreography') {
+    response.writeHead(200, { 'Content-Type': 'text/html' });
+    response.end('<!doctype html><title>Independent choreography modeler</title><div id="viewer" style="height:600px"></div><script src="/choreography-viewer.js"></script>');
     return;
   }
   const file = routes.get(request.url);
@@ -76,6 +83,149 @@ async function download(page) {
   const file = await event;
   return fs.readFile(await file.path(), 'utf8');
 }
+
+async function independentChoreography(page, xml, taskId, modify = false) {
+  return page.evaluate(async ({ xml, taskId, modify }) => {
+    const modeler = new window.ChorJS({ container: '#viewer' });
+    try {
+      await modeler.importXML(xml);
+      modeler.get('canvas').zoom('fit-viewport');
+      const registry = modeler.get('elementRegistry');
+      const task = registry.get(taskId);
+      const model = task.businessObject;
+      const bands = task.children.filter(child => child.diBand).sort((a, b) => a.y - b.y);
+      const before = {
+        name: model.name, initiator: model.initiatingParticipantRef.id,
+        bounds: [task.x, task.y, task.width, task.height],
+        bands: bands.map(band => [band.businessObject.id, band.diBand.participantBandKind,
+          band.diBand.isMessageVisible ?? false, band.x, band.y, band.width, band.height]),
+        messages: model.messageFlowRef.map(flow => [flow.sourceRef.id, flow.targetRef.id, flow.messageRef?.name]),
+        rendered: !!registry.getGraphics(task).querySelector('rect')
+      };
+      if (modify) {
+        const modeling = modeler.get('modeling');
+        modeling.swapInitiatingParticipant(bands[0]);
+        modeling.updateLabel(task, 'Independent shipment edit');
+      }
+      const { xml: exported } = await modeler.saveXML({ format: true });
+      return { ...before, exported };
+    } finally {
+      modeler.destroy();
+    }
+  }, { xml, taskId, modify });
+}
+
+test('choreography task roles, messages and band bounds round-trip through chor-js', async t => {
+  const fixture = path.join(__dirname, 'fixtures', 'choreography.bpmn');
+  const page = await openEditor(t);
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent-choreography`);
+  const reference = await independentChoreography(independent, await fs.readFile(fixture, 'utf8'), 'QuoteTask');
+  assert.equal(reference.initiator, 'Customer');
+  assert.ok(reference.rendered);
+  await page.locator('#open-file').setInputFiles(fixture);
+  const task = page.locator('[data-bpmn-id="QuoteTask"]');
+  const other = page.locator('[data-bpmn-id="ConfirmTask"]');
+  await task.locator('.shape').click();
+  assert.equal(await task.locator('[data-participant-band="Customer"]').getAttribute('data-initiating'), 'true');
+  assert.equal(await other.locator('[data-participant-band="Customer"]').getAttribute('data-initiating'), 'false');
+  assert.equal(await task.locator('[data-choreography-message="RequestFlow"] text').textContent(), 'Shipping request');
+  assert.equal(await task.locator('[data-choreography-message="ReturnFlow"] text').textContent(), 'Shipping quote');
+  await page.locator('select[name="choreography-initiator"]').selectOption('bottom');
+  await page.getByLabel('Initiating message name', { exact: true }).fill('Carrier offer');
+  await page.getByLabel('Return message name', { exact: true }).fill('Customer acceptance');
+  await page.locator('select[name="choreography-loop"]').selectOption('Standard');
+  await page.locator('input[name="shape-x"]').fill('118');
+  await page.locator('input[name="shape-y"]').fill('112');
+  await page.locator('input[name="shape-width"]').fill('187');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  assert.equal(await task.locator('[data-participant-band="Carrier"]').getAttribute('data-initiating'), 'true');
+  assert.equal(await task.locator('.choreography-loop-marker').count(), 1);
+  const exported = await download(page);
+  assert.match(exported, /notes:audit="retain">Shipment contract<\/notes:annotation>/);
+  const rawBands = await page.evaluate(xml => {
+    const parsed = new DOMParser().parseFromString(xml, 'application/xml');
+    const coordinates = node => ['x', 'y', 'width', 'height'].map(key => Number(node.getAttribute(key)));
+    const band = id => parsed.querySelector(`[id="${id}"]`).getElementsByTagNameNS('*', 'Bounds');
+    return [...band('QuoteCustomerBand'), ...band('QuoteCarrierBand')].map(coordinates);
+  }, exported);
+  assert.deepEqual(rawBands, [[118, 112, 187, 22], [129, 114, 165, 18], [118, 190, 187, 22]]);
+  const native = await independentChoreography(independent, exported, 'QuoteTask', true);
+  assert.equal(native.initiator, 'Carrier');
+  assert.deepEqual(native.bounds, [118, 112, 187, 100]);
+  assert.deepEqual(native.bands, [
+    ['Customer', 'top_non_initiating', true, 118, 112, 187, 20],
+    ['Carrier', 'bottom_initiating', true, 118, 192, 187, 20]
+  ]);
+  assert.deepEqual(native.messages, [['Carrier', 'Customer', 'Carrier offer'], ['Customer', 'Carrier', 'Customer acceptance']]);
+  await page.locator('#open-file').setInputFiles({
+    name: 'independent-shipment.bpmn', mimeType: 'application/xml', buffer: Buffer.from(native.exported)
+  });
+  await task.locator('.shape').click();
+  assert.equal(await task.locator('[data-participant-band="Customer"]').getAttribute('data-initiating'), 'true');
+  assert.equal(await page.locator('input[name="label"]').inputValue(), 'Independent shipment edit');
+  assert.equal(await page.getByLabel('Initiating message name', { exact: true }).inputValue(), 'Customer acceptance');
+});
+
+test('author a standalone choreography and attach sequence flow to a task', async t => {
+  const page = await openEditor(t);
+  await page.locator('#new-type').selectOption('choreography');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  const add = async kind => {
+    await page.locator('#shape-kind').selectOption(kind);
+    await page.getByRole('button', { name: 'Add element', exact: true }).click();
+  };
+  await add('startEvent');
+  await add('choreographyTask');
+  await add('endEvent');
+  const task = page.locator('[data-bpmn-id="choreographyTask_1"]');
+  await task.locator('.shape').click();
+  await page.locator('select[name="choreography-bottom"]').selectOption('@new');
+  await page.getByLabel('Bottom participant name', { exact: true }).fill('Broker');
+  await page.getByLabel('Include return message', { exact: true }).check();
+  await page.getByLabel('Return message name', { exact: true }).fill('Offer');
+  await page.getByLabel('Show return message', { exact: true }).check();
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  assert.match(await task.textContent(), /Broker/);
+  await page.getByText('Connect elements', { exact: true }).click();
+  await page.locator('#edge-source').selectOption({ label: 'Start event (startEvent_1)' });
+  await page.locator('#edge-target').selectOption({ label: 'Choreography task (choreographyTask_1)' });
+  await page.getByRole('button', { name: 'Add connection', exact: true }).click();
+  assert.equal(await page.locator('[data-bpmn-id="sequenceFlow_1"]').count(), 1);
+  const xml = await download(page);
+  assert.match(xml, /sourceRef="startEvent_1" targetRef="choreographyTask_1"/);
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent-choreography`);
+  const profile = await independentChoreography(independent, xml, 'choreographyTask_1');
+  assert.equal(profile.initiator, 'participant_1');
+  assert.deepEqual(profile.messages, [['participant_1', 'participant_3', 'Request'], ['participant_3', 'participant_1', 'Offer']]);
+  await task.locator('.shape').click();
+  await page.getByRole('button', { name: 'Delete element', exact: true }).click();
+  const removed = await download(page);
+  assert.doesNotMatch(removed, /choreographyActivityShape=|id="choreographyTask_1"|id="sequenceFlow_1"/);
+  assert.match(removed, /id="participant_1"/);
+});
+
+test('import the independently authored chor-js choreography fixture', async t => {
+  const page = await openEditor(t);
+  const fixture = path.join(__dirname, 'fixtures', 'chor-js', 'oneTask.bpmn');
+  await page.locator('#open-file').setInputFiles(fixture);
+  const task = page.locator('[data-bpmn-id="ChoreographyTask_Activity"]');
+  await task.locator('.shape').click();
+  assert.equal(await page.getByLabel('Initiating message name', { exact: true }).inputValue(), 'M1');
+  assert.equal(await page.getByLabel('Return message name', { exact: true }).inputValue(), 'M2');
+  await page.getByLabel('Show return message', { exact: true }).uncheck();
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  assert.equal(await task.locator('[data-choreography-message="MessageFlow_12pgiio"]').count(), 0);
+  const exported = await download(page);
+  assert.match(exported, /BPMNLabelStyle_1/);
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent-choreography`);
+  const profile = await independentChoreography(independent, exported, 'ChoreographyTask_Activity');
+  assert.deepEqual(profile.bands.map(band => band.slice(0, 3)),
+    [['Participant_P1', 'top_initiating', true], ['Participant_P2', 'bottom_non_initiating', false]]);
+  assert.equal(profile.messages.length, 2);
+});
 
 async function clickFlow(page, id) {
   const coordinates = await page.locator(`[data-bpmn-id="${id}"] .edge-hit`).evaluate(line => {

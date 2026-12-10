@@ -5,3 +5,7 @@
 `A.3.0.bpmn` is the **A.3.0 Depict Exception Flows associated to boundary attachments** reference from the same revision and license. The copy omits the final blank line. [Upstream reference](https://github.com/bpmn-miwg/bpmn-miwg-test-suite/blob/4d7d9ffd33387613bf865d791c84c0c67ced03a3/Reference/A.3.0.bpmn)
 
 `A.4.1.bpmn` is the **A.4.1 Vertical Modeling Direction** reference from the same revision and license. [Upstream reference](https://github.com/bpmn-miwg/bpmn-miwg-test-suite/blob/4d7d9ffd33387613bf865d791c84c0c67ced03a3/Reference/A.4.1.bpmn)
+
+`choreography.bpmn` is a RaftDB fixture with one-way and two-way shipment exchanges, two tasks that share participants, explicit band and label bounds, and an extension. The two tasks place the initiator in opposite positions.
+
+`chor-js/oneTask.bpmn` is copied byte for byte from the chor-js 0.7.1 test resources at revision `0de67c1f5fd53ff1a34b0491dc6b0b4bcd75f111`. It includes a two-message exchange whose return flow is listed first in XML. [Upstream fixture](https://github.com/bptlab/chor-js/blob/0de67c1f5fd53ff1a34b0491dc6b0b4bcd75f111/test/resources/oneTask.bpmn) · [MIT license](chor-js/LICENSE)

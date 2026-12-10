@@ -103,6 +103,15 @@ fieldset { margin: 12px 0; padding: 8px; border: 1px solid #d6deea; border-radiu
 .conversation-link-center { fill: none; stroke: #fff; stroke-width: 1.4; pointer-events: none; }
 .edge-hit { fill: none; stroke: transparent; stroke-width: 12; cursor: pointer; pointer-events: stroke; }
 .selected .shape, .selected .edge { stroke: #1b52ba; stroke-width: 3; }
+.choreography-band, .choreography-message { fill: #fff; stroke: #34425a; stroke-width: 1.15; }
+.choreography-band.responding, .choreography-message.responding { fill: #e6ebf4; }
+.choreography-border { fill: none; stroke: #34425a; stroke-width: 1.7; pointer-events: none; }
+.selected .choreography-border { stroke: #1b52ba; stroke-width: 3; }
+.choreography-envelope, .choreography-loop-marker, .choreography-message-tether {
+  fill: none; stroke: #34425a; stroke-width: 1.2; pointer-events: none;
+}
+.choreography-message-tether { stroke-dasharray: 4 3; }
+.choreography-participant-label, .choreography-message-label { fill: #17233a; font-size: 11px; pointer-events: none; }
 .waypoint-handle { fill: #fff; stroke: #1b52ba; stroke-width: 2; cursor: move; }
 
 @media (max-width: 760px) {

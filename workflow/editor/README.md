@@ -8,7 +8,7 @@ python -m http.server 8000 --bind 127.0.0.1 --directory workflow/editor
 
 Open [RaftDB BPMN Editor](http://127.0.0.1:8000/editor.html) in Chromium. The page needs only the local static files. It reads your models through the browser's file picker. The renderer and editing controls run in the browser.
 
-1. Use **Open BPMN** for one document or **Open folder** for locally imported `.bpmn` and `.bpmn20.xml` documents. Choose **Create BPMN** for an empty process or collaboration. Switch between documents and their diagrams using the selectors.
+1. Use **Open BPMN** for one document or **Open folder** for locally imported `.bpmn` and `.bpmn20.xml` documents. Choose **Create BPMN** to start a model. Switch between documents and their diagrams using the selectors.
 2. Use **Add element** to create a node. In a collaboration, create a pool and use its **Pool process** property to create or link a process for that pool. A pool can also stay a black box. Use **Connect elements** to add a sequence flow within a process or a message flow between pools and their activities.
 3. Select a shape or flow on the canvas or in **Element**. Edit its label, shape bounds, label bounds, or route coordinates in **Properties**, then choose **Apply changes**. Drag a shape to move it and its connected flow endpoints. Select a route to drag its intermediate waypoints. **Add bend** and **Remove point** edit a route before applying the changes. **Delete element** removes the selected element and its attached flows.
 4. Use **Save BPMN** to download the open document, or **Export folder** to save the complete bundle to an empty directory on Chromium. Reopen that directory to continue editing. Export keeps relative paths and copies unedited files byte for byte.
@@ -24,6 +24,8 @@ The Analytic palette adds send and receive tasks, inclusive and event-based gate
 In a collaboration, create a **Conversation**, **Sub-conversation** or **Call conversation** and use **Conversation link** to connect it to participating pools or their interaction nodes. Select and apply message flows to group within an atomic or sub-conversation. For grouped named messages, **Add correlation key** defines a shared XPath extraction. A call conversation can name another collaboration or a global conversation by ID or QName, then associate its participants using **Participant mappings**. [Conversation modeling coverage](MODELING-COVERAGE.md#w86-full-process-modeling)
 
 For richer process models, the palette includes manual, script and business-rule tasks, complex gateways, and transaction, ad-hoc and event subprocesses. Select a subprocess in **In** to author its children. The editor stores script bodies, gateway activation and subprocess completion expressions in the BPMN XML. [Process element coverage](MODELING-COVERAGE.md#w86-full-process-modeling)
+
+Choose **Choreography** to author a standalone exchange. Add a choreography task, choose or create the participants for the top and bottom bands, and select which participant initiates. Name the initiating message and add an optional return message. Each message can be shown at its sender's band. Editing a shared participant name updates that participant's other bands. Task moves and resizes update the attached bands and their explicit label bounds. [Choreography modeling coverage](MODELING-COVERAGE.md#w89-choreography-modeling)
 
 ## Browser and interchange tests
 

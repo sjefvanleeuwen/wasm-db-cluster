@@ -122,6 +122,28 @@ int main(int argc,char** argv) {
         .xml_documents().at("required-extension.bpmn").find("Two reviewers")!=std::string::npos,
         "Required extension content was lost on export");
 
+  const auto choreography_path=fixtures.parent_path().parent_path()/"editor"/"fixtures"/"choreography.bpmn";
+  auto choreography=BpmnBundle::read(choreography_path,"shipment-v1");
+  const auto choreography_model=choreography.inspect();
+  check(choreography_model.diagnostics.empty(),"The choreography fixture must resolve participants, flows, and DI");
+  check(resolves(choreography_model,"choreography.bpmn","QuoteTask","initiatingParticipantRef","choreography.bpmn","Customer") &&
+        resolves(choreography_model,"choreography.bpmn","QuoteTask","messageFlowRef","choreography.bpmn","ReturnFlow") &&
+        resolves(choreography_model,"choreography.bpmn","QuoteCustomerBand","choreographyActivityShape","choreography.bpmn","QuoteShape") &&
+        resolves(choreography_model,"choreography.bpmn","ConfirmCarrierBand","bpmnElement","choreography.bpmn","Carrier"),
+        "Choreography semantics and participant diagram references did not resolve");
+  choreography.set_reference("choreography.bpmn","QuoteTask","initiatingParticipantRef","exchange:Carrier");
+  check(has_issue(choreography.inspect().diagnostics,"QuoteCustomerBand","invalid-choreography-band"),
+        "A choreography band whose role disagrees with the model must be diagnosed");
+  choreography.set_reference("choreography.bpmn","QuoteTask","initiatingParticipantRef","exchange:Customer");
+  choreography.set_name("choreography.bpmn","QuoteTask","Quote international shipment");
+  choreography.export_to(scratch.directory/"choreography");
+  const auto exported_choreography=BpmnBundle::read(scratch.directory/"choreography"/"choreography.bpmn","shipment-v2");
+  const auto exported_xml=exported_choreography.xml_documents().at("choreography.bpmn");
+  check(exported_choreography.inspect().diagnostics.empty() && !exported_choreography.deployment().definition &&
+        exported_xml.find("exchange:Customer")!=std::string::npos && exported_xml.find("notes:audit=\"retain\"")!=std::string::npos &&
+        exported_xml.find("Quote international shipment")!=std::string::npos,
+        "Choreography draft interchange must retain QNames, labels, and opaque XML");
+
   std::cout<<"PASS: native BPMN document export, local imports, ID and QName resolution, DI and extensions, and draft versus deployment\n";
  } catch (const std::exception& e) {
   std::cerr<<e.what()<<'\n';

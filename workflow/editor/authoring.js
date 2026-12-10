@@ -3,6 +3,7 @@
 const BpmnEditorAuthoring = (() => {
   const { MODEL, BPMNDI, DI, DC, XSI, attribute, bounds, child, children, create, parse, resolve, resolveImported,
     reindex, setNumbers, isDataAssociation, routeEndpoints } = BpmnEditorDocument;
+  const choreography = BpmnEditorChoreography;
   const types = {
     startEvent: ['Start event', 36, 36],
     task: ['Task', 108, 72],
@@ -13,6 +14,7 @@ const BpmnEditorAuthoring = (() => {
     manualTask: ['Manual task', 108, 72],
     scriptTask: ['Script task', 108, 72],
     businessRuleTask: ['Business rule task', 118, 72],
+    choreographyTask: ['Choreography task', 155, 94],
     callActivity: ['Call activity', 128, 80],
     expandedSubProcess: ['Expanded subprocess', 440, 184, 'subProcess'],
     collapsedSubProcess: ['Collapsed subprocess', 140, 80, 'subProcess'],
@@ -40,7 +42,8 @@ const BpmnEditorAuthoring = (() => {
   const activities = new Set(['task', 'userTask', 'serviceTask', 'sendTask', 'receiveTask', 'manualTask', 'scriptTask',
     'businessRuleTask', 'callActivity', ...subprocesses]);
   const flowNodes = new Set([...activities, 'startEvent', 'endEvent', 'exclusiveGateway', 'parallelGateway',
-    'inclusiveGateway', 'eventBasedGateway', 'complexGateway']);
+    'inclusiveGateway', 'eventBasedGateway', 'complexGateway', 'choreographyTask']);
+  const choreographyPalette = new Set(['startEvent', 'endEvent', 'choreographyTask', 'exclusiveGateway', 'parallelGateway', 'textAnnotation']);
   const artifacts = new Set(['association', 'textAnnotation', 'group']);
   const conversations = new Set(['conversation', 'subConversation', 'callConversation']);
   const dataShapes = new Set(['dataObjectReference', 'dataStoreReference']);
@@ -83,7 +86,7 @@ const BpmnEditorAuthoring = (() => {
   }
 
   async function newDocument(kind, path) {
-    const id = kind === 'collaboration' ? 'Collaboration_1' : kind === 'globalConversation' ? 'GlobalConversation_1' : 'Process_1';
+    const id = `${kind[0].toUpperCase()}${kind.slice(1)}_1`;
     const source = `<?xml version="1.0" encoding="UTF-8"?>
 <bpmn:definitions xmlns:bpmn="${MODEL}" xmlns:bpmndi="${BPMNDI}" xmlns:di="${DI}" xmlns:dc="${DC}"
     id="Definitions_1" targetNamespace="urn:raftdb:bpmn:${crypto.randomUUID()}">
@@ -108,7 +111,7 @@ const BpmnEditorAuthoring = (() => {
     const before = Array.from(parent.children).find(child => {
       if (local(parent, 'definitions')) return child.namespaceURI === BPMNDI || local(child, 'relationship');
       if (child.namespaceURI !== MODEL) return false;
-      if (isCollaboration(parent)) {
+      if (isCollaboration(parent) || choreography.isScope(parent)) {
         if (type === 'participant') return !['documentation', 'extensionElements', 'participant'].includes(child.localName);
         if (type === 'messageFlow') return !['documentation', 'extensionElements', 'participant', 'messageFlow'].includes(child.localName);
         if (artifacts.has(type)) return !['documentation', 'extensionElements', 'participant', 'messageFlow'].includes(child.localName)
@@ -176,6 +179,7 @@ const BpmnEditorAuthoring = (() => {
     if (BpmnEditorEvents.types[shapeKind]?.[1] === 'boundaryEvent')
       return entries.filter(entry => activities.has(entry.model.localName)).map(entry => [entry.id, semanticName(entry.model)]);
     const { scope } = diagramScope(document, diagramIndex);
+    if (choreography.isScope(scope)) return [[indexId(scope), semanticName(scope)]];
     if (conversations.has(shapeKind)) {
       if (!isCollaboration(scope)) return [];
       return [[indexId(scope), semanticName(scope)], ...entries.filter(entry => local(entry.model, 'subConversation'))
@@ -200,10 +204,11 @@ const BpmnEditorAuthoring = (() => {
 
   function palette(document, diagramIndex) {
     const { scope } = diagramScope(document, diagramIndex);
+    if (choreography.isScope(scope)) return Object.entries(types).filter(([type]) => choreographyPalette.has(type));
     if (local(scope, 'globalConversation')) return [['participant', types.participant]];
-    if (isCollaboration(scope)) return Object.entries(types);
+    if (isCollaboration(scope)) return Object.entries(types).filter(([type]) => type !== 'choreographyTask');
     if (local(scope, 'process') || isSubProcess(scope)) return Object.entries(types).filter(([type]) =>
-      type !== 'participant' && !conversations.has(type));
+      type !== 'participant' && type !== 'choreographyTask' && !conversations.has(type));
     return [];
   }
 
@@ -434,7 +439,9 @@ const BpmnEditorAuthoring = (() => {
     }
     const box = type === 'group' ? groupPosition(entries, container)
       : conversations.has(type) ? conversationPosition(entries, width, height) : positionFor(container, entries, width, height);
-    setNumbers(shape.appendChild(create(shape, DC, 'dc', 'Bounds')), box);
+    const geometry = shape.appendChild(create(shape, DC, 'dc', 'Bounds'));
+    setNumbers(geometry, box);
+    if (choreography.isTask(model)) choreography.initialize({ document, model, element: shape, geometry }, { addModel, addDi });
     changed(document);
     return indexId(model);
   }
@@ -692,8 +699,9 @@ const BpmnEditorAuthoring = (() => {
           incoming.some(flow => local(document.index.get(attribute(flow, 'sourceRef')), 'eventBasedGateway'))))
         throw new Error('An event-based gateway target cannot have other incoming sequence flows.');
       parent = source.model.parentElement;
-      if (parent !== target.model.parentElement || (!local(parent, 'process') && !isSubProcess(parent)))
-        throw new Error('Sequence flows must stay within one process or subprocess.');
+      if (parent !== target.model.parentElement || (!local(parent, 'process') && !isSubProcess(parent) && !choreography.isScope(parent)))
+        throw new Error(choreography.isScope(parent) || choreography.isScope(target.model.parentElement)
+          ? 'Sequence flows must stay within one choreography.' : 'Sequence flows must stay within one process or subprocess.');
     } else if (type === 'messageFlow') {
       const supported = (entry, throwing) => local(entry.model, 'participant') || activities.has(entry.model.localName) ||
         (entry.event?.trigger === 'message' && entry.event.throwing === throwing);
@@ -706,8 +714,8 @@ const BpmnEditorAuthoring = (() => {
     } else if (type === 'association') {
       if (source === target) throw new Error('Choose distinct endpoints for an association.');
       parent = source.model.parentElement === target.model.parentElement ? source.model.parentElement : scope;
-      if (!local(parent, 'process') && !isSubProcess(parent) && !isCollaboration(parent))
-        throw new Error('Add the association to a process, subprocess or collaboration.');
+      if (!local(parent, 'process') && !isSubProcess(parent) && !isCollaboration(parent) && !choreography.isScope(parent))
+        throw new Error('Add the association to a process, subprocess, collaboration or choreography.');
     } else if (['dataInputAssociation', 'dataOutputAssociation'].includes(type)) {
       model = addDataAssociation(document, source, target, type);
     } else if (type === 'conversationLink') {
@@ -752,7 +760,7 @@ const BpmnEditorAuthoring = (() => {
         removed.add(node);
     }
     const membership = removedConversationMembership(document, removed);
-    const cleanup = [];
+    const cleanup = (entry.bands ?? []).map(band => band.element);
     for (const node of document.xml.documentElement.querySelectorAll('*')) {
       if (removed.has(node) || [...removed].some(removedNode => removedNode.contains(node))) continue;
       if (node.namespaceURI === BPMNDI && removed.has(readRef(document, node, 'bpmnElement'))) {
@@ -988,5 +996,6 @@ const BpmnEditorAuthoring = (() => {
     availableConversationMessages, selectedConversationMessages: (document, node) => conversationMembers(document, node, 'messageFlowRef'),
     setConversationMessages, addActivityPort: (document, activity, output) => dataPort(document, activity, output).port,
     conversationMembers, addRootDeclaration: (document, type, attributes) => addModel(document, document.xml.documentElement, type, attributes),
+    applyChoreography: (entry, values, validated) => choreography.apply(entry, values, { addModel, addDi }, validated),
     makeId, isSubProcess, isEventSubProcess, laneChoices, selectedLanes, laneBoundsFor, setLaneMembership };
 })();

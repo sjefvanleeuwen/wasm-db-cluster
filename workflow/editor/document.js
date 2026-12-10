@@ -10,7 +10,7 @@ const BpmnEditorDocument = (() => {
     'exclusiveGateway', 'parallelGateway', 'participant', 'subProcess', 'textAnnotation', 'lane',
     'dataObjectReference', 'dataStoreReference', 'sendTask', 'receiveTask', 'inclusiveGateway', 'eventBasedGateway', 'group',
     'conversation', 'subConversation', 'callConversation', 'manualTask', 'scriptTask', 'businessRuleTask',
-    'adHocSubProcess', 'transaction', 'complexGateway']);
+    'adHocSubProcess', 'transaction', 'complexGateway', 'choreographyTask']);
   const BOUNDS = ['x', 'y', 'width', 'height'];
 
   function children(node, ns, name) {
@@ -131,10 +131,19 @@ const BpmnEditorDocument = (() => {
     return [attribute(model, 'sourceRef').trim(), attribute(model, 'targetRef').trim()];
   }
 
+  function localDiReference(document, scope, value) {
+    const parts = value.trim().split(':');
+    if (parts.length === 1) return parts[0];
+    if (parts.length === 2 && scope.lookupNamespaceURI(parts[0]) === attribute(document.xml.documentElement, 'targetNamespace'))
+      return parts[1];
+    return '';
+  }
+
   function diagram(document, index) {
     const node = document.diagrams[index];
     const plane = child(node, BPMNDI, 'BPMNPlane');
     const entries = [];
+    const bands = [];
     let skipped = 0;
     for (const element of plane?.children ?? []) {
       if (element.namespaceURI !== BPMNDI || !['BPMNShape', 'BPMNEdge'].includes(element.localName)) continue;
@@ -145,6 +154,10 @@ const BpmnEditorDocument = (() => {
       const base = { element, model, id, label, labelBounds, document };
       if (element.localName === 'BPMNShape') {
         const geometry = child(element, DC, 'Bounds');
+        if (attribute(element, 'choreographyActivityShape') && model?.localName === 'participant' && bounds(geometry)) {
+          bands.push({ ...base, geometry, owner: localDiReference(document, element, attribute(element, 'choreographyActivityShape')) });
+          continue;
+        }
         const event = BpmnEditorEvents.descriptor(document, model);
         if ((event ? event.known : SHAPES.has(model?.localName)) && bounds(geometry)) {
           entries.push({ ...base, geometry, event, kind: 'shape' });
@@ -160,6 +173,13 @@ const BpmnEditorDocument = (() => {
         }
       }
       skipped += 1;
+    }
+    const choreographyShapes = new Map(entries.filter(entry => entry.model.localName === 'choreographyTask')
+      .map(entry => [attribute(entry.element, 'id'), entry]));
+    for (const band of bands) {
+      const owner = choreographyShapes.get(band.owner);
+      if (owner) (owner.bands ??= []).push(band);
+      else skipped += 1;
     }
     return { entries, skipped };
   }
@@ -179,6 +199,16 @@ const BpmnEditorDocument = (() => {
           x: value.x + (endpoint.x - previous.x) * value.width / previous.width,
           y: value.y + (endpoint.y - previous.y) * value.height / previous.height
         });
+      }
+    }
+    for (const band of entry.bands ?? []) {
+      for (const geometry of [band.geometry, band.labelBounds]) {
+        const old = bounds(geometry);
+        if (!old) continue;
+        const sizeX = length => value.width === previous.width ? length : length / previous.width * value.width;
+        const sizeY = length => value.height === previous.height ? length : length / previous.height * value.height;
+        setNumbers(geometry, { x: value.x + sizeX(old.x - previous.x), y: value.y + sizeY(old.y - previous.y),
+          width: sizeX(old.width), height: sizeY(old.height) });
       }
     }
     if (bounds(entry.labelBounds) && (dx || dy)) {
