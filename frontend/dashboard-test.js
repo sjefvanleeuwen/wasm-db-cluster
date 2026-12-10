@@ -19,6 +19,50 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
  await page.locator('#query').selectOption('totals');await page.locator('#read').click();await waitText('#readresults','86');
  await page.locator('#query').selectOption('audit');await page.locator('#read').click();await waitText('#readresults','applied');
  await page.locator('#query').selectOption('schema');await page.locator('#read').click();await waitText('#readresults','temporal_versions');
+
+ // Hold the pointer through a simulation render. Replacing the button while
+ // it is pressed causes the browser to drop the click.
+ const clickAcrossTick=async button=>{
+  await button.scrollIntoViewIfNeeded();
+  const bounds=await button.boundingBox();
+  assert.ok(bounds);
+  await page.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);
+  await page.mouse.down();
+  try{
+   const clock=await page.locator('#clock').textContent();
+   await page.waitForFunction(previous=>document.querySelector('#clock').textContent!==previous,clock);
+  }finally{await page.mouse.up();}
+ };
+ const crashLeader=page.locator('#nodes article.leader button[data-act="crash"]');
+ const crashedSlot=await crashLeader.getAttribute('data-i');
+ assert.notEqual(crashedSlot,null);
+ await clickAcrossTick(crashLeader);
+ const offline=page.locator('#nodes article.offline');
+ const recover=offline.locator('button[data-act="recover"][data-i="'+crashedSlot+'"]');
+ await recover.waitFor({timeout:5000});
+ await waitText('#nodes article.offline','OFFLINE');
+ await page.waitForFunction(oldSlot=>{
+  const leaders=document.querySelectorAll('#nodes article.leader button[data-act="crash"]');
+  return leaders.length===1&&leaders[0].dataset.i!==oldSlot;
+ },crashedSlot);
+
+ const failoverRow=['FAILOVER-01','Written during failover','29'];
+ await page.locator('#sku').fill(failoverRow[0]);
+ await page.locator('#label').fill(failoverRow[1]);
+ await page.locator('#qty').fill(failoverRow[2]);
+ await page.locator('#submit').click();
+ const waitForFailoverRow=count=>page.waitForFunction(({count,expected})=>{
+  const nodes=[...document.querySelectorAll('#nodes article:not(.offline)')];
+  return nodes.length===count&&nodes.every(node=>[...node.querySelectorAll('tbody tr')].some(row=>
+   [...row.cells].every((cell,i)=>cell.textContent===expected[i])&&row.cells.length===expected.length));
+ },{count,expected:failoverRow});
+ await waitForFailoverRow(2);
+ assert.equal(await offline.getByText(failoverRow[0],{exact:true}).count(),0);
+ await clickAcrossTick(recover);
+ await page.locator('#nodes article:not(.offline) button[data-act="crash"][data-i="'+crashedSlot+'"]').waitFor();
+ await waitForFailoverRow(3);
+ await waitText('#sync','Equal');
+
  await page.locator('#add-node').click();await waitText('#status','joined through committed joint consensus',60000);
  assert.equal(await page.locator('#nodes article').count(),4);await waitText('#quorum-count','3 / 4');assert.equal(await page.locator('#network line').count(),6);
  await page.locator('#remove-target').selectOption('3');await page.locator('#remove-node').click();await waitText('#status','removed through committed joint consensus',60000);
@@ -34,9 +78,24 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
  await page.locator('#tests').click();await waitText('#results','10/10 passed (unified engine checks)');
  await page.locator('#durable-name').fill('ci-unified-dashboard');await page.locator('#durable-open').click();await waitText('#durable-status','New durable cluster');
  await page.locator('#seed').click();
- await page.waitForFunction(()=>[...document.querySelectorAll('#nodes article')].every(x=>x.textContent.includes('SSD-01'))&&document.querySelector('#sync').textContent==='Equal');
+ await page.waitForFunction(()=>[...document.querySelectorAll('#nodes article')].every(node=>node.querySelectorAll('tbody tr').length===5)&&document.querySelector('#sync').textContent==='Equal');
+ const durableNodes=()=>page.locator('#nodes article').evaluateAll(cards=>cards.map(card=>({
+  slot:card.querySelector('button[data-act="crash"]').dataset.i,
+  inventory:[...card.querySelectorAll('tbody tr')].map(row=>[...row.cells].map(cell=>cell.textContent))
+ })));
+ const {inventory}=(await durableNodes())[0];
+ assert.equal(inventory.length,5);
+ await page.locator('#add-node').click();await waitText('#status','joined through committed joint consensus',60000);
+ const retiredSlot=await page.locator('#remove-target option').evaluateAll(options=>options.find(option=>Number(option.value)<3)?.value);
+ assert.notEqual(retiredSlot,undefined);
+ await page.locator('#remove-target').selectOption(retiredSlot);
+ await page.locator('#remove-node').click();await waitText('#status','removed through committed joint consensus',60000);
+ const expectedNodes=['0','1','2','3'].filter(slot=>slot!==retiredSlot).map(slot=>({slot,inventory}));
  await page.locator('#durable-restart').click();await waitText('#durable-status','All replicas restored from storage');
+ await waitText('#sync','Equal');
+ assert.deepEqual(await durableNodes(),expectedNodes);
  await page.reload();await waitText('#engine','WASM ONLINE',60000);await page.locator('#durable-name').fill('ci-unified-dashboard');await page.locator('#durable-open').click();await waitText('#durable-status','Resumed durable cluster');
- await page.waitForFunction(()=>[...document.querySelectorAll('#nodes article')].every(x=>x.textContent.includes('SSD-01')));
- assert.deepEqual(errors,[]);console.log('PASS: restored original dashboard network, replica cards, inventory, audit/schema explorer, partition demo, time travel, managed SQL, security lab, unified checks and IndexedDB restart without legacy database JS');
+ await waitText('#sync','Equal');
+ assert.deepEqual(await durableNodes(),expectedNodes);
+ assert.deepEqual(errors,[]);console.log('PASS: restored original dashboard network, replica cards, inventory, audit/schema explorer, crash/recover controls with failover writes, partition demo, time travel, managed SQL, security lab, unified checks and IndexedDB restart after retirement without legacy database JS');
 }finally{await browser.close()}})().catch(e=>{console.error(e);process.exitCode=1});
