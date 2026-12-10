@@ -98,7 +98,7 @@ The newer host reads earlier compacted snapshots and can reconstruct completion 
 
 ## Build the archives locally
 
-Run on Linux x86-64 from a committed checkout. Build native binaries using `build-core.sh`. For the Wasmer package, build the WASI modules with `build-wasi.sh`, and compile the two sidecar binaries as in [the WASI workflow](https://github.com/sjefvanleeuwen/wasm-db-cluster/blob/main/.github/workflows/wasi.yml). Then package each built runtime.
+Run on Linux x86-64 with a C++17 compiler and the SQLite, OpenSSL and nlohmann-json development headers. Packaging extracts the current Git commit into a private build directory and compiles the binaries from that source. For the Wasmer and identity targets, set `WASI_SDK_PATH` and `SQLITE_SOURCE` and make Wasmer available on `PATH`.
 
 ```sh
 bash package-preview.sh native /path/to/preview-output
@@ -106,4 +106,4 @@ bash package-preview.sh wasmer /path/to/preview-output
 bash package-preview.sh identity /path/to/preview-output
 ```
 
-The native and Wasmer package checks run standalone persistence and three-process mTLS tests from the extracted archive. The identity target builds the native host, sidecar and guest from the current checkout using `WASI_SDK_PATH` and `SQLITE_SOURCE`. It verifies signed first enrollment, catch-up, authenticated promotion and restart using both runtimes after extraction. Packaging writes the archive and checksum to the output directory only after its checks pass.
+The native and Wasmer package checks run standalone persistence, three-process mTLS and dynamic membership tests from the extracted archive. The identity target verifies signed first enrollment, catch-up, authenticated promotion and restart using both runtimes after extraction. Packaging writes the archive and checksum to the output directory only after its checks pass.
