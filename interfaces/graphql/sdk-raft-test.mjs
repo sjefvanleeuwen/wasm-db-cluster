@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { generateClient } from './generate-sdk.mjs';
+
+const compileClient = promisify(execFile);
 
 const origin = process.env.RAFTDB_SDK_ORIGIN;
 const token = process.env.RAFTDB_SDK_TOKEN;
@@ -27,10 +30,10 @@ try {
     await writeFile(join(directory, 'client' + index + '.ts'), generateClient(await response.text(), path));
   }));
   const compiler = fileURLToPath(new URL('./node_modules/typescript/lib/tsc.js', import.meta.url));
-  execFileSync(process.execPath, [
+  await compileClient(process.execPath, [
     compiler, '--strict', '--module', 'NodeNext', '--target', 'ES2022', '--lib', 'ES2022,DOM',
     '--outDir', 'build', 'client0.ts', 'client1.ts',
-  ], { cwd: directory, stdio: 'pipe' });
+  ], { cwd: directory });
   const [{ RaftDBGraphQLClient: Older }, { RaftDBGraphQLClient: Newer }] = await Promise.all(
     [0, 1].map(index => import(pathToFileURL(join(directory, 'build', 'client' + index + '.js')).href)),
   );
