@@ -110,8 +110,8 @@
           </select></label>
         </fieldset>
         <fieldset id="subchoreography-fields" hidden>
-          <legend>Sub-choreography participants</legend>
-          <label class="toggle"><input name="subchoreography-expanded" type="checkbox"> Expand in this diagram</label>
+          <legend id="subchoreography-legend">Sub-choreography participants</legend>
+          <label id="subchoreography-expand" class="toggle"><input name="subchoreography-expanded" type="checkbox"> Expand in this diagram</label>
           <div id="subchoreography-members"></div>
           <button type="button" id="add-choreography-band">Add participant band</button>
           <label>Sub-choreography loop <select name="subchoreography-loop">
@@ -119,6 +119,21 @@
             <option value="MultiInstanceParallel">Parallel multi-instance</option>
             <option value="MultiInstanceSequential">Sequential multi-instance</option>
           </select></label>
+        </fieldset>
+        <fieldset id="call-choreography-fields" hidden>
+          <legend>Called choreography</legend>
+          <label>Choreography definition <select name="called-choreography"></select></label>
+          <div id="call-choreography-mappings"></div>
+          <label class="toggle" id="edit-global-choreography"><input name="edit-global-choreography" type="checkbox"> Edit reusable task definition</label>
+          <div id="global-choreography-fields" hidden>
+            <label>Reusable task name <input name="global-choreography-title" maxlength="1024"></label>
+            <label>Initiating message <input name="global-choreography-request" maxlength="1024"></label>
+            <label>Return message <input name="global-choreography-response" maxlength="1024"></label>
+          </div>
+          <div id="call-choreography-messages" hidden>
+            <label class="toggle"><input name="call-choreography-request" type="checkbox"> Show initiating message</label>
+            <label class="toggle"><input name="call-choreography-response" type="checkbox"> Show return message</label>
+          </div>
         </fieldset>
         <label id="call-conversation" hidden>Called collaboration <input name="called-collaboration"></label>
         <label id="conversation-messages" hidden>Grouped message flows <select multiple name="conversation-messages"></select></label>

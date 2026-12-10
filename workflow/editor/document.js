@@ -10,7 +10,7 @@ const BpmnEditorDocument = (() => {
     'exclusiveGateway', 'parallelGateway', 'participant', 'subProcess', 'textAnnotation', 'lane',
     'dataObjectReference', 'dataStoreReference', 'sendTask', 'receiveTask', 'inclusiveGateway', 'eventBasedGateway', 'group',
     'conversation', 'subConversation', 'callConversation', 'manualTask', 'scriptTask', 'businessRuleTask',
-    'adHocSubProcess', 'transaction', 'complexGateway', 'choreographyTask', 'subChoreography']);
+    'adHocSubProcess', 'transaction', 'complexGateway', 'choreographyTask', 'subChoreography', 'callChoreography']);
   const BOUNDS = ['x', 'y', 'width', 'height'];
 
   function children(node, ns, name) {
@@ -139,7 +139,7 @@ const BpmnEditorDocument = (() => {
     return '';
   }
 
-  function diagram(document, index) {
+  function diagram(document, index, documents) {
     const node = document.diagrams[index];
     const plane = child(node, BPMNDI, 'BPMNPlane');
     const entries = [];
@@ -161,7 +161,7 @@ const BpmnEditorDocument = (() => {
       const id = attribute(model, 'id');
       const label = child(element, BPMNDI, 'BPMNLabel');
       const labelBounds = child(label, DC, 'Bounds');
-      const base = { element, model, id, label, labelBounds, document };
+      const base = { element, model, id, label, labelBounds, document, documents };
       if (element.localName === 'BPMNShape') {
         const geometry = child(element, DC, 'Bounds');
         if (attribute(element, 'choreographyActivityShape') && model?.localName === 'participant' && bounds(geometry)) {
@@ -184,7 +184,7 @@ const BpmnEditorDocument = (() => {
       }
       skipped += 1;
     }
-    const choreographyShapes = new Map(entries.filter(entry => ['choreographyTask', 'subChoreography'].includes(entry.model.localName))
+    const choreographyShapes = new Map(entries.filter(entry => ['choreographyTask', 'subChoreography', 'callChoreography'].includes(entry.model.localName))
       .map(entry => [attribute(entry.element, 'id'), entry]));
     for (const band of bands) {
       const owner = choreographyShapes.get(band.owner);

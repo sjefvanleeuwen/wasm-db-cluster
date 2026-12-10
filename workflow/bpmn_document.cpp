@@ -79,7 +79,8 @@ ReferenceKind text_reference(xmlNode* node) {
   return ReferenceKind::local_id;
  if (is(node,"incoming") || is(node,"outgoing") || is(node,"choreographyRef") || is(node,"eventDefinitionRef") ||
      is(node,"correlationPropertyRef") || is(node,"interfaceRef") || is(node,"messageFlowRef") || is(node,"operationRef") ||
-     is(node,"participantRef")) return ReferenceKind::qualified;
+     is(node,"participantRef") || is(node,"innerParticipantRef") || is(node,"outerParticipantRef"))
+  return ReferenceKind::qualified;
  return ReferenceKind::none;
 }
 
@@ -240,6 +241,13 @@ void BpmnBundle::set_reference(const std::string& file, const std::string& id,
  auto* node=element(file,id);
  if (attribute_reference(node,field)==ReferenceKind::none)
   throw std::invalid_argument("Unsupported editable BPMN reference: "+field);
+ if (semantic(node,"participantAssociation") && (field=="innerParticipantRef" || field=="outerParticipantRef")) {
+  for (auto* ref=node->children; ref; ref=ref->next) {
+   if (!semantic(ref,field.c_str())) continue;
+   xmlNodeSetContent(ref,BAD_CAST value.c_str());
+   return;
+  }
+ }
  set_property(node,field,value);
 }
 
@@ -289,6 +297,11 @@ BpmnInspection BpmnBundle::inspect() const {
    if (choreography_activity(node)) {
     auto* scope=node->parent;
     while (semantic(scope,"subChoreography")) scope=scope->parent;
+    std::set<xmlNode*> enclosing_participants;
+    if (semantic(node->parent,"subChoreography")) {
+     for (auto* ref=node->parent->children; ref; ref=ref->next)
+      if (semantic(ref,"participantRef")) enclosing_participants.insert(target_of(ref,trim_space(content(ref))));
+    }
     std::set<xmlNode*> participants;
     std::vector<xmlNode*> messages;
     bool valid_members=true;
@@ -296,6 +309,7 @@ BpmnInspection BpmnBundle::inspect() const {
      if (semantic(member,"participantRef")) {
       auto* participant=target_of(member,trim_space(content(member)));
       if (!semantic(participant,"participant") || participant->parent!=scope ||
+          (semantic(node->parent,"subChoreography") && !enclosing_participants.count(participant)) ||
           !participants.insert(participant).second) valid_members=false;
      } else if (semantic(member,"messageFlowRef")) {
       messages.push_back(target_of(member,trim_space(content(member))));
@@ -316,6 +330,55 @@ BpmnInspection BpmnBundle::inspect() const {
      }
      if (messages.size()!=senders.size() || messages.size()>2 || !senders.count(initiator))
       issue("invalid-choreography-exchange","The initiating message must leave the initiator and the optional return message must reverse that exchange");
+    }
+    if (semantic(node,"callChoreography")) {
+     const auto called_ref=property(node,"calledChoreographyRef");
+     const auto called_address=resolve(file,node,called_ref,true);
+     auto* called=called_address ? element(called_address->file,called_address->id) : nullptr;
+     const bool called_global=semantic(called,"globalChoreographyTask");
+     if ((!called_ref.empty() && !called_global && !semantic(called,"choreography")) || called==scope)
+      issue("invalid-called-choreography","Choose a reusable choreography task or a different choreography");
+     if (called_global && participants.size()!=2)
+      issue("invalid-choreography-participants","A call to a reusable choreography task needs two distinct participants");
+     xmlNode* called_initiator=nullptr;
+     if (called_global) {
+      const auto address=resolve(called_address->file,called,property(called,"initiatingParticipantRef"),true);
+      if (address) called_initiator=element(address->file,address->id);
+     }
+     std::set<xmlNode*> inner_roles, outer_roles;
+     for (auto* association=node->children; association; association=association->next) {
+      if (!semantic(association,"participantAssociation")) continue;
+      auto linked_participant=[&](const char* key) {
+       for (auto* child=association->children; child; child=child->next)
+        if (semantic(child,key)) return target_of(child,trim_space(content(child)));
+       return target_of(association,property(association,key));
+      };
+      auto* inner=linked_participant("innerParticipantRef");
+      auto* outer=linked_participant("outerParticipantRef");
+      if (!semantic(inner,"participant") || inner->parent!=called || !participants.count(outer) ||
+          !inner_roles.insert(inner).second || !outer_roles.insert(outer).second ||
+          (called_initiator && (inner==called_initiator)!=(outer==initiator))) {
+       issue("invalid-choreography-participant-mapping","Map each called participant to a distinct caller participant and align any reusable task initiator with the call initiator");
+       break;
+      }
+     }
+    }
+   }
+   if (semantic(node,"globalChoreographyTask")) {
+    auto* initiator=target_of(node,property(node,"initiatingParticipantRef"));
+    if (!semantic(initiator,"participant") || initiator->parent!=node)
+     issue("invalid-choreography-participants","A reusable choreography task needs an initiator among its own participants");
+    static const std::set<std::string> collaboration_children={
+     "documentation","extensionElements","participant","messageFlow","artifact","association","group","textAnnotation",
+     "conversationNode","conversation","subConversation","callConversation","conversationAssociation","participantAssociation",
+     "messageFlowAssociation","correlationKey","choreographyRef","conversationLink"
+    };
+    for (auto* child=node->children; child; child=child->next) {
+     if (in_namespace(child,model_namespace) && child->type==XML_ELEMENT_NODE &&
+         !collaboration_children.count(reinterpret_cast<const char*>(child->name))) {
+      issue("invalid-global-choreography-content","A reusable choreography task cannot contain flow elements");
+      break;
+     }
     }
    }
    if (semantic(node,"sequenceFlow")) {

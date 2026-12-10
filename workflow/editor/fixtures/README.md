@@ -8,4 +8,6 @@
 
 `choreography.bpmn` is a RaftDB fixture with one-way and two-way shipment exchanges, two tasks that share participants, explicit band and label bounds, and an extension. The two tasks place the initiator in opposite positions.
 
+`choreography-calls/booking.bpmn` calls a reusable task in a separate `library.bpmn`. The bundle uses qualified references to the callee and its participants, and includes a second full choreography as an alternate target. The caller has explicit band and label bounds and an extension on one participant mapping.
+
 `chor-js/oneTask.bpmn` is copied byte for byte from the chor-js 0.7.1 test resources at revision `0de67c1f5fd53ff1a34b0491dc6b0b4bcd75f111`. It includes a two-message exchange whose return flow is listed first in XML. [Upstream fixture](https://github.com/bptlab/chor-js/blob/0de67c1f5fd53ff1a34b0491dc6b0b4bcd75f111/test/resources/oneTask.bpmn) · [MIT license](chor-js/LICENSE)

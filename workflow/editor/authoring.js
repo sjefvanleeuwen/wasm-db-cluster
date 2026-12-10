@@ -17,6 +17,7 @@ const BpmnEditorAuthoring = (() => {
     choreographyTask: ['Choreography task', 155, 94],
     expandedSubChoreography: ['Expanded sub-choreography', 565, 225, 'subChoreography'],
     collapsedSubChoreography: ['Collapsed sub-choreography', 180, 90, 'subChoreography'],
+    callChoreography: ['Call choreography', 180, 90],
     callActivity: ['Call activity', 128, 80],
     expandedSubProcess: ['Expanded subprocess', 440, 184, 'subProcess'],
     collapsedSubProcess: ['Collapsed subprocess', 140, 80, 'subProcess'],
@@ -44,8 +45,8 @@ const BpmnEditorAuthoring = (() => {
   const activities = new Set(['task', 'userTask', 'serviceTask', 'sendTask', 'receiveTask', 'manualTask', 'scriptTask',
     'businessRuleTask', 'callActivity', ...subprocesses]);
   const flowNodes = new Set([...activities, 'startEvent', 'endEvent', 'exclusiveGateway', 'parallelGateway',
-    'inclusiveGateway', 'eventBasedGateway', 'complexGateway', 'choreographyTask', 'subChoreography']);
-  const choreographyTypes = new Set(['choreographyTask', 'expandedSubChoreography', 'collapsedSubChoreography']);
+    'inclusiveGateway', 'eventBasedGateway', 'complexGateway', 'choreographyTask', 'subChoreography', 'callChoreography']);
+  const choreographyTypes = new Set(['choreographyTask', 'expandedSubChoreography', 'collapsedSubChoreography', 'callChoreography']);
   const choreographyPalette = new Set(['startEvent', 'endEvent', ...choreographyTypes, 'exclusiveGateway', 'parallelGateway', 'textAnnotation']);
   const artifacts = new Set(['association', 'textAnnotation', 'group']);
   const conversations = new Set(['conversation', 'subConversation', 'callConversation']);
@@ -115,7 +116,7 @@ const BpmnEditorAuthoring = (() => {
       if (local(parent, 'definitions')) return child.namespaceURI === BPMNDI || local(child, 'relationship');
       if (child.namespaceURI !== MODEL) return false;
       if (choreography.isSub(parent)) return !artifacts.has(type) && artifacts.has(child.localName);
-      if (isCollaboration(parent) || choreography.isScope(parent)) {
+      if (isCollaboration(parent) || choreography.isScope(parent) || choreography.isGlobal(parent)) {
         if (type === 'participant') return !['documentation', 'extensionElements', 'participant'].includes(child.localName);
         if (type === 'messageFlow') return !['documentation', 'extensionElements', 'participant', 'messageFlow'].includes(child.localName);
         if (artifacts.has(type)) return !['documentation', 'extensionElements', 'participant', 'messageFlow'].includes(child.localName)
@@ -1020,5 +1021,6 @@ const BpmnEditorAuthoring = (() => {
     conversationMembers, addRootDeclaration: (document, type, attributes) => addModel(document, document.xml.documentElement, type, attributes),
     applyChoreography: (entry, values, validated) => choreography.apply(entry, values, { addModel, addDi }, validated),
     applySubChoreography: (entry, values) => choreography.applySub(entry, values, { addModel, addDi }),
+    applyCallChoreography: (entry, roster, values, target) => choreography.applyCall(entry, roster, values, target, { addModel, addDi }),
     makeId, isSubProcess, isEventSubProcess, laneChoices, selectedLanes, laneBoundsFor, setLaneMembership };
 })();

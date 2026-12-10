@@ -144,6 +144,32 @@ int main(int argc,char** argv) {
         exported_xml.find("Quote international shipment")!=std::string::npos,
         "Choreography draft interchange must retain QNames, labels, and opaque XML");
 
+  const auto calls_path=choreography_path.parent_path()/"choreography-calls"/"booking.bpmn";
+  auto choreography_calls=BpmnBundle::read(calls_path,"choreography-calls-v1");
+  const auto calls_model=choreography_calls.inspect();
+  check(calls_model.diagnostics.empty() &&
+        resolves(calls_model,"booking.bpmn","CallReserve","calledChoreographyRef","library.bpmn","Reservation") &&
+        resolves(calls_model,"booking.bpmn","MapBuyer","innerParticipantRef","library.bpmn","Buyer") &&
+        resolves(calls_model,"booking.bpmn","MapBuyer","outerParticipantRef","booking.bpmn","Sender") &&
+        resolves(calls_model,"library.bpmn","Reservation","initiatingParticipantRef","library.bpmn","Buyer"),
+        "Call targets and their participant mappings must resolve across a local import");
+  choreography_calls.set_reference("booking.bpmn","CallReserve","initiatingParticipantRef","Courier");
+  check(has_issue(choreography_calls.inspect().diagnostics,"CallReserve","invalid-choreography-participant-mapping"),
+        "A call and its referenced reusable task must agree on their mapped initiator");
+  choreography_calls.set_reference("booking.bpmn","CallReserve","initiatingParticipantRef","Sender");
+  choreography_calls.set_reference("booking.bpmn","CallReserve","calledChoreographyRef","library:RequestMessage");
+  check(has_issue(choreography_calls.inspect().diagnostics,"CallReserve","invalid-called-choreography"),
+        "A call target must resolve to a choreography or reusable choreography task");
+  choreography_calls.set_reference("booking.bpmn","CallReserve","calledChoreographyRef","library:Reservation");
+  choreography_calls.set_reference("booking.bpmn","MapBuyer","outerParticipantRef","Courier");
+  check(has_issue(choreography_calls.inspect().diagnostics,"CallReserve","invalid-choreography-participant-mapping"),
+        "Editing a mapping child must validate its new participant reference");
+  choreography_calls.set_reference("booking.bpmn","MapBuyer","outerParticipantRef","Sender");
+  choreography_calls.export_to(scratch.directory/"choreography-calls");
+  const auto exported_calls=BpmnBundle::read(scratch.directory/"choreography-calls"/"booking.bpmn","choreography-calls-v2");
+  check(exported_calls.inspect().diagnostics.empty() && exported_calls.xml_documents().at("booking.bpmn").find("Retain participant contract")!=std::string::npos,
+        "Call interchange must preserve the library import and opaque content on a participant mapping");
+
   std::cout<<"PASS: native BPMN document export, local imports, ID and QName resolution, DI and extensions, and draft versus deployment\n";
  } catch (const std::exception& e) {
   std::cerr<<e.what()<<'\n';

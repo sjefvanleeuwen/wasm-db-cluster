@@ -107,7 +107,7 @@ Timer discovery across cases, recurring timers, timer boundary events, cross-cas
 
 ## W8.9 choreography modeling
 
-The standalone editor authors two-participant choreography tasks, initiating and return messages, participant bands, loop markers, and sequence flows within the choreography. The editor authors expanded and collapsed sub-choreographies with scoped participant rosters and nested activities. The native document model resolves the semantic and DI references, checks task exchanges, band roles and the direct activity sequence rule, and preserves opaque XML on export. Chromium exchanges authored tasks and sub-choreographies and an independently authored task with chor-js 0.7.1. The modeling matrix tracks the remaining choreography requirements. [Choreography modeling evidence](editor/MODELING-COVERAGE.md#w89-choreography-modeling)
+The standalone editor authors two-participant choreography tasks, initiating and return messages, participant bands, loop markers, and sequence flows within the choreography. The editor authors expanded and collapsed sub-choreographies with scoped participant rosters and nested activities. Calls can reference reusable tasks and full choreographies by ID or QName and map the callee's participants to the caller's participants. The native document model resolves the semantic and DI references, checks task exchanges, band roles, call mappings and the direct activity sequence rule, and preserves opaque XML on export. Chromium exchanges authored tasks, sub-choreographies and calls with chor-js 0.7.1. The modeling matrix tracks the remaining choreography requirements. [Choreography modeling evidence](editor/MODELING-COVERAGE.md#w89-choreography-modeling)
 
 ## Evidence and integration
 

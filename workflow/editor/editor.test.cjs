@@ -118,6 +118,40 @@ async function independentChoreography(page, xml, taskId, modify = false) {
   }, { xml, taskId, modify });
 }
 
+async function independentCall(page, xml, taskId, relink) {
+  return page.evaluate(async ({ xml, taskId, relink }) => {
+    const modeler = new window.ChorJS({ container: '#viewer' });
+    try {
+      await modeler.importXML(xml);
+      const registry = modeler.get('elementRegistry');
+      const task = registry.get(taskId);
+      const object = task.businessObject;
+      const target = object.calledChoreographyRef;
+      const readTarget = () => ({ id: object.calledChoreographyRef?.id, type: object.calledChoreographyRef?.$type,
+        initiator: object.calledChoreographyRef?.initiatingParticipantRef?.id,
+        mappings: (object.participantAssociations ?? []).map(item => [item.innerParticipantRef?.id, item.outerParticipantRef?.id]) });
+      const first = readTarget();
+      if (relink) {
+        const modeling = modeler.get('modeling');
+        modeling.linkCallChoreo(registry.get(relink).businessObject, target);
+        for (const [i, inner] of target.participants.entries()) modeling.linkCallChoreoParticipant(object, object.participantRef[i], inner);
+        modeling.updateLabel(task, 'Independent call edit');
+      }
+      const { xml: exported } = await modeler.saveXML({ format: true });
+      return { first, second: relink ? registry.get(relink).businessObject.calledChoreographyRef?.id : null, exported, rendered: task.width > 0 };
+    } finally {
+      modeler.destroy();
+    }
+  }, { xml, taskId, relink });
+}
+
+async function bpmnSchemaParticipantDescriptor() {
+  const descriptor = JSON.parse(await fs.readFile(require.resolve('bpmn-moddle/resources/bpmn/json/bpmn.json')));
+  // Semantic.xsd declares the two ParticipantAssociation references as child elements.
+  for (const property of descriptor.types.find(type => type.name === 'ParticipantAssociation').properties) delete property.isAttr;
+  return descriptor;
+}
+
 test('choreography task roles, messages and band bounds round-trip through chor-js', async t => {
   const fixture = path.join(__dirname, 'fixtures', 'choreography.bpmn');
   const page = await openEditor(t);
@@ -187,7 +221,7 @@ test('author a standalone choreography and attach sequence flow to a task', asyn
   await page.getByLabel('Bottom participant name', { exact: true }).fill('Broker');
   await page.getByLabel('Include return message', { exact: true }).check();
   await page.getByLabel('Return message name', { exact: true }).fill('Offer');
-  await page.getByLabel('Show return message', { exact: true }).check();
+  await page.getByRole('checkbox', { name: 'Show return message', exact: true }).check();
   await page.getByRole('button', { name: 'Apply changes' }).click();
   assert.match(await task.textContent(), /Broker/);
   await page.getByText('Connect elements', { exact: true }).click();
@@ -217,7 +251,7 @@ test('import the independently authored chor-js choreography fixture', async t =
   await task.locator('.shape').click();
   assert.equal(await page.getByLabel('Initiating message name', { exact: true }).inputValue(), 'M1');
   assert.equal(await page.getByLabel('Return message name', { exact: true }).inputValue(), 'M2');
-  await page.getByLabel('Show return message', { exact: true }).uncheck();
+  await page.getByRole('checkbox', { name: 'Show return message', exact: true }).uncheck();
   await page.getByRole('button', { name: 'Apply changes' }).click();
   assert.equal(await task.locator('[data-choreography-message="MessageFlow_12pgiio"]').count(), 0);
   const exported = await download(page);
@@ -228,6 +262,91 @@ test('import the independently authored chor-js choreography fixture', async t =
   assert.deepEqual(profile.bands.map(band => band.slice(0, 3)),
     [['Participant_P1', 'top_initiating', true], ['Participant_P2', 'bottom_non_initiating', false]]);
   assert.equal(profile.messages.length, 2);
+});
+
+test('create reusable choreography tasks and exchange linked calls with chor-js', async t => {
+  const page = await openEditor(t);
+  await page.locator('#new-type').selectOption('choreography');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await page.locator('#shape-kind').selectOption('callChoreography');
+  await page.getByRole('button', { name: 'Add element', exact: true }).click();
+  const first = page.locator('[data-bpmn-id="callChoreography_1"]');
+  await first.locator('.shape').click();
+  await page.getByLabel('Choreography definition').selectOption('@new');
+  await page.getByLabel('Reusable task name').fill('Request inspection');
+  await page.getByLabel('Initiating message', { exact: true }).fill('Inspection request');
+  await page.getByLabel('Return message', { exact: true }).fill('Inspection report');
+  await page.getByRole('checkbox', { name: 'Show return message', exact: true }).check();
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  assert.equal(await first.locator('.choreography-border.call').count(), 1);
+  assert.deepEqual(await first.locator('[data-choreography-message] text').allTextContents(),
+    ['Inspection request', 'Inspection report']);
+  await page.getByRole('button', { name: 'Add element', exact: true }).click();
+  await page.locator('[data-bpmn-id="callChoreography_2"] .shape').click();
+  assert.ok(await page.getByLabel('Choreography definition').locator('option', { hasText: 'Request inspection' }).count());
+  const exported = await download(page);
+  assert.match(exported, /<bpmn:globalChoreographyTask[^>]*name="Request inspection"/);
+  assert.match(exported, /<bpmn:innerParticipantRef>participant_3<\/bpmn:innerParticipantRef>/);
+  assert.match(exported, /<bpmn:outerParticipantRef>participant_1<\/bpmn:outerParticipantRef>/);
+  const { BpmnModdle } = await import('bpmn-moddle');
+  const moddle = new BpmnModdle({ bpmn: await bpmnSchemaParticipantDescriptor() });
+  const { rootElement, warnings } = await moddle.fromXML(exported);
+  assert.deepEqual(warnings, []);
+  const definition = rootElement.rootElements.find(node => node.$type === 'bpmn:Choreography');
+  const call = definition.flowElements.find(node => node.id === 'callChoreography_1');
+  assert.deepEqual(call.participantAssociations.map(pair => [pair.innerParticipantRef.id, pair.outerParticipantRef.id]),
+    [['participant_3', 'participant_1'], ['participant_4', 'participant_2']]);
+
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent-choreography`);
+  const profile = await independentCall(independent, exported, 'callChoreography_1', 'callChoreography_2');
+  assert.equal(profile.first.type, 'bpmn:GlobalChoreographyTask');
+  assert.equal(profile.first.initiator, 'participant_3');
+  assert.equal(profile.second, profile.first.id);
+  assert.ok(profile.rendered);
+  assert.match(profile.exported, /innerParticipantRef="participant_3"[^>]*outerParticipantRef="participant_1"|outerParticipantRef="participant_1"[^>]*innerParticipantRef="participant_3"/);
+  await page.locator('#open-file').setInputFiles({ name: 'independent-calls.bpmn', mimeType: 'application/xml', buffer: Buffer.from(profile.exported) });
+  await page.locator('#element').selectOption({ label: 'Independent call edit (callChoreography)' });
+  assert.equal(await page.getByLabel('Choreography definition').inputValue(), 'globalChoreographyTask_1');
+  assert.equal(await page.getByLabel('Caller participant for Participant 1').inputValue(), '0');
+  await page.getByLabel('Edit reusable task definition').check();
+  await page.getByLabel('Reusable task name').fill('Request revised inspection');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  const revised = await download(page);
+  assert.match(revised, /<bpmn:globalChoreographyTask[^>]*name="Request revised inspection"/);
+  assert.equal([...revised.matchAll(/calledChoreographyRef="globalChoreographyTask_1"/g)].length, 2);
+});
+
+test('edit imported choreography call mappings and preserve QName and band geometry', async t => {
+  const page = await openEditor(t);
+  await page.locator('#open-folder').setInputFiles(path.join(__dirname, 'fixtures', 'choreography-calls'));
+  await page.locator('#document').selectOption('booking.bpmn');
+  const shape = page.locator('[data-bpmn-id="CallReserve"]');
+  await shape.locator('.shape').click();
+  assert.equal(await page.getByLabel('Choreography definition').inputValue(), 'library:Reservation');
+  assert.equal(await page.getByLabel('Caller participant for Buyer').inputValue(), '0');
+  assert.equal(await page.getByLabel('Caller participant for Provider').inputValue(), '1');
+  assert.deepEqual(await shape.locator('[data-choreography-message] text').allTextContents(), ['Booking request', 'Booking confirmed']);
+  const mappings = page.locator('#call-choreography-mappings select');
+  await mappings.nth(1).selectOption('0');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByText('Each called participant must map to a distinct caller participant.').waitFor();
+  const rows = page.locator('#subchoreography-members .choreography-member');
+  await rows.nth(1).getByRole('radio').check();
+  await mappings.nth(0).selectOption('1');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  const xml = await download(page);
+  assert.match(xml, /calledChoreographyRef="library:Reservation" initiatingParticipantRef="Courier"/);
+  assert.match(xml, /<bpmn:innerParticipantRef>library:Buyer<\/bpmn:innerParticipantRef>\s*<bpmn:outerParticipantRef>Courier<\/bpmn:outerParticipantRef>/);
+  assert.match(xml, /Retain participant contract/);
+  assert.match(xml, /x="158" y="186" width="76" height="18"/);
+  await page.getByLabel('Choreography definition').selectOption('library:Tracking');
+  await page.getByLabel('Caller participant for Requester').selectOption('1');
+  await page.getByLabel('Caller participant for Tracker').selectOption('0');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  assert.equal(await shape.locator('.choreography-marker').count(), 1);
+  assert.equal(await shape.locator('[data-choreography-message]').count(), 0);
+  assert.match(await download(page), /calledChoreographyRef="library:Tracking"/);
 });
 
 test('author expanded and collapsed sub-choreography with scoped participants and nested tasks', async t => {
@@ -1245,13 +1364,11 @@ test('exchange collaboration conversations, grouped messages and nested particip
   const original = await new BpmnModdle().fromXML(xml);
   assert.equal(original.warnings.length, 1);
   assert.match(original.warnings[0].message, /unknown type <bpmn:MessageFlowRef>/);
-  const descriptor = JSON.parse(await fs.readFile(require.resolve('bpmn-moddle/resources/bpmn/json/bpmn.json')));
+  const descriptor = await bpmnSchemaParticipantDescriptor();
   const messageReference = descriptor.types.find(type => type.name === 'ConversationNode').properties
     .find(property => property.name === 'messageFlowRefs');
   // Semantic.xsd spells the XML child of tConversationNode in the singular.
   messageReference.name = 'messageFlowRef';
-  // Semantic.xsd declares the two ParticipantAssociation references as child elements.
-  for (const property of descriptor.types.find(type => type.name === 'ParticipantAssociation').properties) delete property.isAttr;
   const messagePath = descriptor.types.find(type => type.name === 'CorrelationPropertyRetrievalExpression').properties
     .find(property => property.name === 'messagePath');
   // The concrete expression still uses the property tag in Semantic.xsd.

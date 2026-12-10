@@ -435,8 +435,13 @@
       field('label').value = labelOf(entry);
       control('choreography-fields').hidden = !choreography.isTask(entry.model);
       if (choreography.isTask(entry.model)) choreographyFields(entry);
-      control('subchoreography-fields').hidden = !choreography.isSub(entry.model);
-      if (choreography.isSub(entry.model)) subChoreographyFields(entry);
+      const callChoreography = choreography.isCall(entry.model);
+      control('subchoreography-fields').hidden = !callChoreography && !choreography.isSub(entry.model);
+      control('call-choreography-fields').hidden = !callChoreography;
+      control('subchoreography-expand').hidden = callChoreography;
+      control('subchoreography-legend').textContent = callChoreography ? 'Call choreography participants' : 'Sub-choreography participants';
+      if (!control('subchoreography-fields').hidden) subChoreographyFields(entry);
+      if (callChoreography) fillCallChoreography(entry);
       control('shape-fields').hidden = entry.kind !== 'shape';
       control('route-fields').hidden = entry.kind !== 'edge';
       if (entry.kind === 'shape') fillBounds('shape', documentModel.bounds(entry.geometry));
@@ -637,6 +642,10 @@
       choose.addEventListener('change', () => {
         const participant = current.index.get(choose.value);
         name.value = documentModel.attribute(participant, 'name') || documentModel.attribute(participant, 'id');
+        if (choreography.isCall(entry.model)) callChoreographyFields(entry, readCallChoreography());
+      });
+      name.addEventListener('change', () => {
+        if (choreography.isCall(entry.model)) callChoreographyFields(entry, readCallChoreography());
       });
       const initiatingLabel = document.createElement('label');
       initiatingLabel.className = 'toggle';
@@ -651,16 +660,73 @@
       remove.disabled = data.members.length <= 2;
       remove.addEventListener('click', () => {
         const remaining = readSubChoreography();
+        const call = choreography.isCall(entry.model) && readCallChoreography();
         remaining.members.splice(index, 1);
         if (remaining.initiator === index) remaining.initiator = 0;
         else if (remaining.initiator > index) remaining.initiator -= 1;
         subChoreographyFields(entry, remaining);
+        if (call) {
+          call.mappings = call.mappings.filter(([, outer]) => outer !== index).map(([inner, outer]) => [inner, outer > index ? outer - 1 : outer]);
+          callChoreographyFields(entry, call);
+        }
       });
       row.append(chooseLabel, nameLabel, initiatingLabel, remove);
       return row;
     }));
     field('subchoreography-loop').value = data.loop;
     field('subchoreography-expanded').checked = values ? data.expanded : choreography.expanded(entry);
+  }
+
+  function readCallChoreography() {
+    const reference = field('called-choreography').value;
+    const options = control('call-choreography-mappings').querySelectorAll('select');
+    return { reference, mappings: [...options].filter(select => select.value !== '').map(select => [select.dataset.inner, Number(select.value)]),
+      editGlobal: reference === '@new' || field('edit-global-choreography').checked,
+      title: field('global-choreography-title').value, request: field('global-choreography-request').value,
+      response: field('global-choreography-response').value, showRequest: field('call-choreography-request').checked,
+      showResponse: field('call-choreography-response').checked };
+  }
+
+  function fillCallChoreography(entry) {
+    const select = field('called-choreography');
+    select.replaceChildren(option('', 'Choose a choreography'), option('@new', 'Create reusable choreography task'),
+      ...choreography.callTargetChoices(entry).map(([reference, label]) => option(reference, label)));
+    const reference = documentModel.attribute(entry.model, 'calledChoreographyRef');
+    if (reference && ![...select.options].some(option => option.value === reference)) select.append(option(reference, reference));
+    select.value = reference;
+    callChoreographyFields(entry);
+  }
+
+  function callChoreographyFields(entry, values) {
+    const reference = field('called-choreography').value;
+    const roster = readSubChoreography();
+    const config = choreography.callFields(entry, reference, roster);
+    const creating = reference === '@new';
+    const links = new Map(values?.mappings ?? config.mappings.map(inner => [inner.id, inner.outer]));
+    control('call-choreography-mappings').replaceChildren(...config.mappings.map(inner => {
+      const label = document.createElement('label');
+      label.textContent = `Caller participant for ${inner.name}`;
+      const select = document.createElement('select');
+      select.dataset.inner = inner.id;
+      select.append(option('', 'Unmapped'), ...roster.members.map((member, index) => option(index, member.name || `Participant ${index + 1}`)));
+      const outer = links.get(inner.id);
+      select.value = outer >= 0 ? String(outer) : '';
+      label.append(select);
+      return label;
+    }));
+    const edit = Boolean(config.editableGlobal && values?.editGlobal);
+    control('edit-global-choreography').hidden = !config.editableGlobal;
+    field('edit-global-choreography').checked = edit;
+    control('global-choreography-fields').hidden = !creating && !edit;
+    field('global-choreography-title').value = values?.title ?? documentModel.attribute(config.target, 'name');
+    field('global-choreography-request').value = values?.request ?? (creating ? 'Request' : config.request);
+    field('global-choreography-response').value = values?.response ?? config.response;
+    control('call-choreography-messages').hidden = !creating && !choreography.isGlobal(config.target);
+    const visibility = initiator => (entry.bands ?? []).some(band =>
+      (documentModel.attribute(band.model, 'id') === roster.members[roster.initiator]?.id) === initiator &&
+      ['true', '1'].includes(documentModel.attribute(band.element, 'isMessageVisible')));
+    field('call-choreography-request').checked = values?.showRequest ?? (creating || visibility(true));
+    field('call-choreography-response').checked = values?.showResponse ?? visibility(false);
   }
 
   function listElements() {
@@ -809,7 +875,7 @@
 
   function openDiagram(keepId = null) {
     listDiagrams(diagramPicker.value || '0');
-    const snapshot = documentModel.diagram(current, Number(diagramPicker.value));
+    const snapshot = documentModel.diagram(current, Number(diagramPicker.value), documents);
     entries = snapshot.entries;
     const missing = documentModel.missingImports(documents);
     const hints = [];
@@ -1038,6 +1104,11 @@
       name: documentModel.attribute(participant, 'name') || documentModel.attribute(participant, 'id') }
       : { id: '@new', name: '' });
     subChoreographyFields(entry, values);
+    if (choreography.isCall(entry.model)) callChoreographyFields(entry, readCallChoreography());
+  });
+  field('called-choreography').addEventListener('change', () => callChoreographyFields(entries[selection]));
+  field('edit-global-choreography').addEventListener('change', () => {
+    control('global-choreography-fields').hidden = !field('edit-global-choreography').checked;
   });
   shapeKind.addEventListener('change', refreshScopes);
   control('shape-maker').addEventListener('submit', event => {
@@ -1131,8 +1202,10 @@
       const mapping = documentModel.isDataAssociation(entry.model) ? readMapping() : null;
       const choreographyValues = choreography.isTask(entry.model) ? readChoreography() : null;
       const choreographyTask = choreographyValues && choreography.verify(entry, choreographyValues);
-      const subChoreography = choreography.isSub(entry.model) ? readSubChoreography() : null;
+      const callChoreography = choreography.isCall(entry.model) ? readCallChoreography() : null;
+      const subChoreography = callChoreography || choreography.isSub(entry.model) ? readSubChoreography() : null;
       if (subChoreography) choreography.verifySub(entry, subChoreography);
+      const choreographyTarget = callChoreography && choreography.verifyCall(entry, subChoreography, callChoreography);
       const [gatewayType, instantiate] = [field('event-gateway-type').value, field('gateway-instantiation').checked];
       if (pool) authoring.verifyPoolChange(current, entry.model, field('process').value, entries);
       const calledElement = call ? authoring.verifyCalledElement(current, documents, entry.model, field('called-element').value) : null;
@@ -1254,7 +1327,10 @@
         authoring.applyChoreography(entry, choreographyValues, choreographyTask);
         openDiagram(entry.id);
       }
-      if (subChoreography) {
+      if (callChoreography) {
+        authoring.applyCallChoreography(entry, subChoreography, callChoreography, choreographyTarget);
+        openDiagram(entry.id);
+      } else if (subChoreography) {
         authoring.applySubChoreography(entry, subChoreography);
         if (choreography.expanded(entry) !== subChoreography.expanded)
           entry.element.setAttribute('isExpanded', String(subChoreography.expanded));
