@@ -30,9 +30,27 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
             return result
         return until(once)
 
-    def deploy(file, definition, draft):
+    submit('secIdentity', actor='root', subject='alice', value={
+        'tenant': 'A', 'roles': ['writer', 'ontology-author', 'ontology-reviewer', 'ontology-publisher']})
+    ontology = {'classes': [{'id': 'order', 'name': 'Purchase Order'}, {'id': 'organization', 'name': 'Organization'}],
+                'properties': [{'id': 'order-total', 'name': 'Order total', 'class': 'order', 'type': 'decimal'}],
+                'relationships': [], 'rules': [{'id': 'supplier-rule', 'kind': 'subclass', 'child': 'order', 'parent': 'organization'}]}
+    ontology_data = json.dumps(ontology, separators=(',', ':')).encode()
+    ontology_parts = [ontology_data[i:i+96].hex() for i in range(0, len(ontology_data), 96)]
+    request({'op': 'ontologyDraft', 'tenant': 'A', 'catalog': 'impact-procurement', 'version': 'v1',
+             'draft': 'impact-procurement-v1', 'parts': len(ontology_parts), 'source': 'urn:test:token-impact',
+             'ik': 'token-impact-ontology-draft'})
+    for index, chunk in enumerate(ontology_parts):
+        request({'op': 'ontologyPart', 'tenant': 'A', 'draft': 'impact-procurement-v1',
+                 'index': index, 'hex': chunk, 'ik': f'token-impact-ontology-part-{index}'})
+    for op in ('ontologyValidate', 'ontologyReview', 'ontologyPublish'):
+        request({'op': op, 'tenant': 'A', 'draft': 'impact-procurement-v1', 'ik': f'token-impact-{op}'})
+    def deploy(file, definition, draft, bindings=None):
         raw = subprocess.check_output([executor, '--package', str(fixtures / file), 'v1']).strip()
         package = json.loads(raw)
+        if bindings is not None:
+            package['bindings'] = bindings
+            raw = json.dumps(package, separators=(',', ':')).encode()
         assert package['format'] == 'raftdb-bpmn-token-bundle-v1'
         fragments = [raw[i:i+96].hex() for i in range(0, len(raw), 96)]
         scope = {'tenant': 'A', 'definition': definition, 'version': 'v1'}
@@ -50,7 +68,11 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
         assert len(publication['program']['fingerprint']) == 64
         return scope, publication
 
-    definition, publication = deploy('parallel.bpmn', 'parallel', 'parallel-package')
+    definition, publication = deploy('parallel.bpmn', 'parallel', 'parallel-package', {
+        'ontology': {'catalog': 'impact-procurement', 'version': 'v1'},
+        'tasks': [{'element': 'approve', 'rule': 'supplier-rule',
+                   'inputs': {'orderTotal': {'property': 'order-total', 'type': 'decimal'}},
+                   'outputs': {}}]})
     race_definition, _ = deploy('event-based.bpmn', 'eventRace', 'event-package')
     timer_definition, _ = deploy('timer.bpmn', 'timerRace', 'timer-package')
     correlation_definition, _ = deploy('correlation.bpmn', 'correlatedOrder', 'correlation-package')
@@ -77,6 +99,32 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     assert active['state'] == 'waiting' and active['dataRevision'] == started['revision']
     assert active['data'] == original_data
     assert [task['element'] for task in active['work']] == ['approve', 'check']
+    impact = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
+                      'node': ['property', 'v1', 'order-total']})
+    assert any(path.get('step') == 'approve' and path['nodes'][-1] ==
+               ['definition', 'v1', 'parallel'] for path in impact['paths']), impact
+    rule_impact = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
+                           'node': ['rule', 'v1', 'supplier-rule']})
+    assert any(path.get('step') == 'approve' for path in rule_impact['paths']), rule_impact
+    affected = next(item for item in impact['cases'] if item['instance'] == pin['instance'])
+    assert affected['activeSteps'] == ['approve', 'check'], affected
+    assert affected['position'] == 'at-affected-step' and affected['reachability'] == 'resolved', affected
+    assert 'unregistered-binding' in impact['coverage']['issues'], impact['coverage']
+    assert impact['freshness']['status'] == 'current'
+    historical_impact = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
+                                 'node': ['property', 'v1', 'order-total'],
+                                 'revision': started['revision'], 'at': 100})
+    historical_case = next(item for item in historical_impact['cases'] if item['instance'] == pin['instance'])
+    assert historical_impact['freshness']['status'] == 'historical'
+    assert historical_case['activeSteps'] == ['approve', 'check'], historical_case
+    submit('secPolicy', actor='root', key='token-impact-hide-state', value={
+        'effect': 'deny', 'action': 'read', 'subject': 'alice', 'table': 'WorkflowCase', 'columns': ['state']})
+    masked = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
+                      'node': ['property', 'v1', 'order-total']})
+    assert not any(item['instance'] == pin['instance'] for item in masked['cases']), masked
+    submit('secPolicy', actor='root', key='token-impact-hide-state', value=None)
+    request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
+             'node': ['property', 'v1', 'order-total']}, 403, outside)
 
     race_pin = {**race_definition, 'instance': 'event-case'}
     race_query = {'op': 'workflowState', 'tenant': 'A', 'instance': race_pin['instance']}

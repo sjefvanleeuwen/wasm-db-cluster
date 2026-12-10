@@ -259,6 +259,11 @@ static void check_shape(Host& host,const J& scope_body,const J& shape,const J& c
   }
   const auto& required=shape.value("hasValue","");
   if(!required.empty()&&!values.count(required))throw Reject{invalid_graph};
+  if(shape.contains("allowedValues")){
+   const auto& allowed=shape.at("allowedValues");
+   for(const auto& value:values)
+    if(std::find(allowed.begin(),allowed.end(),J(value))==allowed.end())throw Reject{invalid_graph};
+  }
   if(membership_checks.count(value_class))
    for(const auto& key:values)if(!active(object_types.at(key).at(value_class),at,work))throw Reject{invalid_graph};
   if(!qualified_class.empty()){
