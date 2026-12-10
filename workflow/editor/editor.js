@@ -1299,6 +1299,7 @@
       if (sequence) authoring.verifySequenceProperties(entry, field('sequence-kind').value, field('condition').value);
       if (eventGateway) authoring.verifyEventGateway(current, entry.model, gatewayType, instantiate);
       if (eventProperties.definition) events.verifyProperties(current, documents, eventProperties, eventChanges);
+      choreography.verifyTimerEdit(entry, eventProperties, eventChanges);
       const typeChanged = typed && executable.validateType(current, documents, typed, structure);
       const service = entry.model.localName === 'serviceTask';
       const newBinding = service && wsdl ? executable.verifyNewService(documents, wsdl) : null;

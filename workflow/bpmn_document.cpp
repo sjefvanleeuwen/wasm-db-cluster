@@ -447,6 +447,37 @@ BpmnInspection BpmnBundle::inspect() const {
      }
     }
    }
+   if (semantic(node,"intermediateCatchEvent") && (semantic(node->parent,"choreography") || semantic(node->parent,"subChoreography"))) {
+    xmlNode* timer=nullptr;
+    for (auto* definition=node->children; definition; definition=definition->next) {
+     auto* candidate=semantic(definition,"eventDefinitionRef") ? target_of(definition,trim_space(content(definition))) : definition;
+     if (semantic(candidate,"timerEventDefinition")) timer=candidate;
+    }
+    bool relative=false;
+    for (auto* expression=timer ? timer->children : nullptr; expression; expression=expression->next)
+     if (semantic(expression,"timeDuration") || semantic(expression,"timeCycle")) relative=true;
+    if (relative) {
+     std::vector<xmlNode*> predecessors, successors;
+     for (auto* flow=node->parent->children; flow; flow=flow->next) {
+      if (!semantic(flow,"sequenceFlow")) continue;
+      auto* source=target_of(flow,property(flow,"sourceRef"));
+      auto* target=target_of(flow,property(flow,"targetRef"));
+      if (target==node && choreography_activity(source)) predecessors.push_back(source);
+      if (source==node && choreography_activity(target)) successors.push_back(target);
+     }
+     bool valid=true;
+     for (auto* before:predecessors) {
+      std::set<xmlNode*> participants;
+      for (auto* ref=before->children; ref; ref=ref->next)
+       if (semantic(ref,"participantRef")) participants.insert(target_of(ref,trim_space(content(ref))));
+      for (auto* after:successors) {
+       auto* initiator=target_of(after,property(after,"initiatingParticipantRef"));
+       if (initiator && !participants.count(initiator)) valid=false;
+      }
+     }
+     if (!valid) issue("invalid-relative-choreography-timer","The next initiator must participate in the choreography activity before a relative timer");
+    }
+   }
    if (semantic(node,"sequenceFlow")) {
     auto* before=target_of(node,property(node,"sourceRef"));
     auto* after=target_of(node,property(node,"targetRef"));

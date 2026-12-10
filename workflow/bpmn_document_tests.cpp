@@ -194,6 +194,20 @@ int main(int argc,char** argv) {
   check(has_issue(incorrect.inspect().diagnostics,"Senders","invalid-participant-multiplicity"),
         "A participant maximum below the minimum must be diagnosed");
 
+  const std::string timer_file="choreography-timer.bpmn";
+  const auto dated=BpmnBundle::read(choreography_path.parent_path()/timer_file,"choreography-absolute-timer");
+  check(dated.inspect().diagnostics.empty(),"An absolute timer can precede a task whose initiator was absent from the previous exchange");
+  auto relative_xml=dated.xml_documents().at(timer_file);
+  const std::string fixed_time="<bpmn:timeDate xsi:type=\"bpmn:tFormalExpression\">2027-01-01T10:00:00Z</bpmn:timeDate>";
+  const auto clock=relative_xml.find(fixed_time);
+  check(clock!=std::string::npos,"Expected the absolute timer in the choreography timer fixture");
+  relative_xml.replace(clock,fixed_time.size(),"<bpmn:timeDuration xsi:type=\"bpmn:tFormalExpression\">PT5M</bpmn:timeDuration>");
+  const auto relative_file=scratch.directory/"choreography-relative-timer.bpmn";
+  std::ofstream(relative_file,std::ios::binary)<<relative_xml;
+  const auto relative=BpmnBundle::read(relative_file,"choreography-relative-timer");
+  check(has_issue(relative.inspect().diagnostics,"InspectionTime","invalid-relative-choreography-timer"),
+        "A relative timer must diagnose an initiator who did not participate in the preceding exchange");
+
   std::cout<<"PASS: native BPMN document export, local imports, ID and QName resolution, DI and extensions, and draft versus deployment\n";
  } catch (const std::exception& e) {
   std::cerr<<e.what()<<'\n';

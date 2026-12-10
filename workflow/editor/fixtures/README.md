@@ -12,4 +12,6 @@
 
 `combined-choreography.bpmn` shows the same delivery task in a standalone choreography and in a collaboration between two pools. It includes participant and message-flow associations and a four-waypoint route through the activity. A third diagram provides an empty collaboration for copying the standalone notation.
 
+`choreography-timer.bpmn` models a scheduled inspection with an absolute date between two exchanges. The inspection initiator did not participate in the preceding booking. The native regression verifies that changing the event to a relative timer diagnoses the sequence.
+
 `chor-js/oneTask.bpmn` is copied byte for byte from the chor-js 0.7.1 test resources at revision `0de67c1f5fd53ff1a34b0491dc6b0b4bcd75f111`. It includes a two-message exchange whose return flow is listed first in XML. [Upstream fixture](https://github.com/bptlab/chor-js/blob/0de67c1f5fd53ff1a34b0491dc6b0b4bcd75f111/test/resources/oneTask.bpmn) · [MIT license](chor-js/LICENSE)

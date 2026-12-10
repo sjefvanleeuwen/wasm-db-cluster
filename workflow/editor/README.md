@@ -29,6 +29,8 @@ Choose **Choreography** to author a standalone exchange. Add a choreography task
 
 Use **Participant multiplicity** on a choreography activity to set how many parties can fill a participant role. Leave the maximum blank for an unbounded role. Multiplicity follows the participant across its bands.
 
+A choreography can include timer, signal and conditional start or catch events. Set **Timer kind** and **Trigger expression**. With a duration or cycle between two activities, the next initiator must have taken part in the preceding activity. A date represents an absolute time.
+
 Add a sub-choreography to group interactions. Use **Expand in this diagram** to show its contents, then choose the sub-choreography in **In** when adding a child. **Add participant band** extends the group's roster. Nested activities choose participants from that roster. Collapsing the group hides its children and preserves their diagram geometry.
 
 Add a **Call choreography** to reference a reusable task or a full choreography. Choose an existing definition in the document or one referenced by a QName in a local BPMN import. For a new **Reusable choreography task**, enter its name and initiating message. An optional return message follows the opposite direction. Map the called roles to the caller's participants. A local reusable task definition is shared by all calls that reference it. Use the same call inspector to edit its messages.

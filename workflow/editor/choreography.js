@@ -123,10 +123,48 @@ const BpmnEditorChoreography = (() => {
   }
 
   function verifySequence(document, source, target) {
-    if (!isActivity(source) || !isActivity(target)) return;
-    const initiator = member(document, target, 'initiatingParticipantRef');
-    if (initiator && !refs(document, source, 'participantRef').includes(initiator))
-      throw new Error('The next initiator must participate in the preceding choreography activity.');
+    if (isActivity(source) && isActivity(target)) {
+      const initiator = member(document, target, 'initiatingParticipantRef');
+      if (initiator && !refs(document, source, 'participantRef').includes(initiator))
+        throw new Error('The next initiator must participate in the preceding choreography activity.');
+    }
+    verifyRelativeTimers(document, source.parentElement, { connection: [source, target] });
+  }
+
+  function verifyRelativeTimers(document, scope, edit) {
+    const connections = children(scope, MODEL, 'sequenceFlow')
+      .map(flow => [member(document, flow, 'sourceRef'), member(document, flow, 'targetRef')]);
+    if (edit.connection) connections.push(edit.connection);
+    const outgoingBySource = new Map();
+    for (const outgoing of connections) {
+      const source = outgoing[0];
+      if (!outgoingBySource.has(source)) outgoingBySource.set(source, []);
+      outgoingBySource.get(source).push(outgoing);
+    }
+    for (const incoming of connections) {
+      const [before, timer] = incoming;
+      if (!isActivity(before) || !local(timer, 'intermediateCatchEvent')) continue;
+      const definition = BpmnEditorEvents.descriptor(document, timer)?.definition;
+      if (!local(definition, 'timerEventDefinition')) continue;
+      const relative = timer === edit.timer ? ['timeDuration', 'timeCycle'].includes(edit.timerKind)
+        : child(definition, MODEL, 'timeDuration') || child(definition, MODEL, 'timeCycle');
+      if (!relative) continue;
+      for (const outgoing of outgoingBySource.get(timer) ?? []) {
+        const after = outgoing[1];
+        if (!isActivity(after)) continue;
+        if (incoming !== edit.connection && outgoing !== edit.connection && timer !== edit.timer &&
+            before !== edit.activity && after !== edit.activity) continue;
+        const available = before === edit.activity ? edit.participants : refs(document, before, 'participantRef').map(id);
+        const initiator = after === edit.activity ? edit.initiator : id(member(document, after, 'initiatingParticipantRef'));
+        if (initiator && !available.includes(initiator))
+          throw new Error('The next initiator must participate in the choreography activity before a relative timer.');
+      }
+    }
+  }
+
+  function verifyTimerEdit(entry, properties, value) {
+    if (local(entry.model, 'intermediateCatchEvent') && isScope(entry.model.parentElement) && properties.trigger === 'timer')
+      verifyRelativeTimers(entry.document, entry.model.parentElement, { timer: entry.model, timerKind: value.expressionType });
   }
 
   function verifyNeighbors(document, activity, participants, initiator) {
@@ -141,6 +179,7 @@ const BpmnEditorChoreography = (() => {
       if (next && !participants.includes(id(next)))
         throw new Error('Keep the next initiator among the participants of this choreography activity.');
     }
+    verifyRelativeTimers(document, activity.parentElement, { activity, participants, initiator });
   }
 
   function setReference(document, node, key, target) {
@@ -541,5 +580,5 @@ const BpmnEditorChoreography = (() => {
   }
 
   return { isTask, isSub, isScope, isActivity, isCall, isGlobal, expanded, membersFor, multiplicity, initialize, verify, verifySub, apply, applySub,
-    subFields, fields, callTargetChoices, callFields, verifyCall, applyCall, verifySequence, contentBounds, draw, decorations };
+    subFields, fields, callTargetChoices, callFields, verifyCall, applyCall, verifySequence, verifyTimerEdit, contentBounds, draw, decorations };
 })();

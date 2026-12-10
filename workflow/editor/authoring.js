@@ -47,7 +47,9 @@ const BpmnEditorAuthoring = (() => {
   const flowNodes = new Set([...activities, 'startEvent', 'endEvent', 'exclusiveGateway', 'parallelGateway',
     'inclusiveGateway', 'eventBasedGateway', 'complexGateway', 'choreographyTask', 'subChoreography', 'callChoreography']);
   const choreographyTypes = new Set(['choreographyTask', 'expandedSubChoreography', 'collapsedSubChoreography', 'callChoreography']);
-  const choreographyPalette = new Set(['startEvent', 'endEvent', ...choreographyTypes, 'exclusiveGateway', 'parallelGateway', 'textAnnotation']);
+  const choreographyPalette = new Set(['startEvent', 'endEvent', 'timerStartEvent', 'signalStartEvent', 'conditionalStartEvent',
+    'timerCatch', 'signalCatch', 'conditionalCatch', 'terminateEndEvent', ...choreographyTypes, 'exclusiveGateway', 'parallelGateway',
+    'textAnnotation']);
   const artifacts = new Set(['association', 'textAnnotation', 'group']);
   const conversations = new Set(['conversation', 'subConversation', 'callConversation']);
   const dataShapes = new Set(['dataObjectReference', 'dataStoreReference']);
