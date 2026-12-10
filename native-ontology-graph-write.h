@@ -178,8 +178,11 @@ static void check_shape(Host& host,const J& scope_body,const J& shape,const J& c
  scope["predicate"]=shape.at("predicate");
  const auto rows=native_ontology_assertions::predicate_rows(host.db,host.revision,scope,"subject",subject,from,to,false);
  const auto value_class=shape.value("valueClass","");
- const bool check_classes=!value_class.empty()&&!types.count({range,value_class});
- std::map<std::string,Spans> object_types;
+ const auto qualified_class=shape.value("qualifiedClass","");
+ std::set<std::string> membership_checks;
+ for(const auto& type:{value_class,qualified_class})
+  if(!type.empty()&&!types.count({range,type}))membership_checks.insert(type);
+ std::map<std::string,std::map<std::string,Spans>> object_types;
  std::set<double> points{double(from),to};
  const auto add_points=[&](const Spans& spans){
   for(const auto& [a,b]:spans){points.insert(a);points.insert(b);}
@@ -190,16 +193,19 @@ static void check_shape(Host& host,const J& scope_body,const J& shape,const J& c
   if(value.at("asserted")==false)continue;
   points.insert(std::max(double(from),row.from));
   points.insert(std::min(to,row.to));
-  if(!check_classes)continue;
+  if(membership_checks.empty())continue;
   const auto key=value.at("object").get<std::string>();
   auto [entry,inserted]=object_types.try_emplace(key);
-  if(inserted){
-   entry->second=membership_spans(host,classes,types,value_class,key,from,to,work);
-   add_points(entry->second);
+  if(inserted)for(const auto& type:membership_checks){
+   auto spans=membership_spans(host,classes,types,type,key,from,to,work);
+   add_points(spans);
+   entry->second.emplace(type,std::move(spans));
   }
  }
  const auto min=static_cast<std::size_t>(shape.value("minCount",0));
  const auto max=shape.contains("maxCount")?shape.at("maxCount").get<std::size_t>():native_ontology_assertions::scan_limit;
+ const auto qualified_min=static_cast<std::size_t>(shape.value("qualifiedMinCount",0));
+ const auto qualified_max=shape.value("qualifiedMaxCount",native_ontology_assertions::scan_limit);
  for(double at:points){
   if(at>=to||!active(focused,at,work))continue;
   std::set<std::string> values;
@@ -209,8 +215,16 @@ static void check_shape(Host& host,const J& scope_body,const J& shape,const J& c
     values.insert(row.stored.at("value").at("object").get<std::string>());
   }
   if(values.size()<min||values.size()>max)throw Reject{invalid_graph};
-  if(check_classes)
-   for(const auto& key:values)if(!active(object_types.at(key),at,work))throw Reject{invalid_graph};
+  if(membership_checks.count(value_class))
+   for(const auto& key:values)if(!active(object_types.at(key).at(value_class),at,work))throw Reject{invalid_graph};
+  if(!qualified_class.empty()){
+   std::size_t qualified_count=values.size();
+   if(membership_checks.count(qualified_class))
+    qualified_count=std::count_if(values.begin(),values.end(),[&](const std::string& key){
+     return active(object_types.at(key).at(qualified_class),at,work);
+    });
+   if(qualified_count<qualified_min||qualified_count>qualified_max)throw Reject{invalid_graph};
+  }
  }
 }
 static void check_imported_shapes(Host& host,const J& publication,const J& classes,I from,double to){
@@ -221,12 +235,25 @@ static void check_imported_shapes(Host& host,const J& publication,const J& class
  for(const auto& shape:publication.at("shapes")){
   std::set<std::string> affected;
   const auto type=shape.at("class").get<std::string>(),predicate=shape.at("predicate").get<std::string>();
+  const auto range=relationships.at(predicate).at("target").get<std::string>();
+  const auto qualified_class=shape.value("qualifiedClass","");
+  auto scope=host.body;
+  scope["predicate"]=predicate;
   for(const auto& edit:host.body.at("edits")){
    if(entity_edit(edit)){
-    if(types.count({edit.at(1).get<std::string>(),type}))affected.insert(edit.at(2).get<std::string>());
+    const auto& changed_class=edit.at(1).get_ref<const std::string&>();
+    const auto& key=edit.at(2).get_ref<const std::string&>();
+    if(types.count({changed_class,type}))affected.insert(key);
+    if(!qualified_class.empty()&&!types.count({range,qualified_class})&&types.count({changed_class,qualified_class})){
+     const auto edges=native_ontology_assertions::predicate_rows(host.db,host.revision,scope,"object",key,from,to,false);
+     for(const auto& edge:edges){
+      if(++work>100000)throw Reject{invalid_graph};
+      const auto& value=edge.stored.at("value");
+      if(value.at("asserted")==true)affected.insert(value.at("subject").get<std::string>());
+     }
+    }
    }else if(edit.at(1)==predicate)affected.insert(edit.at(3).get<std::string>());
   }
-  const auto range=relationships.at(predicate).at("target").get<std::string>();
   for(const auto& subject:affected)check_shape(host,host.body,shape,classes,types,range,subject,from,to,work);
  }
 }

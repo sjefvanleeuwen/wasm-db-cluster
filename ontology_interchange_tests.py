@@ -78,11 +78,11 @@ def verify_interchange(api, token, leader, until, call, start, stop):
         counter += 1
         return request({"op": op, "ik": f"interchange-{counter:04}", **fields}, status)
 
-    def draft(name, version, document, syntax="jsonld-expanded-v1"):
+    def draft(name, version, document, syntax="jsonld-expanded-v1", *, catalog=scope["catalog"]):
         encoded = (json.dumps(document, ensure_ascii=False, separators=(",", ":"))
                    if isinstance(document, list) else document).encode("utf-8")
         chunks = [encoded[i:i+96].hex() for i in range(0, len(encoded), 96)]
-        write("ontologyDraft", tenant="A", catalog=scope["catalog"], version=version, draft=name,
+        write("ontologyDraft", tenant="A", catalog=catalog, version=version, draft=name,
               parts=len(chunks), format=syntax, source="urn:source:market")
         for index, chunk in enumerate(chunks):
             write("ontologyPart", tenant="A", draft=name, index=index, hex=chunk)
@@ -237,3 +237,123 @@ def verify_interchange(api, token, leader, until, call, start, stop):
     from ontology_graph_write_tests import verify_graph_write
     verify_graph_write(request, write, scope, adoption, inherited, table_order, table_supplier, amount,
                        order_properties["note"], reviewer, api, token, leader, until, call, start, stop)
+    verify_qualified_counts(request, write, draft, publish)
+
+
+def qualified_fixture():
+    types = ("order", "supplier", "certified", "preferred")
+    named_types = [{"@id": BASE + name, "@type": [OWL + "Class"]} for name in types]
+    named_types[-1][RDFS + "subClassOf"] = [ref(BASE + "certified")]
+    named_types[-2][RDFS + "subClassOf"] = [ref(BASE + "supplier")]
+    return [
+        {"@id": MODEL, "@graph": [
+            *named_types,
+            {"@id": BASE + "supplied-by", "@type": [OWL + "ObjectProperty"],
+             RDFS + "domain": [ref(BASE + "order")], RDFS + "range": [ref(BASE + "supplier")],
+             OWL + "inverseOf": [ref(BASE + "supplies")]},
+            {"@id": BASE + "supplies", "@type": [OWL + "ObjectProperty"],
+             RDFS + "domain": [ref(BASE + "supplier")], RDFS + "range": [ref(BASE + "order")]},
+        ]},
+        {"@id": SHAPES, "@graph": [
+            {"@id": BASE + "certified-source-shape", "@type": [SH + "NodeShape"],
+             SH + "targetClass": [ref(BASE + "order")], SH + "property": [ref("_:certified-source-count")]},
+            {"@id": "_:certified-source-count", SH + "path": [ref(BASE + "supplied-by")],
+             SH + "qualifiedValueShape": [ref("_:certified-type")],
+             SH + "qualifiedMinCount": [literal("1", XSD + "integer")],
+             SH + "qualifiedMaxCount": [literal("1", XSD + "integer")]},
+            {"@id": "_:certified-type", "@type": [SH + "NodeShape"], SH + "class": [ref(BASE + "certified")]},
+        ]},
+    ]
+
+
+def verify_qualified_counts(request, write, draft, publish):
+    scope = {"tenant": "A", "catalog": "qualified", "version": "v1"}
+    model = qualified_fixture()
+    skipped = qualified_fixture()
+    skipped[1]["@graph"][1][SH + "qualifiedValueShapesDisjoint"] = [literal("true", XSD + "boolean")]
+    unsupported = draft("qualified-disjoint", "bad-disjoint", skipped, catalog=scope["catalog"])
+    assert unsupported["supported"] is False and SH + "qualifiedValueShapesDisjoint" in unsupported["diagnostic"]
+    missing = qualified_fixture()
+    missing[1]["@graph"][2].pop(SH + "class")
+    unsupported = draft("qualified-no-class", "bad-class", missing, catalog=scope["catalog"])
+    assert unsupported["supported"] is False and "requires one named class" in unsupported["diagnostic"]
+    rehomed = qualified_fixture()
+    rehomed[0]["@graph"].append(rehomed[1]["@graph"].pop())
+    unsupported = draft("qualified-cross-graph", "bad-graph", rehomed, catalog=scope["catalog"])
+    assert unsupported["supported"] is False and "shape graph" in unsupported["diagnostic"]
+
+    preview = draft("qualified-model", "v1", model, catalog=scope["catalog"])
+    shape, = preview["shapes"]
+    assert (shape["qualifiedClass"], shape["qualifiedValueShape"], shape["qualifiedMinCount"],
+            shape["qualifiedMaxCount"], shape["graph"]) == ("certified", "_:certified-type", 1, 1, SHAPES)
+    publication = publish("qualified-model")
+    export = {"op": "ontologyExport", **scope, "format": "nquads-v1", "revision": publication}
+    nquads = request(export)["document"]
+    assert f"<{SH}qualifiedValueShape> _:certified-type <{SHAPES}>" in nquads
+    assert draft("qualified-nquads", "v2", nquads, "nquads-v1", catalog=scope["catalog"]) == preview
+    publish("qualified-nquads")
+    jsonld = {"op": "ontologyExport", **scope, "format": "jsonld-expanded-v1"}
+    assert request(jsonld)["document"] == request({**jsonld, "version": "v2"})["document"]
+
+    adoption = {"tenant": "A", "draft": "qualified-schema"}
+    write("ontologySchemaDraft", **{**scope, **adoption}, parts=0)
+    plan = request({"op": "ontologySchemaPreview", **adoption})
+    adopted = write("ontologySchemaApply", **adoption, base=plan["base"])["schemaRevision"]
+    classes = plan["classes"]
+
+    def instance(class_id, key, start=0, stop=None):
+        return {"op": "set", "table": classes[class_id]["relation"], "key": key, "from": start,
+                "value": {"tenant": "A"}, **({"to": stop} if stop is not None else {})}
+
+    def named(id_, subject, object_, predicate="supplied-by", start=0, stop=None):
+        return write("ontologyAssert", **scope, assertion=id_, subject=subject, object=object_,
+                     predicate=predicate, source="urn:qualified:test",
+                     **{"from": start, **({"to": stop} if stop is not None else {})})["revision"]
+
+    def report(revision, at, facts="asserted"):
+        result = request({"op": "ontologyValidateSnapshot", **scope, "revision": revision, "at": at, "facts": facts})
+        assert result["at"] == at and result["revision"] == revision and result["facts"] == facts
+        assert result["checked"] == 1 and result["publicationRevision"] == publication and result["schemaRevision"] == adopted
+        return result
+
+    def fails(result, bound, observed):
+        issue, = result["results"]
+        assert not result["conforms"]
+        assert issue == {"shape": shape["id"], "shapeIri": shape["shapeIri"], "focus": "order",
+                         "predicate": "supplied-by", "component": SH + f"Qualified{bound}CountConstraintComponent",
+                         "observed": observed, "qualifiedClass": "certified", f"qualified{bound}Count": 1}
+
+    write("secWrite", changes=[instance("order", "order"), *(instance("supplier", s) for s in ("a", "b", "c"))])
+    named("q-a", "order", "a")
+    named("q-a-alias", "order", "a")
+    before_certification = named("q-b", "order", "b")
+    fails(report(before_certification, 15), "Min", 0)
+    certified = write("secWrite", changes=[instance("preferred", "a", 10, 20)])["revision"]
+    assert report(certified, 10)["conforms"] and report(certified, 15)["conforms"]
+    fails(report(certified, 20), "Min", 0)
+    write("secWrite", changes=[instance("certified", "c", 11, 14)])
+    inverse = named("q-c-inverse", "c", "order", "supplies", 11, 14)
+    assert report(inverse, 12)["conforms"]
+    fails(report(inverse, 12, "entailed"), "Max", 2)
+    assert report(inverse, 14, "entailed")["conforms"]
+
+    # Adding a qualifying class to an existing value can break the bound
+    # without editing any of the subject's assertions.
+    graph = {**scope, "schemaRevision": adopted, "dataRevision": inverse, "from": 14, "to": 15}
+    failed = write("ontologyGraphWrite", 409, **graph, edits=[["create", "certified", "b", {}]])
+    assert failed["outcome"] == "rejected: ontology graph constraint"
+    assert report(failed["revision"], 14)["conforms"]
+    qualified_table = classes["certified"]["relation"]
+    assert request({"op": "query", "at": 14, "plan": {"op": "scan", "table": qualified_table, "key": "b"}})["rows"] == []
+    failed_removal = write("ontologyGraphWrite", 409, **graph, source="urn:qualified:withdrawn", edits=[
+        ["disconnect", "supplied-by", "q-a", "order", "a"],
+        ["disconnect", "supplied-by", "q-a-alias", "order", "a"],
+    ])
+    assert failed_removal["outcome"] == "rejected: ontology graph constraint"
+    assert report(failed_removal["revision"], 14)["conforms"]
+
+    over = write("secWrite", changes=[instance("certified", "b", 15, 18)])["revision"]
+    fails(report(over, 15), "Max", 2)
+    assert report(over, 18)["conforms"] and report(certified, 15)["conforms"]
+    print("PASS: class-qualified SHACL bounds, canonical JSON-LD/N-Quads round trips, asserted and entailed "
+          "bitemporal counts, distinct values and staged classification/edge rollback")

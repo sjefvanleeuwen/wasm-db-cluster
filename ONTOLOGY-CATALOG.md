@@ -123,6 +123,8 @@ The profile accepts one named traversal graph, up to 32 slices per document and 
 
 Imported SHACL bounds are published with the model and evaluated by the snapshot operation. It reports zero or two values for an exactly-one shape. `ontologyGraphWrite` also evaluates imported bounds on the staged entity and edge changes before committing. Standalone assertion writes use the relationship's declared `maxTargets` upper bound.
 
+Use `sh:qualifiedValueShape` with `sh:qualifiedMinCount`, `sh:qualifiedMaxCount`, or both to count only values in a named class. A qualified shape must contain exactly one `sh:class` in the same shapes graph. For example, an order can have many suppliers while requiring exactly one supplier classified as certified at the selected effective time and recording revision. Duplicate assertions for a supplier count once. Snapshot reports use the requested asserted or entailed relationship facts. Atomic graph writes also check the bound when they stage a change to a related supplier's class membership. Disjoint sibling qualification and other nested constraints remain outside the profile. [SHACL qualified cardinality](https://www.w3.org/TR/shacl/#QualifiedValueShapeConstraintComponent)
+
 ## Atomic typed graph writes
 
 `ontologyGraphWrite` commits one to eight entity and relationship edits in a single Raft command. Supply the catalog scope, the active `schemaRevision`, your `dataRevision`, an idempotency key `ik`, and the edits. The optional UTC millisecond coordinates `from` and `to` form one half-open effective interval shared by the edits. `from` defaults to recording time. A shared `source` is required for edge edits. The existing Raft command size limit applies after authentication and timestamping.

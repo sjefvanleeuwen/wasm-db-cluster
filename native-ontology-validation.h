@@ -128,6 +128,22 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
      fail("ClassConstraintComponent",{{"value",object},{"class",range},{"valueClass",shape.at("valueClass")}});
     }
    }
+   if(shape.contains("qualifiedClass")){
+    const auto type=shape.at("qualifiedClass").get<std::string>();
+    std::size_t qualified_count=count;
+    if(count&&!classes_by_type.count({range,type})){
+     const auto& accepted=members(type);
+     qualified_count=std::count_if(values->second.begin(),values->second.end(),[&](const std::string& value){
+      return accepted.count(value)!=0;
+     });
+    }
+    if(shape.contains("qualifiedMinCount")&&qualified_count<shape.at("qualifiedMinCount").get<std::size_t>())
+     fail("QualifiedMinCountConstraintComponent",{{"observed",qualified_count},{"qualifiedClass",type},
+                                                {"qualifiedMinCount",shape.at("qualifiedMinCount")}});
+    if(shape.contains("qualifiedMaxCount")&&qualified_count>shape.at("qualifiedMaxCount").get<std::size_t>())
+     fail("QualifiedMaxCountConstraintComponent",{{"observed",qualified_count},{"qualifiedClass",type},
+                                                {"qualifiedMaxCount",shape.at("qualifiedMaxCount")}});
+   }
   }
  }
  return {{"tenant",tenant},{"catalog",body.at("catalog")},{"version",body.at("version")},
