@@ -227,6 +227,7 @@ static int execute(Host& host){
   return reject(host,"rejected: stale assertion import revision");
  const auto publication=record(host.db,versions,version_key(draft),host.previous);
  try{
+  using namespace native_ontology_assertions;
   std::set<std::string> changed;
   for(const auto& slice:batch.slices){
    if(!native_ontology_assertions::allowed(policy,native_ontology_assertions::values(slice.edge,host.revision)))
@@ -238,6 +239,14 @@ static int execute(Host& host){
    const auto result=native_ontology_assertions::execute(host,slice.edge,policy,host.revision,&slice.provenance);
    if(result!=0)return result==1?0:result;
    changed.insert(slice.edge.at("predicate").get<std::string>());
+  }
+  const auto ceiling=relationship(host.db,host.revision,batch.slices.front().edge).max_targets;
+  if(ceiling>0)for(const auto& slice:batch.slices){
+   if(slice.edge.at("op")!="ontologyAssert")continue;
+   const auto& subject=slice.edge.at("subject").get_ref<const std::string&>();
+   const auto rows=predicate_rows(host.db,host.revision,slice.edge,"subject",subject,slice.from,slice.to,true);
+   if(!within_cardinality(values(slice.edge,host.revision),rows,slice.from,slice.to,ceiling))
+    throw native_domain::IntegrityReject("Temporal assertion cardinality");
   }
   if(publication.contains("shapes")){
    const auto types=native_ontology_validation::class_memberships(publication.at("definition"));

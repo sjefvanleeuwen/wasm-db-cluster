@@ -312,6 +312,14 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
       meaning.importedProvenance.graph!==importedJsonLd.sourceGraph||meaning.importedProvenance.recordingRevision!==second.revision||
       query(c,'order-1',importedQuads.importRevision,16)[0].recordingRevision!==second.revision)
     throw Error('Browser RDF round trip lost meaning, interval, provenance or retry outcome');
+   const alias=write('ontologyAssert',{...assertion,assertion:'supplier-alias',object:'supplier-b',
+    source:'urn:order:alias',from:15,to:16});
+   const swap=transfer(c,alias.revision);
+   for(const node of rdfRows(swap))node[vocabulary+'object'][0]['@value']='supplier-a';
+   const moved=client(c,stageRdf('rdf-move-aliases',swap.document));
+   const movedRows=query(c,'order-1',moved.importRevision,15);
+   if(moved.slices!==2||movedRows.length!==2||movedRows.some(row=>row.object!=='supplier-a'||row.recordingRevision!==moved.importRevision))
+    throw Error('A valid final assertion graph failed staged cardinality');
    c.step(800);
    const restored=await UnifiedCluster.open(c.checkpoint());
    try{

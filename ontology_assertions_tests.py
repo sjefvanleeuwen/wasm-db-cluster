@@ -219,7 +219,7 @@ def verify_assertions(request, write, token, order_relation, supplier_relation):
     return verify_after_snapshot
 
 
-def verify_assertion_import(request, write, token, api, leader, until, call, start, stop):
+def verify_assertion_import(request, write, token, api, leader, until, call, start, stop, order_relation, total_field):
     scope = {"tenant": "A", "catalog": "trade", "version": "v3"}
     lookup = {"op": "ontologyAssertions", **scope, "predicate": "supplier-link",
               "entity": "order-1", "direction": "outgoing", "at": 15}
@@ -322,6 +322,22 @@ def verify_assertion_import(request, write, token, api, leader, until, call, sta
     rejected = request(stage("rdf-atomic-conflict", conflicting), actor, 409)
     assert rejected["outcome"] == "rejected: temporal referential integrity"
     assert request(lookup)["rows"] == [expected]
+
+    sibling = {**lookup, "entity": "rdf-alias-order"}
+    write("secWrite", changes=[{"op": "set", "table": order_relation, "key": sibling["entity"], "from": 0,
+          "value": {"tenant": "A", total_field: {"$raftdb.scalar/v1": {"type": "decimal", "value": "0.80"}}}}])
+    for assertion in ("rdf-alias-first", "rdf-alias-second"):
+        alias_revision = write("ontologyAssert", **scope, assertion=assertion, subject=sibling["entity"],
+                               predicate=lookup["predicate"], object="supplier-1", source="urn:test:alias",
+                               **{"from": 10, "to": 20})["revision"]
+    aliases = request({**sibling, "revision": alias_revision, "format": "jsonld-expanded-v1"})["document"]
+    for node in aliases[0]["@graph"]:
+        if VOCAB + "object" in node:
+            node[VOCAB + "object"][0]["@value"] = "supplier-2"
+    moved = request(stage("rdf-move-aliases", aliases), actor)["importRevision"]
+    assert [(row["values"]["assertion"], row["values"]["object"], row["values"]["recordingRevision"])
+            for row in request(sibling)["rows"]] == [
+        ("rdf-alias-first", "supplier-2", moved), ("rdf-alias-second", "supplier-2", moved)]
 
     interval_lookup = {field: value for field, value in lookup.items() if field != "at"}
     interval_lookup.update({"from": 10, "to": 20})

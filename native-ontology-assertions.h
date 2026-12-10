@@ -240,7 +240,8 @@ static int execute(Host& host,const J& body,const Policy& policy,I data_revision
    const auto subjects=endpoint_spans(host.db,value,rel.subject_relation,"subject",data_revision,from,to,&policy,false,work);
    const auto objects=endpoint_spans(host.db,value,rel.object_relation,"object",data_revision,from,to,&policy,false,work);
    if(!covers(subjects,from,to)||!covers(objects,from,to))throw IntegrityReject("Assertion endpoint is unavailable");
-   if(rel.max_targets>0){
+   // The import applies several slices before checking the final graph.
+   if(rel.max_targets>0&&!imported){
     const auto rows=predicate_rows(host.db,data_revision,body,"subject",value.at("subject").get<std::string>(),from,to,true);
     if(!within_cardinality(value,rows,from,to,rel.max_targets))throw IntegrityReject("Temporal assertion cardinality");
    }

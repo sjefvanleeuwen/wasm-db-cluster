@@ -165,7 +165,7 @@ def verify_schema(api, token, leader, until, call, start, stop):
     assert rows(relation) == [good]
     verify_after_snapshot()
     start(elected)
-    verify_assertion_import(request, write, token, api, leader, until, call, start, stop)
+    verify_assertion_import(request, write, token, api, leader, until, call, start, stop, relation, field)
     write("secIdentity", subject="schema-admin", value={"tenant": "B", "roles": ["ontology-publisher"]})
     request(commit, schema_admin, 403)
     print("PASS: ontology schema preview, atomic adoption, typed first ingestion, legacy history and quorum/snapshot recovery")
