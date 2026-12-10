@@ -1,0 +1,130 @@
+#include "bpmn_document.hpp"
+#include "analytics.hpp"
+#include <chrono>
+#include <iostream>
+
+namespace {
+using namespace raftdb::workflow;
+using namespace raftdb::workflow::xml;
+namespace fs=std::filesystem;
+
+void check(bool value,const char* message) {
+ if (!value) throw std::runtime_error(message);
+}
+
+bool has_issue(const std::vector<BpmnDiagnostic>& issues,const std::string& id,const std::string& code) {
+ for (const auto& issue:issues)
+  if (issue.element.id==id && issue.code==code && !issue.reason.empty()) return true;
+ return false;
+}
+
+bool resolves(const BpmnInspection& draft,const std::string& file,const std::string& id,const std::string& field,
+              const std::string& target_file,const std::string& target_id) {
+ for (const auto& ref:draft.references)
+  if (ref.owner.file==file && ref.owner.id==id && ref.field==field && ref.target &&
+      ref.target->file==target_file && ref.target->id==target_id) return true;
+ return false;
+}
+
+struct Scratch {
+ fs::path directory;
+ Scratch() {
+  const auto name="raftdb-bpmn-document-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+  directory=fs::temp_directory_path()/name;
+  if (!fs::create_directory(directory)) throw std::runtime_error("Cannot create BPMN test scratch directory");
+ }
+ ~Scratch() {
+  std::error_code ignored;
+  fs::remove_all(directory,ignored);
+ }
+};
+}
+
+int main(int argc,char** argv) {
+ try {
+  if (argc!=2) throw std::invalid_argument("Expected the BPMN fixture directory");
+  const fs::path fixtures=fs::u8path(argv[1]);
+  Scratch scratch;
+  auto order=BpmnBundle::read(fixtures/"order.bpmn","orders-v1");
+  check(order.version()=="orders-v1","Document version was lost");
+  const auto initial=order.inspect();
+  check(initial.diagnostics.empty(),"The multi-file document should resolve as a draft");
+  check(resolves(initial,"order.bpmn","reviewOrder","calledElement","library/review.bpmn","reviewRequest"),
+        "Cross-file callActivity QName did not resolve");
+  check(resolves(initial,"library/review.bpmn","begin","sourceRef","library/review.bpmn","start"),
+        "An imported sequence flow must resolve the ID from its own file");
+  check(resolves(initial,"order.bpmn","submit","sourceRef","order.bpmn","start"),
+        "An entry sequence flow must resolve the ID from its own file");
+  check(resolves(initial,"order.bpmn","reviewShape","bpmnElement","order.bpmn","reviewOrder"),
+        "The diagram shape must reference the semantic callActivity");
+  check(resolves(initial,"order.bpmn","reviewOrder","incoming","order.bpmn","submit"),
+        "The incoming reference was not resolved");
+  const auto blocked=order.deployment();
+  check(!blocked.definition && has_issue(blocked.diagnostics,"reviewOrder","unsupported-process-element"),
+        "Deployment must identify the unsupported callActivity");
+  order.set_reference("order.bpmn","reviewOrder","calledElement","review:missing");
+  check(has_issue(order.inspect().diagnostics,"reviewOrder","unresolved-reference"),
+        "A missing QName target must be reported on the callActivity");
+  order.set_reference("order.bpmn","reviewOrder","calledElement","review:reviewRequest");
+  order.set_reference("order.bpmn","release","targetRef","reviewOrder");
+  check(has_issue(order.inspect().diagnostics,"end","inconsistent-flow-reference"),
+        "A declared incoming flow must reference an edge that targets the node");
+  order.set_reference("order.bpmn","release","targetRef","end");
+  const auto imported=order.xml_documents();
+  order.set_name("order.bpmn","reviewOrder","Review order & notify");
+  const auto target=scratch.directory/"exported";
+  order.export_to(target);
+  bool existing_destination_rejected=false;
+  try { order.export_to(target); }
+  catch (const std::invalid_argument&) { existing_destination_rejected=true; }
+  check(existing_destination_rejected,"An export must refuse to overwrite a saved version");
+  auto roundtrip=BpmnBundle::read(target/"order.bpmn","orders-v2");
+  const auto edited=roundtrip.xml_documents();
+  check(roundtrip.version()=="orders-v2","The exported edit must be loadable as a new model version");
+  check(edited.size()==2 && edited.at("library/review.bpmn")==imported.at("library/review.bpmn"),
+        "Export should preserve the relative location and untouched imported XML");
+  const auto& xml=edited.at("order.bpmn");
+  check(xml.find("name=\"Review order &amp; notify\"")!=std::string::npos,"Edited label did not round-trip");
+  check(xml.find("location=\"library/review.bpmn\"")!=std::string::npos,"The import location changed");
+  check(xml.find("calledElement=\"review:reviewRequest\"")!=std::string::npos,"The QName spelling changed");
+  check(xml.find("notes:audience=\"operators\"")!=std::string::npos &&
+        xml.find("Review before release</notes:annotation>")!=std::string::npos,"The extension was lost");
+  check(xml.find("<dc:Bounds x=\"110\" y=\"40\" width=\"120\" height=\"60\"")!=std::string::npos &&
+        xml.find("<di:waypoint x=\"230\" y=\"70\"")!=std::string::npos,"The diagram geometry was lost");
+  check(roundtrip.inspect().diagnostics.empty() &&
+        resolves(roundtrip.inspect(),"order.bpmn","reviewOrder","calledElement","library/review.bpmn","reviewRequest"),
+        "A preserved semantic reference no longer resolves after reimport");
+
+  auto draft=BpmnBundle::read(fixtures/"draft.bpmn","draft-v1");
+  check(has_issue(draft.inspect().diagnostics,"finish","unresolved-reference"),"The draft should report a dangling IDREF");
+  check(!draft.deployment().definition,"The incomplete draft should be rejected for deployment");
+  draft.set_name("draft.bpmn","review","Edited review");
+  check(draft.xml_documents().at("draft.bpmn").find("Edited review")!=std::string::npos,
+        "An incomplete draft should remain editable");
+  draft.set_reference("draft.bpmn","finish","targetRef","end");
+  check(draft.inspect().diagnostics.empty(),"The edited reference must resolve");
+  const auto repaired=draft.deployment();
+  check(repaired.definition && simulate(*repaired.definition,"start",{"begin","finish"}).terminal,
+        "The repaired draft and its optional extension should compile to executable graph");
+  check(draft.xml_documents().at("draft.bpmn").find("Keep the original draft note")!=std::string::npos,
+        "Repair dropped the optional extension payload");
+
+  const auto required=BpmnBundle::read(fixtures/"required-extension.bpmn","required-v1");
+  check(required.inspect().diagnostics.empty(),"A required extension should remain available for editing");
+  const auto rejected=required.deployment();
+  check(!rejected.definition && rejected.diagnostics.size()==1 &&
+        rejected.diagnostics.front().code=="required-extension" &&
+        rejected.diagnostics.front().element.type=="extension" &&
+        rejected.diagnostics.front().reason.find("notes:approvalPolicy")!=std::string::npos,
+        "The required extension should produce an identifiable deployment blocker");
+  required.export_to(scratch.directory/"required");
+  check(BpmnBundle::read(scratch.directory/"required"/"required-extension.bpmn","required-v1")
+        .xml_documents().at("required-extension.bpmn").find("Two reviewers")!=std::string::npos,
+        "Required extension content was lost on export");
+
+  std::cout<<"PASS: native BPMN document export, local imports, ID and QName resolution, DI and extensions, and draft versus deployment\n";
+ } catch (const std::exception& e) {
+  std::cerr<<e.what()<<'\n';
+  return 1;
+ }
+}

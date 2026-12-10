@@ -49,11 +49,17 @@ add_test(NAME workflow_extensions COMMAND workflow_extension_tests)
 option(WORKFLOW_XML "Build native BPMN/DMN import tools" ON)
 if(WORKFLOW_XML)
   find_package(LibXml2 REQUIRED)
+  add_library(workflow_bpmn_document STATIC bpmn_document.cpp)
+  target_link_libraries(workflow_bpmn_document PUBLIC raftdb_workflow LibXml2::LibXml2)
   add_executable(workflow_model_tests model_tests.cpp)
   target_link_libraries(workflow_model_tests PRIVATE raftdb_workflow LibXml2::LibXml2)
   add_executable(workflow_model model_cli.cpp)
-  target_link_libraries(workflow_model PRIVATE raftdb_workflow LibXml2::LibXml2)
+  target_link_libraries(workflow_model PRIVATE workflow_bpmn_document)
   add_test(NAME workflow_models COMMAND workflow_model_tests)
+  add_executable(workflow_bpmn_document_tests bpmn_document_tests.cpp)
+  target_link_libraries(workflow_bpmn_document_tests PRIVATE workflow_bpmn_document)
+  add_test(NAME workflow_bpmn_documents COMMAND workflow_bpmn_document_tests
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/document)
   add_test(NAME workflow_bpmn_approval
     COMMAND ${CMAKE_COMMAND} "-DMODEL=$<TARGET_FILE:workflow_model>"
       "-DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/approval.bpmn"

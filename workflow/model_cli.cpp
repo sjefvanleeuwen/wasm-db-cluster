@@ -1,13 +1,57 @@
-#include "model_xml.hpp"
-#include <fstream>
+#include "bpmn_document.hpp"
 #include <iostream>
-#include <iterator>
+
+namespace {
+using namespace raftdb::workflow::xml;
+
+void report(std::ostream& out,const std::vector<BpmnDiagnostic>& diagnostics){
+ for (const auto& issue:diagnostics) {
+  const auto& location=issue.element;
+  out<<location.file;
+  if (!location.id.empty()) out<<'#'<<location.id;
+  out<<" ("<<location.type<<") ["<<issue.code<<"] "<<issue.reason<<'\n';
+ }
+}
+}
+
 int main(int argc,char** argv){
  try{
-  if(argc!=3)throw std::invalid_argument("usage: workflow-model BPMN_FILE VERSION");
-  std::ifstream in(argv[1]);if(!in)throw std::runtime_error("cannot open model");
-  std::string xml;char ch;while(in.get(ch)){if(xml.size()>=1024*1024)throw std::invalid_argument("XML size");xml+=ch;}
-  auto d=raftdb::workflow::xml::bpmn(xml,argv[2]);
-  std::cout<<raftdb::workflow::xml::json(d)<<"\n";
+  if (argc==3) {
+   const auto bundle=BpmnBundle::read(std::filesystem::u8path(argv[1]),argv[2]);
+   const auto deployment=bundle.deployment();
+   if (!deployment.definition) { report(std::cerr,deployment.diagnostics); return 1; }
+   std::cout<<json(*deployment.definition)<<'\n';
+   return 0;
+  }
+  const std::string mode=argc>1?argv[1]:"";
+  const bool inspect=mode=="--inspect" && argc==4;
+  const bool exporting=mode=="--export" && argc==5;
+  const bool rename=mode=="--set-name" && argc==8;
+  const bool link=mode=="--set-reference" && argc==9;
+  if (!inspect && !exporting && !rename && !link)
+   throw std::invalid_argument("usage: workflow_model BPMN_FILE VERSION\n"
+    "       workflow_model --inspect BPMN_FILE VERSION\n"
+    "       workflow_model --export BPMN_FILE VERSION OUTPUT_DIR\n"
+    "       workflow_model --set-name BPMN_FILE VERSION OUTPUT_DIR FILE ID NAME\n"
+    "       workflow_model --set-reference BPMN_FILE VERSION OUTPUT_DIR FILE ID FIELD VALUE");
+  auto bundle=BpmnBundle::read(std::filesystem::u8path(argv[2]),argv[3]);
+  if (inspect) {
+   const auto draft=bundle.inspect();
+   const auto deployment=bundle.deployment();
+   std::cout<<"Draft "<<bundle.entry()<<" version "<<bundle.version()<<'\n';
+   report(std::cout,draft.diagnostics);
+   for (const auto& reference:draft.references) {
+    std::cout<<reference.owner.file<<'#'<<reference.owner.id<<' '<<reference.field<<" = "<<reference.value;
+    if (reference.target) std::cout<<" -> "<<reference.target->file<<'#'<<reference.target->id;
+    std::cout<<'\n';
+   }
+   std::cout<<(deployment.definition?"Deployment ready":"Deployment blocked")<<'\n';
+   report(std::cout,deployment.diagnostics);
+  } else {
+   if (rename) bundle.set_name(argv[5],argv[6],argv[7]);
+   if (link) bundle.set_reference(argv[5],argv[6],argv[7],argv[8]);
+   bundle.export_to(std::filesystem::u8path(argv[4]));
+   std::cout<<"Exported "<<bundle.entry()<<" version "<<bundle.version()<<'\n';
+  }
  }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}
 }
