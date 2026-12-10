@@ -17,8 +17,8 @@ try {
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map(tool => tool.name).sort(),
     ['append_note', 'explain_inference', 'preview_ontology_impact', 'propose_note_correction',
-      'read_fact', 'read_history', 'read_note', 'read_note_history', 'read_note_proposal', 'recall',
-      'read_workflow_state', 'review_note_correction', 'traverse']);
+      'read_fact', 'read_history', 'read_note', 'read_note_history', 'read_note_proposal', 'read_workflow_state',
+      'recall', 'review_note_correction', 'traverse']);
   const scope = { tenant: 'A', catalog: 'trade', version: 'v1', at: 10 };
   const coordinates = { ...scope, classId: 'order', key: 'p1', evidencePredicate: 'supplier-link' };
   const note = await client.callTool({ name: 'recall', arguments: coordinates });
