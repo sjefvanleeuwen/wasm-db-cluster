@@ -283,6 +283,13 @@ static void check_property_shape(Host& host,const J& shape,const J& classes,cons
  for(const auto& row:rows){
   if(++work>100000)throw Reject{invalid_graph};
   if(row.value.value("tenant",J(nullptr))!=tenant||!row.value.contains(field)||row.value.at(field).is_null())continue;
+  if(shape.at("propertyType")=="string"){
+   if(!row.value.at(field).is_string())throw Reject{invalid_graph};
+   const auto length=native_ontology_interchange::string_codepoints(row.value.at(field).get_ref<const std::string&>());
+   if(shape.contains("minLength")&&length<shape.at("minLength").get<std::size_t>())throw Reject{invalid_graph};
+   if(shape.contains("maxLength")&&length>shape.at("maxLength").get<std::size_t>())throw Reject{invalid_graph};
+   continue;
+  }
   const auto scalar=typed_values::scalar(row.value.at(field));
   const auto expected_kind=shape.at("propertyType")=="decimal"?typed_values::Kind::decimal:typed_values::Kind::bigint;
   if(!scalar||scalar.kind!=expected_kind)throw Reject{invalid_graph};
