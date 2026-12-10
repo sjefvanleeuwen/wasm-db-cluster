@@ -133,6 +133,19 @@
         <label id="loop-cardinality" hidden>XPath loop cardinality <textarea name="loop-cardinality" rows="2"></textarea></label>
         <label id="loop-completion" hidden>XPath completion condition <textarea name="loop-completion" rows="2"></textarea></label>
         <label id="task-implementation" hidden>Task implementation <input name="task-implementation"></label>
+        <fieldset id="script-task" hidden>
+          <legend>Script definition</legend>
+          <label>Script format <input name="script-format"></label>
+          <label>Script <textarea name="script-body" rows="3"></textarea></label>
+        </fieldset>
+        <label id="complex-activation" hidden>XPath gateway activation <textarea name="complex-activation" rows="2"></textarea></label>
+        <fieldset id="ad-hoc" hidden>
+          <legend>Ad-hoc subprocess</legend>
+          <label>Ordering <select name="ad-hoc-ordering"><option value="Parallel">Parallel</option>
+            <option value="Sequential">Sequential</option></select></label>
+          <label>XPath completion <textarea name="ad-hoc-completion" rows="2"></textarea></label>
+        </fieldset>
+        <label id="transaction-method" hidden>Transaction method <input name="transaction-method"></label>
         <label id="trigger-timer-kind" hidden>Timer kind <select name="trigger-timer-kind">
           <option value="">Unspecified</option><option value="timeDate">Date</option>
           <option value="timeDuration">Duration</option><option value="timeCycle">Cycle</option>

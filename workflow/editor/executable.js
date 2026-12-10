@@ -399,5 +399,5 @@ const BpmnEditorExecutable = (() => {
 
   return { importKind, parseAsset, schemaAsset, typeTarget, validateType, setType, describeService, validateService,
     setService, availableWsdlOperations, verifyNewService, createServiceBinding, mapping, validateMapping, setMapping,
-    loopExpressions, setLoopExpressions, diagnostics };
+    loopExpressions, setLoopExpressions, writeXPath, diagnostics };
 })();
