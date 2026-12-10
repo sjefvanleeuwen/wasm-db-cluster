@@ -302,6 +302,7 @@ jobs:
           python3 native-client-tests.py core-dist/raftdb-raft-local --ontology-graphql --mcp
           python3 native-client-tests.py core-dist/raftdb-raft-local --ontology-memory --mcp
           python3 native-client-tests.py core-dist/raftdb-raft-local --ontology-impact --mcp
+          python3 native-client-tests.py core-dist/raftdb-raft-local --workflow-mcp
       - name: Publish versioned core build artifact
         uses: actions/upload-artifact@v4
         with:

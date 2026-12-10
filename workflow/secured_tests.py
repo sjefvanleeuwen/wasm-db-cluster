@@ -1,10 +1,30 @@
 """Exercise the public workflow adapter against the running three-voter HTTPS cluster."""
 
+import os
+import subprocess
+from pathlib import Path
 
-def exercise_cases(api, submit, token, leader):
+
+def exercise_cases(api, submit, token, leader, *, mcp=False, ca=None, first_gateway_port=None):
     alice = token('alice')
     bob = token('bob')
     reviewer = token('reviewer')
+    def verify_mcp_state(node, mode, start_revision=None):
+        if not mcp:
+            return
+        assert ca is not None and first_gateway_port is not None
+        env = {
+            **os.environ,
+            'RAFTDB_HTTPS_ORIGIN': f'https://127.0.0.1:{first_gateway_port+node}',
+            'RAFTDB_HTTPS_CA': str(ca),
+            'RAFTDB_ACCESS_TOKEN': alice,
+            'RAFTDB_TEST_FOREIGN_TOKEN': bob,
+        }
+        if start_revision is not None:
+            env['RAFTDB_TEST_WORKFLOW_START_REVISION'] = str(start_revision)
+        test = Path(__file__).parent.parent / 'interfaces/mcp/workflow-state-raft-test.mjs'
+        subprocess.run(['node', test, mode], env=env, check=True, timeout=30)
+
     submit('secIdentity', actor='root', subject='reviewer', value={'tenant': 'A', 'roles': ['writer']})
     graph = {'id': 'OrderApproval', 'version': 'v1', 'initial': 'draft',
              'steps': {'draft': {'send': 'review'}, 'review': {'approve': 'done'}, 'done': {}}}
@@ -51,6 +71,7 @@ def exercise_cases(api, submit, token, leader):
     assert (current['state'], current['instanceRevision'], current['actor'], current['terminal']) == (
         'review', 2, 'reviewer', False)
     assert current['dataRevision'] == submitted['revision']
+    verify_mcp_state(leader, 'readable', started['revision'])
     assert request({**query, 'revision': started['revision'], 'at': 250}, alice)['state']['actor'] == 'alice'
     assert request({**query, 'revision': submitted['revision'], 'at': 199}, alice)['state']['state'] == 'draft'
     assert request({**query, 'revision': submitted['revision'], 'at': 200}, alice)['state']['state'] == 'review'
@@ -61,6 +82,7 @@ def exercise_cases(api, submit, token, leader):
 
     submit('secPolicy', actor='root', key='wf-case-history', value=None)
     request({**query, 'at': 150}, alice, 404)
+    verify_mcp_state(leader, 'history-denied', started['revision'])
     assert request(query, alice)['state'] == current
     grant('wf-case-history', 'WorkflowCase', 'history')
     submit('secPolicy', actor='root', key='wf-hide-author', value={
@@ -74,6 +96,7 @@ def exercise_cases(api, submit, token, leader):
     def verify_after_failover(new_leader):
         assert request(signal, reviewer, node=new_leader) == submitted
         assert request(query, reviewer, node=new_leader)['state'] == current
+        verify_mcp_state(new_leader, 'readable', started['revision'])
         final = {**signal, 'at': 300, 'event': 'approve', 'expected': 2, 'ik': 'orders-approve'}
         receipt = request(final, reviewer, node=new_leader)
         state = request(query, reviewer, node=new_leader)['state']
