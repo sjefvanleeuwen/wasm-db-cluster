@@ -551,7 +551,9 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
    if (kind == Kind::end) ++ends;
    node_ids.emplace(id,nodes.size());
    nodes.push_back(child);
-   result.nodes.push_back({id,kind});
+   auto& node = result.nodes.emplace_back();
+   node.id = id;
+   node.kind = kind;
   }
  }
  if (nodes.size() > max_nodes || flows.size() > max_flows || result.aliases.size()+aliases.size() > max_nodes)

@@ -80,7 +80,7 @@ inline Checkpoint decode(const Json& json) {
   saved.tokens.emplace(token.key(),static_cast<std::size_t>(count));
  }
  for (const auto& task : work) {
-  if (!task.is_object() || task.size() != 4+task.contains("due")+task.contains("attachedTo")+
+  if (!task.is_object() || task.size() != 4u+task.contains("due")+task.contains("attachedTo")+
        task.contains("firedBoundaryTimers"))
    throw std::invalid_argument("invalid BPMN checkpoint work");
   const auto id = unsigned_number(task.at("id"));
