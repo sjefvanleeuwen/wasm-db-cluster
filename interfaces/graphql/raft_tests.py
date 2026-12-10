@@ -114,6 +114,7 @@ def verify_graphql(api, token, leader, until, ca, first_gateway_port, *, test_mc
             subprocess.run(['node', mcp, mode], env={
                 **env, 'RAFTDB_ACCESS_TOKEN': reader,
                 'RAFTDB_TEST_DRAFT_REVISION': str(preview_revision),
+                'RAFTDB_TEST_SCHEMA_REVISION': str(revision),
             }, check=True, timeout=30)
 
     server = subprocess.Popen(['node', script], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)

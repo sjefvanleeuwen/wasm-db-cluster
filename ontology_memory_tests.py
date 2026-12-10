@@ -40,13 +40,18 @@ def verify_memory(api, token, leader, until, call, start, stop, ca, first_gatewa
             grant(f'{role}-note-{action}', role, action, 'OntologyMemoryNote')
             grant(f'{role}-proposal-{action}', role, action, 'OntologyMemoryProposal')
     grant('reviewer-approve', 'reviewer', 'write', 'OntologyMemoryReview')
-    parts = encoded_parts({'classes': [{'id': 'decision', 'name': 'Decision'}],
-                           'properties': [], 'relationships': [], 'rules': []})
+    parts = encoded_parts({
+        'classes': [{'id': 'decision', 'name': 'Decision'}, {'id': 'evidence', 'name': 'Evidence'}],
+        'properties': [{'id': 'summary', 'class': 'decision', 'name': 'Summary', 'type': 'string'}],
+        'relationships': [{'id': 'basis', 'name': 'Basis', 'source': 'decision', 'target': 'evidence'}],
+        'rules': [],
+    })
     write('ontologyDraft', **scope, draft='memory-v1', parts=len(parts), source='urn:memory:model')
     for index, chunk in enumerate(parts):
         write('ontologyPart', tenant='A', draft='memory-v1', index=index, hex=chunk)
     for op in ('ontologyValidate', 'ontologyReview', 'ontologyPublish'):
         write(op, tenant='A', draft='memory-v1')
+    verify_fenced_recall(api, leader, until, call, request, write, grant, root, writer, scope)
     if mcp:
         def verify_mcp(node, mode):
             env = {**os.environ, 'RAFTDB_HTTPS_ORIGIN': f'https://127.0.0.1:{first_gateway_port+node}',
@@ -113,3 +118,71 @@ def verify_memory(api, token, leader, until, call, start, stop, ca, first_gatewa
     assert request(note, reviewer) == now
     start(live)
     print('PASS: committed note receipts, pending corrections, policy review, valid and recording history, live revocation and leader failover')
+
+
+def verify_fenced_recall(api, leader, until, call, request, write, grant, root, writer, scope):
+    write('secIdentity', subject='alice', value={'tenant': 'A', 'roles': ['writer', 'ontology-reader']})
+    for role, actions in [('security-admin', ('read', 'write')), ('writer', ('read', 'history'))]:
+        for action in actions:
+            grant(f'recall-{role}-{action}', role, action, '*')
+    legacy = 'memoryDecision'
+    row = {'tenant': 'A', 'body': 'Approve order with signed receipt'}
+    previous = write('secWrite', changes=[
+        {'op': 'set', 'table': legacy, 'key': 'approve-7', 'from': 0, 'value': row},
+    ])['revision']
+    mapping = encoded_parts({'decision': {'relation': legacy, 'fields': {'summary': 'body'}}})
+    draft = {'tenant': 'A', 'draft': 'memory-recall'}
+    write('ontologySchemaDraft', **{**scope, **draft}, parts=len(mapping))
+    for index, value in enumerate(mapping):
+        write('ontologySchemaPart', **draft, index=index, hex=value)
+    schema = request({'op': 'ontologySchemaPreview', **draft}, root)
+    adopted = write('ontologySchemaApply', **draft, base=schema['base'])['schemaRevision']
+    evidence_table = schema['classes']['evidence']['relation']
+    write('secWrite', changes=[
+        {'op': 'set', 'table': evidence_table, 'key': 'receipt-7', 'from': 0, 'value': {'tenant': 'A'}},
+    ])
+    assertion = write('ontologyAssert', **scope, predicate='basis', assertion='approval-receipt',
+                      subject='approve-7', object='receipt-7', source='urn:evidence:signed-receipt',
+                      **{'from': 5, 'to': 30})
+    recall = {'op': 'ontologyRecall', **scope, 'classId': 'decision', 'key': 'approve-7',
+              'evidencePredicate': 'basis', 'at': 25, 'revision': assertion['revision']}
+    underlying = {'op': 'query', 'plan': {'op': 'scan', 'table': legacy, 'key': 'approve-7'},
+                  'at': 25, 'revision': previous}
+    assert request(underlying, writer)['rows'][0]['values'] == row
+    assert previous < adopted
+    request({**recall, 'revision': previous}, writer, 404)
+    note_only = request({**recall, 'revision': adopted}, writer)
+    assert note_only['facts'][0]['properties'] == {'summary': row['body']} and note_only['assertions'] == []
+    elected = until(leader)
+    before = call(elected, 'status')['commit']
+    status, note = api(elected, recall, writer)
+    after = call(elected, 'status')['commit']
+    assert status == 200 and after == before+1, (status, before, after, note)
+    assert note['kind'] == 'asserted' and note['mode'] == 'snapshot' and note['revision'] == assertion['revision']
+    assert note['facts'] == [{'validFrom': 25, 'validTo': 26, 'properties': {'summary': row['body']}}]
+    citation, = note['assertions']
+    assert (citation['validFrom'], citation['validTo']) == (25, 26)
+    assert (citation['values']['object'], citation['values']['source'], citation['values']['recordingRevision']) == (
+        'receipt-7', 'urn:evidence:signed-receipt', assertion['revision'])
+    request({**recall, 'classId': 'evidence'}, writer, 404)
+    assert request({**recall, 'at': 30}, writer)['assertions'] == []
+    write('secPolicy', key='recall-source-mask', value={
+        'effect': 'deny', 'action': 'read', 'subject': 'alice', 'table': 'OntologyAssertions',
+        'columns': ['source', 'recordingRevision']})
+    masked, = request(recall, writer)['assertions']
+    assert 'source' not in masked['values'] and 'recordingRevision' not in masked['values']
+    write('secPolicy', key='recall-source-mask', value=None)
+    write('secPolicy', key='recall-endpoint-mask', value={
+        'effect': 'deny', 'action': 'read', 'subject': 'alice', 'table': 'OntologyEndpointKeys',
+        'columns': ['entityKey'], 'where': {'field': 'entityKey', 'equals': 'receipt-7'}})
+    assert request(recall, writer)['assertions'] == []
+    write('secPolicy', key='recall-endpoint-mask', value=None)
+    write('secPolicy', key='recall-note-history-mask', value={
+        'effect': 'deny', 'action': 'history', 'subject': 'alice', 'table': legacy, 'columns': '*'})
+    hidden = request(recall, writer)
+    assert hidden['facts'] == [] and hidden['assertions'] == []
+    write('secPolicy', key='recall-note-history-mask', value=None)
+    write('secIdentity', subject='alice', value={'tenant': 'A', 'roles': ['writer']})
+    assert request(underlying, writer)['rows'][0]['values'] == row
+    request(recall, writer, 403)
+    print('PASS: one-fence ontology recall, adopted-time class binding, pinned source references and live policy redaction')

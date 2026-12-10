@@ -32,6 +32,11 @@ try {
     assert.notEqual(note.isError, true, JSON.stringify(note.content));
     const data = note.structuredContent;
     assert.equal(data.facts[0].properties.total['$raftdb.scalar/v1'].value, '0.10');
+    const beforeAdoption = await client.callTool({ name: 'recall', arguments: {
+      ...coordinates, revision: Number(process.env.RAFTDB_TEST_SCHEMA_REVISION) - 1,
+    } });
+    assert.equal(beforeAdoption.isError, true);
+    assert.equal(beforeAdoption.structuredContent, undefined);
     if (process.argv[2] === 'masked') {
       assert.deepEqual(data.assertions, []);
       assert.deepEqual(inferred.structuredContent.conclusions, []);

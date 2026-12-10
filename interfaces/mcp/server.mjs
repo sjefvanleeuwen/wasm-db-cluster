@@ -116,18 +116,7 @@ export function createMcpServer(createExecutor) {
       return traverse(args, run);
     });
   readTool('recall', 'Recall a note and its visible evidence assertions at one effective and recording point.',
-    argsRecall, async (args, run) => {
-      const schema = await getSchema(args, run);
-      const relationship = schema.relationships.find(rel => rel.id === args.evidencePredicate);
-      if (!relationship || relationship.source !== args.classId) throw new GatewayError(404);
-      const note = await readFacts(args, run, schema);
-      if (note.facts.length === 0) return { ...note, kind: 'asserted', assertions: [] };
-      const { assertions } = await traverse({
-        ...scopeOf(args), predicate: args.evidencePredicate, entity: args.key, direction: 'outgoing',
-        revision: note.revision, at: note.facts[0].validFrom,
-      }, run);
-      return { ...note, kind: 'asserted', assertions };
-    });
+    argsRecall, (args, run) => run({ op: 'ontologyRecall', ...args }));
   readTool('explain_inference', 'Return a derived relationship with the authorized premises of each proof.',
     argsTraverse, async (args, run) => {
       await getSchema(args, run);
