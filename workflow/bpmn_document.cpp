@@ -291,6 +291,11 @@ BpmnInspection BpmnBundle::inspect() const {
    auto issue=[&](const char* code,const char* reason) {
     result.diagnostics.push_back({address(file,node),code,reason});
    };
+   auto mapped_target=[&](xmlNode* association,const char* key) {
+    for (auto* child=association->children; child; child=child->next)
+     if (semantic(child,key)) return target_of(child,trim_space(content(child)));
+    return target_of(association,property(association,key));
+   };
    const auto choreography_activity=[](xmlNode* candidate) {
     return semantic(candidate,"choreographyTask") || semantic(candidate,"subChoreography") || semantic(candidate,"callChoreography");
    };
@@ -348,13 +353,8 @@ BpmnInspection BpmnBundle::inspect() const {
      std::set<xmlNode*> inner_roles, outer_roles;
      for (auto* association=node->children; association; association=association->next) {
       if (!semantic(association,"participantAssociation")) continue;
-      auto linked_participant=[&](const char* key) {
-       for (auto* child=association->children; child; child=child->next)
-        if (semantic(child,key)) return target_of(child,trim_space(content(child)));
-       return target_of(association,property(association,key));
-      };
-      auto* inner=linked_participant("innerParticipantRef");
-      auto* outer=linked_participant("outerParticipantRef");
+      auto* inner=mapped_target(association,"innerParticipantRef");
+      auto* outer=mapped_target(association,"outerParticipantRef");
       if (!semantic(inner,"participant") || inner->parent!=called || !participants.count(outer) ||
           !inner_roles.insert(inner).second || !outer_roles.insert(outer).second ||
           (called_initiator && (inner==called_initiator)!=(outer==initiator))) {
@@ -378,6 +378,51 @@ BpmnInspection BpmnBundle::inspect() const {
          !collaboration_children.count(reinterpret_cast<const char*>(child->name))) {
       issue("invalid-global-choreography-content","A reusable choreography task cannot contain flow elements");
       break;
+     }
+    }
+   }
+   if (semantic(node,"collaboration")) {
+    std::set<xmlNode*> included;
+    std::map<xmlNode*,xmlNode*> pool_mappings;
+    for (auto* ref=node->children; ref; ref=ref->next) {
+     if (!semantic(ref,"choreographyRef")) continue;
+     auto* target=target_of(ref,trim_space(content(ref)));
+     if (!semantic(target,"choreography") || !included.insert(target).second)
+      issue("invalid-collaboration-choreography","Reference each included choreography once");
+    }
+    for (auto* link=node->children; link; link=link->next) {
+     if (!semantic(link,"participantAssociation")) continue;
+     auto* inner=mapped_target(link,"innerParticipantRef");
+     if (!semantic(inner,"participant") || !semantic(inner->parent,"choreography")) continue;
+     auto* outer=mapped_target(link,"outerParticipantRef");
+     if (!included.count(inner->parent) || !semantic(outer,"participant") || outer->parent!=node ||
+         !pool_mappings.emplace(inner,outer).second)
+      issue("invalid-collaboration-participant-mapping","Map a participant of an included choreography once to a pool of the collaboration");
+    }
+    auto pool_of=[&](xmlNode* endpoint)->xmlNode* {
+     if (semantic(endpoint,"participant") && endpoint->parent==node) return endpoint;
+     while (endpoint && !semantic(endpoint,"process")) endpoint=endpoint->parent;
+     if (endpoint) for (auto* pool=node->children; pool; pool=pool->next)
+      if (semantic(pool,"participant") && target_of(pool,property(pool,"processRef"))==endpoint) return pool;
+     return nullptr;
+    };
+    for (auto* link=node->children; link; link=link->next) {
+     if (!semantic(link,"messageFlowAssociation")) continue;
+     const auto inner_address=resolve(file,link,property(link,"innerMessageFlowRef"),true);
+     auto* inner=inner_address ? element(inner_address->file,inner_address->id) : nullptr;
+     auto* outer=mapped_target(link,"outerMessageFlowRef");
+     if (!semantic(inner,"messageFlow") || !included.count(inner->parent) || !semantic(outer,"messageFlow") || outer->parent!=node) {
+      issue("invalid-collaboration-message-mapping","Map a message flow in an included choreography to a message flow of the collaboration");
+      continue;
+     }
+     for (const char* direction:{"sourceRef","targetRef"}) {
+      const auto inner_endpoint=resolve(inner_address->file,inner,property(inner,direction),true);
+      if (!inner_endpoint) continue;
+      const auto found=pool_mappings.find(element(inner_endpoint->file,inner_endpoint->id));
+      if (found!=pool_mappings.end() && found->second!=pool_of(target_of(outer,property(outer,direction)))) {
+       issue("invalid-collaboration-message-mapping","The mapped message direction must match the mapped pools");
+       break;
+      }
      }
     }
    }

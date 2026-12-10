@@ -52,6 +52,20 @@
     <aside aria-label="Element properties">
       <section id="authoring" hidden aria-label="Authoring">
         <h2>Authoring</h2>
+        <details id="collaboration-choreography" hidden>
+          <summary>Choreography in collaboration</summary>
+          <form id="attach-choreography">
+            <label>Choreography <select id="collaboration-choreography-choice"></select></label>
+            <button type="submit" id="attach-choreography-button">Include choreography</button>
+          </form>
+          <form id="map-choreography" hidden>
+            <label>Mapping <select id="choreography-mapping-kind"><option value="participant">Participant</option>
+              <option value="message">Message flow</option></select></label>
+            <label>Choreography element <select id="choreography-mapping-inner"></select></label>
+            <label>Collaboration element <select id="choreography-mapping-outer"></select></label>
+            <button type="submit" id="map-choreography-button">Apply mapping</button>
+          </form>
+        </details>
         <details open>
           <summary>Add element</summary>
           <form id="shape-maker">

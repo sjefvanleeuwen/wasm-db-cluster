@@ -170,6 +170,19 @@ int main(int argc,char** argv) {
   check(exported_calls.inspect().diagnostics.empty() && exported_calls.xml_documents().at("booking.bpmn").find("Retain participant contract")!=std::string::npos,
         "Call interchange must preserve the library import and opaque content on a participant mapping");
 
+  auto combined=BpmnBundle::read(choreography_path.parent_path()/"combined-choreography.bpmn","combined-v1");
+  const auto combined_model=combined.inspect();
+  const std::string combined_file="combined-choreography.bpmn";
+  check(combined_model.diagnostics.empty() &&
+        resolves(combined_model,combined_file,"DeliveryCollaboration","choreographyRef",combined_file,"Delivery") &&
+        resolves(combined_model,combined_file,"SenderMapping","innerParticipantRef",combined_file,"SenderRole") &&
+        resolves(combined_model,combined_file,"RequestMapping","outerMessageFlowRef",combined_file,"OuterRequest"),
+        "A combined view must link its choreography, participant mappings and message-flow mappings");
+  combined.set_reference(combined_file,"OuterRequest","sourceRef","CarrierPool");
+  combined.set_reference(combined_file,"OuterRequest","targetRef","SenderPool");
+  check(has_issue(combined.inspect().diagnostics,"DeliveryCollaboration","invalid-collaboration-message-mapping"),
+        "A mapped message may not reverse the direction of its choreography exchange");
+
   std::cout<<"PASS: native BPMN document export, local imports, ID and QName resolution, DI and extensions, and draft versus deployment\n";
  } catch (const std::exception& e) {
   std::cerr<<e.what()<<'\n';

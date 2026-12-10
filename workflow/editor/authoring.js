@@ -89,6 +89,145 @@ const BpmnEditorAuthoring = (() => {
     return { plane, scope: readRef(document, plane, 'bpmnElement') };
   }
 
+  function linkedChoreographies(document, collaboration) {
+    return children(collaboration, MODEL, 'choreographyRef').map(ref => resolve(document, ref, ref.textContent))
+      .filter(model => local(model, 'choreography'));
+  }
+
+  function choreographyCollaboration(document, diagramIndex) {
+    const { scope } = diagramScope(document, diagramIndex);
+    return local(scope, 'collaboration') ? scope : null;
+  }
+
+  function choreographyChoices(document, collaboration) {
+    const linked = new Set(linkedChoreographies(document, collaboration));
+    return rootNodes(document, 'choreography').map(node => [indexId(node), semanticName(node), linked.has(node)]);
+  }
+
+  function copyChoreographyDiagram(document, targetPlane, choreographyModel) {
+    const source = document.diagrams.map(diagram => child(diagram, BPMNDI, 'BPMNPlane')).find(plane =>
+      readRef(document, plane, 'bpmnElement') === choreographyModel);
+    if (!source) return;
+    const drawn = [...source.children].filter(element => element.namespaceURI === BPMNDI &&
+      ['BPMNShape', 'BPMNEdge'].includes(element.localName));
+    const offset = [...targetPlane.children].map(element => bounds(child(element, DC, 'Bounds'))).filter(Boolean)
+      .reduce((right, box) => Math.max(right, box.x + box.width + 54), 0);
+    const ids = new Map();
+    const copies = drawn.map(element => {
+      const copy = element.cloneNode(true);
+      const id = makeId(document, copy.localName);
+      ids.set(indexId(element), id);
+      copy.setAttribute('id', id);
+      targetPlane.appendChild(copy);
+      for (const child of copy.querySelectorAll('[id]')) {
+        if (![BPMNDI, DI, DC].includes(child.namespaceURI)) continue;
+        const fresh = makeId(document, child.localName);
+        ids.set(indexId(child), fresh);
+        child.setAttribute('id', fresh);
+      }
+      return copy;
+    });
+    for (const copy of copies) {
+      for (const attributeName of ['choreographyActivityShape', 'sourceElement', 'targetElement']) {
+        const reference = BpmnEditorDocument.localDiReference(document, copy, attribute(copy, attributeName));
+        if (ids.has(reference)) copy.setAttribute(attributeName, ids.get(reference));
+      }
+      for (const geometry of [...copy.getElementsByTagNameNS(DC, 'Bounds'), ...children(copy, DI, 'waypoint')]) {
+        const x = attribute(geometry, 'x');
+        if (x && Number.isFinite(Number(x))) setNumbers(geometry, { x: Number(x) + offset });
+      }
+    }
+  }
+
+  function attachChoreography(document, diagramIndex, reference) {
+    const { plane, scope } = diagramScope(document, diagramIndex);
+    if (!local(scope, 'collaboration')) throw new Error('Open a collaboration diagram to include a choreography.');
+    const model = reference === '@new' ? addModel(document, document.xml.documentElement, 'choreography', { name: 'Choreography' })
+      : document.index.get(reference);
+    if (!local(model, 'choreography')) throw new Error('Choose a choreography to include.');
+    if (linkedChoreographies(document, scope).includes(model)) throw new Error('This choreography is already included.');
+    const ref = create(scope, MODEL, 'bpmn', 'choreographyRef');
+    ref.textContent = indexId(model);
+    scope.insertBefore(ref, child(scope, MODEL, 'conversationLink') ?? null);
+    copyChoreographyDiagram(document, plane, model);
+    changed(document);
+  }
+
+  const choreographyMappings = {
+    participant: ['participantAssociation', 'innerParticipantRef', 'outerParticipantRef', 'participant'],
+    message: ['messageFlowAssociation', 'innerMessageFlowRef', 'outerMessageFlowRef', 'messageFlow']
+  };
+
+  function choreographyMappingTarget(document, association, key) {
+    const ref = child(association, MODEL, key);
+    return ref ? resolve(document, ref, ref.textContent) : readRef(document, association, key);
+  }
+
+  function choreographyMappingOptions(document, collaboration, reference, kind) {
+    const [type, innerRef, outerRef, elementType] = choreographyMappings[kind];
+    const model = linkedChoreographies(document, collaboration).find(node => indexId(node) === reference);
+    const choices = owner => children(owner, MODEL, elementType).map(node =>
+      [indexId(node), attribute(node, 'name') || attribute(readRef(document, node, 'messageRef'), 'name') || indexId(node)]);
+    const pairs = children(collaboration, MODEL, type).map(association => {
+      const inner = choreographyMappingTarget(document, association, innerRef);
+      const outer = choreographyMappingTarget(document, association, outerRef);
+      return inner?.parentElement === model && outer?.parentElement === collaboration ? [indexId(inner), indexId(outer)] : null;
+    }).filter(Boolean);
+    return { inner: choices(model), outer: choices(collaboration), pairs };
+  }
+
+  function mappedChoreographyEndpoints(document, collaboration, inner, outer) {
+    return ['sourceRef', 'targetRef'].map(key => [indexId(readRef(document, inner, key)),
+      indexId(participantFor(document, collaboration, readRef(document, outer, key)))]);
+  }
+
+  function setChoreographyMapping(document, collaboration, reference, kind, innerId, outerId, entries) {
+    const [type, innerRef, outerRef] = choreographyMappings[kind];
+    const { inner, outer, pairs } = choreographyMappingOptions(document, collaboration, reference, kind);
+    if (!inner.some(([id]) => id === innerId) || outerId && !outer.some(([id]) => id === outerId))
+      throw new Error('Choose a choreography element and a matching collaboration element.');
+    if (pairs.some(([inner, outer]) => outer === outerId && inner !== innerId))
+      throw new Error('Choose a collaboration element that is not already mapped in this choreography.');
+    const model = document.index.get(innerId);
+    const target = document.index.get(outerId);
+    if (kind === 'message' && target) {
+      const { pairs } = choreographyMappingOptions(document, collaboration, reference, 'participant');
+      const participants = new Map(pairs);
+      if (mappedChoreographyEndpoints(document, collaboration, model, target).some(([party, pool]) =>
+        participants.has(party) && participants.get(party) !== pool)) throw new Error('The message direction must match the mapped pools.');
+    }
+    if (kind === 'participant' && target) {
+      const { pairs } = choreographyMappingOptions(document, collaboration, reference, 'message');
+      for (const [inner, outer] of pairs) {
+        const endpoints = mappedChoreographyEndpoints(document, collaboration, document.index.get(inner), document.index.get(outer));
+        if (endpoints.some(([party, pool]) => party === innerId && pool !== outerId))
+          throw new Error('Remove the conflicting message mapping before changing this pool.');
+      }
+    }
+    const existing = children(collaboration, MODEL, type).find(association => choreographyMappingTarget(document, association, innerRef) === model);
+    if (!outerId) existing?.remove();
+    else {
+      const association = existing ?? addModel(document, collaboration, type, {});
+      if (!existing) {
+        const after = ['correlationKey', 'choreographyRef', 'conversationLink'];
+        if (kind === 'participant') after.unshift('messageFlowAssociation');
+        const next = [...collaboration.children].find(node => node.namespaceURI === MODEL && after.includes(node.localName));
+        collaboration.insertBefore(association, next ?? null);
+      }
+      for (const [key, value] of [[innerRef, innerId], [outerRef, outerId]]) {
+        const ref = child(association, MODEL, key);
+        const previous = choreographyMappingTarget(document, association, key);
+        if (indexId(previous) === value) continue;
+        if (kind === 'message') association.setAttribute(key, value);
+        else if (ref) ref.textContent = value;
+        else if (association.hasAttribute(key)) association.setAttribute(key, value);
+        else association.appendChild(create(association, MODEL, 'bpmn', key)).textContent = value;
+      }
+      if (kind === 'message') routeMappedChoreographyMessage(document, model, target, entries);
+    }
+    changed(document);
+  }
+
   async function newDocument(kind, path) {
     const id = `${kind[0].toUpperCase()}${kind.slice(1)}_1`;
     const source = `<?xml version="1.0" encoding="UTF-8"?>
@@ -192,6 +331,13 @@ const BpmnEditorAuthoring = (() => {
         .map(entry => [entry.id, semanticName(entry.model)])];
     }
     const choices = [];
+    if (local(scope, 'collaboration') && choreographyPalette.has(shapeKind)) {
+      const linked = linkedChoreographies(document, scope);
+      choices.push(...linked.map(model => [indexId(model), semanticName(model)]),
+        ...entries.filter(entry => choreography.expanded(entry) && linked.some(model => model.contains(entry.model)))
+          .map(entry => [entry.id, semanticName(entry.model)]));
+    }
+    if (choreographyTypes.has(shapeKind)) return choices;
     if (local(scope, 'process') || isSubProcess(scope) || (isCollaboration(scope) && artifacts.has(shapeKind)))
       choices.push([indexId(scope), semanticName(scope)]);
     for (const entry of entries) {
@@ -212,13 +358,14 @@ const BpmnEditorAuthoring = (() => {
     const { scope } = diagramScope(document, diagramIndex);
     if (choreography.isScope(scope)) return Object.entries(types).filter(([type]) => choreographyPalette.has(type));
     if (local(scope, 'globalConversation')) return [['participant', types.participant]];
-    if (isCollaboration(scope)) return Object.entries(types).filter(([type]) => !choreographyTypes.has(type));
+    if (isCollaboration(scope)) return Object.entries(types).filter(([type]) => !choreographyTypes.has(type) ||
+      linkedChoreographies(document, scope).length);
     if (local(scope, 'process') || isSubProcess(scope)) return Object.entries(types).filter(([type]) =>
       type !== 'participant' && !choreographyTypes.has(type) && !conversations.has(type));
     return [];
   }
 
-  function positionFor(container, entries, width, height) {
+  function positionFor(container, entries, width, height, origin) {
     const outer = container ? bounds(container.geometry) : null;
     const subChoreography = choreography.isSub(container?.model);
     const containerBounds = subChoreography ? choreography.contentBounds(container) : outer;
@@ -227,8 +374,8 @@ const BpmnEditorAuthoring = (() => {
     const laneMembers = local(parentModel, 'lane') ? new Set(directLaneIds(parentModel)) : null;
     const occupied = entries.filter(entry => entry.kind === 'shape' &&
       (!container || entry.model.parentElement === parentModel || laneMembers?.has(entry.id))).map(entry => bounds(entry.geometry));
-    const x0 = containerBounds ? containerBounds.x + (isHorizontal(container) ? 54 : 24) : 50;
-    const y0 = containerBounds ? containerBounds.y + (isHorizontal(container) ? 24 : 54) : 70;
+    const x0 = containerBounds ? containerBounds.x + (isHorizontal(container) ? 54 : 24) : origin?.x ?? 50;
+    const y0 = containerBounds ? containerBounds.y + (isHorizontal(container) ? 24 : 54) : origin?.y ?? 70;
     const columns = containerBounds ? Math.max(1, Math.floor((containerBounds.width - 56) / 145)) : 5;
     for (let i = 0; ; i += 1) {
       const x = x0 + (i % columns) * 145;
@@ -405,10 +552,11 @@ const BpmnEditorAuthoring = (() => {
       const model = addModel(document, scope, type, { name: label });
       const shape = addDi(document, plane, model, 'BPMNShape', plane.firstElementChild);
       shape.setAttribute('isHorizontal', 'true');
+      const gap = linkedChoreographies(document, scope).length ? 164 : 92;
       const last = entries.filter(entry => local(entry.model, 'participant'))
         .reduce((bottom, entry) => {
           const box = bounds(entry.geometry);
-          return Math.max(bottom, box.y + box.height + 92);
+          return Math.max(bottom, box.y + box.height + gap);
         }, 42);
       setNumbers(shape.appendChild(create(shape, DC, 'dc', 'Bounds')), { x: 42, y: last, width, height });
       changed(document);
@@ -452,8 +600,11 @@ const BpmnEditorAuthoring = (() => {
     if (choreography.isSub(model)) {
       shape.setAttribute('isExpanded', type === 'expandedSubChoreography' ? 'true' : 'false');
     }
+    const upperPool = local(scope, 'collaboration') && local(modelParent, 'choreography') &&
+      entries.filter(entry => local(entry.model, 'participant')).map(entry => bounds(entry.geometry)).sort((a, b) => a.y - b.y)[0];
+    const origin = upperPool ? { x: upperPool.x + 54, y: upperPool.y + upperPool.height + 16 } : undefined;
     const box = type === 'group' ? groupPosition(entries, container)
-      : conversations.has(type) ? conversationPosition(entries, width, height) : positionFor(container, entries, width, height);
+      : conversations.has(type) ? conversationPosition(entries, width, height) : positionFor(container, entries, width, height, origin);
     const geometry = shape.appendChild(create(shape, DC, 'dc', 'Bounds'));
     setNumbers(geometry, box);
     if (choreography.isActivity(model)) choreography.initialize({ document, model, element: shape, geometry }, { addModel, addDi });
@@ -517,6 +668,21 @@ const BpmnEditorAuthoring = (() => {
     }
     const targetCenter = { x: target.x + target.width / 2, y: target.y + target.height / 2 };
     return [endpoint(from.model.localName, source, targetCenter), endpoint(to.model.localName, target, sourceCenter)];
+  }
+
+  function routeMappedChoreographyMessage(document, inner, outer, entries) {
+    const edge = entries.find(entry => entry.model === outer && entry.kind === 'edge');
+    if (!edge || edge.geometry.length !== 2) return;
+    const activity = entries.find(entry => choreography.isTask(entry.model) && children(entry.model, MODEL, 'messageFlowRef')
+      .some(ref => resolve(document, ref, ref.textContent) === inner));
+    const [source, target] = ['sourceRef', 'targetRef'].map(key => entries.find(entry => entry.model === readRef(document, outer, key)));
+    if (!activity || !source || !target) return;
+    const first = route(source, activity);
+    const last = route(activity, target);
+    setNumbers(edge.geometry[0], first[0]);
+    setNumbers(edge.geometry[1], last[1]);
+    BpmnEditorDocument.insertWaypoint(edge, 1, first[1]);
+    BpmnEditorDocument.insertWaypoint(edge, 2, last[0]);
   }
 
   function moveShape(document, entry, value, entries, selected) {
@@ -789,10 +955,15 @@ const BpmnEditorAuthoring = (() => {
           node.localName === 'BPMNEdge' && ['sourceElement', 'targetElement'].some(key => removedShapes.has(diReference(node, key))))) {
         cleanup.push(node.localName === 'BPMNPlane' ? node.parentElement : node);
       } else if (node.namespaceURI === MODEL) {
+        if (local(node.parentElement, 'collaboration') && ['participantAssociation', 'messageFlowAssociation'].includes(node.localName)) {
+          const keys = node.localName === 'participantAssociation' ? ['innerParticipantRef', 'outerParticipantRef']
+            : ['innerMessageFlowRef', 'outerMessageFlowRef'];
+          if (keys.some(key => removed.has(choreographyMappingTarget(document, node, key)))) cleanup.push(node);
+        }
         const target = removableReferences.has(node.localName) && resolve(document, node, node.textContent);
         if (removed.has(target)) cleanup.push(node);
         if (['innerParticipantRef', 'outerParticipantRef'].includes(node.localName) &&
-            removed.has(resolve(document, node, node.textContent)) && !membership.includes(node.parentElement))
+            removed.has(resolve(document, node, node.textContent)) && !membership.includes(node.parentElement) && !cleanup.includes(node.parentElement))
           throw new Error('A call conversation mapping still references this participant.');
         for (const { localName, namespaceURI, value } of node.attributes) {
           if (namespaceURI || !dependentReferences.has(localName) || !removed.has(resolve(document, node, value))) continue;
@@ -1013,6 +1184,7 @@ const BpmnEditorAuthoring = (() => {
   }
 
   return { newDocument, palette, scopes, addShape, moveShape, addConnection, availableProcesses, participantProcess,
+    choreographyCollaboration, choreographyChoices, attachChoreography, choreographyMappingOptions, setChoreographyMapping,
     verifyPoolChange, setPool, deletion, verifyCalledElement, dataStores, setDataStore, sequenceProperties, verifySequenceProperties,
     setSequenceProperties, verifyEventGateway, setEventGateway, verifyGatewayDirection, messages, setMessage, isActivity: model => activities.has(model?.localName),
     loopType, setLoop, setDocumentation, isConversation, incompleteConversations, verifyCalledCollaboration,

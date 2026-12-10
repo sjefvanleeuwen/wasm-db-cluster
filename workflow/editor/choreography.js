@@ -60,9 +60,11 @@ const BpmnEditorChoreography = (() => {
     const exchange = isGlobal(target) && globalExchange(entry, target);
     const first = exchange ? exchange.first : flows.find(flow => flow && sent(flow) === initiating);
     const second = exchange ? exchange.second : flows.find(flow => flow && sent(flow) !== initiating);
-    const shown = participant => ['true', '1'].includes(attribute(
-      bands.find(band => band.model === participant)?.element, 'isMessageVisible'));
-    return { bands, participants, top, bottom, initiating, flows, first, second, shown, target, exchange };
+    const linkedMessages = children(entry.collaboration, MODEL, 'messageFlowAssociation')
+      .map(link => member(document, link, 'innerMessageFlowRef')).filter(Boolean);
+    const visible = participant => ['true', '1'].includes(attribute(bands.find(band => band.model === participant)?.element, 'isMessageVisible'));
+    const shown = participant => visible(participant) && !linkedMessages.includes(participant === initiating ? first : second);
+    return { bands, participants, top, bottom, initiating, flows, first, second, visible, shown, target, exchange };
   }
 
   function fields(entry) {
@@ -72,8 +74,8 @@ const BpmnEditorChoreography = (() => {
     const display = flow => attribute(member(document, flow, 'messageRef'), 'name') || attribute(flow, 'name');
     return { participants, top: current.top, bottom: current.bottom, initiating: current.initiating,
       request: display(current.first), response: display(current.second), responsePresent: Boolean(current.second),
-      requestVisible: current.shown(current.initiating),
-      responseVisible: current.shown(current.initiating === current.top ? current.bottom : current.top),
+      requestVisible: current.visible(current.initiating),
+      responseVisible: current.visible(current.initiating === current.top ? current.bottom : current.top),
       loop: attribute(model, 'loopType') || 'None', newAllowed: !isSub(model.parentElement) };
   }
 
@@ -439,12 +441,14 @@ const BpmnEditorChoreography = (() => {
     const rect = { ...current, x: current.x + offset.x, y: current.y + offset.y };
     const sender = state.initiating === band.model;
     const flow = sender ? state.first : state.second;
-    const badge = ['true', '1'].includes(attribute(band.element, 'isMessageVisible')) && flow;
+    const badge = state.shown(band.model) && flow;
     const label = bounds(band.labelBounds);
     const note = label ? { ...label, x: label.x + offset.x, y: label.y + offset.y } : rect;
     const ink = svg('g', { 'data-participant-band': id(band.model), 'data-initiating': String(sender), 'clip-path': `url(#${clipId})` });
-    ink.append(svg('rect', { ...rect, class: sender ? 'choreography-band' : 'choreography-band responding' }),
-      centerText(svg, name(band.model), note, 'choreography-participant-label'));
+    ink.append(svg('rect', { ...rect, class: sender ? 'choreography-band' : 'choreography-band responding' }));
+    const inPool = children(band.collaboration, MODEL, 'participantAssociation').some(link =>
+      participantLink(band, link, 'innerParticipantRef') === band.model && participantLink(band, link, 'outerParticipantRef'));
+    if (!inPool) ink.append(centerText(svg, name(band.model), note, 'choreography-participant-label'));
     if (Number(attribute(child(band.model, MODEL, 'participantMultiplicity'), 'maximum')) > 1) {
       const x = rect.x + rect.width / 2, y = rect.y + rect.height - 3;
       const path = [-3, 0, 3].map(dx => `M ${x + dx},${y - 5} v 5`).join(' ');

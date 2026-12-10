@@ -10,4 +10,6 @@
 
 `choreography-calls/booking.bpmn` calls a reusable task in a separate `library.bpmn`. The bundle uses qualified references to the callee and its participants, and includes a second full choreography as an alternate target. The caller has explicit band and label bounds and an extension on one participant mapping.
 
+`combined-choreography.bpmn` shows the same delivery task in a standalone choreography and in a collaboration between two pools. It includes participant and message-flow associations and a four-waypoint route through the activity. A third diagram provides an empty collaboration for copying the standalone notation.
+
 `chor-js/oneTask.bpmn` is copied byte for byte from the chor-js 0.7.1 test resources at revision `0de67c1f5fd53ff1a34b0491dc6b0b4bcd75f111`. It includes a two-message exchange whose return flow is listed first in XML. [Upstream fixture](https://github.com/bptlab/chor-js/blob/0de67c1f5fd53ff1a34b0491dc6b0b4bcd75f111/test/resources/oneTask.bpmn) · [MIT license](chor-js/LICENSE)

@@ -349,6 +349,84 @@ test('edit imported choreography call mappings and preserve QName and band geome
   assert.match(await download(page), /calledChoreographyRef="library:Tracking"/);
 });
 
+test('exchange a combined choreography, pools, and mapped message route', async t => {
+  const page = await openEditor(t);
+  await page.locator('#new-type').selectOption('collaboration');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await page.getByText('Choreography in collaboration', { exact: true }).click();
+  await page.getByRole('button', { name: 'Include choreography' }).click();
+  for (const name of ['Sender pool', 'Carrier pool']) {
+    await addElement(page, 'participant');
+    await page.locator('[name="label"]').fill(name);
+    await page.getByRole('button', { name: 'Apply changes' }).click();
+  }
+  await addElement(page, 'choreographyTask', 'choreography_1');
+  const task = page.locator('[data-bpmn-id="choreographyTask_1"]');
+  assert.equal(await task.locator('.choreography-participant-label').count(), 2);
+  assert.equal(await task.locator('[data-choreography-message]').count(), 1);
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'messageFlow', 'participant_1', 'participant_2');
+  await connect(page, 'messageFlow', 'participant_2', 'participant_1');
+  const mapping = async (inner, outer) => {
+    await page.locator('#choreography-mapping-inner').selectOption(inner);
+    await page.locator('#choreography-mapping-outer').selectOption(outer);
+    await page.getByRole('button', { name: 'Apply mapping' }).click();
+  };
+  await mapping('participant_3', 'participant_1');
+  await mapping('participant_4', 'participant_2');
+  assert.equal(await task.locator('.choreography-participant-label').count(), 0);
+  await page.locator('#choreography-mapping-kind').selectOption('message');
+  await mapping('messageFlow_1', 'messageFlow_3');
+  await page.getByRole('status').filter({ hasText: 'The message direction must match the mapped pools.' }).waitFor();
+  await mapping('messageFlow_1', 'messageFlow_2');
+  assert.equal(await task.locator('[data-choreography-message]').count(), 0);
+  const edge = page.locator('[data-bpmn-id="messageFlow_2"] .edge');
+  assert.equal(await edge.evaluate(line => line.points.numberOfItems), 4);
+  const before = await edge.getAttribute('points');
+  await task.locator('.shape').click();
+  await page.locator('[name="shape-x"]').fill('210');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  assert.notEqual(await edge.getAttribute('points'), before);
+  const xml = await download(page);
+  const { BpmnModdle } = await import('bpmn-moddle');
+  const moddle = new BpmnModdle({ bpmn: await bpmnSchemaParticipantDescriptor() });
+  const { rootElement, warnings } = await moddle.fromXML(xml);
+  assert.deepEqual(warnings, []);
+  const collaboration = rootElement.rootElements.find(node => node.$type === 'bpmn:Collaboration');
+  assert.equal(collaboration.choreographyRef[0].id, 'choreography_1');
+  assert.deepEqual(collaboration.participantAssociations.map(pair => [pair.innerParticipantRef.id, pair.outerParticipantRef.id]),
+    [['participant_3', 'participant_1'], ['participant_4', 'participant_2']]);
+  assert.deepEqual(collaboration.messageFlowAssociations.map(pair => [pair.innerMessageFlowRef.id, pair.outerMessageFlowRef.id]),
+    [['messageFlow_1', 'messageFlow_2']]);
+  const { plane } = rootElement.diagrams[0];
+  assert.ok(plane.planeElement.some(element => element.bpmnElement?.id === 'choreographyTask_1'));
+  assert.equal(plane.planeElement.find(element => element.bpmnElement?.id === 'messageFlow_2').waypoint.length, 4);
+  const independent = await moddle.toXML(rootElement, { format: true });
+  await page.locator('#open-file').setInputFiles({ name: 'combined-roundtrip.bpmn', mimeType: 'application/xml', buffer: Buffer.from(independent.xml) });
+  await task.locator('.shape').waitFor();
+  assert.equal(await task.locator('.choreography-participant-label').count(), 0);
+  assert.equal(await edge.evaluate(line => line.points.numberOfItems), 4);
+
+  await page.locator('#open-file').setInputFiles(path.join(__dirname, 'fixtures', 'combined-choreography.bpmn'));
+  await page.locator('#diagram').selectOption({ label: 'Another collaboration' });
+  await page.locator('#collaboration-choreography-choice').selectOption('Delivery');
+  await page.getByRole('button', { name: 'Include choreography' }).click();
+  const copied = page.locator('[data-bpmn-id="AskDelivery"]');
+  assert.equal(await copied.locator('[data-participant-band]').count(), 2);
+  assert.equal(await copied.locator('[data-choreography-message]').count(), 1);
+  const copy = await download(page);
+  const parsedCopy = await moddle.fromXML(copy);
+  assert.deepEqual(parsedCopy.warnings, []);
+  const allDi = parsedCopy.rootElement.diagrams.flatMap(diagram => [diagram.plane, ...diagram.plane.planeElement]);
+  assert.equal(new Set(allDi.map(node => node.id)).size, allDi.length);
+  const attachedPlane = allDi.find(node => node.id === 'OtherPlane');
+  const copiedBand = attachedPlane.planeElement.find(node => node.bpmnElement?.id === 'SenderRole');
+  assert.deepEqual([copiedBand.label.bounds.x, copiedBand.label.bounds.y, copiedBand.label.bounds.width, copiedBand.label.bounds.height],
+    [229, 122, 122, 18]);
+  assert.notEqual(copiedBand.label.id, 'StandaloneBandLabel');
+  assert.equal(copiedBand.choreographyActivityShape.bpmnElement.id, 'AskDelivery');
+});
+
 test('author expanded and collapsed sub-choreography with scoped participants and nested tasks', async t => {
   const page = await openEditor(t);
   await page.locator('#new-type').selectOption('choreography');

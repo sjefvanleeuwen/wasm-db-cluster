@@ -736,6 +736,7 @@
   }
 
   function authoringControls() {
+    fillCollaborationChoreographies();
     const diagramIndex = Number(diagramPicker.value);
     const palette = authoring.palette(current, diagramIndex);
     const previousKind = shapeKind.value;
@@ -747,6 +748,38 @@
     for (const picker of [edgeSource, edgeTarget])
       picker.replaceChildren(option('', 'Select an element'), ...shapes.map(([index, label]) => option(index, label)));
     control('authoring').hidden = !palette.length;
+  }
+
+  function fillCollaborationChoreographies() {
+    const collaboration = authoring.choreographyCollaboration(current, Number(diagramPicker.value));
+    control('collaboration-choreography').hidden = !collaboration;
+    if (!collaboration) return;
+    const select = control('collaboration-choreography-choice');
+    const previous = select.value;
+    const choices = authoring.choreographyChoices(current, collaboration);
+    select.replaceChildren(...choices.map(([id, name]) => option(id, name)), option('@new', 'Create a choreography'));
+    if (choices.some(([id]) => id === previous)) select.value = previous;
+    else if (choices.some(([, , linked]) => linked)) select.value = choices.find(([, , linked]) => linked)[0];
+    fillChoreographyMapping();
+  }
+
+  function fillChoreographyMapping() {
+    const collaboration = authoring.choreographyCollaboration(current, Number(diagramPicker.value));
+    const reference = control('collaboration-choreography-choice').value;
+    const linked = authoring.choreographyChoices(current, collaboration).some(([id, , linked]) => reference === id && linked);
+    control('map-choreography').hidden = !linked;
+    control('attach-choreography-button').disabled = linked;
+    if (!linked) return;
+    const kind = control('choreography-mapping-kind').value;
+    const options = authoring.choreographyMappingOptions(current, collaboration, reference, kind);
+    const inner = control('choreography-mapping-inner');
+    const old = inner.value;
+    inner.replaceChildren(...options.inner.map(([id, name]) => option(id, name)));
+    if (options.inner.some(([id]) => id === old)) inner.value = old;
+    const outer = control('choreography-mapping-outer');
+    outer.replaceChildren(option('', 'Unmapped'), ...options.outer.map(([id, name]) => option(id, name)));
+    outer.value = options.pairs.find(([id]) => id === inner.value)?.[1] ?? '';
+    control('map-choreography-button').disabled = !inner.value;
   }
 
   function refreshScopes() {
@@ -1111,6 +1144,28 @@
     control('global-choreography-fields').hidden = !field('edit-global-choreography').checked;
   });
   shapeKind.addEventListener('change', refreshScopes);
+  for (const id of ['collaboration-choreography-choice', 'choreography-mapping-kind', 'choreography-mapping-inner'])
+    control(id).addEventListener('change', fillChoreographyMapping);
+  control('attach-choreography').addEventListener('submit', event => {
+    event.preventDefault();
+    try {
+      authoring.attachChoreography(current, Number(diagramPicker.value), control('collaboration-choreography-choice').value);
+      openDiagram();
+    } catch (error) {
+      status(error.message);
+    }
+  });
+  control('map-choreography').addEventListener('submit', event => {
+    event.preventDefault();
+    try {
+      const collaboration = authoring.choreographyCollaboration(current, Number(diagramPicker.value));
+      authoring.setChoreographyMapping(current, collaboration, control('collaboration-choreography-choice').value,
+        control('choreography-mapping-kind').value, control('choreography-mapping-inner').value, control('choreography-mapping-outer').value, entries);
+      openDiagram(entries[selection]?.id);
+    } catch (error) {
+      status(error.message);
+    }
+  });
   control('shape-maker').addEventListener('submit', event => {
     event.preventDefault();
     try {

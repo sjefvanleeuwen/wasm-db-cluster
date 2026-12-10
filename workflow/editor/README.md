@@ -31,6 +31,8 @@ Add a sub-choreography to group interactions. Use **Expand in this diagram** to 
 
 Add a **Call choreography** to reference a reusable task or a full choreography. Choose an existing definition in the document or one referenced by a QName in a local BPMN import. For a new **Reusable choreography task**, enter its name and initiating message. An optional return message follows the opposite direction. Map the called roles to the caller's participants. A local reusable task definition is shared by all calls that reference it. Use the same call inspector to edit its messages.
 
+In a collaboration diagram, open **Choreography in collaboration** to include a choreography from the document or create one. Choose the choreography in **In** when adding a task. Use **Mapping** to associate choreography participants with pools and choreography messages with collaboration message flows. When you map a newly drawn message flow to an atomic choreography task in the diagram, the editor routes it through that task. [Combined choreography modeling](MODELING-COVERAGE.md#w89-choreography-modeling)
+
 ## Browser and interchange tests
 
 ```sh

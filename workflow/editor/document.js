@@ -142,6 +142,8 @@ const BpmnEditorDocument = (() => {
   function diagram(document, index, documents) {
     const node = document.diagrams[index];
     const plane = child(node, BPMNDI, 'BPMNPlane');
+    const root = resolve(document, plane, attribute(plane, 'bpmnElement'));
+    const collaboration = root?.localName === 'collaboration' ? root : null;
     const entries = [];
     const bands = [];
     let skipped = 0;
@@ -161,7 +163,7 @@ const BpmnEditorDocument = (() => {
       const id = attribute(model, 'id');
       const label = child(element, BPMNDI, 'BPMNLabel');
       const labelBounds = child(label, DC, 'Bounds');
-      const base = { element, model, id, label, labelBounds, document, documents };
+      const base = { element, model, id, label, labelBounds, document, documents, collaboration };
       if (element.localName === 'BPMNShape') {
         const geometry = child(element, DC, 'Bounds');
         if (attribute(element, 'choreographyActivityShape') && model?.localName === 'participant' && bounds(geometry)) {
@@ -199,6 +201,10 @@ const BpmnEditorDocument = (() => {
     if (BOUNDS.every(key => previous[key] === value[key])) return;
     const dx = value.x - previous.x;
     const dy = value.y - previous.y;
+    const mappedMessages = new Set(children(entry.model, MODEL, 'messageFlowRef').map(ref => resolve(entry.document, ref, ref.textContent)));
+    const through = new Set(children(entry.collaboration, MODEL, 'messageFlowAssociation').filter(link =>
+      mappedMessages.has(resolve(entry.document, link, attribute(link, 'innerMessageFlowRef'))))
+      .map(link => resolve(entry.document, link, attribute(link, 'outerMessageFlowRef'))).filter(Boolean));
     for (const edge of entries) {
       if (edge.kind !== 'edge') continue;
       const [source, target] = routeEndpoints(edge.model);
@@ -209,6 +215,13 @@ const BpmnEditorDocument = (() => {
           x: value.x + (endpoint.x - previous.x) * value.width / previous.width,
           y: value.y + (endpoint.y - previous.y) * value.height / previous.height
         });
+      }
+      if (through.has(edge.model)) for (const waypoint of edge.geometry.slice(1, -1)) {
+        const anchor = point(waypoint);
+        if (anchor.x < previous.x - 0.1 || anchor.x > previous.x + previous.width + 0.1 ||
+            anchor.y < previous.y - 0.1 || anchor.y > previous.y + previous.height + 0.1) continue;
+        setNumbers(waypoint, { x: value.x + (anchor.x - previous.x) * value.width / previous.width,
+          y: value.y + (anchor.y - previous.y) * value.height / previous.height });
       }
     }
     for (const band of entry.bands ?? []) {
