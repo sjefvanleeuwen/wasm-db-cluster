@@ -203,7 +203,8 @@ class Translator {
     if(!start_.empty())unsupported(element,"Only one Message Start Event is supported");
     start_=id;
    }else if(is(element,"endEvent"))++ends;
-   else if(!is(element,"task")&&!is(element,"sendTask")&&!is(element,"intermediateCatchEvent")&&!gateway(element))
+   else if(!is(element,"task")&&!is(element,"sendTask")&&!is(element,"serviceTask")&&
+           !is(element,"intermediateCatchEvent")&&!gateway(element))
     unsupported(element,"Flow node is outside this BPEL profile");
    if(!graph_.emplace(id,Node{element,{},{}}).second)unsupported(element,"Duplicate flow node");
   }
@@ -264,8 +265,7 @@ class Translator {
   return false;
  }
 
- std::string partner(xmlNode* node,xmlNode* interface,const QName& port,const std::string& message,bool receiving) {
-  auto participant=owned_participant_;
+ std::string message_participant(xmlNode* node,const std::string& message,bool receiving) const {
   std::string external;
   for(auto* flow:messages_){
    const auto source=element_ref(flow,attr(flow,"sourceRef"));
@@ -278,7 +278,15 @@ class Translator {
   }
   if(external.empty()||external==owned_participant_||!participants_.count(external))
    unsupported(node,"Expected a message flow to an external participant");
-  if(!receiving)participant=external;
+  return external;
+ }
+
+ std::string partner(xmlNode* node,xmlNode* interface,const QName& port,const std::string& message,bool receiving,
+                     const std::string& response={}) {
+  const auto external=message_participant(node,message,receiving);
+  if(!response.empty()&&message_participant(node,response,true)!=external)
+   unsupported(node,"The service response must come from the request participant");
+  const auto& participant=receiving?owned_participant_:external;
   const auto found=participants_.find(participant);
   if(found==participants_.end()||!implements(found->second,interface))
    unsupported(node,"The participant must declare the operation interface");
@@ -310,7 +318,7 @@ class Translator {
   if(item_element(port,"itemSubjectRef")!=message.element||item_element(data_.at(data),"itemSubjectRef")!=message.element)
    unsupported(direction,"Data object and port types must match the WSDL message part");
   if(receiving)ready_data_.insert(data);
-  else if(!ready_data_.count(data))unsupported(direction,"The message input must be initialized by the start event");
+  else if(!ready_data_.count(data))unsupported(direction,"A prior activity must initialize the message input");
   return data_variables_.at(data);
  }
 
@@ -325,14 +333,43 @@ class Translator {
   prop(receiving?from:to,"part",part);
  }
 
+ std::string message_id(xmlNode* operation,const char* direction,const Message& wmessage) const {
+  auto* reference=one(operation,model,direction);
+  const auto id=element_ref(reference,content(reference));
+  auto* declaration=referenced(reference,root_ids_,id,"message");
+  if(item_element(declaration,"itemRef")!=wmessage.element)unsupported(declaration,"Message type does not match the WSDL message");
+  return id;
+ }
+
+ std::string message_port_binding(xmlNode* owner,xmlNode* io,const Message& message,bool receiving) {
+  auto* port=one(io,model,receiving?"dataOutput":"dataInput");
+  auto* set=one(io,model,receiving?"outputSet":"inputSet");
+  const auto* ref_kind=receiving?"dataOutputRefs":"dataInputRefs";
+  element_kinds(set,model,{"documentation",ref_kind});
+  auto* ref=one(set,model,ref_kind);
+  if(element_ref(ref,content(ref))!=checked_id(port))unsupported(set,"Expected the single whole-message data port");
+  auto* link=one(owner,model,receiving?"dataOutputAssociation":"dataInputAssociation");
+  return data_binding(owner,link,port,message,receiving);
+ }
+
+ std::string message_variable(xmlNode* owner,const Message& message,const char* suffix) {
+  const auto variable=variable_name(attr(owner,"id")+suffix,"message");
+  auto* declaration=add(variables_,"variable");
+  prop(declaration,"name",variable);
+  prop(declaration,"messageType",prefix(message.message));
+  return variable;
+ }
+
  void emit_message(xmlNode* owner,xmlNode* parent,xmlNode* event,bool receiving) {
+  const bool service=is(owner,"serviceTask");
   auto* binding=event?event:owner;
   if(event)element_kinds(event,model,{"documentation","operationRef"});
   const auto operation_ref=event?content(one(event,model,"operationRef")):attr(owner,"operationRef");
   auto* operation=referenced(binding,root_ids_,element_ref(binding,operation_ref),"operation");
   auto* interface=operation->parent;
   if(!in(interface,model)||!is(interface,"interface"))unsupported(operation,"Operation must belong to a BPMN interface");
-  element_kinds(operation,model,{"documentation","inMessageRef"});
+  if(service)element_kinds(operation,model,{"documentation","inMessageRef","outMessageRef"});
+  else element_kinds(operation,model,{"documentation","inMessageRef"});
   const auto port=qname(interface,attr(interface,"implementationRef"));
   auto method=attr(operation,"name");
   const auto implementation=attr(operation,"implementationRef");
@@ -343,30 +380,20 @@ class Translator {
   }
   if(!name(method))unsupported(operation,"Expected a WSDL operation name");
   const auto ws=contracts_.operation(port,method);
-  if(ws.output)unsupported(operation,"Only one-way message operations are supported");
-  auto* in_message=one(operation,model,"inMessageRef");
-  const auto message_id=element_ref(in_message,content(in_message));
+  if(service&&!ws.output)unsupported(operation,"A Service Task requires a request-response operation");
+  if(!service&&ws.output)unsupported(operation,"This message requires a one-way operation");
+  const auto inbound=message_id(operation,"inMessageRef",ws.input);
+  const auto response=service?message_id(operation,"outMessageRef",*ws.output):std::string{};
   const auto message_attr=attr(binding,"messageRef");
-  if((receiving||!message_attr.empty())&&element_ref(binding,message_attr)!=message_id)
+  if((receiving||!message_attr.empty())&&element_ref(binding,message_attr)!=inbound)
    unsupported(binding,"Message does not match the BPMN operation input");
-  auto* message=referenced(binding,root_ids_,message_id,"message");
-  if(item_element(message,"itemRef")!=ws.input.element)unsupported(message,"Message type does not match the WSDL message");
-  const auto partner_id=partner(owner,interface,ws.port,message_id,receiving);
+  const auto partner_id=partner(owner,interface,ws.port,inbound,receiving,response);
 
   auto* io=receiving?owner:one(owner,model,"ioSpecification");
-  if(!receiving)element_kinds(io,model,{"documentation","dataInput","inputSet","outputSet"});
-  auto* message_port=one(io,model,receiving?"dataOutput":"dataInput");
-  auto* set=one(io,model,receiving?"outputSet":"inputSet");
-  const auto* ref_kind=receiving?"dataOutputRefs":"dataInputRefs";
-  element_kinds(set,model,{"documentation",ref_kind});
-  auto* ref=one(set,model,ref_kind);
-  if(element_ref(ref,content(ref))!=checked_id(message_port))unsupported(set,"Expected the single whole-message data port");
-  auto* link=one(owner,model,receiving?"dataOutputAssociation":"dataInputAssociation");
-  const auto data=data_binding(owner,link,message_port,ws.input,receiving);
-  const auto variable=variable_name(attr(owner,"id")+"_message","message");
-  auto* declaration=add(variables_,"variable");
-  prop(declaration,"name",variable);
-  prop(declaration,"messageType",prefix(ws.input.message));
+  if(service)element_kinds(io,model,{"documentation","dataInput","dataOutput","inputSet","outputSet"});
+  else if(!receiving)element_kinds(io,model,{"documentation","dataInput","inputSet","outputSet"});
+  const auto data=message_port_binding(owner,io,ws.input,receiving);
+  const auto variable=message_variable(owner,ws.input,"_message");
   if(!receiving)copy(parent,data,variable,ws.input.part,false);
   auto* activity=add(parent,receiving?"receive":"invoke");
   prop(activity,"name",activity_name(owner));
@@ -377,6 +404,11 @@ class Translator {
   if(receiving){
    prop(activity,"createInstance","yes");
    copy(parent,variable,data,ws.input.part,true);
+  }else if(service){
+   const auto output=message_port_binding(owner,io,*ws.output,true);
+   const auto result=message_variable(owner,*ws.output,"_response");
+   prop(activity,"outputVariable",result);
+   copy(parent,result,output,ws.output->part,true);
   }
  }
 
@@ -417,10 +449,12 @@ class Translator {
    element_kinds(node,model,{"documentation","incoming","outgoing","messageEventDefinition",
                               "dataOutput","dataOutputAssociation","outputSet"});
    emit_message(node,parent,one(node,model,"messageEventDefinition"),true);
-  }else if(is(node,"sendTask")){
+  }else if(is(node,"sendTask")||is(node,"serviceTask")){
    const auto technology=attr(node,"implementation");
-   if(!technology.empty()&&technology!="##WebService")unsupported(node,"Send Task requires the WSDL implementation");
-   element_kinds(node,model,{"documentation","incoming","outgoing","ioSpecification","dataInputAssociation"});
+   if(!technology.empty()&&technology!="##WebService")unsupported(node,"Message tasks require the WSDL implementation");
+   if(is(node,"serviceTask"))
+    element_kinds(node,model,{"documentation","incoming","outgoing","ioSpecification","dataInputAssociation","dataOutputAssociation"});
+   else element_kinds(node,model,{"documentation","incoming","outgoing","ioSpecification","dataInputAssociation"});
    emit_message(node,parent,nullptr,false);
   }else if(is(node,"intermediateCatchEvent")){
    emit_timer(node,parent);
@@ -476,7 +510,7 @@ class Translator {
    if(!id.empty())unsupported(expression,"Ambiguous XPath data object "+named);
    id=key;
   }
-  if(!ready_data_.count(id))unsupported(expression,"XPath data object must be initialized by the start event");
+  if(!ready_data_.count(id))unsupported(expression,"A prior activity must initialize the XPath data object");
   return "$"+data_variables_.at(id)+" "+parsed[3].str()+" "+parsed[4].str();
  }
 
@@ -527,6 +561,7 @@ class Translator {
     if(!emitted_.insert(join).second)unsupported(close.xml,"Gateway merge is shared across regions");
     current=close.outgoing.front().target;
    }else{
+    if(is(node.xml,"serviceTask")&&!stop.empty())unsupported(node.xml,"Service Task response writes require a sequential path");
     leaf(node.xml,sequence);
     if(node.outgoing.empty()){
      if(!stop.empty())unsupported(node.xml,"Gateway branch ended before its matching merge");
