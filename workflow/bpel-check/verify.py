@@ -208,6 +208,7 @@ def check_standard_loop(mapper, fixture, work):
 
     # BPMN's default testBefore is false; omit it to exercise the standard default.
     post_model = model.replace('testBefore="true" loopMaximum="3"', '')
+    post_model = post_model.replace('standardLoopCharacteristics >', 'standardLoopCharacteristics>')
     post_directory = work / 'post-test-standard-loop'
     post_directory.mkdir()
     post_source = post_directory / 'intake.bpmn'
