@@ -94,11 +94,11 @@ Upgrade the voters and offline recovery tools during a coordinated maintenance w
 2. Update the executables and Wasmer modules together. Keep each slot's data path, identity directory and mirror, runtime, genesis pins, cluster ID, and peer endpoints. Start with `RAFTDB_IDENTITY_MODE=resume`.
 3. Wait for an elected leader and check authenticated `membershipStatus`. Verify the expected voter set, credential epochs, and a known historical read before reopening the cluster to clients.
 
-The newer host reads earlier compacted snapshots and can reconstruct completion receipts for retained committed identity entries. An operation compacted by the older host has no separate completion receipt. Preserve current independent floors during any subsequent recovery. See the [recovery guide](RECOVERY.md) for rollback boundaries.
+The upgraded host reads earlier snapshots and replays version 2 identity commands. A voter can report an older completion receipt if its saved snapshot or retained log contains the evidence. A voter whose older snapshot and log lack that evidence can confirm the current identity state through `membershipStatus`. New version 3 commands produce receipts that travel through snapshot transfer and signed recovery checkpoints. Previous local receipts remain available on the voters that recorded them. Preserve current independent floors during any subsequent recovery. See the [recovery guide](RECOVERY.md) for rollback boundaries.
 
 ## Build the archives locally
 
-Run on Linux x86-64 from a committed checkout. Build native binaries using `build-core.sh`. For the Wasmer package, build the WASI modules with `build-wasi.sh`, and compile the two sidecar binaries as in [the WASI workflow](https://github.com/sjefvanleeuwen/wasm-db-cluster/blob/main/.github/workflows/wasi.yml). Then package each built runtime.
+Run on Linux x86-64 with a C++17 compiler and the SQLite, OpenSSL and nlohmann-json development headers. Packaging extracts the current Git commit into a private build directory and compiles the binaries from that source. For the Wasmer and identity targets, set `WASI_SDK_PATH` and `SQLITE_SOURCE` and make Wasmer available on `PATH`.
 
 ```sh
 bash package-preview.sh native /path/to/preview-output
@@ -106,4 +106,4 @@ bash package-preview.sh wasmer /path/to/preview-output
 bash package-preview.sh identity /path/to/preview-output
 ```
 
-The native and Wasmer package checks run standalone persistence and three-process mTLS tests from the extracted archive. The identity target builds the native host, sidecar and guest from the current checkout using `WASI_SDK_PATH` and `SQLITE_SOURCE`. It verifies signed first enrollment, catch-up, authenticated promotion and restart using both runtimes after extraction. Packaging writes the archive and checksum to the output directory only after its checks pass.
+The native and Wasmer package checks run standalone persistence, three-process mTLS and dynamic membership tests from the extracted archive. The identity target verifies signed first enrollment, catch-up, authenticated promotion and restart using both runtimes after extraction. Packaging writes the archive and checksum to the output directory only after its checks pass.

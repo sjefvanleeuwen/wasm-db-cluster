@@ -52,9 +52,14 @@ int main(){
  assert(registry.apply({3,1,Action::stage,replacement.certificate,replacement.publicKey},7));
  assert(registry.apply({3,2,Action::activate,replacement.certificate},7));
  using J=nlohmann::json;
- J payload={{"v",1},{"index",10},{"term",4},{"state",0},{"transactions",J::array({J::array({8,101,1101,0})})},
+ const J fence={{"op","secFence"},{"actor","root"},{"identityIntent",{
+  {"op","identityActivate"},{"slot",3},{"expectedEpoch","2"},
+  {"stagedFingerprint",raft_pipe::hex(replacement.certificate.data(),replacement.certificate.size())}}}};
+ J payload={{"v",1},{"index",10},{"term",4},{"state",0},
+  {"transactions",J::array({J::array({6,100,1100,0}),J::array({8,101,1101,0})})},
   {"versions",J::array({J::array({1,"facts","A",0,nullptr,8,nullptr,"{\"v\":1}"})})},
-  {"receipts",J::array({J::array({101,8,"{}", "applied"})})},{"membership",{7,0,9}},{"identityRegistry",registry.snapshot()}};
+  {"receipts",J::array({J::array({100,6,fence.dump(),"applied"}),J::array({101,8,"{}","applied"})})},
+  {"membership",{7,0,9}},{"identityRegistry",registry.snapshot()},{"replicatedIdentityCompletions",{7}}};
  auto now=static_cast<std::uint64_t>(std::time(nullptr));
  auto prepare=[&](Db& db,const J& p,bool wrongKey=false){
   auto exported=J{{"format","raftdb-recovery-checkpoint-v1"},{"sourceSlot",0},{"currentTerm",5},{"snapshot",p.dump()}}.dump();
@@ -75,13 +80,25 @@ int main(){
  assert(db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE name='recovery_staging'")==0);
  prepare(db,payload);
  assert(db.scalar("PRAGMA application_id")==1380205110);
- assert(db.scalar("SELECT COUNT(*) FROM temporal_transactions")==1&&db.scalar("SELECT COUNT(*) FROM temporal_versions")==1);
- assert(db.scalar("SELECT COUNT(*) FROM local_receipts")==1);
+ assert(db.scalar("SELECT COUNT(*) FROM temporal_transactions")==2&&db.scalar("SELECT COUNT(*) FROM temporal_versions")==1);
+ assert(db.scalar("SELECT COUNT(*) FROM local_receipts")==2);
+ assert(db.scalar("SELECT replicated FROM identity_operation_completions WHERE proposal_index=7")==1);
  assert(db.scalar("SELECT COUNT(*) FROM sqlite_schema WHERE name LIKE 'native_raft_%'")==0);
  rejected([&]{db.init();});rejected([&]{prepare(db,payload);});
  Statement s(db.db,"SELECT journal FROM recovery_staging");assert(s.row());
  auto* raw=sqlite3_column_blob(s.s,0);auto size=sqlite3_column_bytes(s.s,0);
  assert(raw&&size>0&&size<=state_capacity());
+
+ // Migrate an audit table created before receipts became part of the shared
+ // checkpoint. Preserve its local evidence when a different voter compacts.
+ Db legacy(":memory:");legacy.init();
+ legacy.exec("CREATE TABLE identity_operation_completions(proposal_index INTEGER PRIMARY KEY)");
+ auto older=payload;older.erase("replicatedIdentityCompletions");older["identityCompletions"]={7};
+ install_application(legacy,Snapshot{10,4,0,older.dump()});
+ assert(legacy.scalar("SELECT replicated FROM identity_operation_completions WHERE proposal_index=7")==0);
+ older.erase("identityCompletions");older["index"]=11;
+ install_application(legacy,Snapshot{11,4,0,older.dump()});
+ assert(legacy.scalar("SELECT replicated FROM identity_operation_completions WHERE proposal_index=7")==0);
  // Actual kernel restore was independently verified by the kernel test;
  // staging does not instantiate a host or call network/persistence callbacks.
 }

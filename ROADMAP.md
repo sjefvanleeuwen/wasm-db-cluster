@@ -30,6 +30,8 @@ Source revision `a38792f2806e3bc38ff06e2003ef4bafd39de538` passed the local Ubun
 
 The identity dashboard first reached `main` at `6898062`. The engine preview above was verified locally. Physical multi-host and power-loss validation are parked. Native database-level encryption remains deferred and R4c Key Vault is planned separately. Ontology stays in [PR #3](https://github.com/sjefvanleeuwen/wasm-db-cluster/pull/3). [Identity dashboard merge](https://github.com/sjefvanleeuwen/wasm-db-cluster/pull/14)
 
+The coordinated identity upgrade preserves receipts that individual voters can recover from earlier snapshots or version 2 log entries. Voters that compacted different ranges before the upgrade can still install snapshots and agree on signed recovery checkpoint digests. Version 3 receipts travel with both.
+
 ## Rules
 - Authorization is evaluated at current policy time and policy revision, independently of historical data query time. Auditors may inspect old policies only under current authorization.
 - Deny by default, explicit deny overrides allow. No unfiltered SQL, analytics or exports through secured execution paths.
