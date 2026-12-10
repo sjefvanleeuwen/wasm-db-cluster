@@ -50,10 +50,11 @@ Covered attributes refer to XML authoring or editing through the browser, plus i
 
 [Tables 2.3–2.4, BPMN imports, and data access](https://www.omg.org/spec/BPMN/2.0.2/PDF#page=36) · [Chromium tests](editor.test.cjs) · [Typed service fixture](fixtures/typed-service)
 
-## Following checkpoints
+## W8.6 Full Process Modeling
 
-| Checkpoint | Coverage status |
-|---|---|
-| W8.6 Full Process Modeling | Clause 2.2.1 and corresponding model and DI clauses remain open. Track processes, advanced collaboration and conversation elements, and independent exchange. |
+| Requirement area | Implementation and evidence | Remaining coverage |
+|---|---|---|
+| Processes and collaborations | The editor authors multiple white-box and black-box pools, their linked processes and cross-pool message flows. Chromium exchanges a representative two-process collaboration with bpmn-js. | Complete clause mapping for all process variants, collaboration attributes, associations and connection rules. |
+| Conversations and links | Author atomic, nested, call and global conversations. Link interaction nodes and track participating pools. Group selected message flows; removal of a link updates its participation and message references. Chromium checks the hexagons and double lines and exchanges conversation XML and DI with the independent bpmn-moddle serializer using the normative singular `messageFlowRef` spelling in its test descriptor. The authored output also passed .NET XML validation against the BPMN schemas. | Full correlation, participant/message/inner/outer association mappings, constraint coverage, and visual interchange with an independent conversation renderer. Unmodified bpmn-moddle 10.4.0 reports the normative singular message-flow reference as unknown. |
 
-[Tables 2.2–2.4](https://www.omg.org/spec/BPMN/2.0.2/PDF#page=34) · [Process Modeling conformance](https://www.omg.org/spec/BPMN/2.0.2/PDF#page=32)
+[Process Modeling conformance and conversation rules](https://www.omg.org/spec/BPMN/2.0.2/PDF#page=32) · [Conversation DI](https://www.omg.org/spec/BPMN/2.0.2/PDF#page=450) · [Chromium tests](editor.test.cjs)

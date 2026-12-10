@@ -84,6 +84,7 @@ fieldset { margin: 12px 0; padding: 8px; border: 1px solid #d6deea; border-radiu
 .subprocess { fill: #f7f9fc; }
 .annotation { fill: #fff; fill-opacity: .03; stroke-linecap: square; }
 .group-shape { fill: transparent; stroke-dasharray: 12 4 2 4; pointer-events: stroke; }
+.call-conversation { stroke-width: 3; }
 .end-event { stroke-width: 4; }
 .non-interrupting { stroke-dasharray: 4 3; }
 .call-activity { stroke-width: 3; }
@@ -97,6 +98,8 @@ fieldset { margin: 12px 0; padding: 8px; border: 1px solid #d6deea; border-radiu
 .association { stroke-dasharray: 2 4; marker-end: none; }
 .association.one-way, .association.two-way { marker-end: url(#open-arrow); }
 .association.two-way { marker-start: url(#open-arrow); }
+.conversation-link { stroke-width: 4; marker-end: none; }
+.conversation-link-center { fill: none; stroke: #fff; stroke-width: 1.4; pointer-events: none; }
 .edge-hit { fill: none; stroke: transparent; stroke-width: 12; cursor: pointer; pointer-events: stroke; }
 .selected .shape, .selected .edge { stroke: #1b52ba; stroke-width: 3; }
 .waypoint-handle { fill: #fff; stroke: #1b52ba; stroke-width: 2; cursor: move; }

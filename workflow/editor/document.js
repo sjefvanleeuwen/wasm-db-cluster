@@ -8,7 +8,8 @@ const BpmnEditorDocument = (() => {
   const XSI = 'http://www.w3.org/2001/XMLSchema-instance';
   const SHAPES = new Set(['startEvent', 'endEvent', 'task', 'userTask', 'serviceTask', 'callActivity',
     'exclusiveGateway', 'parallelGateway', 'participant', 'subProcess', 'textAnnotation', 'lane',
-    'dataObjectReference', 'dataStoreReference', 'sendTask', 'receiveTask', 'inclusiveGateway', 'eventBasedGateway', 'group']);
+    'dataObjectReference', 'dataStoreReference', 'sendTask', 'receiveTask', 'inclusiveGateway', 'eventBasedGateway', 'group',
+    'conversation', 'subConversation', 'callConversation']);
   const BOUNDS = ['x', 'y', 'width', 'height'];
 
   function children(node, ns, name) {
@@ -151,7 +152,7 @@ const BpmnEditorDocument = (() => {
       } else {
         const geometry = children(element, DI, 'waypoint');
         const source = document.index.get(attribute(model, 'sourceRef').trim());
-        if ((isDataAssociation(model) || ['sequenceFlow', 'messageFlow', 'association'].includes(model?.localName)) &&
+        if ((isDataAssociation(model) || ['sequenceFlow', 'messageFlow', 'association', 'conversationLink'].includes(model?.localName)) &&
             geometry.length >= 2 && geometry.every(point)) {
           entries.push({ ...base, geometry, source, kind: 'edge' });
           continue;

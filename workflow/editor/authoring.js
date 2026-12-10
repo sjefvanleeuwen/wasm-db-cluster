@@ -1,7 +1,7 @@
 'use strict';
 
 const BpmnEditorAuthoring = (() => {
-  const { MODEL, BPMNDI, DI, DC, XSI, attribute, bounds, child, children, create, parse, resolve,
+  const { MODEL, BPMNDI, DI, DC, XSI, attribute, bounds, child, children, create, parse, resolve, resolveImported,
     reindex, setNumbers, isDataAssociation, routeEndpoints } = BpmnEditorDocument;
   const types = {
     startEvent: ['Start event', 36, 36],
@@ -23,6 +23,9 @@ const BpmnEditorAuthoring = (() => {
     dataObjectReference: ['Data object', 43, 58],
     dataStoreReference: ['Data store', 62, 54],
     group: ['Group', 260, 145],
+    conversation: ['Conversation', 72, 46],
+    subConversation: ['Sub-conversation', 80, 52],
+    callConversation: ['Call conversation', 80, 52],
     textAnnotation: ['Text annotation', 150, 68],
     ...Object.fromEntries(Object.entries(BpmnEditorEvents.types).map(([id, [label, element]]) => [id, [label, 36, 36, element]]))
   };
@@ -30,18 +33,22 @@ const BpmnEditorAuthoring = (() => {
   const flowNodes = new Set([...activities, 'startEvent', 'endEvent', 'exclusiveGateway', 'parallelGateway',
     'inclusiveGateway', 'eventBasedGateway']);
   const artifacts = new Set(['association', 'textAnnotation', 'group']);
+  const conversations = new Set(['conversation', 'subConversation', 'callConversation']);
   const dataShapes = new Set(['dataObjectReference', 'dataStoreReference']);
   const afterFlow = new Set(['resourceRole', 'performer', 'humanPerformer', 'potentialOwner', 'correlationSubscription', 'supports']);
   const flowNodeChildren = ['documentation', 'extensionElements', 'auditing', 'monitoring', 'categoryValueRef', 'incoming', 'outgoing'];
   const beforeLoop = [...flowNodeChildren, 'ioSpecification', 'property', 'dataInputAssociation', 'dataOutputAssociation',
     'resourceRole', 'performer', 'humanPerformer', 'potentialOwner'];
-  const removableReferences = new Set(['incoming', 'outgoing', 'flowNodeRef']);
-  const dependentReferences = new Set(['attachedToRef', 'calledElement', 'dataObjectRef', 'dataStoreRef',
+  const removableReferences = new Set(['incoming', 'outgoing', 'flowNodeRef', 'participantRef', 'messageFlowRef']);
+  const dependentReferences = new Set(['attachedToRef', 'calledElement', 'calledCollaborationRef', 'dataObjectRef', 'dataStoreRef',
     'default', 'eventDefinitionRef', 'messageRef', 'participantRef', 'processRef', 'sourceRef', 'targetRef']);
 
   function local(node, name) {
     return node?.namespaceURI === MODEL && node.localName === name;
   }
+
+  function isConversation(node) { return node?.namespaceURI === MODEL && conversations.has(node.localName); }
+  function isCollaboration(node) { return local(node, 'collaboration') || local(node, 'globalConversation'); }
 
   function indexId(node) {
     return attribute(node, 'id');
@@ -65,7 +72,7 @@ const BpmnEditorAuthoring = (() => {
   }
 
   async function newDocument(kind, path) {
-    const id = kind === 'collaboration' ? 'Collaboration_1' : 'Process_1';
+    const id = kind === 'collaboration' ? 'Collaboration_1' : kind === 'globalConversation' ? 'GlobalConversation_1' : 'Process_1';
     const source = `<?xml version="1.0" encoding="UTF-8"?>
 <bpmn:definitions xmlns:bpmn="${MODEL}" xmlns:bpmndi="${BPMNDI}" xmlns:di="${DI}" xmlns:dc="${DC}"
     id="Definitions_1" targetNamespace="urn:raftdb:bpmn:${crypto.randomUUID()}">
@@ -90,11 +97,13 @@ const BpmnEditorAuthoring = (() => {
     const before = Array.from(parent.children).find(child => {
       if (local(parent, 'definitions')) return child.namespaceURI === BPMNDI || local(child, 'relationship');
       if (child.namespaceURI !== MODEL) return false;
-      if (local(parent, 'collaboration')) {
+      if (isCollaboration(parent)) {
         if (type === 'participant') return !['documentation', 'extensionElements', 'participant'].includes(child.localName);
         if (type === 'messageFlow') return !['documentation', 'extensionElements', 'participant', 'messageFlow'].includes(child.localName);
         if (artifacts.has(type)) return !['documentation', 'extensionElements', 'participant', 'messageFlow'].includes(child.localName)
           && !artifacts.has(child.localName);
+        if (conversations.has(type)) return !['documentation', 'extensionElements', 'participant', 'messageFlow'].includes(child.localName)
+          && !artifacts.has(child.localName) && !conversations.has(child.localName);
       }
       if (local(parent, 'process') || local(parent, 'subProcess'))
         return afterFlow.has(child.localName) || (!artifacts.has(type) && artifacts.has(child.localName));
@@ -123,6 +132,7 @@ const BpmnEditorAuthoring = (() => {
   }
 
   function participantFor(document, collaboration, node) {
+    if (!node) return null;
     if (local(node, 'participant')) return node.parentElement === collaboration ? node : null;
     const process = processOf(node);
     return children(collaboration, MODEL, 'participant').find(pool => participantProcess(document, pool) === process);
@@ -154,8 +164,13 @@ const BpmnEditorAuthoring = (() => {
     if (BpmnEditorEvents.types[shapeKind]?.[1] === 'boundaryEvent')
       return entries.filter(entry => activities.has(entry.model.localName)).map(entry => [entry.id, semanticName(entry.model)]);
     const { scope } = diagramScope(document, diagramIndex);
+    if (conversations.has(shapeKind)) {
+      if (!isCollaboration(scope)) return [];
+      return [[indexId(scope), semanticName(scope)], ...entries.filter(entry => local(entry.model, 'subConversation'))
+        .map(entry => [entry.id, semanticName(entry.model)])];
+    }
     const choices = [];
-    if (local(scope, 'process') || local(scope, 'subProcess') || (local(scope, 'collaboration') && artifacts.has(shapeKind)))
+    if (local(scope, 'process') || local(scope, 'subProcess') || (isCollaboration(scope) && artifacts.has(shapeKind)))
       choices.push([indexId(scope), semanticName(scope)]);
     for (const entry of entries) {
       if (local(entry.model, 'participant')) {
@@ -173,8 +188,9 @@ const BpmnEditorAuthoring = (() => {
 
   function palette(document, diagramIndex) {
     const { scope } = diagramScope(document, diagramIndex);
-    if (local(scope, 'collaboration')) return Object.entries(types);
-    if (local(scope, 'process') || local(scope, 'subProcess')) return Object.entries(types).filter(([type]) => type !== 'participant');
+    if (isCollaboration(scope)) return Object.entries(types);
+    if (local(scope, 'process') || local(scope, 'subProcess')) return Object.entries(types).filter(([type]) =>
+      type !== 'participant' && !conversations.has(type));
     return [];
   }
 
@@ -215,6 +231,18 @@ const BpmnEditorAuthoring = (() => {
     const y = Math.min(first.y, second?.y ?? first.y) - 18;
     return { x, y, width: Math.max(first.x + first.width, (second?.x ?? first.x) + (second?.width ?? first.width)) - x + 13,
       height: Math.max(first.y + first.height, (second?.y ?? first.y) + (second?.height ?? first.height)) - y + 13 };
+  }
+
+  function conversationPosition(entries, width, height) {
+    const pools = entries.filter(entry => local(entry.model, 'participant')).map(entry => bounds(entry.geometry));
+    if (pools.length < 2) return positionFor(null, entries, width, height);
+    const [first, second] = pools.sort((a, b) => a.y - b.y);
+    const count = entries.filter(entry => isConversation(entry.model)).length;
+    return {
+      x: first.x + (count % 5 + 1) * (first.width - width) / 6,
+      y: (first.y + first.height + second.y - height) / 2 + Math.floor(count / 5) * (height + 16),
+      width, height
+    };
   }
 
   function addSubDiagram(document, model) {
@@ -345,7 +373,8 @@ const BpmnEditorAuthoring = (() => {
       shape.setAttribute('isExpanded', type === 'expandedSubProcess' ? 'true' : 'false');
       if (type === 'collapsedSubProcess') addSubDiagram(document, model);
     }
-    const box = type === 'group' ? groupPosition(entries, container) : positionFor(container, entries, width, height);
+    const box = type === 'group' ? groupPosition(entries, container)
+      : conversations.has(type) ? conversationPosition(entries, width, height) : positionFor(container, entries, width, height);
     setNumbers(shape.appendChild(create(shape, DC, 'dc', 'Bounds')), box);
     changed(document);
     return indexId(model);
@@ -390,7 +419,7 @@ const BpmnEditorAuthoring = (() => {
     const u = Math.abs(dx) / (box.width / 2);
     const v = Math.abs(dy) / (box.height / 2);
     const distance = type.endsWith('Event') ? Math.hypot(u, v)
-      : type.endsWith('Gateway') ? u + v : Math.max(u, v);
+      : type.endsWith('Gateway') ? u + v : conversations.has(type) ? Math.max(v, u + 0.44 * v) : Math.max(u, v);
     return { x: Math.round(center.x + dx / distance), y: Math.round(center.y + dy / distance) };
   }
 
@@ -522,6 +551,33 @@ const BpmnEditorAuthoring = (() => {
     return association;
   }
 
+  function conversationMembers(document, node, key) {
+    return children(node, MODEL, key).map(ref => resolve(document, ref, ref.textContent)).filter(Boolean);
+  }
+
+  function addConversationMember(document, node, key, member) {
+    if (conversationMembers(document, node, key).includes(member)) return;
+    const earlier = key === 'participantRef' ? ['documentation', 'extensionElements', 'participantRef']
+      : ['documentation', 'extensionElements', 'participantRef', 'messageFlowRef'];
+    insertBeforeKinds(node, semanticChild(node, key, indexId(member)), earlier);
+  }
+
+  function conversationCollaboration(node) {
+    for (let parent = node.parentElement; parent; parent = parent.parentElement) if (isCollaboration(parent)) return parent;
+    return null;
+  }
+
+  function linkedConversationEndpoint(document, collaboration, node, endpoint) {
+    if (conversationCollaboration(node) !== collaboration)
+      throw new Error('The conversation and endpoint must be visible in the same collaboration.');
+    const participant = participantFor(document, collaboration, endpoint);
+    if (!participant) throw new Error('Choose a participant or an interaction node within one of its processes.');
+    const parent = node.parentElement;
+    if (local(parent, 'subConversation') && !conversationMembers(document, parent, 'participantRef').includes(participant))
+      throw new Error('A nested conversation uses participants of its parent sub-conversation.');
+    return participant;
+  }
+
   function addConnection(document, diagramIndex, type, source, target) {
     const { scope, plane } = diagramScope(document, diagramIndex);
     if (!source || !target || source.kind !== 'shape' || target.kind !== 'shape')
@@ -550,7 +606,7 @@ const BpmnEditorAuthoring = (() => {
     } else if (type === 'messageFlow') {
       const supported = (entry, throwing) => local(entry.model, 'participant') || activities.has(entry.model.localName) ||
         (entry.event?.trigger === 'message' && entry.event.throwing === throwing);
-      if (!supported(source, true) || !supported(target, false) || !local(scope, 'collaboration'))
+      if (!supported(source, true) || !supported(target, false) || !isCollaboration(scope))
         throw new Error('Choose pools, activities or compatible message events in a collaboration for message flow.');
       const first = participantFor(document, scope, source.model);
       const last = participantFor(document, scope, target.model);
@@ -559,10 +615,22 @@ const BpmnEditorAuthoring = (() => {
     } else if (type === 'association') {
       if (source === target) throw new Error('Choose distinct endpoints for an association.');
       parent = source.model.parentElement === target.model.parentElement ? source.model.parentElement : scope;
-      if (!['process', 'subProcess', 'collaboration'].includes(parent?.localName))
+      if (!['process', 'subProcess'].includes(parent?.localName) && !isCollaboration(parent))
         throw new Error('Add the association to a process, subprocess or collaboration.');
     } else if (['dataInputAssociation', 'dataOutputAssociation'].includes(type)) {
       model = addDataAssociation(document, source, target, type);
+    } else if (type === 'conversationLink') {
+      const [node, endpoint] = isConversation(source.model) ? [source.model, target.model] : [target.model, source.model];
+      if (!isCollaboration(scope) || !isConversation(node) ||
+          !(local(endpoint, 'participant') || activities.has(endpoint.localName) || BpmnEditorEvents.isEvent(endpoint)))
+        throw new Error('Conversation links connect a conversation and a participant, activity or event.');
+      const participant = linkedConversationEndpoint(document, scope, node, endpoint);
+      if (children(scope, MODEL, 'conversationLink').some(link =>
+        [readRef(document, link, 'sourceRef'), readRef(document, link, 'targetRef')].includes(node) &&
+        [readRef(document, link, 'sourceRef'), readRef(document, link, 'targetRef')].includes(endpoint)))
+        throw new Error('This conversation already links to the selected element.');
+      addConversationMember(document, node, 'participantRef', participant);
+      parent = scope;
     } else {
       throw new Error('Choose a supported connection type.');
     }
@@ -574,7 +642,8 @@ const BpmnEditorAuthoring = (() => {
   }
 
   function isFlow(node) {
-    return ['sequenceFlow', 'messageFlow', 'association', 'dataInputAssociation', 'dataOutputAssociation'].includes(node?.localName) &&
+    return ['sequenceFlow', 'messageFlow', 'association', 'dataInputAssociation', 'dataOutputAssociation',
+      'conversationLink'].includes(node?.localName) &&
       node.namespaceURI === MODEL;
   }
 
@@ -591,6 +660,7 @@ const BpmnEditorAuthoring = (() => {
         : removed.has(readRef(document, node, 'sourceRef')) || removed.has(readRef(document, node, 'targetRef'))))
         removed.add(node);
     }
+    const membership = removedConversationMembership(document, removed);
     const cleanup = [];
     for (const node of document.xml.documentElement.querySelectorAll('*')) {
       if (removed.has(node) || [...removed].some(removedNode => removedNode.contains(node))) continue;
@@ -611,7 +681,43 @@ const BpmnEditorAuthoring = (() => {
       else node.remove();
     }
     for (const node of removed) node.remove();
+    for (const reference of membership) reference.remove();
     changed(document);
+  }
+
+  function removedConversationMembership(document, removed) {
+    function endpoints(link) {
+      const source = readRef(document, link, 'sourceRef');
+      const target = readRef(document, link, 'targetRef');
+      return isConversation(source) ? [source, target] : [target, source];
+    }
+
+    const cleanup = [];
+    for (const link of removed) {
+      if (!local(link, 'conversationLink')) continue;
+      const [node, endpoint] = endpoints(link);
+      if (!node || removed.has(node)) continue;
+      const collaboration = conversationCollaboration(node);
+      const participant = participantFor(document, collaboration, endpoint);
+      if (!participant) continue;
+      if (children(collaboration, MODEL, 'conversationLink').some(candidate => {
+        if (removed.has(candidate)) return false;
+        const [other, interaction] = endpoints(candidate);
+        return other === node && participantFor(document, collaboration, interaction) === participant;
+      })) continue;
+      if (children(node, MODEL, 'subConversation').some(child =>
+        conversationMembers(document, child, 'participantRef').includes(participant)))
+        throw new Error('Remove the participant links of the nested sub-conversation first.');
+      for (const reference of children(node, MODEL, 'participantRef')) {
+        if (resolve(document, reference, reference.textContent) === participant) cleanup.push(reference);
+      }
+      for (const reference of children(node, MODEL, 'messageFlowRef')) {
+        const message = resolve(document, reference, reference.textContent);
+        if (message && ['sourceRef', 'targetRef'].some(key =>
+          participantFor(document, collaboration, readRef(document, message, key)) === participant)) cleanup.push(reference);
+      }
+    }
+    return cleanup;
   }
 
   function verifyCalledElement(document, documents, activity, value) {
@@ -621,6 +727,41 @@ const BpmnEditorAuthoring = (() => {
     if (!target || !['process', 'globalTask', 'globalUserTask', 'globalManualTask', 'globalScriptTask',
       'globalBusinessRuleTask'].includes(target.localName)) throw new Error('Enter a process or global task ID or QName from the bundle.');
     return normalized;
+  }
+
+  function verifyCalledCollaboration(document, documents, conversation, value) {
+    const normalized = value.trim();
+    if (!normalized || normalized === attribute(conversation, 'calledCollaborationRef')) return normalized;
+    const target = resolveImported(document, documents, conversation, normalized);
+    if (!isCollaboration(target) || target === conversationCollaboration(conversation))
+      throw new Error('Enter another collaboration or global conversation ID or QName from the bundle.');
+    return normalized;
+  }
+
+  function availableConversationMessages(document, node) {
+    const collaboration = conversationCollaboration(node);
+    const participants = conversationMembers(document, node, 'participantRef');
+    return children(collaboration, MODEL, 'messageFlow').filter(flow => ['sourceRef', 'targetRef'].every(key => {
+      const endpoint = readRef(document, flow, key);
+      return endpoint && participants.includes(participantFor(document, collaboration, endpoint));
+    }));
+  }
+
+  function setConversationMessages(document, node, selected) {
+    const ids = new Set(selected);
+    const available = availableConversationMessages(document, node);
+    for (const reference of children(node, MODEL, 'messageFlowRef')) {
+      const message = resolve(document, reference, reference.textContent);
+      if (available.includes(message) && !ids.has(indexId(message))) reference.remove();
+    }
+    for (const flow of available) {
+      if (ids.has(indexId(flow))) addConversationMember(document, node, 'messageFlowRef', flow);
+    }
+  }
+
+  function incompleteConversations(document) {
+    return Array.from(document.index.values()).filter(node => isConversation(node) &&
+      new Set(conversationMembers(document, node, 'participantRef')).size < 2).map(indexId);
   }
 
   function dataStores(document) {
@@ -728,5 +869,7 @@ const BpmnEditorAuthoring = (() => {
   return { newDocument, palette, scopes, addShape, moveShape, addConnection, availableProcesses, participantProcess,
     verifyPoolChange, setPool, deletion, verifyCalledElement, dataStores, setDataStore, sequenceProperties, verifySequenceProperties,
     setSequenceProperties, verifyEventGateway, setEventGateway, messages, setMessage, isActivity: model => activities.has(model?.localName),
-    loopType, setLoop, setDocumentation };
+    loopType, setLoop, setDocumentation, isConversation, incompleteConversations, verifyCalledCollaboration,
+    availableConversationMessages, selectedConversationMessages: (document, node) => conversationMembers(document, node, 'messageFlowRef'),
+    setConversationMessages };
 })();

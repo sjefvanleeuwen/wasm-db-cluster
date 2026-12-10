@@ -16,7 +16,8 @@
   <header>
     <h1>RaftDB BPMN Editor</h1>
     <div class="toolbar">
-      <label>New <select id="new-type"><option value="process">Process</option><option value="collaboration">Collaboration</option></select></label>
+      <label>New <select id="new-type"><option value="process">Process</option><option value="collaboration">Collaboration</option>
+        <option value="globalConversation">Global conversation</option></select></label>
       <button id="new-model" type="button">Create BPMN</button>
       <label class="button">Open BPMN<input id="open-file" type="file" accept=".bpmn,.xml,application/xml,text/xml"></label>
       <label class="button">Open folder<input id="open-folder" type="file" webkitdirectory multiple></label>
@@ -66,6 +67,7 @@
               <option value="association">Association</option>
               <option value="dataInputAssociation">Data input association</option>
               <option value="dataOutputAssociation">Data output association</option>
+              <option value="conversationLink">Conversation link</option>
             </select></label>
             <label>Source <select id="edge-source"></select></label>
             <label>Target <select id="edge-target"></select></label>
@@ -81,6 +83,8 @@
         <label id="annotation-field" hidden>Annotation text <textarea name="annotation" rows="3" maxlength="1024"></textarea></label>
         <label id="process-link" hidden>Pool process <select name="process"></select></label>
         <label id="call-link" hidden>Called element <input name="called-element"></label>
+        <label id="call-conversation" hidden>Called collaboration <input name="called-collaboration"></label>
+        <label id="conversation-messages" hidden>Grouped message flows <select multiple name="conversation-messages"></select></label>
         <label id="object-name" hidden>Data object name <input name="object-name"></label>
         <label id="schema-type" hidden>XML Schema type or element QName <input name="schema-type"></label>
         <label id="service-operation" hidden>Service operation <input name="service-operation"></label>
