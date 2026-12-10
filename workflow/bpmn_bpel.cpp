@@ -66,6 +66,16 @@ xmlNode* add(xmlNode* parent,const char* type,const std::string& text={}) {
  return node;
 }
 
+std::string serialize(xmlDoc* document) {
+ xmlChar* raw=nullptr;
+ int length=0;
+ xmlDocDumpFormatMemoryEnc(document,&raw,&length,"UTF-8",1);
+ if(!raw)throw std::bad_alloc();
+ const std::string output(reinterpret_cast<const char*>(raw),length);
+ xmlFree(raw);
+ return output;
+}
+
 class Names {
  std::set<std::string> names_;
 public:
@@ -93,6 +103,7 @@ class Translator {
  xml::Doc source_;
  xml::Doc result_;
  xmlNode* definitions_;
+ xmlNode* collaboration_=nullptr;
  xmlNode* process_;
  xmlNode* root_;
  xmlNode* partners_;
@@ -112,15 +123,37 @@ class Translator {
  std::set<std::string> ready_data_;
  std::string start_;
 
- std::string prefix(const QName& component) {
+ struct CorrelationProperty {
+  std::string name;
+  std::map<std::string,xmlNode*> paths;
+ };
+ std::string catch_,set_name_,binding_namespace_;
+ std::vector<CorrelationProperty> properties_;
+ std::set<std::string> correlation_messages_;
+ std::set<QName> mapped_correlation_types_;
+ xml::Doc bindings_;
+ xmlNode* binding_root_=nullptr;
+ xmlNs* property_namespace_=nullptr;
+ std::map<std::string,std::string> binding_prefixes_;
+
+ static std::string xml_prefix(xmlNode* root,std::map<std::string,std::string>& prefixes,const QName& component) {
   const auto& ns=component.first;
-  auto it=prefixes_.find(ns);
-  if(it==prefixes_.end()){
-   const auto prefix="ns"+std::to_string(prefixes_.size()+1);
-   if(!xmlNewNs(root_,BAD_CAST ns.c_str(),BAD_CAST prefix.c_str()))throw std::bad_alloc();
-   it=prefixes_.emplace(ns,prefix).first;
+  if(ns.empty())return component.second;
+  auto it=prefixes.find(ns);
+  if(it==prefixes.end()){
+   const auto prefix="ns"+std::to_string(prefixes.size()+1);
+   if(!xmlNewNs(root,BAD_CAST ns.c_str(),BAD_CAST prefix.c_str()))throw std::bad_alloc();
+   it=prefixes.emplace(ns,prefix).first;
   }
   return it->second+":"+component.second;
+ }
+
+ std::string prefix(const QName& component) {
+  return xml_prefix(root_,prefixes_,component);
+ }
+
+ std::string binding_prefix(const QName& component) {
+  return xml_prefix(binding_root_,binding_prefixes_,component);
  }
 
  std::string activity_name(xmlNode* node) {
@@ -155,9 +188,9 @@ class Translator {
   process_=one(definitions_,model,"process");
   checked_id(process_);
   if(attr(process_,"isExecutable")!="true"&&attr(process_,"isExecutable")!="1")unsupported(process_,"Process must be executable");
-  auto* collaboration=one(definitions_,model,"collaboration");
-  element_kinds(collaboration,model,{"documentation","participant","messageFlow"});
-  for(auto* participant:children(collaboration,model,"participant")){
+  collaboration_=one(definitions_,model,"collaboration");
+  element_kinds(collaboration_,model,{"documentation","participant","messageFlow","conversation","conversationLink"});
+  for(auto* participant:children(collaboration_,model,"participant")){
    element_kinds(participant,model,{"documentation","interfaceRef"});
    index(participants_,participant);
    const auto ref=attr(participant,"processRef");
@@ -166,8 +199,8 @@ class Translator {
     unsupported(participant,"Expected one pool for the mapped process");
    owned_participant_=attr(participant,"id");
   }
-  if(owned_participant_.empty())unsupported(collaboration,"The process needs a participant");
-  messages_=children(collaboration,model,"messageFlow");
+  if(owned_participant_.empty())unsupported(collaboration_,"The process needs a participant");
+  messages_=children(collaboration_,model,"messageFlow");
   for(auto* node=definitions_->children;node;node=node->next){
    if(node->type!=XML_ELEMENT_NODE)continue;
    if(!in(node,model)){
@@ -175,7 +208,7 @@ class Translator {
     unsupported(node,"Unsupported BPMN definitions child");
    }
    const std::string_view kind=tag(node);
-   if(kind=="message"||kind=="itemDefinition"||kind=="interface")index(root_ids_,node);
+   if(kind=="message"||kind=="itemDefinition"||kind=="interface"||kind=="correlationProperty")index(root_ids_,node);
    else if(kind!="documentation"&&kind!="process"&&kind!="collaboration"&&kind!="import")
     unsupported(node,"Unsupported BPMN definitions child");
    if(kind=="interface")for(auto* op:children(node,model,"operation"))index(root_ids_,op);
@@ -239,6 +272,118 @@ class Translator {
      unsupported(node.xml,"A join cannot select a default or conditional branch");
    }else if(node.incoming.size()!=1||node.outgoing.size()!=1)unsupported(node.xml,"Expected a single input and output");
   }
+ }
+
+ void read_correlation() {
+  auto* conversation=one(collaboration_,model,"conversation",false);
+  const auto links=children(collaboration_,model,"conversationLink");
+  if(!conversation){
+   if(!links.empty())unsupported(collaboration_,"Conversation links require a local conversation");
+   return;
+  }
+  element_kinds(conversation,model,{"documentation","participantRef","messageFlowRef","correlationKey"});
+  std::set<std::string> members;
+  for(auto* ref:children(conversation,model,"participantRef")){
+   const auto id=element_ref(ref,content(ref));
+   if(!participants_.count(id)||!members.insert(id).second)unsupported(ref,"Expected a unique local conversation participant");
+  }
+  if(members.size()!=2||!members.count(owned_participant_))unsupported(conversation,"Expected two participants including the mapped process");
+  std::set<std::string> linked;
+  for(auto* link:links){
+   element_kinds(link,model,{"documentation"});
+   const auto source=element_ref(link,attr(link,"sourceRef"));
+   if(element_ref(link,attr(link,"targetRef"))!=checked_id(conversation)||!members.count(source)||!linked.insert(source).second)
+    unsupported(link,"Invalid correlation conversation link");
+  }
+  const auto message_refs=children(conversation,model,"messageFlowRef");
+  if(message_refs.size()!=2)unsupported(conversation,"Expected the start and one subsequent receive in the conversation");
+  NodeIndex flow_ids;
+  for(auto* flow:messages_)index(flow_ids,flow);
+  std::set<std::string> targets;
+  for(auto* ref:message_refs){
+   const auto id=element_ref(ref,content(ref));
+   auto* flow=referenced(ref,flow_ids,id,"messageFlow");
+   const auto sender=element_ref(flow,attr(flow,"sourceRef"));
+   const auto target=element_ref(flow,attr(flow,"targetRef"));
+   const auto message=element_ref(flow,attr(flow,"messageRef"));
+   if(!members.count(sender)||sender==owned_participant_||!graph_.count(target)||!targets.insert(target).second)
+    unsupported(flow,"Expected two addressed incoming messages from the conversation participant");
+   if(!correlation_messages_.insert(message).second)unsupported(flow,"The two conversation messages need distinct declarations");
+   if(target!=start_){
+    if(!catch_.empty()||!is(graph_.at(target).xml,"intermediateCatchEvent")||
+       !one(graph_.at(target).xml,model,"messageEventDefinition",false))
+     unsupported(flow,"Expected a Message Catch after the Message Start");
+    catch_=target;
+   }
+  }
+  auto* key=one(conversation,model,"correlationKey");
+  element_kinds(key,model,{"documentation","correlationPropertyRef"});
+  set_name_=checked_id(key);
+  const auto property_refs=children(key,model,"correlationPropertyRef");
+  if(property_refs.empty()||property_refs.size()>8)unsupported(key,"Expected one to eight string correlation properties");
+  std::set<std::string> ids;
+  for(auto* ref:property_refs){
+   const auto id=element_ref(ref,content(ref));
+   if(!ids.insert(id).second)unsupported(ref,"Duplicate correlation property");
+   auto* property=referenced(ref,root_ids_,id,"correlationProperty");
+   if(qname(property,attr(property,"type"))!=QName{schema,"string"})unsupported(property,"Expected an XML Schema string correlation property");
+   element_kinds(property,model,{"documentation","correlationPropertyRetrievalExpression"});
+   CorrelationProperty output{id,{}};
+   for(auto* retrieval:children(property,model,"correlationPropertyRetrievalExpression")){
+    element_kinds(retrieval,model,{"documentation","messagePath"});
+    const auto message=element_ref(retrieval,attr(retrieval,"messageRef"));
+    if(!correlation_messages_.count(message)||!output.paths.emplace(message,one(retrieval,model,"messagePath")).second)
+     unsupported(retrieval,"Expected exactly one path for each conversation message");
+   }
+   if(output.paths.size()!=correlation_messages_.size())unsupported(property,"Missing correlation path for a conversation message");
+   properties_.push_back(std::move(output));
+  }
+ }
+
+ void declare_correlation(const std::string& location) {
+  if(set_name_.empty())return;
+  const auto file=fs::u8path(location);
+  if(file.extension()!=".wsdl"||!name(file.stem().u8string())||file.has_parent_path()||file.has_root_path())
+   unsupported(collaboration_,"Correlated process requires a local WSDL output filename via --bindings");
+  binding_namespace_=target_+"/correlation/"+set_name_;
+  bindings_.reset(xmlNewDoc(BAD_CAST "1.0"));
+  if(!bindings_)throw std::bad_alloc();
+  binding_root_=xmlNewDocNode(bindings_.get(),nullptr,BAD_CAST "definitions",nullptr);
+  if(!binding_root_)throw std::bad_alloc();
+  xmlDocSetRootElement(bindings_.get(),binding_root_);
+  auto* wsdl_ns=xmlNewNs(binding_root_,BAD_CAST wsdl,BAD_CAST "wsdl");
+  property_namespace_=xmlNewNs(binding_root_,BAD_CAST varprop,BAD_CAST "vprop");
+  if(!wsdl_ns||!property_namespace_)throw std::bad_alloc();
+  xmlSetNs(binding_root_,wsdl_ns);
+  prop(binding_root_,"targetNamespace",binding_namespace_);
+  contracts_.imports([&](const std::string& ns,const std::string& imported_location){
+   if(ns==binding_namespace_||imported_location==location)unsupported(collaboration_,"Correlation WSDL would conflict with an imported contract");
+   auto* imported=add(binding_root_,"import");
+   prop(imported,"namespace",ns);
+   prop(imported,"location",imported_location);
+  });
+  for(const auto& property:properties_){
+   auto* definition=add(binding_root_,"property");
+   xmlSetNs(definition,property_namespace_);
+   prop(definition,"name",property.name);
+   prop(definition,"type",binding_prefix({schema,"string"}));
+  }
+  auto* imported=add(root_,"import");
+  prop(imported,"namespace",binding_namespace_);
+  prop(imported,"location",location);
+  prop(imported,"importType",wsdl);
+ }
+
+ void declare_correlation_set() {
+  if(set_name_.empty())return;
+  std::string names;
+  for(const auto& property:properties_){
+   if(!names.empty())names+=' ';
+   names+=prefix({binding_namespace_,property.name});
+  }
+  auto* set=add(add(root_,"correlationSets"),"correlationSet");
+  prop(set,"name",set_name_);
+  prop(set,"properties",names);
  }
 
  void declare_data() {
@@ -402,7 +547,9 @@ class Translator {
   prop(activity,"operation",method);
   prop(activity,receiving?"variable":"inputVariable",variable);
   if(receiving){
-   prop(activity,"createInstance","yes");
+   const auto instantiating=is(owner,"startEvent");
+   prop(activity,"createInstance",instantiating?"yes":"no");
+   correlate(activity,owner,ws.input,inbound,instantiating);
    copy(parent,variable,data,ws.input.part,true);
   }else if(service){
    const auto output=message_port_binding(owner,io,*ws.output,true);
@@ -418,6 +565,33 @@ class Translator {
   if(language.empty())language=attr(definitions_,"expressionLanguage");
   if(!language.empty()&&language!="http://www.w3.org/1999/XPath")unsupported(expression,"Expected XPath 1.0");
   return content(expression);
+ }
+
+ void correlate(xmlNode* activity,xmlNode* owner,const Message& message,const std::string& id,bool start) {
+  if(start&&set_name_.empty())return;
+  if(set_name_.empty()||(!start&&checked_id(owner)!=catch_))
+   unsupported(owner,"An intermediate message requires the mapped BPMN correlation conversation");
+  if(!mapped_correlation_types_.insert(message.message).second)
+   unsupported(owner,"The conversation requires separate WSDL message types");
+  for(const auto& property:properties_){
+   const auto path=property.paths.find(id);
+   if(path==property.paths.end())unsupported(owner,"Message is missing from the correlation key");
+   const auto query=trim(xpath(path->second));
+   if(query.size()>256||xmlValidateQName(BAD_CAST query.c_str(),0)!=0)
+    unsupported(path->second,"Correlation XPath must select one named child element");
+   const auto member=query.find(':')==std::string::npos?QName{"",query}:qname(path->second,query);
+   if(!contracts_.string_member(message.element,member))
+    unsupported(path->second,"Correlation XPath must select an exactly-one, non-null XML Schema string child");
+   auto* alias=add(binding_root_,"propertyAlias");
+   xmlSetNs(alias,property_namespace_);
+   prop(alias,"propertyName",binding_prefix({binding_namespace_,property.name}));
+   prop(alias,"messageType",binding_prefix(message.message));
+   prop(alias,"part",message.part);
+   add(alias,"query",binding_prefix(member));
+  }
+  auto* correlation=add(add(activity,"correlations"),"correlation");
+  prop(correlation,"set",set_name_);
+  prop(correlation,"initiate",start?"yes":"no");
  }
 
  void emit_timer(xmlNode* node,xmlNode* parent) {
@@ -445,7 +619,9 @@ class Translator {
  void leaf(xmlNode* node,xmlNode* parent) {
   const auto compensation=attr(node,"isForCompensation");
   if(compensation=="true"||compensation=="1")unsupported(node,"Compensation activities are outside this profile");
-  if(is(node,"startEvent")){
+  if(is(node,"startEvent")||(is(node,"intermediateCatchEvent")&&one(node,model,"messageEventDefinition",false))){
+   const auto parallel=attr(node,"parallelMultiple");
+   if(!parallel.empty()&&parallel!="false"&&parallel!="0")unsupported(node,"Parallel multiple events are outside this profile");
    element_kinds(node,model,{"documentation","incoming","outgoing","messageEventDefinition",
                               "dataOutput","dataOutputAssociation","outputSet"});
    emit_message(node,parent,one(node,model,"messageEventDefinition"),true);
@@ -562,6 +738,7 @@ class Translator {
     current=close.outgoing.front().target;
    }else{
     if(is(node.xml,"serviceTask")&&!stop.empty())unsupported(node.xml,"Service Task response writes require a sequential path");
+    if(current==catch_&&!stop.empty())unsupported(node.xml,"Correlated receives require a sequential path");
     leaf(node.xml,sequence);
     if(node.outgoing.empty()){
      if(!stop.empty())unsupported(node.xml,"Gateway branch ended before its matching merge");
@@ -573,13 +750,14 @@ class Translator {
  }
 
 public:
- Translator(const fs::path& input) : source_(xml::parse(xml_file(input))),result_(xmlNewDoc(BAD_CAST "1.0")),
+ Translator(const fs::path& input,const std::string& bindings_name) : source_(xml::parse(xml_file(input))),result_(xmlNewDoc(BAD_CAST "1.0")),
   definitions_(xmlDocGetRootElement(source_.get())),process_(nullptr),root_(nullptr),partners_(nullptr),
   variables_(nullptr),target_(attr(definitions_,"targetNamespace")) {
   if(!result_)throw std::bad_alloc();
   read_root();
   contracts_.load(definitions_,input.parent_path());
   read_graph();
+  read_correlation();
   root_=xmlNewDocNode(result_.get(),nullptr,BAD_CAST "process",nullptr);
   if(!root_)throw std::bad_alloc();
   xmlDocSetRootElement(result_.get(),root_);
@@ -596,27 +774,23 @@ public:
    prop(imported,"location",location);
    prop(imported,"importType",wsdl);
   });
+  declare_correlation(bindings_name);
   partners_=add(root_,"partnerLinks");
   variables_=add(root_,"variables");
   declare_data();
+  declare_correlation_set();
  }
 
- std::string map() {
+ Mapping map() {
   region(start_,"",root_);
   if(emitted_.size()!=graph_.size())unsupported(process_,"Unreachable or unstructured flow nodes");
-  xmlChar* raw=nullptr;
-  int length=0;
-  xmlDocDumpFormatMemoryEnc(result_.get(),&raw,&length,"UTF-8",1);
-  if(!raw)throw std::bad_alloc();
-  const std::string output(reinterpret_cast<const char*>(raw),length);
-  xmlFree(raw);
-  return output;
+  return {serialize(result_.get()),bindings_?serialize(bindings_.get()):std::string{}};
  }
 };
 }
 
-std::string map_process(const fs::path& entry) {
- return Translator(fs::canonical(entry)).map();
+Mapping map_process(const fs::path& entry,const std::string& bindings_name) {
+ return Translator(fs::canonical(entry),bindings_name).map();
 }
 
 }

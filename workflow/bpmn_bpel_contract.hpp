@@ -17,6 +17,7 @@ constexpr const char* model = "http://www.omg.org/spec/BPMN/20100524/MODEL";
 constexpr const char* wsdl = "http://schemas.xmlsoap.org/wsdl/";
 constexpr const char* schema = "http://www.w3.org/2001/XMLSchema";
 constexpr const char* links = "http://docs.oasis-open.org/wsbpel/2.0/plnktype";
+constexpr const char* varprop = "http://docs.oasis-open.org/wsbpel/2.0/varprop";
 constexpr const char* executable = "http://docs.oasis-open.org/wsbpel/2.0/process/executable";
 
 inline bool in(xmlNode* node,const char* uri) {
@@ -186,18 +187,52 @@ public:
   for(const auto& [ns,file]:files_)append(ns,file.location);
  }
 
- bool element_declared(const QName& element) const {
-  std::size_t count=0;
+ xmlNode* schema_element(const QName& element) const {
+  xmlNode* result=nullptr;
   for(const auto& entry:files_){
    const auto& file=entry.second;
    for(auto* types:children(xmlDocGetRootElement(file.doc.get()),wsdl,"types")){
     for(auto* xsd:children(types,schema,"schema")){
      if(attr(xsd,"targetNamespace")!=element.first)continue;
-     for(auto* item:children(xsd,schema,"element"))if(attr(item,"name")==element.second)++count;
+     for(auto* item:children(xsd,schema,"element"))if(attr(item,"name")==element.second){
+      if(result)return nullptr;
+      result=item;
+     }
     }
    }
   }
-  return count==1;
+  return result;
+ }
+
+ bool element_declared(const QName& element) const {
+  return schema_element(element)!=nullptr;
+ }
+
+ bool string_member(const QName& element,const QName& member) const {
+  auto* root=schema_element(element);
+  if(!root)return false;
+  auto* complex=one(root,schema,"complexType",false);
+  if(!complex)return false;
+  auto* sequence=one(complex,schema,"sequence",false);
+  if(!sequence)return false;
+  const auto once=[](xmlNode* node,const char* key){
+   const auto bound=attr(node,key);
+   return bound.empty()||bound=="1";
+  };
+  if(!once(sequence,"minOccurs")||!once(sequence,"maxOccurs"))return false;
+  xmlNode* found=nullptr;
+  for(auto* declaration:children(sequence,schema,"element")){
+   if(attr(declaration,"name")!=member.second)continue;
+   auto form=attr(declaration,"form");
+   if(form.empty())form=attr(root->parent,"elementFormDefault");
+   if(member.first!=(form=="qualified"?element.first:std::string{}))continue;
+   if(found)return false;
+   found=declaration;
+  }
+  if(!found||!once(found,"minOccurs")||!once(found,"maxOccurs"))return false;
+  const auto type=attr(found,"type"),nillable=attr(found,"nillable");
+  return (nillable.empty()||nillable=="false"||nillable=="0")&&!type.empty()&&
+         qname(found,type)==QName{schema,"string"};
  }
 
  Operation operation(const QName& port,const std::string& method) const {

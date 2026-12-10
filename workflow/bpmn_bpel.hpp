@@ -5,8 +5,13 @@
 
 namespace raftdb::workflow::bpel {
 
-// Map one executable BPMN process to WS-BPEL. WSDL import locations remain
-// relative to the generated document. An unsupported model raises a diagnostic.
-std::string map_process(const std::filesystem::path& entry);
+struct Mapping {
+ std::string process;
+ std::string correlation_wsdl;
+};
+
+// WSDL imports stay relative to the generated process. A correlated process
+// needs the local filename of its generated WSDL companion.
+Mapping map_process(const std::filesystem::path& entry,const std::string& bindings_name={});
 
 }
