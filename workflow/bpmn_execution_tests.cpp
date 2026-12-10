@@ -175,6 +175,70 @@ void complex_repeat(const std::filesystem::path& fixture) {
        reset.complex_waiting_for_reset.empty() && event(reset,"gateway.reset","quorum") &&
        !event(reset,"flow.take","success"),"reset consumes only previously unconsumed inputs");
 }
+
+void checkpoints(const std::filesystem::path& fixtures) {
+ const auto original = Program::load(fixtures/"routing.bpmn","p-1");
+ const auto program = Program::compile(original.source(),original.version());
+ check(program.process()=="routing" && program.fingerprint().size()==64 &&
+       program.fingerprint()==original.fingerprint(),"stored immutable program is reopened by fingerprint");
+ auto execution = Execution(original);
+ auto empty = execution.checkpoint();
+ check(Execution::restore(program,empty).snapshot().status==Status::ready,"unstarted checkpoint");
+ empty.next_activation = 2;
+ rejects([&] { Execution::restore(program,empty); });
+ const auto started = execution.start({{"amount",125.5}});
+ const auto saved = execution.checkpoint();
+ auto changed = original.source();
+ const auto threshold = changed.find("90");
+ check(threshold != std::string::npos,"expected example threshold");
+ changed.replace(threshold,2,"95");
+ const auto modified = Program::compile(changed,original.version());
+ check(modified.fingerprint()!=program.fingerprint(),"same version with different source has different fingerprint");
+ rejects([&] { Execution::restore(modified,saved); });
+ rejects([&] { Execution::restore(Program::compile(original.source(),"p-2"),saved); });
+ check(saved.work.at(started.work[0].activation).inputs==Values{{"reviewAmount",125.5}},
+       "checkpoint retains captured activity inputs");
+ auto reopened = Execution::restore(program,saved);
+ auto done = reopened.complete(started.work[0].activation,{{"reviewScore",91.0}});
+ check(done.status==Status::completed && event(done,"flow.take","automaticFlow") &&
+       done.data.at("score")==Scalar(91.0),"completion after reboot preserves mappings and routing");
+ auto completed = Execution::restore(program,reopened.checkpoint());
+ rejects([&] { completed.complete(started.work[0].activation,{{"reviewScore",91.0}}); });
+
+ const auto race_program = Program::load(fixtures/"event-based.bpmn","v1");
+ auto waiting = Execution(race_program);
+ const auto armed = waiting.start();
+ const auto race = waiting.checkpoint();
+ auto broken = race;
+ broken.work.erase(armed.work[0].activation);
+ rejects([&] { Execution::restore(race_program,broken); });
+ auto race_reopened = Execution::restore(race_program,race);
+ const auto winner = race_reopened.trigger(armed.work[1].activation,armed.work[1].trigger);
+ check(winner.status==Status::completed && event(winner,"activity.discard","ready") &&
+       event(winner,"flow.take","cancelWork"),"reopened event race withdraws the same losing activation");
+
+ const auto complex_program = Program::load(fixtures/"complex.bpmn","v1");
+ auto partially_marked = Execution(complex_program);
+ const auto ready = partially_marked.start({{"reportRemaining",true}});
+ partially_marked.complete(ready.work[0].activation);
+ auto marked = partially_marked.checkpoint();
+ check(marked.tokens.at("one")==1,"checkpoint retains unconsumed incoming tokens");
+ auto unknown = marked;
+ unknown.tokens.emplace("unknown",1);
+ rejects([&] { Execution::restore(complex_program,unknown); });
+ auto first_reopened = Execution::restore(complex_program,marked);
+ const auto activation = first_reopened.complete(ready.work[1].activation);
+ check(event(activation,"flow.take","reached"),"reopened mark counts toward the complex threshold");
+ const auto resetting = first_reopened.checkpoint();
+ auto invalid = resetting;
+ invalid.resetting["quorum"]={"reached"};
+ rejects([&] { Execution::restore(complex_program,invalid); });
+ auto second_reopened = Execution::restore(complex_program,resetting);
+ const auto reset = second_reopened.complete(ready.work[2].activation);
+ check(reset.status==Status::completed && event(reset,"gateway.reset","quorum") &&
+       event(reset,"flow.take","reviewed") && !event(reset,"flow.take","reached"),
+       "checkpoint keeps consumed flows and the complex gateway phase");
+}
 }
 
 int main(int argc, char** argv) {
@@ -187,6 +251,7 @@ int main(int argc, char** argv) {
   event_based(fixtures/"event-based.bpmn");
   complex(fixtures/"complex.bpmn");
   complex_repeat(fixtures/"complex-repeat.bpmn");
+  checkpoints(fixtures);
  } catch (const std::exception& failure) {
   std::cerr << failure.what() << '\n';
   return 1;

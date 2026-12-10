@@ -87,6 +87,12 @@ The independent Complex Gateway check uses GoBPM commit `475a5553644bc0b87552b20
 
 The execution profile reports an error for unsupported executable constructs such as typed mappings, transformations, and required extension semantics. Message correlation, signal broadcast, event-based process instantiation, timer subscriptions, restart, and Raft replication for this token executor are part of W8.8.
 
+## W8.8 durable token state
+
+A compiled `Program` is immutable. It can be opened from a BPMN file or compiled from stored XML text without reading local imports. Its fingerprint binds the execution format, workflow version, and UTF-8 source. Instances opened from the same program have separate state.
+
+The versioned checkpoint carries active sequence-flow tokens, captured task inputs, pending activation IDs, event races, process data and complex gateway reset state. Reopening checks the program fingerprint and the validity of the stable marking. The native regression recreates the executor between activities, during an event race, and on both sides of complex gateway activation. [Program and checkpoint API](bpmn_execution.hpp) · [Restart tests](bpmn_execution_tests.cpp)
+
 ## Evidence and integration
 
 The Process Modeling coverage matrix tracks the first Descriptive authoring release and its remaining requirements. It also tracks the Analytic, Common Executable and full class checkpoints. [Modeling coverage](editor/MODELING-COVERAGE.md)

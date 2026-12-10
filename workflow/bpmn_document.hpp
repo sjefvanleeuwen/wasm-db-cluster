@@ -46,6 +46,7 @@ class BpmnBundle {
  std::vector<BpmnDiagnostic> import_diagnostics_;
 
  BpmnBundle(std::string entry, std::string version);
+ File& add_document(const std::string& file, std::string source);
  void load_file(const std::filesystem::path& directory, const std::string& file);
  xmlNode* element(const std::string& file, const std::string& id) const;
  std::optional<BpmnElement> resolve(const std::string& file, xmlNode* scope,
@@ -53,6 +54,7 @@ class BpmnBundle {
 
 public:
  static BpmnBundle read(const std::filesystem::path& entry, std::string version);
+ static BpmnBundle from_source(const std::string& source, std::string version);
  const std::string& entry() const { return entry_; }
  const std::string& version() const { return version_; }
  void set_name(const std::string& file, const std::string& id, const std::string& name);

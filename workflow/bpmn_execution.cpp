@@ -1,9 +1,11 @@
 #include "bpmn_execution.hpp"
 #include "bpmn_document.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <libxml/xpathInternals.h>
+#include <openssl/evp.h>
 
 namespace raftdb::workflow::bpmn {
 namespace {
@@ -30,7 +32,7 @@ struct Node {
 
 struct Flow {
  std::string id;
- std::size_t target;
+ std::size_t source, target;
  std::string condition;
 };
 
@@ -38,6 +40,7 @@ struct Process {
  std::string id, version;
  std::vector<Node> nodes;
  std::vector<Flow> flows;
+ std::map<std::string,std::size_t> node_ids, flow_ids;
  std::map<std::string,std::string> aliases;
  std::map<std::string,Trigger> triggers;
  std::size_t initial = 0;
@@ -332,14 +335,13 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
   reject(element,"complex gateway needs an XPath activation condition");
 }
 
-Process load_process(const xml::BpmnBundle& bundle) {
+Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xml) {
  const auto inspection = bundle.inspect();
  if (!inspection.diagnostics.empty()) {
   const auto& issue = inspection.diagnostics.front();
   throw std::invalid_argument(issue.element.file + "/" + issue.element.id + ": " + issue.reason);
  }
- const auto documents = bundle.xml_documents();
- const auto doc = xml::parse(documents.at(bundle.entry()));
+ const auto doc = xml::parse(source_xml);
  auto* definitions = xmlDocGetRootElement(doc.get());
  xmlNode* process = nullptr;
  Process result;
@@ -364,8 +366,8 @@ Process load_process(const xml::BpmnBundle& bundle) {
  auto language = attr(definitions,"expressionLanguage");
  if (language.empty()) language = xpath_uri;
  std::vector<xmlNode*> nodes, flows;
- std::map<std::string,std::size_t> node_ids;
- std::map<std::string,std::size_t> flow_ids;
+ auto& node_ids = result.node_ids;
+ auto& flow_ids = result.flow_ids;
  std::vector<xmlNode*> aliases;
  std::size_t starts = 0, ends = 0;
  for (auto* child : elements(process)) {
@@ -421,7 +423,7 @@ Process load_process(const xml::BpmnBundle& bundle) {
   flow_ids.emplace(id,index);
   from.outgoing.push_back(index);
   to.incoming.push_back(index);
-  result.flows.push_back({id,target->second,std::move(condition)});
+  result.flows.push_back({id,source->second,target->second,std::move(condition)});
  }
  for (std::size_t i = 0; i < nodes.size(); ++i) {
   auto& node = result.nodes[i];
@@ -458,14 +460,157 @@ Process load_process(const xml::BpmnBundle& bundle) {
  return result;
 }
 
+std::string program_fingerprint(const std::string& version, const std::string& source) {
+ const auto frame = "raftdb-bpmn-token-v1\n" + version + '\n' + source;
+ std::array<unsigned char,32> digest{};
+ unsigned int length = 0;
+ if (EVP_Digest(frame.data(),frame.size(),digest.data(),&length,EVP_sha256(),nullptr) != 1 ||
+     length != digest.size())
+  throw std::runtime_error("cannot fingerprint BPMN program");
+ constexpr char digits[] = "0123456789abcdef";
+ std::string result;
+ result.reserve(digest.size()*2);
+ for (unsigned char byte : digest) {
+  result += digits[byte >> 4];
+  result += digits[byte & 15];
+ }
+ return result;
 }
 
-struct Execution::Impl {
+}
+
+struct Program::Data {
+ std::string source;
  Process model;
+ std::string fingerprint;
+
+ explicit Data(const xml::BpmnBundle& bundle)
+  : source(bundle.xml_documents().at(bundle.entry())), model(load_process(bundle,source)),
+    fingerprint(program_fingerprint(model.version,source)) {}
+};
+
+Program::Program(std::shared_ptr<const Data> data) : data_(std::move(data)) {}
+
+Program Program::load(const std::filesystem::path& entry, std::string version) {
+ return Program(std::make_shared<Data>(xml::BpmnBundle::read(entry,std::move(version))));
+}
+
+Program Program::compile(const std::string& source, std::string version) {
+ return Program(std::make_shared<Data>(xml::BpmnBundle::from_source(source,std::move(version))));
+}
+
+const std::string& Program::process() const { return data_->model.id; }
+const std::string& Program::version() const { return data_->model.version; }
+const std::string& Program::source() const { return data_->source; }
+const std::string& Program::fingerprint() const { return data_->fingerprint; }
+
+struct Execution::Impl {
+ std::shared_ptr<const Program::Data> program;
+ const Process& model;
  State state;
 
- explicit Impl(Process process) : model(std::move(process)) {
+ explicit Impl(std::shared_ptr<const Program::Data> pinned)
+  : program(std::move(pinned)), model(program->model) {
   state.tokens.resize(model.flows.size());
+ }
+
+ Checkpoint checkpoint() const {
+  Checkpoint result;
+  result.program = program->fingerprint;
+  result.started = state.started;
+  result.next_activation = state.next;
+  result.data = state.data;
+  for (std::size_t flow = 0; flow < state.tokens.size(); ++flow)
+   if (state.tokens[flow]) result.tokens.emplace(model.flows[flow].id,state.tokens[flow]);
+  for (const auto& [activation,work] : state.work)
+   result.work.emplace(activation,CheckpointWork{model.nodes[work.node].id,work.inputs,work.race});
+  for (const auto& [gateway,consumed] : state.resetting) {
+   auto& marked = result.resetting[model.nodes[gateway].id];
+   for (auto flow : consumed) marked.push_back(model.flows[flow].id);
+  }
+  for (const auto& [activation,node] : state.races)
+   result.races.emplace(activation,model.nodes[node].id);
+  return result;
+ }
+
+ void restore(const Checkpoint& saved) {
+  if (saved.format != 1 || saved.program != program->fingerprint)
+   throw std::invalid_argument("checkpoint belongs to a different BPMN program or format");
+  if (!saved.started) {
+   if (saved.next_activation != 1 || !saved.tokens.empty() || !saved.work.empty() ||
+       !saved.data.empty() || !saved.resetting.empty() || !saved.races.empty())
+    throw std::invalid_argument("unstarted BPMN checkpoint contains execution state");
+   return;
+  }
+  if (saved.next_activation < 2 || saved.tokens.size() > model.flows.size() ||
+      saved.resetting.size() > model.nodes.size() || saved.races.size() > saved.work.size() ||
+      saved.work.size() > max_live || saved.data.size() > 2*max_nodes)
+   throw std::invalid_argument("BPMN checkpoint exceeds execution bounds");
+  State loaded;
+  loaded.started = true;
+  loaded.next = saved.next_activation;
+  loaded.tokens.resize(model.flows.size());
+  auto live = saved.work.size();
+  for (const auto& [id,count] : saved.tokens) {
+   const auto at = model.flow_ids.find(id);
+   if (at == model.flow_ids.end() || count == 0 || count > max_live-live)
+    throw std::invalid_argument("invalid sequence-flow tokens in BPMN checkpoint");
+   loaded.tokens[at->second] = count;
+   live += count;
+  }
+  for (const auto& [key,value] : saved.data) {
+   const auto alias = model.aliases.find(key);
+   if (!identifier(key) || (alias != model.aliases.end() && alias->second != key))
+    throw std::invalid_argument("invalid data name in BPMN checkpoint");
+   check_value(value);
+   loaded.data.emplace(key,value);
+  }
+  for (const auto& [id,flows] : saved.resetting) {
+   const auto at = model.node_ids.find(id);
+   if (at == model.node_ids.end() || model.nodes[at->second].kind != Kind::complex ||
+       flows.empty() || flows.size() > model.flows.size())
+    throw std::invalid_argument("invalid complex gateway in BPMN checkpoint");
+   auto& consumed = loaded.resetting[at->second];
+   for (const auto& flow : flows) {
+    const auto index = model.flow_ids.find(flow);
+    if (index == model.flow_ids.end() || model.flows[index->second].target != at->second ||
+        !consumed.insert(index->second).second)
+     throw std::invalid_argument("invalid complex gateway inputs in BPMN checkpoint");
+   }
+  }
+  for (const auto& [activation,id] : saved.races) {
+   const auto at = model.node_ids.find(id);
+   if (activation < 2 || activation >= loaded.next || at == model.node_ids.end() ||
+       model.nodes[at->second].kind != Kind::event_based || saved.work.count(activation))
+    throw std::invalid_argument("invalid event race in BPMN checkpoint");
+   loaded.races.emplace(activation,at->second);
+  }
+  std::map<std::uint64_t,std::set<std::size_t>> alternatives;
+  for (const auto& [activation,work] : saved.work) {
+   const auto at = model.node_ids.find(work.element);
+   if (activation < 2 || activation >= loaded.next || at == model.node_ids.end())
+    throw std::invalid_argument("invalid work activation in BPMN checkpoint");
+   const auto& node = model.nodes[at->second];
+   if (!external(node.kind) || work.inputs.size() != node.input_map.size())
+    throw std::invalid_argument("invalid work inputs in BPMN checkpoint");
+   for (const auto& [key,value] : work.inputs) {
+    if (!node.input_map.count(key)) throw std::invalid_argument("unknown work input in BPMN checkpoint");
+    check_value(value);
+   }
+   const auto origin = model.flows[node.incoming.front()].source;
+   const bool attached = model.nodes[origin].kind == Kind::event_based;
+   if (attached != (work.race != 0) || (attached &&
+       (work.race >= activation || !loaded.races.count(work.race) || loaded.races.at(work.race) != origin ||
+        !alternatives[work.race].insert(at->second).second)))
+    throw std::invalid_argument("invalid pending event alternative in BPMN checkpoint");
+   loaded.work.emplace(activation,Pending{at->second,work.inputs,work.race});
+  }
+  for (const auto& [activation,gateway] : loaded.races)
+   if (alternatives[activation].size() != model.nodes[gateway].outgoing.size())
+    throw std::invalid_argument("incomplete event race in BPMN checkpoint");
+  for (std::size_t i = 0; i < model.nodes.size(); ++i)
+   if (enabled(loaded,i)) throw std::invalid_argument("BPMN checkpoint has enabled internal work");
+  state = std::move(loaded);
  }
 
  ExecutionStep snapshot(const State& current, std::vector<TraceEvent> trace = {}) const {
@@ -632,16 +777,24 @@ struct Execution::Impl {
 };
 
 Execution::Execution(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+Execution::Execution(const Program& program) : Execution(std::make_unique<Impl>(program.data_)) {}
 Execution::Execution(Execution&&) noexcept = default;
 Execution& Execution::operator=(Execution&&) noexcept = default;
 Execution::~Execution() = default;
 
 Execution Execution::load(const std::filesystem::path& entry, std::string version) {
- return Execution(std::make_unique<Impl>(load_process(xml::BpmnBundle::read(entry,std::move(version)))));
+ return Execution(Program::load(entry,std::move(version)));
+}
+
+Execution Execution::restore(const Program& program, const Checkpoint& checkpoint) {
+ Execution resumed(program);
+ resumed.impl_->restore(checkpoint);
+ return resumed;
 }
 
 const std::string& Execution::process() const { return impl_->model.id; }
 const std::string& Execution::version() const { return impl_->model.version; }
+Checkpoint Execution::checkpoint() const { return impl_->checkpoint(); }
 ExecutionStep Execution::snapshot() const { return impl_->snapshot(impl_->state); }
 
 ExecutionStep Execution::start(const Values& input) {

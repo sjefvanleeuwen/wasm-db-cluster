@@ -147,21 +147,31 @@ BpmnBundle BpmnBundle::read(const fs::path& entry, std::string version) {
  return result;
 }
 
-void BpmnBundle::load_file(const fs::path& directory, const std::string& file) {
- if (files_.count(file)) return;
- const auto path=fs::canonical(directory/fs::u8path(file));
- if (!inside(path.lexically_relative(directory))) throw std::invalid_argument("BPMN import is outside the entry directory");
+BpmnBundle BpmnBundle::from_source(const std::string& source, std::string version) {
+ BpmnBundle result("program.bpmn",std::move(version));
+ result.add_document(result.entry_,source);
+ return result;
+}
+
+BpmnBundle::File& BpmnBundle::add_document(const std::string& file, std::string xml) {
  if (files_.size()>=64) throw std::invalid_argument("BPMN bundle exceeds 64 documents");
- auto bytes=read_xml(path);
- auto document=parse(bytes);
+ auto document=parse(xml);
  auto* root=xmlDocGetRootElement(document.get());
  if (!semantic(root,"definitions")) throw std::invalid_argument("Expected BPMN definitions in "+file);
- File source{std::move(document),property(root,"targetNamespace"),{},{},{},std::move(bytes)};
+ File source{std::move(document),property(root,"targetNamespace"),{},{},{},std::move(xml)};
  visit_model(root,[&](xmlNode* node) {
   const auto id=property(node,"id");
   if (!id.empty() && !source.ids.emplace(id,node).second) source.duplicate_ids.insert(id);
  });
- auto& current=files_.emplace(file,std::move(source)).first->second;
+ return files_.emplace(file,std::move(source)).first->second;
+}
+
+void BpmnBundle::load_file(const fs::path& directory, const std::string& file) {
+ if (files_.count(file)) return;
+ const auto path=fs::canonical(directory/fs::u8path(file));
+ if (!inside(path.lexically_relative(directory))) throw std::invalid_argument("BPMN import is outside the entry directory");
+ auto& current=add_document(file,read_xml(path));
+ auto* root=xmlDocGetRootElement(current.document.get());
  for (auto* node=root->children; node; node=node->next) {
   if (!semantic(node,"import")) continue;
   const auto location=property(node,"location"), ns=property(node,"namespace");

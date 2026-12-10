@@ -14,6 +14,22 @@ namespace raftdb::workflow::bpmn {
 using Scalar = std::variant<bool, double, std::string>;
 using Values = std::map<std::string, Scalar>;
 
+class Program {
+ struct Data;
+ std::shared_ptr<const Data> data_;
+ explicit Program(std::shared_ptr<const Data> data);
+ friend class Execution;
+
+public:
+ static Program load(const std::filesystem::path& entry, std::string version);
+ static Program compile(const std::string& source, std::string version);
+
+ const std::string& process() const;
+ const std::string& version() const;
+ const std::string& source() const;
+ const std::string& fingerprint() const;
+};
+
 struct TraceEvent {
  std::string type;
  std::string element;
@@ -38,6 +54,24 @@ struct ExecutionStep {
  std::map<std::string,std::vector<std::string>> complex_waiting_for_reset;
 };
 
+struct CheckpointWork {
+ std::string element;
+ Values inputs;
+ std::uint64_t race;
+};
+
+struct Checkpoint {
+ std::uint32_t format = 1;
+ std::string program;
+ bool started = false;
+ std::uint64_t next_activation = 1;
+ std::map<std::string,std::size_t> tokens;
+ std::map<std::uint64_t,CheckpointWork> work;
+ Values data;
+ std::map<std::string,std::vector<std::string>> resetting;
+ std::map<std::uint64_t,std::string> races;
+};
+
 // Actions advance a process to its next stable marking. An unsuccessful action
 // leaves its tokens, variables, and outstanding work unchanged.
 class Execution {
@@ -47,12 +81,15 @@ class Execution {
 
 public:
  static Execution load(const std::filesystem::path& entry, std::string version);
+ static Execution restore(const Program& program, const Checkpoint& checkpoint);
+ explicit Execution(const Program& program);
  Execution(Execution&&) noexcept;
  Execution& operator=(Execution&&) noexcept;
  ~Execution();
 
  const std::string& process() const;
  const std::string& version() const;
+ Checkpoint checkpoint() const;
  ExecutionStep snapshot() const;
  ExecutionStep start(const Values& input = {});
  ExecutionStep complete(std::uint64_t activation, const Values& output = {});
