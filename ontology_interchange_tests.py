@@ -242,6 +242,7 @@ def verify_interchange(api, token, leader, until, call, start, stop):
     verify_qualified_counts(request, write, draft, publish)
     verify_subject_targets(request, write, draft, publish)
     verify_object_targets(request, write, draft, publish)
+    verify_has_value(request, write, draft, publish)
 
 
 def qualified_fixture():
@@ -678,3 +679,127 @@ def verify_object_targets(request, write, draft, publish):
     print("PASS: SHACL objects-of targets, RDF round trips, distinct incoming references and inferred focus, "
           "atomic retargeting and import with temporal deactivation")
 
+
+
+def has_value_fixture(required=BASE + "mandatory-approver"):
+    return [
+        {"@id": MODEL, "@graph": [
+            {"@id": BASE + "order", "@type": [OWL + "Class"]},
+            {"@id": BASE + "approver", "@type": [OWL + "Class"]},
+            {"@id": BASE + "approved-by", "@type": [OWL + "ObjectProperty"],
+             RDFS + "domain": [ref(BASE + "order")], RDFS + "range": [ref(BASE + "approver")]},
+        ]},
+        {"@id": SHAPES, "@graph": [
+            {"@id": BASE + "order-shape", "@type": [SH + "NodeShape"],
+             SH + "targetClass": [ref(BASE + "order")], SH + "property": [ref("_:required-approver")]},
+            {"@id": "_:required-approver", "@type": [SH + "PropertyShape"],
+             SH + "path": [ref(BASE + "approved-by")], SH + "hasValue": [ref(required)]},
+        ]},
+    ]
+
+
+def verify_has_value(request, write, draft, publish):
+    scope = {"tenant": "A", "catalog": "required-approver", "version": "v1"}
+    expected = BASE + "mandatory-approver"
+
+    max_endpoint_iri = "urn:" + "x" * 96
+    max_preview = draft("required-max-value", "max-value", has_value_fixture(max_endpoint_iri),
+                        catalog=scope["catalog"])
+    assert max_preview["supported"] and max_preview["shapes"][0]["hasValue"] == max_endpoint_iri
+    oversized_endpoint_iri = "urn:" + "x" * 97
+    oversized = draft("required-oversized-value", "oversized-value", has_value_fixture(oversized_endpoint_iri),
+                      catalog=scope["catalog"])
+    assert not oversized["supported"] and "relationship endpoint limit" in oversized["diagnostic"]
+
+    literal_value = has_value_fixture()
+    literal_value[1]["@graph"][1][SH + "hasValue"] = [literal(expected)]
+    result = draft("required-literal-value", "bad-literal", literal_value, catalog=scope["catalog"])
+    assert not result["supported"] and "named IRI" in result["diagnostic"]
+
+    blank_value = has_value_fixture()
+    blank_value[1]["@graph"][1][SH + "hasValue"] = [ref("_:required")]
+    result = draft("required-blank-value", "bad-blank", blank_value, catalog=scope["catalog"])
+    assert not result["supported"] and "Blank RDF identifiers" in result["diagnostic"]
+
+    multiple_values = has_value_fixture()
+    multiple_values[1]["@graph"][1][SH + "hasValue"].append(ref(BASE + "another-approver"))
+    result = draft("required-multiple-values", "bad-multiple", multiple_values, catalog=scope["catalog"])
+    assert not result["supported"] and "once in its shape graph" in result["diagnostic"]
+
+    preview = draft("required-approver-shape", "v1", has_value_fixture(), catalog=scope["catalog"])
+    assert preview["supported"]
+    shape, = preview["shapes"]
+    assert shape["hasValue"] == expected and shape["predicate"] == "approved-by"
+    publication = publish("required-approver-shape")
+    schema_key = {"tenant": "A", "draft": "required-approver-adoption"}
+    write("ontologySchemaDraft", **{**scope, **schema_key}, parts=0)
+    plan = request({"op": "ontologySchemaPreview", **schema_key})
+    schema_revision = write("ontologySchemaApply", **schema_key, base=plan["base"])["schemaRevision"]
+    classes = plan["classes"]
+    order_table = classes["order"]["relation"]
+    approver_table = classes["approver"]["relation"]
+
+    def set_entity(table, key):
+        return {"op": "set", "table": table, "key": key, "from": 0, "value": {"tenant": "A"}}
+
+    baseline = write("secWrite", changes=[
+        set_entity(order_table, "order-1"),
+        set_entity(approver_table, expected),
+        set_entity(approver_table, BASE + "alternate-approver"),
+    ])["revision"]
+
+    def report(revision, at):
+        return request({"op": "ontologyValidateSnapshot", **scope, "revision": revision, "at": at, "facts": "asserted"})
+
+    def missing(revision, subject, at):
+        result = report(revision, at)
+        assert not result["conforms"]
+        issue, = [item for item in result["results"] if item["focus"] == subject]
+        assert issue["component"] == SH + "HasValueConstraintComponent"
+        assert issue["expected"] == expected
+        return issue
+
+    missing(baseline, "order-1", 5)
+    assert report(baseline, 5)["checked"] == 1
+
+    def edge(op, assertion, subject, obj, start, end):
+        body = {"op": op, **scope, "assertion": assertion, "predicate": "approved-by",
+                "subject": subject, "object": obj, "source": "urn:has-value:test", "from": start, "to": end}
+        return write(op, **{k: v for k, v in body.items() if k != "op"})
+
+    # A different object does not satisfy the required IRI.
+    alternative = edge("ontologyAssert", "alternate-edge", "order-1", BASE + "alternate-approver", 0, 20)
+    missing(alternative["revision"], "order-1", 5)
+
+    # Exact IRI/object-ID equality satisfies the shape only while the edge is active.
+    initial = edge("ontologyAssert", "required-edge", "order-1", expected, 0, 20)
+    assert report(initial["revision"], 5)["conforms"]
+    missing(initial["revision"], "order-1", 20)
+
+    graph = {"tenant": "A", "catalog": scope["catalog"], "version": scope["version"],
+             "schemaRevision": schema_revision, "dataRevision": initial["revision"],
+             "from": 10, "to": 20, "source": "urn:has-value:graph"}
+    rejected_create = write("ontologyGraphWrite", 409, **graph, edits=[
+        ["create", "order", "rollback-order", {}],
+        ["connect", "approved-by", "wrong-required-edge", "rollback-order", BASE + "alternate-approver"],
+    ])
+    assert rejected_create["outcome"] == "rejected: ontology graph constraint"
+    assert request({"op": "query", "at": 15,
+                    "plan": {"op": "scan", "table": order_table, "key": "rollback-order"}})["rows"] == []
+
+    rejected_remove = write("ontologyGraphWrite", 409, **graph, edits=[
+        ["disconnect", "approved-by", "required-edge", "order-1", expected],
+    ])
+    assert rejected_remove["outcome"] == "rejected: ontology graph constraint"
+    assert report(rejected_remove["revision"], 15)["conforms"]
+
+    corrected = write("ontologyGraphWrite", **graph, edits=[
+        ["connect", "approved-by", "replacement-required-edge", "order-1", expected],
+        ["disconnect", "approved-by", "required-edge", "order-1", expected],
+    ])
+    assert report(corrected["revision"], 5)["conforms"]
+    assert report(corrected["revision"], 10)["conforms"]
+    missing(corrected["revision"], "order-1", 20)
+    # Corrections preserve the earlier bitemporal view.
+    assert report(initial["revision"], 10)["conforms"]
+    print("PASS: SHACL hasValue exact named-IRI profile, rejection cases, snapshot and atomic temporal enforcement")

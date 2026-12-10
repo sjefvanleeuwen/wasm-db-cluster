@@ -147,6 +147,11 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
     fail("MinCountConstraintComponent",{{"observed",count},{"minCount",shape.at("minCount")}});
    if(shape.contains("maxCount")&&count>shape.at("maxCount").get<std::size_t>())
     fail("MaxCountConstraintComponent",{{"observed",count},{"maxCount",shape.at("maxCount")}});
+   if(shape.contains("hasValue")){
+    const auto& expected=shape.at("hasValue").get_ref<const std::string&>();
+    if(values==objects.end()||!values->second.count(expected))
+     fail("HasValueConstraintComponent",{{"expected",expected}});
+   }
    if(count&&shape.contains("valueClass")&&
       !classes_by_type.count({range,shape.at("valueClass").get<std::string>()})){
     const auto& accepted=members(shape.at("valueClass").get<std::string>());

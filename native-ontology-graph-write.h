@@ -235,6 +235,8 @@ static void check_shape(Host& host,const J& scope_body,const J& shape,const J& c
     values.insert(row.stored.at("value").at("object").get<std::string>());
   }
   if(values.size()<min||values.size()>max)throw Reject{invalid_graph};
+  const auto& required=shape.value("hasValue","");
+  if(!required.empty()&&!values.count(required))throw Reject{invalid_graph};
   if(membership_checks.count(value_class))
    for(const auto& key:values)if(!active(object_types.at(key).at(value_class),at,work))throw Reject{invalid_graph};
   if(!qualified_class.empty()){
