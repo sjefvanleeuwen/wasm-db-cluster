@@ -143,12 +143,59 @@ with tempfile.TemporaryDirectory() as d:
             assert code==expected,(code,reply,body.get('op'),expected,call(l,'membership'))
             return True
         until(attempt)
+        def accepted_leader_read(body,tok,expected=200):
+            def attempt():
+                current=leader()
+                if current is None:return None
+                code,reply=api(current,body,tok)
+                if code==503:return None
+                assert code==expected,(code,reply,body.get('op'),expected)
+                return current,reply
+            return until(attempt)
     def stable(mask,ids=None):
         ids=list(nodes) if ids is None else ids
         for i in ids:
             m=call(i,'membership')
             if m['committedVoters']!=mask or m['committedJoint'] or m['jointVoters'] or m['configIndex']!=m['committedConfigIndex']:return None
         return True
+    def propose_membership_api(operation):
+        baseline=None
+        def attempt():
+            nonlocal baseline
+            current=leader()
+            if current is None:return None
+            membership=call(current,'membership')
+            if baseline is None:baseline=membership['commit']
+            shape=tuple(membership[key] for key in ('voters','jointVoters','committedVoters','committedJoint'))
+            predecessor=(operation['expectedMask'],0,operation['expectedMask'],0)
+            if shape!=predecessor:
+                # The request may have been accepted even though its response
+                # was lost. Confirm its committed admin intent before treating
+                # the observed joint/final configuration as success.
+                with sqlite3.connect(root/f'node{current}.sqlite') as conn:
+                    rows=conn.execute('SELECT log_index,command FROM local_receipts WHERE log_index>? ORDER BY log_index',
+                                      (baseline,)).fetchall()
+                for revision,raw in rows:
+                    record=json.loads(raw)
+                    if record.get('actor')=='root' and record.get('membershipIntent')==operation:
+                        if membership['configIndex']<=operation['expectedConfigIndex']:return None
+                        return {'accepted':True,'committed':False,
+                                'proposalIndex':membership['configIndex'],
+                                'authorizationRevision':revision,'targetMask':operation['targetMask']}
+                return None
+            if (membership['last']!=membership['commit'] or membership['jointVoters'] or
+                    membership['committedJoint'] or membership['configIndex']!=operation['expectedConfigIndex'] or
+                    membership['committedConfigIndex']!=operation['expectedConfigIndex']):
+                return None
+            for slot in range(7):
+                if operation['targetMask']&(1<<slot) and not operation['expectedMask']&(1<<slot):
+                    if membership['match'][slot]<membership['commit']:return None
+            code,reply=api(current,operation,root_token)
+            if code==503:return None
+            if code==409 and reply.get('error')=='Membership configuration changed or transition in progress':return None
+            assert code==202 and reply.get('accepted') and not reply.get('committed'),(code,reply,operation)
+            return reply
+        return until(attempt)
     def change(mask,learner=None):
         def try_change():
             l=leader()
@@ -233,10 +280,11 @@ with tempfile.TemporaryDirectory() as d:
         l=until(leader)
         denied_on_leader(status_request,alice_token,403)
         denied_on_leader(status_request,revoked_token,403)
-        assert api(l,status_request,token('root',exp=1))[0]==401
-        assert api(l,{**status_request,'actor':'root'},alice_token)[0]==400
+        denied_on_leader(status_request,token('root',exp=1),401)
+        denied_on_leader({**status_request,'actor':'root'},alice_token,400)
         assert api(next(i for i in nodes if i!=l),status_request,root_token)[0]==503
-        code,config=api(l,status_request,root_token);assert code==200 and config['committedVoters']==7,(code,config)
+        l,config=accepted_leader_read(status_request,root_token)
+        assert config['committedVoters']==7,(l,config)
         if experimental:
             code,headers,page=dashboard_get(l,'/identity')
             assert code==200 and headers['content-type'].startswith('text/html') and 'RaftDB cluster identity' in page
@@ -267,7 +315,7 @@ with tempfile.TemporaryDirectory() as d:
         else:
             assert dashboard_get(l,'/identity')[0]==400
             assert dashboard_get(l,'/v1/membership',root_token)[0]==400
-            assert api(l,completion_request(2),root_token)[0]==400
+            denied_on_leader(completion_request(2),root_token,400)
         if enrollment:
             target=3
             slot=1<<target
@@ -568,6 +616,67 @@ with tempfile.TemporaryDirectory() as d:
                 term=status['term']
                 if status['role']!=2 or before['term']!=term:return None
                 return current,term,membership
+            def matching_identity_acceptance(after_index,operation):
+                # A 503 may arrive after an identity proposal was accepted but
+                # before its response reached the test. Find the committed
+                # completion by its exact operation fields before attempting
+                # the CAS again.
+                current=leader()
+                if current is None:return None
+                with sqlite3.connect(root/f'node{current}.sqlite') as conn:
+                    candidates=[row[0] for row in conn.execute(
+                        'SELECT proposal_index FROM identity_operation_completions '
+                        'WHERE proposal_index>? ORDER BY proposal_index',(after_index,))]
+                expected={k:v for k,v in operation.items()
+                          if k not in ('certificateDer','signature','nonce')}
+                for index in candidates:
+                    receipt=read_completion(index)
+                    if (receipt.get('actor')=='root' and
+                            all(receipt.get(k)==v for k,v in expected.items())):
+                        return {'accepted':True,'committed':False,'proposalIndex':index,
+                                'authorizationRevision':receipt['authorizationRevision'],
+                                'admissionEnabled':False}
+                return None
+            def propose_identity_transition(operation,before_record,after_record,voter_mask,
+                                            proof_request=None,der=None,key=None):
+                """Submit an identity CAS, reconciling transient 503s from state."""
+                baseline=None
+                def attempt():
+                    nonlocal baseline
+                    observed=observed_membership()
+                    if observed is None:return None
+                    current,term,membership=observed
+                    if (membership['jointVoters'] or membership['committedJoint'] or
+                            membership['configIndex']!=membership['committedConfigIndex']):return None
+                    assert membership['committedVoters']==voter_mask,membership
+                    registry=membership['identityRegistry']
+                    actual=registry['records'][operation['slot']]
+                    if actual==after_record:
+                        if baseline is None:raise AssertionError(('identity changed before operation baseline',operation))
+                        if registry['appliedIndex']!=membership['commit']:return None
+                        accepted=matching_identity_acceptance(baseline,operation)
+                        if accepted is None:return None
+                        return accepted
+                    assert actual==before_record,(actual,before_record,operation)
+                    if baseline is None:baseline=membership['commit']
+                    # Do not issue another proof or CAS while an earlier log
+                    # suffix is unresolved. Once caught up, a changed record
+                    # above identifies a lost successful response; an
+                    # unchanged record makes a fresh attempt safe.
+                    if membership['last']!=membership['commit'] or registry['appliedIndex']!=membership['commit']:
+                        return None
+                    body=operation
+                    if proof_request is not None:
+                        signed=signed_identity_proof(current,proof_request,der,key,'identityStage')
+                        if signed is None:return None
+                        _,proof=signed
+                        body={**proof,**operation}
+                    code,reply=api(current,body,root_token)
+                    if transient_proof_response(code,reply):return None
+                    if code==409 and reply.get('error')=='Authorization fence superseded':return None
+                    assert code==202 and reply.get('accepted') and not reply.get('committed'),(code,reply,operation)
+                    return reply
+                return until(attempt)
             def acknowledged_proposal(current,term,reply):
                 index=reply['proposalIndex']
                 assert index==reply['authorizationRevision']+1,(index,reply)
@@ -677,7 +786,7 @@ with tempfile.TemporaryDirectory() as d:
                 denied_on_leader({**request,**invalid},root_token,400)
             denied_on_leader(request,alice_token,403)
             denied_on_leader(request,revoked_token,403)
-            assert api(l,request,token('root',exp=1))[0]==401
+            denied_on_leader(request,token('root',exp=1),401)
             denied_on_leader({**request,'expectedEpoch':'0'},root_token,409)
             proof_leader,challenge,verify,verified=verify_identity(request,der,'candidate.key',denied_token=alice_token)
             assert challenge['proofOnly'] and not challenge['admissionEnabled'],challenge
@@ -717,11 +826,14 @@ with tempfile.TemporaryDirectory() as d:
             l,stage=stage_request()
             denied_on_leader(stage,alice_token,403)
             denied_on_leader(stage,revoked_token,403)
-            code,staged=api(l,stage,root_token)
-            assert code==202 and staged['accepted'] and not staged['committed'] and not staged['admissionEnabled'],(code,staged)
-            assert staged['proposalIndex']==staged['authorizationRevision']+1
             expected_records=json.loads(json.dumps(registry['records']))
             expected_records[3].update(epoch='2',stagedFingerprint=fingerprint,stagedPublicKeyFingerprint=verified['publicKeyFingerprint'])
+            stage_fields={'op':'identityStage','slot':3,'expectedEpoch':'1','certificateFingerprint':fingerprint,
+                          'publicKeyFingerprint':verified['publicKeyFingerprint']}
+            staged=propose_identity_transition(stage_fields,registry['records'][3],expected_records[3],7,
+                                               proof_request=request,der=der,key='candidate.key')
+            assert staged['accepted'] and not staged['committed'] and not staged['admissionEnabled'],staged
+            assert staged['proposalIndex']==staged['authorizationRevision']+1
             def all_staged():
                 return all(call(i,'membership')['identityRegistry']['records']==expected_records for i in nodes)
             until(all_staged)
@@ -737,11 +849,12 @@ with tempfile.TemporaryDirectory() as d:
                     assert call(i,'status')['base']>=staged['proposalIndex']
                     assert 'identityCompletions' not in snapshot_on_disk(i)
                 cancel={'op':'identityCancelStage','slot':3,'expectedEpoch':'2','stagedFingerprint':fingerprint}
-                l=until(leader)
-                code,cancelled=api(l,cancel,root_token)
-                assert code==202,(code,cancelled)
+                previous_record=expected_records[3].copy()
+                next_record={**previous_record,'epoch':'3','stagedFingerprint':'0'*64,
+                             'stagedPublicKeyFingerprint':'0'*64}
+                cancelled=propose_identity_transition(cancel,previous_record,next_record,7)
                 legacy_index=cancelled['proposalIndex']
-                expected_records[3].update(epoch='3',stagedFingerprint='0'*64,stagedPublicKeyFingerprint='0'*64)
+                expected_records[3]=next_record
                 until(all_staged)
 
                 # The previous release compacted identity mutations without writing receipts.
@@ -847,13 +960,13 @@ with tempfile.TemporaryDirectory() as d:
             assert code==409,(code,reply,stale_proposal,call(current_leader,'membership'))
             return True
         until(stale_denied)
-        l=until(leader)
-        code,accepted=api(l,proposal,root_token)
-        assert code==202 and accepted['accepted'] and not accepted['committed'] and accepted['proposalIndex']>accepted['authorizationRevision'],(code,accepted)
+        accepted=propose_membership_api(proposal)
+        assert accepted['accepted'] and not accepted['committed'] and accepted['proposalIndex']>accepted['authorizationRevision'],accepted
         until(lambda:stable(15))
         denied_on_leader(proposal,root_token,409)
         # The durable application receipt records the authenticated intent,
         # not a false claim of successful configuration commitment.
+        l=until(leader)
         with sqlite3.connect(root/f'node{l}.sqlite') as conn:
             raw=conn.execute('SELECT command FROM local_receipts WHERE log_index=?',(accepted['authorizationRevision'],)).fetchone()[0]
             record=json.loads(raw);assert record['actor']=='root' and record['membershipIntent']==proposal
@@ -923,9 +1036,11 @@ with tempfile.TemporaryDirectory() as d:
             denied_on_leader({**cancel,'expectedEpoch':'2x'},root_token,400)
             denied_on_leader(cancel,alice_token,403)
             denied_on_leader({**cancel,'expectedEpoch':'1'},root_token,409)
-            code,cancelled=api(l,cancel,root_token)
-            assert code==202 and cancelled['accepted'] and not cancelled['committed'],(code,cancelled)
-            expected_records[3].update(epoch='3',stagedFingerprint='0'*64,stagedPublicKeyFingerprint='0'*64)
+            previous_record=expected_records[3].copy()
+            next_record={**previous_record,'epoch':'3','stagedFingerprint':'0'*64,
+                         'stagedPublicKeyFingerprint':'0'*64}
+            cancelled=propose_identity_transition(cancel,previous_record,next_record,31)
+            expected_records[3]=next_record
             until(lambda:all(call(i,'membership')['identityRegistry']['records']==expected_records for i in nodes))
             applied_completion(cancelled,cancel)
             denied_on_leader(cancel,root_token,409)
@@ -996,11 +1111,12 @@ with tempfile.TemporaryDirectory() as d:
                 saved.append((path,saved_path))
             reject(args(retired),'slot not enrolled')
             change(mask) # remove an offline voter via the surviving quorum
-            l=until(leader)
             denied_on_leader({**retire,'expectedEpoch':'0'},root_token,409)
-            code,retirement=api(l,retire,root_token)
-            assert code==202 and retirement['accepted'] and not retirement['committed'],(code,retirement)
-            expected_records[retired].update(epoch=str(int(retire['expectedEpoch'])+1),revoked=True,stagedFingerprint='0'*64,stagedPublicKeyFingerprint='0'*64)
+            previous_record=expected_records[retired].copy()
+            next_record={**previous_record,'epoch':str(int(retire['expectedEpoch'])+1),'revoked':True,
+                         'stagedFingerprint':'0'*64,'stagedPublicKeyFingerprint':'0'*64}
+            retirement=propose_identity_transition(retire,previous_record,next_record,mask)
+            expected_records[retired]=next_record
             allowed=127&~(1<<retired)
             def all_retired():
                 for i in nodes:
@@ -1090,10 +1206,14 @@ with tempfile.TemporaryDirectory() as d:
                 assert not call(rotating,'membership')['voting']
                 stop(rotating);l=until(leader)
                 denied_on_leader({**activate,'expectedEpoch':epoch},root_token,409)
-                l=until(leader)
-                code,p=api(l,activate,root_token);assert code==202 and not p['committed'],(code,p)
-                expected_records[rotating].update(epoch=str(int(staged_epoch)+1),activeFingerprint=new_fp,activePublicKeyFingerprint=new_key,stagedFingerprint='0'*64,stagedPublicKeyFingerprint='0'*64)
+                staged_record=expected_records[rotating].copy()
+                activated_record={**staged_record,'epoch':str(int(staged_epoch)+1),'activeFingerprint':new_fp,
+                                  'activePublicKeyFingerprint':new_key,'stagedFingerprint':'0'*64,
+                                  'stagedPublicKeyFingerprint':'0'*64}
+                p=propose_identity_transition(activate,staged_record,activated_record,without)
+                expected_records[rotating]=activated_record
                 until(lambda:all(call(i,'membership')['identityRegistry']['records']==expected_records for i in nodes))
+                l=until(leader)
                 assert call(l,'membership')['identityRegistry']['activeAllowedMask']==allowed
                 assert call(l,'membership')['identityRegistry']['fixedAllowedMask']==allowed&~(1<<rotating)
                 applied_completion(p,activate)
@@ -1136,10 +1256,7 @@ with tempfile.TemporaryDirectory() as d:
                 l=until(leader)
                 assert 'error' in call(l,'membership-propose '+str(full))
                 current=call(l,'membership')
-                promote_rotated={'op':'membershipPropose','targetMask':full,'expectedMask':without,'expectedConfigIndex':current['committedConfigIndex']}
-                code,p=api(l,promote_rotated,root_token)
-                assert code==202 and not p['committed'],(code,p)
-                until(lambda:stable(full))
+                promote_recovery(rotating,without,full,current['committedConfigIndex'])
                 commit(108,8)
                 stop(rotating);start(rotating)
                 until(lambda:receipt_all(108))
@@ -1219,15 +1336,19 @@ with tempfile.TemporaryDirectory() as d:
                         recover_der=der_file(replacement)
                         recover_fp=hashlib.sha256(recover_der).hexdigest()
                         recover_req={'op':'identityChallenge','slot':lost,'expectedEpoch':previous_epoch,'action':'stage','certificateFingerprint':recover_fp}
-                        def recovery_proof(op):
-                            code,c=api(l,recover_req,root_token);assert code==200,(code,c)
-                            return {'op':op,'nonce':c['nonce'],'certificateDer':recover_der.hex(),'signature':sign_bytes(replacement,bytes.fromhex(c['message']))}
-                        code,p=api(l,recovery_proof('identityVerify'),root_token);assert code==200,(code,p)
-                        recover_key=p['publicKeyFingerprint']
-                        stage=recovery_proof('identityStage')
-                        stage.update(slot=lost,expectedEpoch=previous_epoch,certificateFingerprint=recover_fp,publicKeyFingerprint=recover_key)
-                        code,p=api(l,stage,root_token);assert code==202,(code,p)
-                        expected_records[lost].update(epoch=str(int(previous_epoch)+1),stagedFingerprint=recover_fp,stagedPublicKeyFingerprint=recover_key)
+                        proof_leader,challenge,verify,verified=verify_identity(
+                            recover_req,recover_der,replacement+'.key')
+                        recover_key=verified['publicKeyFingerprint']
+                        previous_record=expected_records[lost].copy()
+                        staged_record={**previous_record,'epoch':str(int(previous_epoch)+1),
+                                       'stagedFingerprint':recover_fp,
+                                       'stagedPublicKeyFingerprint':recover_key}
+                        stage={'op':'identityStage','slot':lost,'expectedEpoch':previous_epoch,
+                               'certificateFingerprint':recover_fp,'publicKeyFingerprint':recover_key}
+                        p=propose_identity_transition(stage,previous_record,staged_record,lost_mask,
+                                                     proof_request=recover_req,der=recover_der,
+                                                     key=replacement+'.key')
+                        expected_records[lost]=staged_record
                         until(lambda:all(call(i,'membership')['identityRegistry']['records']==expected_records for i in nodes))
                         staged=expected_records[lost]
                         operation={'op':'identityActivate','slot':lost,'expectedEpoch':staged['epoch'],'stagedFingerprint':recover_fp}
@@ -1391,3 +1512,4 @@ with tempfile.TemporaryDirectory() as d:
         print('PASS: authenticated dynamic Raft processes, learner snapshot, 3→4→5 voters, minority rejection, failover, removal/rejoin, persisted membership, bootstrap mismatch and historical recovery')
     finally:
         for i in list(nodes):stop(i)
+
