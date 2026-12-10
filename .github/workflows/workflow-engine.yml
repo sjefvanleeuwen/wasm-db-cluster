@@ -1,6 +1,7 @@
 name: Workflow Engine CI
 on:
   push:
+    branches: [main]
     paths:
       - 'workflow/**'
       - 'native-raft-runtime.cpp'

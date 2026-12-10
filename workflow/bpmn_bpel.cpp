@@ -814,9 +814,25 @@ class Translator {
    unsupported(node,"Standard loops currently support an abstract Task or one-way Send Task");
   auto* loop=one(node,model,"standardLoopCharacteristics");
   element_kinds(loop,model,{"documentation","loopCondition"});
-  if(attr(loop,"testBefore")!="true"&&attr(loop,"testBefore")!="1")
-   unsupported(loop,"This profile requires a pre-test standard loop (testBefore=true)");
+  const bool has_test_before=xmlHasProp(loop,BAD_CAST "testBefore")!=nullptr;
+  const auto test_before=attr(loop,"testBefore");
+  const bool pre_test=test_before=="true"||test_before=="1";
+  if((has_test_before&&test_before!="true"&&test_before!="1"&&test_before!="false"&&test_before!="0")||
+     (!has_test_before&&!test_before.empty()))
+   unsupported(loop,"Expected testBefore to be true or false");
   const auto maximum=attr(loop,"loopMaximum");
+  const bool has_maximum=xmlHasProp(loop,BAD_CAST "loopMaximum")!=nullptr;
+  if(!pre_test&&has_maximum)
+   unsupported(loop,"Post-test standard loops with loopMaximum are not supported by this profile");
+  auto* expression=one(loop,model,"loopCondition");
+  const auto predicate=condition(expression);
+  if(!pre_test){
+   auto* repeat=add(parent,"repeatUntil");
+   auto* body=add(repeat,"sequence");
+   leaf(node,body);
+   add(repeat,"condition","not ("+predicate+")");
+   return;
+  }
   static const std::regex integer(R"([0-9]+)");
   if(!std::regex_match(maximum,integer))
    unsupported(loop,"Expected a non-negative literal loopMaximum no greater than 1000");
@@ -827,8 +843,6 @@ class Translator {
    unsupported(loop,"Expected a non-negative literal loopMaximum no greater than 1000");
   }
   if(limit>1000)unsupported(loop,"Expected a non-negative literal loopMaximum no greater than 1000");
-  auto* expression=one(loop,model,"loopCondition");
-  const auto predicate=condition(expression);
   const auto counter=variable_name(attr(node,"id")+"LoopCounter","loopCounter");
   auto* declaration=add(variables_,"variable");
   prop(declaration,"name",counter);
