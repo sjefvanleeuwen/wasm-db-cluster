@@ -1,5 +1,6 @@
 #pragma once
 #include "publication_bundle.hpp"
+#include "governance.hpp"
 #if defined(RAFTDB_BPMN_EXECUTION)
 #include "token_checkpoint.hpp"
 #endif
@@ -14,6 +15,7 @@ constexpr char definitions[]="@workflow/definitions";
 constexpr char events[]="@workflow/events";
 constexpr char drafts[]="@workflow/deployment-drafts";
 constexpr char parts[]="@workflow/deployment-parts";
+constexpr const char* decision_operation_id="decision-table-exact-match-v1";
 namespace bundle=raftdb::workflow::publication;
 
 static bool uploading(const std::string& op){
@@ -31,7 +33,7 @@ static bool token_mutation(const std::string& op){
 }
 
 static bool mutation(const std::string& op){
- return op=="workflowPublish"||op=="workflowStart"||op=="workflowSignal"||uploading(op)||token_mutation(op);
+ return op=="workflowPublish"||op=="workflowStart"||op=="workflowSignal"||op=="workflowDecision"||uploading(op)||token_mutation(op);
 }
 static int digit(char c){return c>='0'&&c<='9'?c-'0':c>='a'&&c<='f'?c-'a'+10:-1;}
 static void check_part(const J& input){
@@ -63,7 +65,7 @@ static J mutation_body(Db& db,J input){
   return input;
  }
 #endif
- const bool publishing=op=="workflowPublish",starting=op=="workflowStart";
+ const bool publishing=op=="workflowPublish",starting=op=="workflowStart",decision=op=="workflowDecision";
  const auto fields=op=="workflowDraft"?9u:op=="workflowPart"?8u:op=="workflowDeploy"?6u:publishing?6u:starting?9u:11u;
  require(input.is_object()&&input.size()==fields,"Invalid workflow command fields");
  sec_name(input.at("actor"));sec_name(input.at("tenant"));
@@ -86,9 +88,17 @@ static J mutation_body(Db& db,J input){
   sec_name(input.at("instance"));sec_name(input.at("definition"));sec_name(input.at("version"));
   native_query::instant(input.at("at"));
   if(!starting){
-   sec_name(input.at("event"));
    const auto& expected=input.at("expected");
    require(expected.is_number_integer()&&expected.get<double>()>=1&&expected.get<double>()<=SAFE,"Invalid workflow revision");
+   if(decision){
+    const auto& values=input.at("values");
+    require(values.is_object()&&!values.empty()&&values.size()<=32,"Invalid workflow operation inputs");
+    for(auto item=values.begin();item!=values.end();++item){
+     sec_name(item.key());
+     require(item.value().is_string()&&!item.value().get_ref<const std::string&>().empty()&&
+             item.value().get_ref<const std::string&>().size()<=256,"Invalid workflow operation input value");
+    }
+   }else sec_name(input.at("event"));
   }
  }
  input.erase("ts");
@@ -179,12 +189,18 @@ static J ontology_bindings(Db& db,const J& raw,const J& graph,const J& draft,I r
               {"tasks",J::array()}};
  std::set<std::string> elements;
  for(const auto& task:raw.at("tasks")){
-  require(task.is_object()&&task.size()==4,"Invalid workflow task binding");
-  const auto element=sec_name(task.at("element")),rule=sec_name(task.at("rule"));
+  const bool has_rule=task.contains("rule"),has_operation=task.contains("operation");
+  require(task.is_object()&&task.size()==3+has_rule+has_operation&&(has_rule||has_operation),
+          "Invalid workflow task binding");
+  const auto element=sec_name(task.at("element"));
   binding_require(steps.is_object()&&steps.contains(element),"task-reference-unresolved");
   binding_require(elements.insert(element).second,"duplicate-task-binding");
-  binding_require(rules.count(rule),"rule-reference-unresolved");
-  J mapped={{"element",element},{"rule",rule}};
+  J mapped={{"element",element}};
+  if(has_rule){
+   const auto rule=sec_name(task.at("rule"));
+   binding_require(rules.count(rule),"rule-reference-unresolved");
+   mapped["rule"]=rule;
+  }
   for(const char* direction:{"inputs","outputs"}){
    const auto& mappings=task.at(direction);
    require(mappings.is_object()&&mappings.size()<=32,"Invalid workflow property mappings");
@@ -201,6 +217,38 @@ static J ontology_bindings(Db& db,const J& raw,const J& graph,const J& draft,I r
     result[item.key()]={{"property",property},{"class",found->second.substr(0,colon)},{"type",type}};
    }
    mapped[direction]=std::move(result);
+  }
+  if(has_operation){
+   const auto& operation=task.at("operation");
+   require(operation.is_object()&&operation.size()==4&&operation.at("id")==decision_operation_id&&
+           (operation.at("hitPolicy")=="unique"||operation.at("hitPolicy")=="first")&&
+           operation.at("rules").is_array()&&!operation.at("rules").empty()&&operation.at("rules").size()<=64,
+           "Invalid registered workflow operation");
+   const auto output=sec_name(operation.at("result"));
+   require(mapped.at("outputs").contains(output)&&mapped.at("outputs").at(output).at("type")=="string",
+           "Registered decision result must map to a string output");
+   require(mapped.at("inputs").is_object()&&!mapped.at("inputs").empty(),
+           "Registered exact-match operation requires string inputs");
+   for(auto item=mapped.at("inputs").begin();item!=mapped.at("inputs").end();++item)
+    require(item.value().at("type")=="string","Registered exact-match operation requires string inputs");
+   J rules=J::array();
+   for(const auto& row:operation.at("rules")){
+    require(row.is_object()&&row.size()==2&&row.at("when").is_object()&&row.at("when").size()<=32,
+            "Invalid registered decision rule");
+    const auto result=sec_name(row.at("result"));
+    require(steps.at(element).contains(result),"Registered decision result is not a task transition");
+    J when=J::object();
+    for(auto condition=row.at("when").begin();condition!=row.at("when").end();++condition){
+     sec_name(condition.key());
+     require(mapped.at("inputs").contains(condition.key())&&condition.value().is_string()&&
+             condition.value().get_ref<const std::string&>().size()<=256,
+             "Registered decision condition does not match a string input");
+     when[condition.key()]=condition.value();
+    }
+    rules.push_back({{"when",std::move(when)},{"result",result}});
+   }
+   mapped["operation"]={{"id",decision_operation_id},{"hitPolicy",operation.at("hitPolicy")},
+                        {"result",output},{"rules",std::move(rules)}};
   }
   canonical["tasks"].push_back(std::move(mapped));
  }
@@ -287,6 +335,7 @@ static J case_state(Db& db,const J& body,I revision,I at){
   result["programFingerprint"]=event.at("checkpoint").at("program");
  }
 #endif
+ if(event.contains("decision"))result["decision"]=event.at("decision");
  return result;
 }
 
@@ -406,7 +455,16 @@ static bool allowed(Host& host,const native_domain::Policy& policy){
  auto prior=case_state(host.db,body,host.previous,TIME);
  if(prior.is_null())return true;
  scope["definition"]=prior.at("definition");scope["version"]=prior.at("version");
- return policy.write("WorkflowCase",scope);
+ if(!policy.write("WorkflowCase",scope))return false;
+ if(body.at("op")=="workflowDecision"){
+  const auto definition=publication(host.db,body,host.previous);
+  if(definition.is_null()||!definition.contains("bindings"))return false;
+  const auto& pin=definition.at("bindings").at("ontology");
+  const J lookup={{"op","ontologyGet"},{"tenant",body.at("tenant")},
+                  {"catalog",pin.at("catalog")},{"version",pin.at("version")}};
+  if(!native_ontology::allowed(policy,lookup))return false;
+ }
+ return true;
 }
 
 #if defined(RAFTDB_BPMN_EXECUTION)
@@ -442,8 +500,62 @@ static int execute(Host& host){
  auto def=workflow_replication::definition(host.db,journal.graph);
  raftdb::workflow::Engine engine(std::move(def),journal);
  const auto command=std::to_string(host.request);
+ J decision=nullptr;
+ std::string event;
+ if(!starting&&body.at("op")=="workflowDecision"){
+  const auto current=case_state(host.db,body,host.previous,cmd.effective);
+  if(current.is_null())return rejected("workflow-missing");
+  if(current.at("terminal")==true)return rejected("workflow-finished");
+  if(!prior.contains("bindings"))return rejected("workflow-invalid");
+  const auto& bindings=prior.at("bindings");
+  const auto& tasks=bindings.at("tasks");
+  const J* binding=nullptr;
+  for(const auto& task:tasks)
+   if(task.at("element")==current.at("state")&&task.contains("operation")){binding=&task;break;}
+  if(!binding)return rejected("workflow-invalid");
+  const auto& pin=bindings.at("ontology");
+  J ontologyScope={{"tenant",body.at("tenant")},{"catalog",pin.at("catalog")},{"version",pin.at("version")}};
+  const auto ontology=native_ontology::record(host.db,native_ontology::versions,
+                        native_ontology::version_key(ontologyScope),host.previous);
+  if(ontology.is_null()||ontology.at("publicationRevision")!=pin.at("publicationRevision"))
+   return rejected("workflow-invalid");
+  const auto& inputMap=binding->at("inputs");
+  const auto& values=body.at("values");
+  if(values.size()!=inputMap.size())return rejected("workflow-invalid");
+  std::map<std::string,std::string> facts;
+  for(auto item=inputMap.begin();item!=inputMap.end();++item){
+   if(!values.contains(item.key())||!values.at(item.key()).is_string())return rejected("workflow-invalid");
+   facts.emplace(item.key(),values.at(item.key()).get<std::string>());
+  }
+  const auto& operation=binding->at("operation");
+  std::vector<raftdb::workflow::Rule> rules;
+  for(const auto& row:operation.at("rules")){
+   raftdb::workflow::Rule rule;rule.result=row.at("result").get<std::string>();
+   for(auto item=row.at("when").begin();item!=row.at("when").end();++item)
+    rule.when.emplace(item.key(),item.value().get<std::string>());
+   rules.push_back(std::move(rule));
+  }
+  std::optional<std::string> result;
+  try{result=raftdb::workflow::decide(rules,facts,operation.at("hitPolicy")=="first");}
+  catch(const std::invalid_argument&){return rejected("workflow-invalid");}
+  if(!result)return rejected("workflow-invalid");
+  event=*result;
+  decision={{"operation",operation.at("id")},
+            {"definition",{{"id",body.at("definition")},{"version",body.at("version")},
+                           {"publicationRevision",prior.at("revision")}}},
+            {"tableSource","workflow-definition"},{"inputSource","caller"},{"ontology",pin},
+            {"validTime",cmd.effective},{"event",event},{"inputs",values},
+            {"outputs",{{operation.at("result").get<std::string>(),event}}}};
+ }else if(!starting)event=body.at("event").get<std::string>();
  const auto result=starting?engine.start(cmd.instance,command):
-  engine.signal({cmd.instance,command,body.at("event").get<std::string>(),body.at("expected").get<std::uint64_t>()});
+  engine.signal({cmd.instance,command,event,body.at("expected").get<std::uint64_t>()});
+ if(result.status==raftdb::workflow::Status::applied&&!decision.is_null()){
+  Statement save(host.db.db,"UPDATE temporal_versions SET value_json=json_set(value_json,'$.decision',json(?)) "
+   "WHERE relation=? AND entity_key=? AND tx_from=? AND tx_to IS NULL");
+  save.text(1,decision.dump());save.text(2,events);save.text(3,cmd.instance+":"+std::to_string(result.record->revision));
+  save.integer(4,host.revision);save.done();
+  require(sqlite3_changes(host.db.db)==1,"Workflow decision journal write failed");
+ }
  host.outcome=workflow_replication::outcome(result.status);
  return result.status==raftdb::workflow::Status::applied?0:1;
 }
@@ -461,6 +573,10 @@ static J receipt(Db& db,const std::string& actor,const J& body){
  if(body.at("op")=="workflowDeploy"&&receipt.at("outcome")=="applied"){
   const auto draft=record(db,drafts,draft_id(body),s.number(1));
   receipt["publicationRevision"]=record(db,definitions,definition_id(draft),s.number(1)).at("revision");
+ }
+ if(body.at("op")=="workflowDecision"&&receipt.at("outcome")=="applied"){
+  const auto state=case_state(db,body,s.number(1),native_query::instant(body.at("at")));
+  if(state.contains("decision"))receipt["decision"]=state.at("decision");
  }
  return receipt;
 }
