@@ -378,13 +378,38 @@ def subject_target_fixture():
             {"@id": BASE + "approval-shape", "@type": [SH + "NodeShape"],
              SH + "targetSubjectsOf": [ref(BASE + "needs-review")], SH + "property": [ref("_:approval")]},
             {"@id": "_:approval", SH + "path": [ref(BASE + "approved-by")],
-             SH + "minCount": [literal("1", XSD + "integer")]},
+             SH + "minCount": [literal("1", XSD + "integer")],
+             SH + "message": [literal("Approver required", XSD + "string"),
+                             {"@value": "An approver is required", "@language": "EN"}]},
         ]},
     ]
 
 
 def verify_subject_targets(request, write, draft, publish):
     scope = {"tenant": "A", "catalog": "approval", "version": "v1"}
+    bad_location = subject_target_fixture()
+    bad_location[1]["@graph"][0][SH + "message"] = [literal("Choose an approver", XSD + "string")]
+    unsupported = draft("approval-node-message", "bad-node-message", bad_location, catalog=scope["catalog"])
+    assert unsupported["supported"] is False and "NodeShape" in unsupported["diagnostic"]
+    bad_datatype = subject_target_fixture()
+    bad_datatype[1]["@graph"][1][SH + "message"] = [literal("12", XSD + "integer")]
+    unsupported = draft("approval-message-type", "bad-message-type", bad_datatype, catalog=scope["catalog"])
+    assert unsupported["supported"] is False and "xsd:string" in unsupported["diagnostic"]
+    duplicate_language = subject_target_fixture()
+    duplicate_language[1]["@graph"][1][SH + "message"] = [
+        {"@value": "One", "@language": "en"}, {"@value": "Two", "@language": "EN"}]
+    unsupported = draft("approval-message-language", "bad-message-language", duplicate_language,
+                        catalog=scope["catalog"])
+    assert unsupported["supported"] is False and "Duplicate SHACL message language tag" in unsupported["diagnostic"]
+    too_long = subject_target_fixture()
+    too_long[1]["@graph"][1][SH + "message"] = [literal("x" * 513, XSD + "string")]
+    unsupported = draft("approval-message-limit", "bad-message-limit", too_long, catalog=scope["catalog"])
+    assert unsupported["supported"] is False and "512 UTF-8 bytes" in unsupported["diagnostic"]
+    too_many = subject_target_fixture()
+    too_many[1]["@graph"][1][SH + "message"] = [literal(f"Message {index}", XSD + "string")
+                                                   for index in range(9)]
+    unsupported = draft("approval-message-count", "bad-message-count", too_many, catalog=scope["catalog"])
+    assert unsupported["supported"] is False and "SHACL message limit" in unsupported["diagnostic"]
     mixed = subject_target_fixture()
     mixed[1]["@graph"][0][SH + "targetClass"] = [ref(BASE + "order")]
     unsupported = draft("approval-mixed", "bad-mixed", mixed, catalog=scope["catalog"])
@@ -402,6 +427,8 @@ def verify_subject_targets(request, write, draft, publish):
     shape, = preview["shapes"]
     assert (shape["targetPredicate"], shape["class"], shape["predicate"], shape["graph"]) == (
         "needs-review", "order", "approved-by", SHAPES)
+    assert {(message["text"], message["language"]) for message in shape["messages"]} == {
+        ("Approver required", None), ("An approver is required", "en")}
     published = publish("approval-subjects")
     rdf = request({"op": "ontologyExport", **scope, "format": "nquads-v1", "revision": published})["document"]
     assert f"<{SH}targetSubjectsOf> <{BASE}needs-review> <{SHAPES}>" in rdf
@@ -432,7 +459,8 @@ def verify_subject_targets(request, write, draft, publish):
         issue, = result["results"]
         assert issue == {"shape": shape["id"], "shapeIri": shape["shapeIri"], "focus": subject,
                          "predicate": "approved-by", "targetPredicate": "needs-review",
-                         "component": SH + "MinCountConstraintComponent", "observed": 0, "minCount": 1}
+                         "component": SH + "MinCountConstraintComponent", "observed": 0, "minCount": 1,
+                         "messages": shape["messages"]}
 
     def named(id_, predicate, subject, object_, start, stop):
         return write("ontologyAssert", **scope, assertion=id_, predicate=predicate, subject=subject, object=object_,
@@ -627,3 +655,4 @@ def verify_object_targets(request, write, draft, publish):
     failure(report(installed, 16), "alpha")
     print("PASS: SHACL objects-of targets, RDF round trips, distinct incoming references and inferred focus, "
           "atomic retargeting and import with temporal deactivation")
+
