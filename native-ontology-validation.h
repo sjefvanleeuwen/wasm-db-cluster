@@ -219,6 +219,14 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
     if(values==objects.end()||!values->second.count(expected))
      fail("HasValueConstraintComponent",{{"expected",expected}});
    }
+   if(shape.contains("allowedValues")&&values!=objects.end()){
+    const auto& allowed=shape.at("allowedValues");
+    for(const auto& value:values->second){
+     if(std::find(allowed.begin(),allowed.end(),J(value))!=allowed.end())continue;
+     require(results.size()<4000,"Ontology validation result limit");
+     fail("InConstraintComponent",{{"value",value},{"in",allowed}});
+    }
+   }
    if(shape.contains("disjoint")&&values!=objects.end()){
     const auto& other_predicate=shape.at("disjoint").get_ref<const std::string&>();
     const auto other=objects.find({other_predicate,subject});

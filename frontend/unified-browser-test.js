@@ -503,7 +503,71 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    ]});
    if(!numericReport(lengthCorrected.revision,45).conforms||numericReport(longNote.revision,45).conforms)
     throw Error('Chromium SHACL length correction or historical revision preservation failed');
+   const inModel=iri('in-model'),inShapes=iri('in-shapes'),inRdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#';
+   const inTerms=[
+    [iri('in-order'),type,'<'+owl+'Class>',inModel],
+    [iri('in-supplier'),type,'<'+owl+'Class>',inModel],
+    [iri('in-link'),type,'<'+owl+'ObjectProperty>',inModel],
+    [iri('in-link'),'<'+rdfs+'domain>',iri('in-order'),inModel],
+    [iri('in-link'),'<'+rdfs+'range>',iri('in-supplier'),inModel],
+    [iri('in-rule'),type,'<'+sh+'NodeShape>',inShapes],
+    [iri('in-rule'),'<'+sh+'targetClass>',iri('in-order'),inShapes],
+    [iri('in-rule'),'<'+sh+'property>','_:in-property',inShapes],
+    ['_:in-property','<'+sh+'path>',iri('in-link'),inShapes],
+    ['_:in-property','<'+sh+'in>','_:in-list-a',inShapes],
+    ['_:in-list-a','<'+inRdf+'first>',iri('in-supplier-a'),inShapes],
+    ['_:in-list-a','<'+inRdf+'rest>','_:in-list-b',inShapes],
+    ['_:in-list-b','<'+inRdf+'first>',iri('in-supplier-b'),inShapes],
+    ['_:in-list-b','<'+inRdf+'rest>','<'+inRdf+'nil>',inShapes]
+   ].map(line=>line.join(' ')+' .').join('\n');
+   const inScope={tenant:'A',catalog:'browser-in',version:'v1'},inDraft={tenant:'A',draft:'browser-in'};
+   const inBytes=new TextEncoder().encode(inTerms);
+   write('ontologyDraft',{...inScope,...inDraft,format:'nquads-v1',source:'urn:in:browser',parts:Math.ceil(inBytes.length/96)});
+   for(let index=0;index*96<inBytes.length;index++){
+    const hex=Array.from(inBytes.slice(index*96,(index+1)*96),b=>b.toString(16).padStart(2,'0')).join('');
+    write('ontologyPart',{...inDraft,index,hex});
+   }
+   for(const op of ['ontologyValidate','ontologyReview','ontologyPublish'])write(op,inDraft);
+   const inSchemaDraft={tenant:'A',draft:'browser-in-schema'};
+   write('ontologySchemaDraft',{...inScope,...inSchemaDraft,parts:0});
+   const inPlan=client(c,{op:'ontologySchemaPreview',...inSchemaDraft});
+   const inAdoption=write('ontologySchemaApply',{...inSchemaDraft,base:inPlan.base});
+   const inBaseline=write('ontologyGraphWrite',{...inScope,schemaRevision:inAdoption.schemaRevision,
+    dataRevision:inAdoption.schemaRevision,from:0,to:30,edits:[
+     ['create','in-order','in-order-1',{}],
+     ['create','in-supplier','urn:browser-market:in-supplier-a',{}],
+     ['create','in-supplier','urn:browser-market:in-supplier-b',{}],
+     ['create','in-supplier','urn:browser-market:in-supplier-c',{}]
+    ]});
+   const inLink=write('ontologyAssert',{...inScope,assertion:'in-allowed',predicate:'in-link',subject:'in-order-1',
+    object:'urn:browser-market:in-supplier-a',source:'urn:in:browser',from:0,to:20});
+   const inBadValue=write('ontologyAssert',{...inScope,assertion:'in-disallowed',predicate:'in-link',subject:'in-order-1',
+    object:'urn:browser-market:in-supplier-c',source:'urn:in:browser',from:5,to:20});
+   const inReport=(revision,at=5)=>client(c,{op:'ontologyValidateSnapshot',...inScope,revision,at,facts:'asserted'});
+   const allowedInReport=inReport(inLink.revision),disallowedInReport=inReport(inBadValue.revision),endInReport=inReport(inBadValue.revision,20);
+   if(!allowedInReport.conforms||disallowedInReport.conforms||!endInReport.conforms)
+    throw Error('Chromium SHACL sh:in snapshot or half-open temporal mismatch '+JSON.stringify({
+     allowed:{revision:inLink.revision,conforms:allowedInReport.conforms,results:allowedInReport.results},
+     disallowed:{revision:inBadValue.revision,conforms:disallowedInReport.conforms,results:disallowedInReport.results},
+     end:{at:20,conforms:endInReport.conforms,results:endInReport.results}
+    }));
+   const inGraph={...inScope,schemaRevision:inAdoption.schemaRevision,dataRevision:inBadValue.revision,
+    from:10,to:15,source:'urn:in:browser:atomic'};
+   const badIn=write('ontologyGraphWrite',{...inGraph,edits:[
+    ['connect','in-link','in-rollback','in-order-1','urn:browser-market:in-supplier-c']
+   ]},409);
+   if(badIn.outcome!=='rejected: ontology graph constraint'||inReport(badIn.revision,12).conforms)
+    throw Error('Chromium atomic SHACL sh:in rollback failed');
+   const goodIn=write('ontologyGraphWrite',{...inGraph,edits:[
+    ['disconnect','in-link','in-disallowed','in-order-1','urn:browser-market:in-supplier-c'],
+    ['connect','in-link','in-allowed-b','in-order-1','urn:browser-market:in-supplier-b']
+   ]});
+   if(!inReport(goodIn.revision,12).conforms||inReport(goodIn.revision,5).conforms||
+      inReport(goodIn.revision,15).conforms||
+      !inReport(inLink.revision).conforms||inReport(inBadValue.revision,12).conforms)
+    throw Error('Chromium atomic SHACL sh:in correction or revision preservation failed');
    console.log('PASS: Chromium exact numeric bounds and Unicode SHACL string lengths, bitemporal reads and atomic rollback');
+   console.log('PASS: Chromium exact numeric bounds, Unicode lengths, and SHACL sh:in bitemporal validation and atomic rollback');
   }finally{c.close();}
  });
  console.log('PASS: Chromium named assertions, bitemporal provenance, cardinality and checkpoint');
