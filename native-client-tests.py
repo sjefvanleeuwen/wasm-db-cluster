@@ -125,8 +125,11 @@ with tempfile.TemporaryDirectory() as d:
                 assert len(rows)==1,(relation,key,revision,rows)
                 return json.loads(rows[0][0])
             verify_catalog(api,token,leader,until,call,start,stop,temporal_record)
+            # verify_catalog intentionally leaves model-reader revoked; use a
+            # separate least-privilege reader for the editor adapter check.
+            submit('secIdentity',subject='editor-reader',value={'tenant':'A','roles':['ontology-reader']})
             from workflow.editor.https_tests import verify_gateway
-            verify_gateway(port+3+until(leader),p/'ca.pem',token('model-reader'),
+            verify_gateway(port+3+until(leader),p/'ca.pem',token('editor-reader'),
                            {'tenant':'A','catalog':'purchasing','version':'v1'},None,None,token('tenant-b-author'))
             sys.exit(0)
         if '--ontology-memory' in sys.argv[2:]:
