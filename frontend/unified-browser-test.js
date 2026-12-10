@@ -151,6 +151,41 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
  });
  assert.deepEqual(result.runtime,['unified-cpp-wasm','unified-cpp-wasm','unified-cpp-wasm']);
  assert.deepEqual(errors,[]);console.log('PASS: unified C++ browser replicas, temporal SELECT, secured fences, managed SQL, compaction, snapshot catch-up, failover, minority rejection and IndexedDB checkpoint',result);
+ await page.evaluate(async()=>{
+  const c=await UnifiedCluster.open();
+  const typed=(type,value)=>({'$raftdb.scalar/v1':{type,value}});
+  const check=(test,message)=>{if(!test)throw Error(message);};
+  const schedule={
+   date:typed('date','2024-10-27'),time:typed('time','02:30:00.123456789'),zone:typed('zone','Europe/Amsterdam')
+  };
+  const rules={zone:'Europe/Amsterdam',version:'2024a',
+   fromUtc:'2024-01-01T00:00:00Z',toUtc:'2025-01-01T00:00:00Z',initialOffsetSeconds:3600,
+   transitions:[{at:'2024-03-31T01:00:00Z',offsetSeconds:7200},{at:'2024-10-27T01:00:00Z',offsetSeconds:3600}]};
+  const scan={op:'scan',table:'bookings'};
+  const amount=(cluster,rev,at)=>cluster.call(cluster.leader(),{op:'select-snapshot',
+   revision:rev,at,sql:'SELECT amount FROM bookings',params:[]}).rows[0].values.amount['$raftdb.scalar/v1'].value;
+  const put=(decimal,from,to,ts)=>c.commit({op:'temporal',valueFormat:'raftdb-scalar/v1',ts,
+   changes:[{op:'set',table:'bookings',key:'A',from,to,value:{...schedule,amount:typed('decimal',decimal)}}]});
+  try{
+   const first=put('0.10',0,null,1000),corrected=put('0.20',100,200,1100);
+   check(first.outcome==='applied'&&corrected.outcome==='applied','typed writes replicated');
+   check(amount(c,first.revision,150)==='0.10'&&amount(c,corrected.revision,150)==='0.20'&&
+     amount(c,corrected.revision,200)==='0.10','exact decimal scale survives temporal correction');
+   const resolve=fold=>c.call(c.leader(),{op:'snapshot',revision:corrected.revision,at:150,
+    plan:{op:'project',input:scan,fields:[{as:'occurrence',compute:{op:'resolveZone',rules,fold,
+     date:{field:'date'},time:{field:'time'},zone:{field:'zone'}}}]}}).rows[0].values.occurrence;
+   const early=resolve('earlier'),late=resolve('later');
+   check(early.instant['$raftdb.scalar/v1'].value==='2024-10-27T00:30:00.123456789Z'&&
+     late.instant['$raftdb.scalar/v1'].value==='2024-10-27T01:30:00.123456789Z'&&
+     early.zoneRulesVersion==='2024a'&&late.zoneRulesVersion==='2024a','pinned fold retains nanosecond precision');
+   c.step(800);
+   const restored=await UnifiedCluster.open(c.checkpoint());
+   try{check(amount(restored,first.revision,150)==='0.10'&&amount(restored,corrected.revision,150)==='0.20',
+             'typed history survives persistent browser checkpoint');}
+   finally{restored.close();}
+  }finally{c.close();}
+ });
+ console.log('PASS: Chromium exact typed decimal history, checkpoint and nanosecond time-zone fold');
  if(process.env.RAFTDB_PROFILE_ANALYTICS==='1'){
   const {execFileSync}=require('node:child_process');
   const workload=JSON.parse(execFileSync('python3',[require.resolve('../analytics_profile.py'),'--fixture'],{encoding:'utf8'}));
