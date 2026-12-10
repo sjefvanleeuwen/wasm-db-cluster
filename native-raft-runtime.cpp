@@ -1215,7 +1215,7 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
   native_domain::Policy policy(node->db,rev,at,p.actor);if(!policy.present())return client_error(403,"Authorization denied");
   auto& b=p.body;
   if(native_ontology_memory::lookup(b.at("op").get<std::string>())){
-   if(!policy.tenant_is(b.at("tenant").get<std::string>()))return client_error(403,"Authorization denied");
+   if(!native_ontology_memory::can_read(policy,b))return client_error(403,"Authorization denied");
    const auto revision=b.value("revision",rev);
    if(revision>rev)return client_error(400,"Unavailable revision");
    auto result=native_ontology_memory::read(node->db,b,policy,revision,b.value("at",at));

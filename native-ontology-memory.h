@@ -19,7 +19,7 @@ static bool mutation(const std::string& op){
  return op=="ontologyNoteAppend"||op=="ontologyNotePropose"||op=="ontologyNoteReview";
 }
 static bool lookup(const std::string& op){
- return op=="ontologyNoteGet"||op=="ontologyNoteProposalGet";
+ return op=="ontologyNoteGet"||op=="ontologyNoteProposalGet"||op=="ontologyRecall";
 }
 static J scope(const J& input){return native_ontology_assertions::version_key_body(input);}
 static std::string storage_key(const J& body,const char* field){
@@ -60,13 +60,21 @@ static J mutation_body(const J& input){
 static J lookup_body(const J& input){
  auto body=scope(input);
  const auto op=input.at("op").get<std::string>();
- const bool proposal=op=="ontologyNoteProposalGet",pinned=input.contains("revision"),timed=input.contains("at");
- require(input.size()==5+pinned+timed&&!(proposal&&timed),"Invalid memory lookup fields");
+ const bool pinned=input.contains("revision"),timed=input.contains("at");
  body["op"]=op;
- const char* key=proposal?"proposal":"note";
- body[key]=sec_name(input.at(key));
  if(pinned)body["revision"]=native_ontology_schema::revision(input.at("revision"));
  if(timed)body["at"]=native_query::instant(input.at("at"));
+ if(op=="ontologyRecall"){
+  require(input.size()==7+pinned+timed,"Invalid ontology recall fields");
+  body["classId"]=sec_name(input.at("classId"));
+  body["key"]=native_ontology_assertions::endpoint_key(input.at("key"));
+  body["evidencePredicate"]=sec_name(input.at("evidencePredicate"));
+  return body;
+ }
+ const bool proposal=op=="ontologyNoteProposalGet";
+ require(input.size()==5+pinned+timed&&!(proposal&&timed),"Invalid memory lookup fields");
+ const char* key=proposal?"proposal":"note";
+ body[key]=sec_name(input.at(key));
  return body;
 }
 static J note_value(const J& body,const std::string& actor,I revision){
@@ -152,9 +160,60 @@ static int execute(Host& host){
  native_ontology::store(host,proposals,proposal_key,proposal);
  return 0;
 }
+static bool can_read(const Policy& policy,const J& body){
+ if(body.at("op")!="ontologyRecall")return policy.tenant_is(body.at("tenant").get<std::string>());
+ return native_ontology_schema::allowed(policy,{{"tenant",body.at("tenant")},{"op","ontologySchemaGet"}});
+}
+static J recall(Db& db,const J& body,const Policy& policy,I revision,I at,bool historical){
+ const auto scope_key=native_ontology::version_key(body);
+ const auto schema=native_ontology::record(db,native_ontology_schema::adoptions,scope_key,revision);
+ if(schema.is_null())return nullptr;
+ const auto& class_id=body.at("classId").get_ref<const std::string&>();
+ const auto& predicate=body.at("evidencePredicate");
+ const auto& classes=schema.at("classes");
+ if(!classes.contains(class_id))return nullptr;
+ const auto& relationships=schema.at("relationships");
+ const auto edge=std::find_if(relationships.begin(),relationships.end(),[&](const J& item){
+  return item.at("id")==predicate&&item.at("source")==class_id;
+ });
+ if(edge==relationships.end())return nullptr;
+ const auto& binding=classes.at(class_id);
+ const auto table=binding.at("relation").get<std::string>();
+ const J plan={{"op","scan"},{"table",table},{"key",body.at("key")}};
+ const auto to=double(at)+1;
+ const auto selected=native_query::query(db,revision,at,to,true,plan.dump(),
+  [&](const std::string& relation,const J& row){return policy.read(relation,row,historical);});
+ auto result=scope(body);
+ for(const char* field:{"classId","key"})result[field]=body.at(field);
+ result["revision"]=revision;
+ result["mode"]=selected.at("mode");
+ result["kind"]="asserted";
+ result["facts"]=J::array();
+ result["assertions"]=J::array();
+ for(const auto& row:selected.at("rows")){
+  const auto& visible=row.at("values");
+  J properties=J::object();
+  for(const auto& prop:binding.at("properties")){
+   const auto& field=prop.at("field").get_ref<const std::string&>();
+   if(visible.contains(field))properties[prop.at("id").get<std::string>()]=visible.at(field);
+  }
+  result["facts"].push_back({{"validFrom",row.at("validFrom")},{"validTo",row.at("validTo")},
+                             {"properties",std::move(properties)}});
+ }
+ if(!result.at("facts").empty()){
+  auto descriptor=scope(body);
+  descriptor["predicate"]=predicate;
+  descriptor["entity"]=body.at("key");
+  descriptor["direction"]="outgoing";
+  // Evidence was read at an explicit history pin by the original MCP tool.
+  result["assertions"]=native_ontology_assertions::read(db,descriptor,policy,revision,at,to,true).at("rows");
+ }
+ return result;
+}
 static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
  require(policy.tenant_is(body.at("tenant").get<std::string>()),"Ontology memory lookup denied");
  const bool historical=body.contains("revision")||body.contains("at");
+ if(body.at("op")=="ontologyRecall")return recall(db,body,policy,revision,at,historical);
  if(body.at("op")=="ontologyNoteProposalGet"){
   auto proposal=native_ontology::record(db,proposals,storage_key(body,"proposal"),revision);
   return proposal.is_null()?J(nullptr):policy.read(proposal_policy,proposal,historical);
