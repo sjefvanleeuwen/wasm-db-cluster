@@ -239,6 +239,7 @@ def verify_interchange(api, token, leader, until, call, start, stop):
                        order_properties["note"], reviewer, api, token, leader, until, call, start, stop)
     verify_qualified_counts(request, write, draft, publish)
     verify_subject_targets(request, write, draft, publish)
+    verify_object_targets(request, write, draft, publish)
 
 
 def qualified_fixture():
@@ -492,3 +493,137 @@ def verify_subject_targets(request, write, draft, publish):
     failure(report(approved_together, 16), "flagged")
     print("PASS: SHACL subjects-of targets, RDF profile round trips, asserted and entailed temporal focus, "
           "alias deduplication, and atomic target activation, removal and import rollback")
+
+
+def object_target_fixture():
+    model = subject_target_fixture()
+    node = model[1]["@graph"][0]
+    del node[SH + "targetSubjectsOf"]
+    node[SH + "targetObjectsOf"] = [ref(BASE + "review-of")]
+    return model
+
+
+def verify_object_targets(request, write, draft, publish):
+    scope = {"tenant": "A", "catalog": "reviewed-orders", "version": "v1"}
+    wrong_range = object_target_fixture()
+    wrong_range[1]["@graph"][0][SH + "targetObjectsOf"] = [ref(BASE + "needs-review")]
+    invalid = draft("order-review-range", "bad-range", wrong_range, catalog=scope["catalog"])
+    assert not invalid["supported"] and "object target range" in invalid["diagnostic"]
+    mixed = object_target_fixture()
+    mixed[1]["@graph"][0][SH + "targetSubjectsOf"] = [ref(BASE + "needs-review")]
+    invalid = draft("order-review-mixed", "bad-mixed", mixed, catalog=scope["catalog"])
+    assert not invalid["supported"] and "one target selector" in invalid["diagnostic"]
+
+    preview = draft("order-review-objects", "v1", object_target_fixture(), catalog=scope["catalog"])
+    shape, = preview["shapes"]
+    assert (shape["targetPredicate"], shape["targetEndpoint"], shape["class"], shape["predicate"]) == (
+        "review-of", "object", "order", "approved-by")
+    published = publish("order-review-objects")
+    spec_export = {"op": "ontologyExport", **scope, "format": "nquads-v1", "revision": published}
+    nquads = request(spec_export)["document"]
+    assert f"<{SH}targetObjectsOf> <{BASE}review-of> <{SHAPES}>" in nquads
+    assert draft("order-review-reimport", "v2", nquads, "nquads-v1", catalog=scope["catalog"]) == preview
+    publish("order-review-reimport")
+    jsonld = {"op": "ontologyExport", **scope, "format": "jsonld-expanded-v1"}
+    assert request(jsonld)["document"] == request({**jsonld, "version": "v2"})["document"]
+
+    schema = {"tenant": "A", "draft": "order-review-adoption"}
+    write("ontologySchemaDraft", **{**scope, **schema}, parts=0)
+    plan = request({"op": "ontologySchemaPreview", **schema})
+    adoption = write("ontologySchemaApply", **schema, base=plan["base"])["schemaRevision"]
+    classes = plan["classes"]
+
+    def instances(class_id, *keys):
+        return [{"op": "set", "table": classes[class_id]["relation"], "key": key, "from": 0, "value": {"tenant": "A"}}
+                for key in keys]
+
+    write("secWrite", changes=instances("order", "alpha", "beta", "unused"))
+    baseline = write("secWrite", changes=instances("review", "source-a", "source-b") +
+                     instances("approver", "approver"))["revision"]
+
+    def report(revision, at, facts="asserted"):
+        result = request({"op": "ontologyValidateSnapshot", **scope, "revision": revision, "at": at, "facts": facts})
+        assert (result["revision"], result["at"], result["facts"]) == (revision, at, facts)
+        assert (result["publicationRevision"], result["schemaRevision"]) == (published, adoption)
+        return result
+
+    def failure(result, subject, checked=1):
+        assert result["conforms"] is False and result["checked"] == checked
+        issue, = result["results"]
+        assert issue == {"shape": shape["id"], "shapeIri": shape["shapeIri"], "focus": subject,
+                         "predicate": "approved-by", "targetPredicate": "review-of", "targetEndpoint": "object",
+                         "component": SH + "MinCountConstraintComponent", "observed": 0, "minCount": 1}
+
+    def named(id_, predicate, subject, object_, start, stop):
+        return write("ontologyAssert", **scope, assertion=id_, predicate=predicate, subject=subject, object=object_,
+                     source="urn:review:object", **{"from": start, "to": stop})["revision"]
+
+    assert report(baseline, 10)["checked"] == 0
+    first = named("review-alpha", "review-of", "source-a", "alpha", 10, 20)
+    second = named("second-alpha", "review-of", "source-b", "alpha", 11, 18)
+    assert report(first, 9)["checked"] == 0 and report(first, 20)["checked"] == 0
+    failure(report(first, 10), "alpha")
+    failure(report(second, 12), "alpha")
+    certified = named("alpha-approved", "approved-by", "alpha", "approver", 12, 16)
+    assert report(certified, 12)["conforms"] and report(certified, 12)["checked"] == 1
+    failure(report(certified, 16), "alpha")
+    inverse = named("beta-reverse", "needs-review", "beta", "source-a", 13, 15)
+    assert report(inverse, 13)["conforms"] and report(inverse, 13)["checked"] == 1
+    failure(report(inverse, 13, "entailed"), "beta", 2)
+
+    graph = {**scope, "schemaRevision": adoption, "dataRevision": inverse, "from": 13, "to": 14,
+             "source": "urn:review:atomic"}
+    fresh = write("ontologyGraphWrite", 409, **graph, edits=[
+        ["connect", "review-of", "review-unused", "source-b", "unused"],
+    ])
+    assert fresh["outcome"] == "rejected: ontology graph constraint"
+    assert report(fresh["revision"], 13)["checked"] == 1
+    retarget = ["connect", "review-of", "review-alpha", "source-a", "beta"]
+    rejected = write("ontologyGraphWrite", 409, **graph, edits=[retarget])
+    assert rejected["outcome"] == "rejected: ontology graph constraint"
+    assert report(rejected["revision"], 13)["checked"] == 1
+    before_retry = {"op": "ontologyAssertions", **scope, "predicate": "review-of", "entity": "source-a",
+                    "direction": "outgoing", "at": 13, "revision": rejected["revision"]}
+    assert request(before_retry)["rows"][0]["values"]["object"] == "alpha"
+    retargeted = write("ontologyGraphWrite", **graph, edits=[
+        retarget, ["connect", "approved-by", "approve-beta", "beta", "approver"],
+    ])["revision"]
+    assert report(retargeted, 13)["conforms"] and report(retargeted, 13)["checked"] == 2
+    assert report(retargeted, 14)["conforms"] and report(retargeted, 14)["checked"] == 1
+
+    transfer = {"op": "ontologyAssertions", **scope, "predicate": "review-of", "entity": "source-a",
+                "direction": "outgoing", "format": "nquads-v1", "revision": retargeted}
+
+    def import_assertion(name, text, base, expected=200):
+        raw = text.encode("utf-8")
+        chunks = [raw[offset:offset+96].hex() for offset in range(0, len(raw), 96)]
+        key = {"tenant": "A", "draft": name}
+        write("ontologyAssertionImportDraft", **{**scope, **key}, base=base, format="nquads-v1", parts=len(chunks))
+        for index, chunk in enumerate(chunks):
+            write("ontologyAssertionImportPart", **key, index=index, hex=chunk)
+        return write("ontologyAssertionImportApply", expected, **key)
+
+    older = request({**transfer, "at": 15})["document"]
+    assert f'<urn:raftdb:vocab:object> "alpha"' in older
+    rejected_import = import_assertion("review-object-rejected", older.replace('"alpha"', '"beta"'), retargeted, 409)
+    assert rejected_import["outcome"] == "rejected: ontology graph constraint"
+    visible = {field: value for field, value in transfer.items() if field not in ("format", "revision")}
+    assert request({**visible, "at": 15})["rows"][0]["values"]["object"] == "alpha"
+    exported = request({**transfer, "from": 13, "to": 14})["document"]
+    installed = import_assertion("review-object-accepted", exported, retargeted)["importRevision"]
+    imported, = request({**visible, "at": 13})["rows"]
+    assert imported["values"]["object"] == "beta" and imported["values"]["recordingRevision"] == installed
+    assert report(installed, 13)["checked"] == 2 and report(installed, 14)["checked"] == 1
+
+    withdrawal = {**graph, "dataRevision": installed, "from": 16, "to": 18}
+    disconnect = ["disconnect", "review-of", "review-alpha", "source-a", "alpha"]
+    still_targeted = write("ontologyGraphWrite", 409, **withdrawal, edits=[disconnect])
+    assert still_targeted["outcome"] == "rejected: ontology graph constraint"
+    closed = write("ontologyGraphWrite", **withdrawal, edits=[
+        disconnect, ["disconnect", "review-of", "second-alpha", "source-b", "alpha"],
+    ])["revision"]
+    assert report(closed, 16)["conforms"] and report(closed, 16)["checked"] == 0
+    failure(report(closed, 18), "alpha")
+    failure(report(installed, 16), "alpha")
+    print("PASS: SHACL objects-of targets, RDF round trips, distinct incoming references and inferred focus, "
+          "atomic retargeting and import with temporal deactivation")

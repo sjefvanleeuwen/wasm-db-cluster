@@ -575,15 +575,17 @@ static Model compile(const Dataset& data){
   const bool declared=graph.declaration(term,iri(shacl,"NodeShape"));
   const auto* target_class=graph.one(term,iri(shacl,"targetClass"));
   const auto subject_targets=graph.values(term,iri(shacl,"targetSubjectsOf"));
-  require(subject_targets.size()<=1&&(!target_class||subject_targets.empty()),
+  const auto object_targets=graph.values(term,iri(shacl,"targetObjectsOf"));
+  require(subject_targets.size()+object_targets.size()+std::size_t(target_class!=nullptr)<=1,
            "SHACL profile requires one target selector per node shape");
-  const auto* target_subjects=subject_targets.empty()?nullptr:subject_targets.front();
-  const auto* target=target_class?target_class:target_subjects;
+  const bool object_target=!object_targets.empty();
+  const auto* target=object_target?object_targets.front():!subject_targets.empty()?subject_targets.front():target_class;
   require(target||!declared,"SHACL node shape requires a supported target");
   if(!target)continue;
   require(!target->literal,"SHACL target must name a class or object property");
-  const auto target_predicate=target_subjects?relationships.at(target->object):std::string{};
-  const auto& focus_class=target_subjects?endpoint_types.at(target_predicate).first:classes.at(target->object);
+  const auto target_predicate=target_class?std::string{}:relationships.at(target->object);
+  const auto& focus_class=target_class?classes.at(target->object):
+   object_target?endpoint_types.at(target_predicate).second:endpoint_types.at(target_predicate).first;
   term_id(term,false);
   metadata(graph,term);
   (void)display_label(graph,term,"");
@@ -596,13 +598,15 @@ static Model compile(const Dataset& data){
    const auto* path=graph.one(property_shape,iri(shacl,"path"),true);
    require(path->graph==field->graph&&!path->literal,"SHACL path must be a named relationship in the shape graph");
    require(endpoint_types.at(relationships.at(path->object)).first==focus_class,
-           "SHACL target and path must share the declared source class");
+           object_target?"SHACL object target range must match the path's declared source class":
+                         "SHACL target and path must share the declared source class");
    const auto id=generated_id("rdf-shape-",J::array({target->graph,term,property_shape}));
    if(!shape_ids.emplace(id).second)continue;
    J shape={{"id",id},{"shapeIri",term},{"propertyShape",property_shape},
             {"graph",target->graph.empty()?J(nullptr):J(target->graph)},
             {"class",focus_class},{"predicate",relationships.at(path->object)}};
-   if(target_subjects)shape["targetPredicate"]=target_predicate;
+   if(!target_class)shape["targetPredicate"]=target_predicate;
+   if(object_target)shape["targetEndpoint"]="object";
    if(auto constraint=graph.one(property_shape,iri(shacl,"class"))){
     require(constraint->graph==field->graph&&!constraint->literal,"Invalid SHACL value class");
     shape["valueClass"]=classes.at(constraint->object);
