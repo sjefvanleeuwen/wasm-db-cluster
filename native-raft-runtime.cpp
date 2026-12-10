@@ -1112,7 +1112,7 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
    b=membership_intent(b);reading=true;cmd["op"]="secFence";cmd["membershipIntent"]=b;
   }else
 #endif
-  if(op=="workflowState"||op=="workflowTask"||op=="workflowDefinition"){
+  if(op=="workflowState"||op=="workflowTask"||op=="workflowDefinition"||op=="workflowDecisionExplain"){
    secured_workflow::validate_lookup(b);reading=true;cmd["op"]="secFence";
   }else if(reading){
    cmd["op"]="secFence";
@@ -1367,6 +1367,12 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
     {"freshness",{{"status",historical?"historical":"current"},
                    {"checkpointRevision",rev},{"dataRevision",dataRev}}},
     {"coverage",{{"complete",true},{"scope","authorized-single-instance"},{"issues",J::array()}}}});
+  }
+  if(b.at("op")=="workflowDecisionExplain"){
+   if(!policy.tenant_is(b.at("tenant").get<std::string>()))return client_error(403,"Authorization denied");
+   auto explanation=secured_workflow::decision_explanation(node->db,b,policy,dataRev,rev);
+   return explanation.is_null()?client_error(404,"Workflow decision unavailable"):
+                                client_result(200,std::move(explanation));
   }
   if(b.at("op")=="workflowTask"){
    if(!policy.tenant_is(b.at("tenant").get<std::string>()))return client_error(403,"Authorization denied");
