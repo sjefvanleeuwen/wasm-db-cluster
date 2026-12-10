@@ -20,6 +20,7 @@ on:
       - 'wasmer-local.sh'
       - 'wasmer-raft-guest.sh'
       - '.github/workflows/wasi.yml'
+      - '.github/actions/wasmer/**'
       - 'native-query.h'
       - 'native-materialized-view.h'
       - 'native-select.h'

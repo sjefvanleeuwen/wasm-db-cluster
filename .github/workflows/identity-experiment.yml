@@ -21,6 +21,7 @@ on:
       - 'raft-pipe-codec.h'
       - 'wasmer-dynamic-guest.sh'
       - '.github/workflows/identity-experiment.yml'
+      - '.github/actions/wasmer/**'
   push:
     branches: [main]
     paths:
@@ -42,6 +43,7 @@ on:
       - 'query-aggregate.h'
       - 'raft-pipe-codec.h'
       - '.github/workflows/identity-experiment.yml'
+      - '.github/actions/wasmer/**'
   workflow_dispatch:
 permissions:
   contents: read
@@ -130,10 +132,7 @@ jobs:
       - name: Build the experimental identity WASI guest
         run: bash build-wasi.sh --identity
       - name: Install pinned Wasmer release
-        run: |
-          curl -fsSL --retry 3 https://get.wasmer.io -o "$RUNNER_TEMP/install-wasmer.sh"
-          bash "$RUNNER_TEMP/install-wasmer.sh" v7.5.0
-          echo "$HOME/.wasmer/bin" >> "$GITHUB_PATH"
+        uses: ./.github/actions/wasmer
       - name: Prepare experimental guest launcher
         run: chmod +x wasmer-dynamic-guest.sh
       - name: Verify experimental identity proof and staging in actual Wasmer guests
