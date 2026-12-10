@@ -51,6 +51,10 @@ if(WORKFLOW_XML)
   add_executable(workflow_model model_cli.cpp)
   target_link_libraries(workflow_model PRIVATE raftdb_workflow LibXml2::LibXml2)
   add_test(NAME workflow_models COMMAND workflow_model_tests)
+  add_test(NAME workflow_bpmn_approval
+    COMMAND ${CMAKE_COMMAND} "-DMODEL=$<TARGET_FILE:workflow_model>"
+      "-DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/approval.bpmn"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/bpmn_approval_test.cmake")
 endif()
 
 add_executable(workflow_benchmark benchmark.cpp)
