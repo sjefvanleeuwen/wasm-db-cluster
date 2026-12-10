@@ -229,6 +229,37 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert historical_state['freshness']['dataRevision'] == started['revision']
     assert historical_state['checkpoint']['revision'] >= historical_state['freshness']['dataRevision']
 
+    # Reverse ontology impact reaches the exact immutable task binding and the
+    # active case that is waiting at that step, under one committed read fence.
+    property_impact = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'procurement',
+                               'node': ['property', 'v1', 'order-total']})
+    assert property_impact['freshness']['status'] == 'current', property_impact
+    assert property_impact['checkpoint']['revision'] == property_impact['freshness']['checkpointRevision']
+    assert property_impact['coverage']['complete'], property_impact
+    assert any(path.get('step') == steps[1] and path['nodes'][-1] ==
+               ['definition', 'v1', 'SupplierApproval'] for path in property_impact['paths']), property_impact
+    affected_case = next(item for item in property_impact['cases'] if item['instance'] == case['instance'])
+    assert affected_case['step'] == steps[1] and affected_case['position'] == 'at-affected-step', affected_case
+    assert affected_case['eventRevision'] == advanced['revision'], (affected_case, advanced)
+    rule_impact = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'procurement',
+                           'node': ['rule', 'v1', 'supplier-is-organization']})
+    assert any(path.get('step') == steps[1] for path in rule_impact['paths']), rule_impact
+    assert any(item['instance'] == case['instance'] for item in rule_impact['cases']), rule_impact
+    submit('secPolicy', actor='root', key='impact-hide-case-state', value={
+        'effect': 'deny', 'action': 'read', 'subject': 'alice', 'table': 'WorkflowCase', 'columns': ['state']})
+    masked_impact = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'procurement',
+                             'node': ['property', 'v1', 'order-total']})
+    assert not any(item['instance'] == case['instance'] for item in masked_impact['cases']), masked_impact
+    submit('secPolicy', actor='root', key='impact-hide-case-state', value=None)
+    before_start = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'procurement',
+                            'node': ['property', 'v1', 'order-total'], 'revision': started['revision'],
+                            'at': 101})
+    assert before_start['freshness']['status'] == 'historical', before_start
+    prior_case = next(item for item in before_start['cases'] if item['instance'] == case['instance'])
+    assert prior_case['step'] == 'start' and prior_case['position'] == 'can-reach-affected-step', prior_case
+    request({'op': 'workflowImpact', 'tenant': 'B', 'catalog': 'procurement',
+             'node': ['property', 'v1', 'order-total']}, outside, 403)
+
     # A registered deterministic DMN-style operation selects and journals a
     # transition in the same committed workflow command.
     decision_graph = {'id': 'RiskReview', 'version': 'v1', 'initial': 'Start', 'steps': {
