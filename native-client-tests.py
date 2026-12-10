@@ -108,7 +108,7 @@ with tempfile.TemporaryDirectory() as d:
             sys.exit(0)
         if '--ontology-impact' in sys.argv[2:]:
             from ontology_impact_tests import verify_impact
-            verify_impact(api,token,leader,until)
+            verify_impact(api,token,leader,until,call,start,stop)
             sys.exit(0)
         if '--profile-analytics' in sys.argv[2:]:
             from analytics_profile import profile, workload

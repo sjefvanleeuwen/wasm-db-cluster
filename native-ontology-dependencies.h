@@ -13,6 +13,7 @@ constexpr int security_operation=9;
 constexpr const char* forward_index="@ontology/dependency-forward";
 constexpr const char* reverse_index="@ontology/dependency-reverse";
 constexpr const char* consumers="@ontology/dependency-consumers";
+constexpr const char* frozen_consumers="@ontology/frozen-consumer-contracts";
 constexpr const char* indexed_versions="@ontology/dependency-indexed";
 constexpr const char* wire_operation="dep";
 
@@ -150,6 +151,8 @@ static int execute(Host& host){
  if(!prior.is_null()&&prior!=owner)return native_ontology::reject(host,"rejected: ontology dependency conflict");
  const auto id=edge_id(ctx,edge.from,edge.to);
  if(!record(host.db,forward_index,id,host.previous).is_null())return 0;
+ if(!record(host.db,frozen_consumers,consumer_id,host.previous).is_null())
+  return native_ontology::reject(host,"rejected: ontology dependency conflict");
  const auto prefix=indexed_prefix(ctx,edge.from);
  Statement edges(host.db.db,"SELECT COUNT(*) FROM temporal_versions WHERE relation=? AND entity_key>=? AND entity_key<? "
                            "AND tx_from<=? AND (tx_to IS NULL OR tx_to>?)");

@@ -1,9 +1,10 @@
 """Verify historical, authorized ontology what-if previews over HTTPS."""
 
 from ontology_catalog_tests import encoded_parts
+from ontology_migration_tests import verify_migration
 
 
-def verify_impact(api, token, leader, until):
+def verify_impact(api, token, leader, until, call, start, stop):
     root = token("root")
     scope = {"tenant": "A", "catalog": "purchase"}
     serial = 0
@@ -68,8 +69,9 @@ def verify_impact(api, token, leader, until):
                      object="supplier-1", assertion="invoice", source="urn:invoice:01", **{"from": 0})
     consumer = ["consumer", "client-v1", "purchasing-app"]
     reference = ["relationship", "v1", "supplier-link"]
+    write("ontologyDependencyRegister", **scope, visibility="tenant", **{"from": consumer, "to": reference})
     registered = write("ontologyDependencyRegister", **scope, visibility="tenant",
-                       **{"from": consumer, "to": reference})
+                       **{"from": consumer, "to": ["property", "v1", "total"]})
 
     v2 = {**v1, "properties": [{**v1["properties"][0], "name": "Net total"}],
           "relationships": [{**v1["relationships"][0], "id": "domestic-supplier", "name": "Domestic supplier"},
@@ -110,3 +112,4 @@ def verify_impact(api, token, leader, until):
     assert request({"op": "ontologyGet", **scope, "version": "v1"})["publicationRevision"] == published["publicationRevision"]
     assert request(query) == before
     print("PASS: pinned ontology impact preview, stable rename and split, dependency and exact authorized historical evidence")
+    verify_migration(request, write, token, scope, query["revision"], api, leader, until, call, start, stop)
