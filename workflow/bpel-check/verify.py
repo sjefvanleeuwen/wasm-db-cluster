@@ -187,8 +187,9 @@ def check_standard_loop(mapper, fixture, work):
     assert loop is not None
     assert loop.findtext(BPEL + 'condition') == "$ReceivedPayload = 'north & west <A17>' and $finalizeLoopCounter < 3"
     assert loop.find(f'{BPEL}sequence/{BPEL}invoke').get('name') == 'finalize'
-    increments = loop.findall(f'{BPEL}sequence/{BPEL}assign/{BPEL}copy/{BPEL}from[@expression]')
-    assert len(increments) == 1 and increments[0].get('expression') == '$finalizeLoopCounter + 1'
+    increments = loop.findall(f'{BPEL}sequence/{BPEL}assign/{BPEL}copy/{BPEL}from')
+    assert len(increments) == 1 and increments[0].text == '$finalizeLoopCounter + 1'
+    assert 'expression' not in increments[0].attrib
     counter = process.find(f'{BPEL}variables/{BPEL}variable[@name="finalizeLoopCounter"]')
     assert counter is not None and counter.get('type').endswith(':integer')
     artifact = directory / 'intake.bpel'
