@@ -847,8 +847,7 @@ class Translator {
   leaf(node,body);
   auto* increment=add(body,"assign");
   auto* increment_copy=add(increment,"copy");
-  auto* value=add(increment_copy,"from");
-  prop(value,"expression","$"+counter+" + 1");
+  add(increment_copy,"from","$"+counter+" + 1");
   prop(add(increment_copy,"to"),"variable",counter);
  }
 
