@@ -11,20 +11,6 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     alice = token('alice')
     submit('secIdentity', actor='root', subject='outside', value={'tenant': 'B', 'roles': ['writer']})
     outside = token('outside')
-    submit('secIdentity', actor='root', subject='alice', value={
-        'tenant': 'A', 'roles': ['writer', 'ontology-author', 'ontology-reviewer', 'ontology-publisher']})
-    ontology = {'classes': [{'id': 'order', 'name': 'Purchase Order'}],
-                'properties': [{'id': 'order-total', 'name': 'Order total', 'class': 'order', 'type': 'decimal'}],
-                'relationships': [], 'rules': []}
-    ontology_data = json.dumps(ontology, separators=(',', ':')).encode()
-    ontology_parts = [ontology_data[i:i+96].hex() for i in range(0, len(ontology_data), 96)]
-    request({'op': 'ontologyDraft', 'tenant': 'A', 'catalog': 'impact-procurement', 'version': 'v1',
-             'draft': 'impact-procurement-v1', 'parts': len(ontology_parts), 'source': 'urn:test:token-impact'})
-    for index, chunk in enumerate(ontology_parts):
-        request({'op': 'ontologyPart', 'tenant': 'A', 'draft': 'impact-procurement-v1',
-                 'index': index, 'hex': chunk})
-    for op in ('ontologyValidate', 'ontologyReview', 'ontologyPublish'):
-        request({'op': op, 'tenant': 'A', 'draft': 'impact-procurement-v1'})
     for action in ('read', 'write', 'history'):
         for table in ('WorkflowDefinition', 'WorkflowCase'):
             submit('secPolicy', actor='root', key=f'token-{table}-{action}', value={
@@ -44,6 +30,20 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
             return result
         return until(once)
 
+    submit('secIdentity', actor='root', subject='alice', value={
+        'tenant': 'A', 'roles': ['writer', 'ontology-author', 'ontology-reviewer', 'ontology-publisher']})
+    ontology = {'classes': [{'id': 'order', 'name': 'Purchase Order'}],
+                'properties': [{'id': 'order-total', 'name': 'Order total', 'class': 'order', 'type': 'decimal'}],
+                'relationships': [], 'rules': []}
+    ontology_data = json.dumps(ontology, separators=(',', ':')).encode()
+    ontology_parts = [ontology_data[i:i+96].hex() for i in range(0, len(ontology_data), 96)]
+    request({'op': 'ontologyDraft', 'tenant': 'A', 'catalog': 'impact-procurement', 'version': 'v1',
+             'draft': 'impact-procurement-v1', 'parts': len(ontology_parts), 'source': 'urn:test:token-impact'})
+    for index, chunk in enumerate(ontology_parts):
+        request({'op': 'ontologyPart', 'tenant': 'A', 'draft': 'impact-procurement-v1',
+                 'index': index, 'hex': chunk})
+    for op in ('ontologyValidate', 'ontologyReview', 'ontologyPublish'):
+        request({'op': op, 'tenant': 'A', 'draft': 'impact-procurement-v1'})
     def deploy(file, definition, draft, bindings=None):
         raw = subprocess.check_output([executor, '--package', str(fixtures / file), 'v1']).strip()
         package = json.loads(raw)
