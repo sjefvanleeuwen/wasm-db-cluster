@@ -661,6 +661,15 @@ static Model compile(const Dataset& data){
     require(required_id.size()<=100,"SHACL hasValue exceeds relationship endpoint limit");
     shape["hasValue"]=std::move(required_id);
    }
+   if(const auto* other=shape_parameter(graph,property_shape,iri(shacl,"disjoint"),field->graph)){
+    require(!other->literal,"SHACL disjoint path must be a named IRI");
+    const auto term=term_id(other->object,false);
+    require(relationships.count(term),"SHACL disjoint path must name a declared relationship");
+    const auto& other_id=relationships.at(term);
+    require(endpoint_types.at(other_id).first==focus_class,
+            "SHACL disjoint path must share the focus class's declared source class");
+    shape["disjoint"]=other_id;
+   }
    const auto* qualification=shape_parameter(graph,property_shape,iri(shacl,"qualifiedValueShape"),field->graph);
    const auto* qualified_min=shape_parameter(graph,property_shape,iri(shacl,"qualifiedMinCount"),field->graph);
    const auto* qualified_max=shape_parameter(graph,property_shape,iri(shacl,"qualifiedMaxCount"),field->graph);
@@ -681,7 +690,7 @@ static Model compile(const Dataset& data){
             "Invalid SHACL qualified count bounds");
    }
    require((shape.contains("valueClass")||shape.contains("minCount")||shape.contains("maxCount")||
-            shape.contains("qualifiedClass")||shape.contains("hasValue"))&&shape.value("minCount",0)<=shape.value("maxCount",64),
+            shape.contains("qualifiedClass")||shape.contains("hasValue")||shape.contains("disjoint"))&&shape.value("minCount",0)<=shape.value("maxCount",64),
            "Invalid SHACL relationship constraints");
    metadata(graph,property_shape);
    (void)display_label(graph,property_shape,"");
