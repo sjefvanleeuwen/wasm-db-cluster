@@ -42,8 +42,8 @@ def verify_schema(api, token, leader, until, call, start, stop):
         for index, value in enumerate(chunks):
             write("ontologySchemaPart", tenant="A", draft=draft, index=index, hex=value)
 
-    def preview(draft, **state):
-        return request({"op": "ontologySchemaPreview", "tenant": "A", "draft": draft, **state})
+    def preview(draft, *, status=200, **state):
+        return request({"op": "ontologySchemaPreview", "tenant": "A", "draft": draft, **state}, status=status)
 
     def get(version, *, actor=root, status=200, **state):
         return request({"op": "ontologySchemaGet", "tenant": "A", "catalog": "trade",
@@ -135,6 +135,8 @@ def verify_schema(api, token, leader, until, call, start, stop):
     installed = write("ontologySchemaApply", tenant="A", draft="adopt-v2", base=next_plan["base"])
     assert get("v2")["schemaRevision"] == installed["schemaRevision"]
     assert get("v1") == current
+    assert preview("adopt-v2")["classes"] == next_plan["classes"]
+    preview("bad-v2", status=400)
     assert rows("legacySupplier", revision=before_legacy["revision"], at=5) == [
         {"tenant": "A", "oldName": "Office supply", "original": True}]
     bad = write("secWrite", changes=[change("legacySupplier", "supplier-1", {

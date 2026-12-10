@@ -124,6 +124,11 @@ static J resolve(Db& db,I rev,const J& version,const std::string& class_id){
  if(schema.is_null()||!schema.at("classes").contains(class_id))return nullptr;
  return schema.at("classes").at(class_id);
 }
+static bool matching_plan(J adopted,const J& plan){
+ adopted.erase("publisher");
+ adopted.erase("schemaRevision");
+ return adopted==plan;
+}
 
 static bool value_type(const J& value,const std::string& type){
  if(type=="string")return value.is_string();
@@ -246,10 +251,7 @@ static int execute(Host& host){
  try{
   plan=compile(host.db,draft,key_at);
   const auto already=record(host.db,adoptions,version_key(plan),host.previous);
-  if(!already.is_null()){
-   J previous=already;previous.erase("publisher");previous.erase("schemaRevision");
-   return previous==plan?0:reject(host,"rejected: ontology schema conflict");
-  }
+  if(!already.is_null())return matching_plan(already,plan)?0:reject(host,"rejected: ontology schema conflict");
   const auto series=key(plan,"catalog");
   const auto current=record(host.db,active,series,host.previous);
   if(record(host.db,active,series,key_at)!=current||
@@ -276,6 +278,7 @@ static J read(Db& db,const J& body,I rev,I at){
  auto plan=compile(db,draft,rev);
  auto already=record(db,adoptions,version_key(plan),rev);
  if(already.is_null())verify(db,rev,at,plan);
+ else require(matching_plan(already,plan),"Published ontology schema cannot be remapped");
  plan["base"]=rev;
  return plan;
 }
