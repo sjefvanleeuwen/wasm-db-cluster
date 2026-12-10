@@ -128,7 +128,7 @@ with tempfile.TemporaryDirectory() as d:
             # verify_catalog intentionally leaves model-reader revoked; use a
             # separate least-privilege reader for the editor adapter check.
             l=until(leader)
-            submit('secIdentity',subject='editor-reader',value={'tenant':'A','roles':['ontology-reader']})
+            submit('secIdentity',actor='root',subject='editor-reader',value={'tenant':'A','roles':['ontology-reader']})
             from workflow.editor.https_tests import verify_gateway
             verify_gateway(port+3+until(leader),p/'ca.pem',token('editor-reader'),
                            {'tenant':'A','catalog':'purchasing','version':'v1'},None,None,token('tenant-b-author'))
