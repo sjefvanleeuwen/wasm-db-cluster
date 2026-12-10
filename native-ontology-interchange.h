@@ -470,6 +470,17 @@ static int count_literal(const Quad& count){
  require(parsed.ec==std::errc()&&parsed.ptr==end&&value>=0&&value<=64,"SHACL count exceeds supported range");
  return value;
 }
+static J numeric_bound(const Quad& bound,const std::string& property_type){
+ require(bound.literal,"SHACL numeric bounds require literal values");
+ const std::string expected=property_type=="decimal"?iri(xsd,"decimal"):
+                           property_type=="bigint"?iri(xsd,"integer"):std::string{};
+ require(!expected.empty()&&bound.datatype==expected,
+         "SHACL numeric bound datatype must match an xsd:decimal or xsd:integer property range");
+ const auto kind=property_type=="decimal"?typed_values::Kind::decimal:typed_values::Kind::bigint;
+ auto value=typed_values::encode(kind,bound.object);
+ require(static_cast<bool>(typed_values::scalar(value)),"Invalid SHACL numeric bound lexical form");
+ return value;
+}
 static J messages(ModelGraph& graph,const std::string& shape,const std::string& shape_graph){
  const auto entries=graph.values(shape,iri(shacl,"message"));
  require(entries.size()<=8,"SHACL message limit exceeded");
@@ -517,7 +528,7 @@ static Model compile(const Dataset& data){
  ModelGraph graph(data);
  Model result;
  const auto subjects=graph.subjects();
- std::map<std::string,std::string> classes,relationships;
+ std::map<std::string,std::string> classes,relationships,properties,property_types,property_classes;
  std::map<std::string,std::pair<std::string,std::string>> endpoint_types;
  const auto register_term=[&](const std::string& term){
   const auto id=catalog_id(graph,term);
@@ -549,7 +560,11 @@ static Model compile(const Dataset& data){
   if(property){
    auto field=register_term(term);
    field["class"]=domain;
-   field["type"]=datatype(range);
+   const auto property_type=datatype(range);
+   properties.emplace(term,field.at("id").get<std::string>());
+   property_types.emplace(field.at("id").get<std::string>(),property_type);
+   property_classes.emplace(field.at("id").get<std::string>(),domain);
+   field["type"]=property_type;
    result.definition["properties"].push_back(std::move(field));
   }else{
    auto edge=register_term(term);
@@ -611,7 +626,7 @@ static Model compile(const Dataset& data){
   const auto* target=object_target?object_targets.front():!subject_targets.empty()?subject_targets.front():target_class;
   require(target||!declared,"SHACL node shape requires a supported target");
   if(!target)continue;
-  require(!target->literal,"SHACL target must name a class or object property");
+   require(!target->literal,"SHACL target must name a class or object property");
   const auto target_predicate=target_class?std::string{}:relationships.at(target->object);
   const auto& focus_class=target_class?classes.at(target->object):
    object_target?endpoint_types.at(target_predicate).second:endpoint_types.at(target_predicate).first;
@@ -629,15 +644,50 @@ static Model compile(const Dataset& data){
    const auto& property_shape=field->object;
    (void)graph.declaration(property_shape,iri(shacl,"PropertyShape"));
    const auto* path=graph.one(property_shape,iri(shacl,"path"),true);
-   require(path->graph==field->graph&&!path->literal,"SHACL path must be a named relationship in the shape graph");
-   require(endpoint_types.at(relationships.at(path->object)).first==focus_class,
-           object_target?"SHACL object target range must match the path's declared source class":
-                         "SHACL target and path must share the declared source class");
+   require(path->graph==field->graph&&!path->literal,"SHACL path must be a named property in the shape graph");
+   const bool numeric_property=properties.count(path->object)!=0;
+   if(numeric_property){
+    require(target_class&&property_classes.at(properties.at(path->object))==focus_class,
+            "SHACL numeric datatype property requires a matching sh:targetClass");
+   }else{
+    require(relationships.count(path->object)!=0,"SHACL path must name a declared relationship or datatype property");
+    require(endpoint_types.at(relationships.at(path->object)).first==focus_class,
+            object_target?"SHACL object target range must match the path's declared source class":
+                          "SHACL target and path must share the declared source class");
+   }
    const auto id=generated_id("rdf-shape-",J::array({target->graph,term,property_shape}));
    if(!shape_ids.emplace(id).second)continue;
    J shape={{"id",id},{"shapeIri",term},{"propertyShape",property_shape},
             {"graph",target->graph.empty()?J(nullptr):J(target->graph)},
-            {"class",focus_class},{"predicate",relationships.at(path->object)}};
+            {"class",focus_class}};
+   if(numeric_property){
+    const auto property_id=properties.at(path->object);
+    const auto& property_type=property_types.at(property_id);
+    const auto* minimum=shape_parameter(graph,property_shape,iri(shacl,"minInclusive"),field->graph);
+    const auto* maximum=shape_parameter(graph,property_shape,iri(shacl,"maxInclusive"),field->graph);
+    require((property_type=="decimal"||property_type=="bigint")&&(minimum||maximum),
+            "SHACL numeric bounds require an xsd:decimal or xsd:integer datatype property");
+    require(graph.values(property_shape,iri(shacl,"class")).empty()&&
+            graph.values(property_shape,iri(shacl,"minCount")).empty()&&
+            graph.values(property_shape,iri(shacl,"maxCount")).empty()&&
+            graph.values(property_shape,iri(shacl,"hasValue")).empty()&&
+            graph.values(property_shape,iri(shacl,"disjoint")).empty()&&
+            graph.values(property_shape,iri(shacl,"qualifiedValueShape")).empty()&&
+            graph.values(property_shape,iri(shacl,"qualifiedMinCount")).empty()&&
+            graph.values(property_shape,iri(shacl,"qualifiedMaxCount")).empty(),
+            "SHACL datatype property profile supports only inclusive numeric bounds");
+    shape["property"]=property_id;
+    shape["propertyType"]=property_type;
+    if(minimum)shape["minInclusive"]=numeric_bound(*minimum,property_type);
+    if(maximum)shape["maxInclusive"]=numeric_bound(*maximum,property_type);
+    if(minimum&&maximum){
+     const auto low=typed_values::scalar(shape.at("minInclusive"));
+     const auto high=typed_values::scalar(shape.at("maxInclusive"));
+     require(typed_values::compare(low,high)<=0,"Invalid SHACL inclusive numeric bounds");
+    }
+   }else{
+    shape["predicate"]=relationships.at(path->object);
+   }
    if(!target_class)shape["targetPredicate"]=target_predicate;
    if(object_target)shape["targetEndpoint"]="object";
    shape["severity"]=severity(graph,property_shape,field->graph);
@@ -690,7 +740,8 @@ static Model compile(const Dataset& data){
             "Invalid SHACL qualified count bounds");
    }
    require((shape.contains("valueClass")||shape.contains("minCount")||shape.contains("maxCount")||
-            shape.contains("qualifiedClass")||shape.contains("hasValue")||shape.contains("disjoint"))&&shape.value("minCount",0)<=shape.value("maxCount",64),
+            shape.contains("qualifiedClass")||shape.contains("hasValue")||shape.contains("disjoint")||
+            shape.contains("minInclusive")||shape.contains("maxInclusive"))&&shape.value("minCount",0)<=shape.value("maxCount",64),
            "Invalid SHACL relationship constraints");
    metadata(graph,property_shape);
    (void)display_label(graph,property_shape,"");
@@ -702,4 +753,5 @@ static Model compile(const Dataset& data){
  return result;
 }
 }
+
 

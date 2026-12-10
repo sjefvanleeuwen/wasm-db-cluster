@@ -254,6 +254,7 @@ static int execute(Host& host){
    const auto relationships=native_ontology_reasoning::relationship_terms(publication);
    std::size_t work=0;
    for(const auto& slice:batch.slices)for(const auto& shape:publication.at("shapes")){
+    if(shape.contains("property"))continue;
     const auto [subject,object]=native_ontology_graph_write::affected_endpoints(shape,slice.edge.at("predicate"));
     if(!subject&&!object)continue;
     const auto range=relationships.at(shape.at("predicate").get<std::string>()).at("target").get<std::string>();
@@ -288,3 +289,4 @@ static J receipt(Db& db,const J& body,const std::string& actor,I request,I revis
  return result;
 }
 }
+

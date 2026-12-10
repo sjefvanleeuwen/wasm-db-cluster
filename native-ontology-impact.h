@@ -113,7 +113,7 @@ static void compare_shapes(Delta& delta,const Terms& base_terms,const J& before,
                           {"before",old?*old:J()},{"after",next?*next:J()}});
   for(const auto* shape:{old,next}){
    if(!shape)continue;
-   for(const char* field:{"class","predicate","valueClass","qualifiedClass","targetPredicate"}){
+   for(const char* field:{"class","predicate","property","valueClass","qualifiedClass","targetPredicate"}){
     if(!shape->contains(field))continue;
     const auto& term=shape->at(field).get_ref<const std::string&>();
     if(base_terms.count(term))delta.affected.insert(term);
@@ -243,3 +243,4 @@ static J read(Db& db,const J& body,const std::string& actor,const Policy& policy
          {"dependencyPaths",std::move(evidence.paths)},{"complete",evidence.complete}};
 }
 }
+
