@@ -132,7 +132,7 @@ const BpmnEditorChoreography = (() => {
     verifyRelativeTimers(document, source.parentElement, { connection: [source, target] });
     verifyBoundaryTimers(document, source.parentElement, { connection: [source, target] });
     verifyEventGateways(document, source.parentElement, { connection: [source, target] });
-    verifyParallelGateways(document, source.parentElement, { connection: [source, target] });
+    verifySynchronizingGateways(document, source.parentElement, { connection: [source, target] });
     verifyLinks(document, source.parentElement, { connection: [source, target] });
   }
 
@@ -156,8 +156,8 @@ const BpmnEditorChoreography = (() => {
     return { activities, gateways };
   }
 
-  function verifyParallelGateways(document, scope, edit) {
-    if (!child(scope, MODEL, 'parallelGateway')) return;
+  function verifySynchronizingGateways(document, scope, edit) {
+    if (!child(scope, MODEL, 'parallelGateway') && !child(scope, MODEL, 'inclusiveGateway')) return;
     const predecessors = new Map(), successors = new Map();
     for (const [source, target] of sequenceConnections(document, scope, edit.connection)) {
       if (source?.parentElement !== scope || target?.parentElement !== scope) continue;
@@ -170,15 +170,21 @@ const BpmnEditorChoreography = (() => {
     const after = edit.connection ? [edit.connection[1]] : successors.get(edit.activity) ?? [];
     const affected = new Set([...throughGateways(before, predecessors).gateways, ...throughGateways(after, successors).gateways]);
     for (const gateway of affected) {
-      if (!local(gateway, 'parallelGateway')) continue;
+      const inclusive = local(gateway, 'inclusiveGateway');
+      if (!inclusive && !local(gateway, 'parallelGateway')) continue;
       const incoming = throughGateways([gateway], predecessors).activities;
       const outgoing = throughGateways([gateway], successors).activities;
-      const initiators = [...outgoing].map(activity => activity === edit.activity ? edit.initiator :
-        id(member(document, activity, 'initiatingParticipantRef'))).filter(Boolean);
+      const initiators = new Set([...outgoing].map(activity => activity === edit.activity ? edit.initiator :
+        id(member(document, activity, 'initiatingParticipantRef'))).filter(Boolean));
+      if (inclusive && (successors.get(gateway)?.length ?? 0) > 1 && initiators.size > 1)
+        throw new Error('Branches of a choreography inclusive split must have the same initiating participant.');
       for (const activity of incoming) {
         const participants = activity === edit.activity ? edit.participants : refs(document, activity, 'participantRef').map(id);
-        if (initiators.some(initiator => !participants.includes(initiator)))
-          throw new Error('Each initiator after a parallel gateway must participate in every preceding choreography activity.');
+        for (const initiator of initiators) {
+          if (participants.includes(initiator)) continue;
+          throw new Error(inclusive ? 'Each initiator after an inclusive gateway must participate in every preceding choreography activity.' :
+            'Each initiator after a parallel gateway must participate in every preceding choreography activity.');
+        }
       }
     }
   }
@@ -370,7 +376,7 @@ const BpmnEditorChoreography = (() => {
     verifyRelativeTimers(document, activity.parentElement, { activity, participants, initiator });
     verifyBoundaryTimers(document, activity.parentElement, { activity, participants });
     verifyEventGateways(document, activity.parentElement, { activity, participants, initiator });
-    verifyParallelGateways(document, activity.parentElement, { activity, participants, initiator });
+    verifySynchronizingGateways(document, activity.parentElement, { activity, participants, initiator });
     verifyLinks(document, activity.parentElement, { activity, participants, initiator });
   }
 

@@ -18,6 +18,8 @@
 
 `choreography-parallel-gateways.bpmn` forks a shared shipment into separate exchanges and rejoins before confirmation. Its fork uses gateway chains on both sides. The native tests check both the chain's participation rule and the requirement that the initiator after a join took part in every preceding activity.
 
+`choreography-inclusive-gateways.bpmn` has a formal condition and a default path through a gateway chain. The native tests check that both branches of a split use the same initiator, and that the initiator after a merge has participated in every preceding branch activity.
+
 `expanded-call.bpmn` has two calls to the same stock choreography and a separate diagram for the called exchange. Chromium expands one call and checks copied participant bands, labels, and waypoints. The second call exercises the single depiction rule of BPMN DI.
 
 `choreography-links.bpmn` connects a booking step and a release step through named Link Event definitions. Native tests resolve both directions and check the same remaining participant constraint as a direct sequence flow.

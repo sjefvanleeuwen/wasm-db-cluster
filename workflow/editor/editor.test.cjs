@@ -516,6 +516,71 @@ test('preserve choreography participation across parallel forks, joins and gatew
   assert.equal(await page.locator('[data-bpmn-id="sequenceFlow_8"]').count(), 1);
 });
 
+test('exchange choreography inclusive gateways with common initiators and conditional flow', async t => {
+  const page = await openEditor(t);
+  await page.locator('#new-type').selectOption('choreography');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  for (const kind of ['choreographyTask', 'inclusiveGateway', 'choreographyTask', 'exclusiveGateway',
+    'choreographyTask', 'inclusiveGateway', 'choreographyTask']) await addElement(page, kind);
+  const apply = () => page.getByRole('button', { name: 'Apply changes' }).click();
+  const third = page.locator('[data-bpmn-id="choreographyTask_3"] .shape');
+  await third.click();
+  await page.locator('[name="choreography-top"]').selectOption('participant_2');
+  await page.locator('[name="choreography-bottom"]').selectOption('@new');
+  await page.locator('[name="choreography-bottom-name"]').fill('Broker');
+  await apply();
+  await page.getByText('Connect elements', { exact: true }).click();
+  const flow = (source, target) => connect(page, 'sequenceFlow', source, target);
+  await flow('choreographyTask_1', 'inclusiveGateway_1');
+  await flow('inclusiveGateway_1', 'choreographyTask_2');
+  await page.locator('[name="sequence-kind"]').selectOption('conditional');
+  await page.locator('[name="condition"]').fill('$capacity > 0');
+  await apply();
+  await flow('inclusiveGateway_1', 'exclusiveGateway_1');
+  await page.locator('[name="sequence-kind"]').selectOption('default');
+  await apply();
+  await flow('exclusiveGateway_1', 'choreographyTask_3');
+  await page.getByRole('status').filter({ hasText: 'inclusive split must have the same initiating participant' }).waitFor();
+  await third.click();
+  await page.locator('[name="choreography-top"]').selectOption('participant_1');
+  await apply();
+  await flow('exclusiveGateway_1', 'choreographyTask_3');
+  await flow('choreographyTask_2', 'inclusiveGateway_2');
+  await flow('choreographyTask_3', 'inclusiveGateway_2');
+  await flow('inclusiveGateway_2', 'choreographyTask_4');
+  assert.equal(await page.locator('[data-bpmn-id="sequenceFlow_7"]').count(), 1);
+  await page.locator('[data-bpmn-id="choreographyTask_4"] .shape').click();
+  await page.locator('[name="choreography-initiator"]').selectOption('bottom');
+  await apply();
+  await page.getByRole('status').filter({ hasText: 'initiator after an inclusive gateway must participate in every preceding' }).waitFor();
+
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent-choreography`);
+  const checked = await independent.evaluate(async xml => {
+    const modeler = new window.ChorJS({ container: '#viewer' });
+    try {
+      await modeler.importXML(xml);
+      const registry = modeler.get('elementRegistry');
+      const split = registry.get('inclusiveGateway_1'), join = registry.get('inclusiveGateway_2');
+      const branches = split.outgoing.map(edge => [edge.target.id, edge.businessObject.conditionExpression?.body ?? '',
+        split.businessObject.default === edge.businessObject]);
+      const incoming = join.incoming.map(edge => edge.source.id);
+      modeler.get('modeling').updateLabel(split, 'Select booking routes');
+      return { branches, incoming, ...(await modeler.saveXML({ format: true })) };
+    } finally {
+      modeler.destroy();
+    }
+  }, await download(page));
+  assert.deepEqual(checked.branches, [['choreographyTask_2', '$capacity > 0', false], ['exclusiveGateway_1', '', true]]);
+  assert.deepEqual(checked.incoming, ['choreographyTask_2', 'choreographyTask_3']);
+  await page.locator('#open-file').setInputFiles({ name: 'inclusive-roundtrip.bpmn', mimeType: 'application/xml', buffer: Buffer.from(checked.xml) });
+  await page.getByText('Select booking routes', { exact: true }).waitFor();
+  await page.locator('[data-bpmn-id="choreographyTask_3"] .shape').click();
+  await page.locator('[name="choreography-initiator"]').selectOption('bottom');
+  await apply();
+  await page.getByRole('status').filter({ hasText: 'inclusive split must have the same initiating participant' }).waitFor();
+});
+
 test('model named choreography links and verify the equivalent activity sequence', async t => {
   const page = await openEditor(t);
   await page.locator('#new-type').selectOption('choreography');

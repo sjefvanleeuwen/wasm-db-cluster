@@ -574,10 +574,10 @@ BpmnInspection BpmnBundle::inspect() const {
     }
    }
    if (semantic(node,"choreography") || semantic(node,"subChoreography")) {
-    std::vector<xmlNode*> parallel_gateways;
+    std::vector<xmlNode*> synchronizing_gateways;
     for (auto* item=node->children; item; item=item->next)
-     if (semantic(item,"parallelGateway")) parallel_gateways.push_back(item);
-    if (!parallel_gateways.empty()) {
+     if (semantic(item,"parallelGateway") || semantic(item,"inclusiveGateway")) synchronizing_gateways.push_back(item);
+    if (!synchronizing_gateways.empty()) {
      using Connections=std::map<xmlNode*,std::vector<xmlNode*>>;
      Connections predecessors, successors;
      for (auto* flow=node->children; flow; flow=flow->next) {
@@ -603,17 +603,24 @@ BpmnInspection BpmnBundle::inspect() const {
       }
       return activities;
      };
-     for (auto* gateway:parallel_gateways) {
+     for (auto* gateway:synchronizing_gateways) {
+      const bool inclusive=semantic(gateway,"inclusiveGateway");
       std::set<xmlNode*> initiators;
       for (auto* activity:through_gateways(gateway,successors)) {
        auto* initiator=target_of(activity,property(activity,"initiatingParticipantRef"));
        if (initiator) initiators.insert(initiator);
       }
       if (initiators.empty()) continue;
+      const auto branches=successors.find(gateway);
+      if (inclusive && branches!=successors.end() && branches->second.size()>1 && initiators.size()>1)
+       result.diagnostics.push_back({address(file,gateway),"invalid-choreography-inclusive-split-initiators",
+        "Branches of a choreography inclusive split must have the same initiating participant"});
       for (auto* activity:through_gateways(gateway,predecessors)) {
        const auto participants=activity_participants(activity);
        if (!std::includes(participants.begin(),participants.end(),initiators.begin(),initiators.end(),std::less<xmlNode*>{})) {
-        result.diagnostics.push_back({address(file,gateway),"invalid-choreography-parallel-gateway-participation",
+        result.diagnostics.push_back({address(file,gateway),inclusive ? "invalid-choreography-inclusive-gateway-participation" :
+         "invalid-choreography-parallel-gateway-participation",inclusive ?
+         "Each initiator after an inclusive gateway must participate in every preceding choreography activity" :
          "Each initiator after a parallel gateway must participate in every preceding choreography activity"});
         break;
        }

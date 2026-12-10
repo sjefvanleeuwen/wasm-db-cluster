@@ -249,6 +249,26 @@ int main(int argc,char** argv) {
   check(has_issue(parallel_gateway.inspect().diagnostics,"Join","invalid-choreography-parallel-gateway-participation"),
         "After a parallel join the initiator must have participated in every incoming branch activity");
 
+  const std::string inclusive_gateway_file="choreography-inclusive-gateways.bpmn";
+  auto inclusive_gateway=BpmnBundle::read(choreography_path.parent_path()/inclusive_gateway_file,"choreography-inclusive-gateways");
+  const auto inclusive_model=inclusive_gateway.inspect();
+  check(inclusive_model.diagnostics.empty() &&
+        resolves(inclusive_model,inclusive_gateway_file,"Choose","default",inclusive_gateway_file,"Standard"),
+        "An inclusive split and merge should accept a common initiator with conditional and default flows");
+  inclusive_gateway.set_reference(inclusive_gateway_file,"Reserve","initiatingParticipantRef","Carrier");
+  inclusive_gateway.set_reference(inclusive_gateway_file,"ReserveMessage","sourceRef","Carrier");
+  inclusive_gateway.set_reference(inclusive_gateway_file,"ReserveMessage","targetRef","Sender");
+  check(has_issue(inclusive_gateway.inspect().diagnostics,"Choose","invalid-choreography-inclusive-split-initiators"),
+        "An inclusive split must use the same initiator on every branch, including across chained gateways");
+  inclusive_gateway.set_reference(inclusive_gateway_file,"Reserve","initiatingParticipantRef","Sender");
+  inclusive_gateway.set_reference(inclusive_gateway_file,"ReserveMessage","sourceRef","Sender");
+  inclusive_gateway.set_reference(inclusive_gateway_file,"ReserveMessage","targetRef","Carrier");
+  inclusive_gateway.set_reference(inclusive_gateway_file,"Confirm","initiatingParticipantRef","Carrier");
+  inclusive_gateway.set_reference(inclusive_gateway_file,"ConfirmMessage","sourceRef","Carrier");
+  inclusive_gateway.set_reference(inclusive_gateway_file,"ConfirmMessage","targetRef","Sender");
+  check(has_issue(inclusive_gateway.inspect().diagnostics,"Join","invalid-choreography-inclusive-gateway-participation"),
+        "After an inclusive merge the initiator must have participated in every preceding branch activity");
+
   const std::string links_file="choreography-links.bpmn";
   auto linked=BpmnBundle::read(choreography_path.parent_path()/links_file,"choreography-links");
   const auto linked_model=linked.inspect();
