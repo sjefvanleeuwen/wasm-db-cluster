@@ -1,0 +1,114 @@
+#pragma once
+
+#include "bpmn_execution.hpp"
+#include <cmath>
+#include <nlohmann/json.hpp>
+
+namespace raftdb::workflow::bpmn {
+namespace checkpoint_json {
+
+using Json = nlohmann::json;
+
+inline std::uint64_t unsigned_number(const Json& value) {
+ if (value.is_number_unsigned()) return value.get<std::uint64_t>();
+ if (value.is_number_integer() && value.get<std::int64_t>() >= 0)
+  return static_cast<std::uint64_t>(value.get<std::int64_t>());
+ throw std::invalid_argument("expected nonnegative BPMN integer");
+}
+
+inline Values values(const Json& json) {
+ if (!json.is_object() || json.size() > 512) throw std::invalid_argument("expected BPMN scalar variables");
+ Values result;
+ for (auto item = json.begin(); item != json.end(); ++item) {
+  const auto& value = item.value();
+  if (value.is_boolean()) result.emplace(item.key(),value.get<bool>());
+  else if (value.is_number() && std::isfinite(value.get<double>()))
+   result.emplace(item.key(),value.get<double>());
+  else if (value.is_string()) result.emplace(item.key(),value.get<std::string>());
+  else throw std::invalid_argument("expected a BPMN scalar");
+ }
+ return result;
+}
+
+inline Json values(const Values& vars) {
+ auto result = Json::object();
+ for (const auto& [key,value] : vars)
+  std::visit([&](const auto& scalar) { result[key] = scalar; },value);
+ return result;
+}
+
+inline Json encode(const Checkpoint& saved) {
+ auto work = Json::array(), races = Json::array();
+ for (const auto& [id,task] : saved.work)
+  work.push_back({{"id",id},{"node",task.element},{"inputs",values(task.inputs)},{"race",task.race}});
+ for (const auto& [id,gateway] : saved.races) races.push_back({{"id",id},{"node",gateway}});
+ return {{"format",saved.format},{"program",saved.program},{"started",saved.started},
+         {"next",saved.next_activation},{"tokens",saved.tokens},{"work",std::move(work)},
+         {"data",values(saved.data)},{"resetting",saved.resetting},{"races",std::move(races)}};
+}
+
+inline Checkpoint decode(const Json& json) {
+ if (!json.is_object() || json.size() != 9 || unsigned_number(json.at("format")) != 1)
+  throw std::invalid_argument("unsupported BPMN checkpoint encoding");
+ Checkpoint saved;
+ saved.program = json.at("program").get<std::string>();
+ saved.started = json.at("started").get<bool>();
+ saved.next_activation = unsigned_number(json.at("next"));
+ const auto& tokens = json.at("tokens");
+ const auto& work = json.at("work");
+ const auto& races = json.at("races");
+ const auto& resetting = json.at("resetting");
+ if (!tokens.is_object() || tokens.size() > 512 || !work.is_array() || work.size() > 1024 ||
+     !races.is_array() || races.size() > work.size() || !resetting.is_object() || resetting.size() > 256)
+  throw std::invalid_argument("invalid BPMN checkpoint collections");
+ for (auto token = tokens.begin(); token != tokens.end(); ++token) {
+  const auto count = unsigned_number(token.value());
+  if (count < 1 || count > 1024) throw std::invalid_argument("invalid BPMN checkpoint token count");
+  saved.tokens.emplace(token.key(),static_cast<std::size_t>(count));
+ }
+ for (const auto& task : work) {
+  if (!task.is_object() || task.size() != 4) throw std::invalid_argument("invalid BPMN checkpoint work");
+  const auto id = unsigned_number(task.at("id"));
+  if (!saved.work.emplace(id,CheckpointWork{task.at("node").get<std::string>(),
+      values(task.at("inputs")),unsigned_number(task.at("race"))}).second)
+   throw std::invalid_argument("duplicate BPMN activation");
+ }
+ for (const auto& race : races) {
+  if (!race.is_object() || race.size() != 2 || !saved.races.emplace(unsigned_number(race.at("id")),
+      race.at("node").get<std::string>()).second)
+   throw std::invalid_argument("invalid BPMN checkpoint event race");
+ }
+ saved.data = values(json.at("data"));
+ for (auto gateway = resetting.begin(); gateway != resetting.end(); ++gateway) {
+  if (!gateway.value().is_array() || gateway.value().size() > 512)
+   throw std::invalid_argument("invalid BPMN checkpoint reset inputs");
+  saved.resetting.emplace(gateway.key(),gateway.value().get<std::vector<std::string>>());
+ }
+ return saved;
+}
+
+inline const char* status_name(Status status) {
+ switch (status) {
+ case Status::ready: return "ready";
+ case Status::waiting: return "waiting";
+ case Status::blocked: return "blocked";
+ case Status::completed: return "completed";
+ }
+ throw std::logic_error("unrecognized BPMN execution state");
+}
+
+inline Json projection(const ExecutionStep& result) {
+ auto work = Json::array(), trace = Json::array();
+ for (const auto& task : result.work) {
+  Json active = {{"activation",task.activation},{"element",task.element},{"inputs",values(task.inputs)}};
+  if (!task.trigger.empty()) active["trigger"] = task.trigger;
+  work.push_back(std::move(active));
+ }
+ for (const auto& event : result.trace)
+  trace.push_back({{"type",event.type},{"element",event.element},{"activation",event.activation}});
+ return {{"work",std::move(work)},{"trace",std::move(trace)},{"tokens",result.tokens},
+         {"data",values(result.data)},{"complexWaitingForReset",result.complex_waiting_for_reset}};
+}
+
+}
+}

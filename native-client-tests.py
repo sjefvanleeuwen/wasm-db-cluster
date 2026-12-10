@@ -86,6 +86,11 @@ with tempfile.TemporaryDirectory() as d:
             from workflow.publication_tests import verify_publication
             verify_publication(api,submit,token,leader,until,call,start,stop)
             sys.exit(0)
+        if '--bpmn-token-journal' in sys.argv[2:]:
+            from workflow.token_journal_tests import verify_token_journal
+            executor = sys.argv[sys.argv.index('--bpmn-token-journal')+1]
+            verify_token_journal(executor,api,submit,token,leader,until,call,start,stop)
+            sys.exit(0)
         if '--profile-analytics' in sys.argv[2:]:
             from analytics_profile import profile, workload
             fixture=workload()

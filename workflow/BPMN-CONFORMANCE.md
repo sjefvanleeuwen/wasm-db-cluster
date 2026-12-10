@@ -85,13 +85,21 @@ WORKFLOW_EXECUTE_COMMAND='["../../build/workflow/workflow_bpmn_execute"]' npm te
 
 The independent Complex Gateway check uses GoBPM commit `475a5553644bc0b87552b20dc4cb1cf015d35a9a` with Go 1.27.4. The comparison builds the two-of-three fixture through GoBPM's public API and observes its first parked token, its second-arrival route, and completion after the third arrival. The native XML trace covers reset-specific outputs and the repeated incoming token case. Run `go run -mod=readonly /path/to/raftdb/workflow/execution-check/complex-reference.go` from the pinned GoBPM checkout. [Independent threshold test](execution-check/complex-reference.go) · [GoBPM reference commit](https://github.com/dr-dobermann/gobpm/tree/475a5553644bc0b87552b20dc4cb1cf015d35a9a) · [BPMN tables 13.1–13.5](https://www.omg.org/spec/BPMN/2.0.2/PDF)
 
-The execution profile reports an error for unsupported executable constructs such as typed mappings, transformations, and required extension semantics. Message correlation, signal broadcast, event-based process instantiation, timer subscriptions, restart, and Raft replication for this token executor are part of W8.8.
+The execution profile reports an error for unsupported executable constructs such as typed mappings, transformations, and required extension semantics.
 
 ## W8.8 durable token state
 
 A compiled `Program` is immutable. It can be opened from a BPMN file or compiled from stored XML text without reading local imports. Its fingerprint binds the execution format, workflow version, and UTF-8 source. Instances opened from the same program have separate state.
 
 The versioned checkpoint carries active sequence-flow tokens, captured task inputs, pending activation IDs, event races, process data and complex gateway reset state. Reopening checks the program fingerprint and the validity of the stable marking. The native regression recreates the executor between activities, during an event race, and on both sides of complex gateway activation. [Program and checkpoint API](bpmn_execution.hpp) · [Restart tests](bpmn_execution_tests.cpp)
+
+The CMake native workflow build accepts single-file token programs through the existing authenticated `workflowDraft`, `workflowPart`, and `workflowDeploy` commands. Generate an upload body with `workflow_bpmn_execute --package BPMN_FILE VERSION`. This package format is `raftdb-bpmn-token-bundle-v1`. Deployment compiles the source in the Raft apply transaction and pins the fingerprint to the tenant, definition, and version.
+
+`workflowTokenStart` takes the definition, version, case instance, effective time, and initial scalar `values`. `workflowTokenComplete` advances the expected case revision and activation with output `values`. `workflowTokenTrigger` delivers a matching message or signal reference through `ref`. Each command uses the existing authenticated tenant and idempotency fields. The committed event and checkpoint share the same Raft transaction as the receipt. A fenced `workflowState` query reports pending work, parked tokens and the trace for the selected revision. The same build and BPMN runtime profile are required on all voters.
+
+The three-voter HTTPS test publishes a parallel process and an event race. It compacts with one token already at the parallel join, restarts a lagging voter so it installs the snapshot, and moves leadership. It checks the original receipt, the parked token, the unchanged activation IDs and the historical state. It then completes the join and delivers the event that resolves the recovered race. [Native Raft journal regression](token_journal_tests.py)
+
+Timers, typed message correlation, signal broadcast, event-based instantiation, subprocess scopes, BPMN error handling and compensation remain open for the full execution class.
 
 ## Evidence and integration
 

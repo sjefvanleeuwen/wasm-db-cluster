@@ -1,4 +1,5 @@
 #include "bpmn_execution.hpp"
+#include "publication_bundle.hpp"
 #include <charconv>
 #include <cmath>
 #include <iomanip>
@@ -127,10 +128,25 @@ std::uint64_t activation(const std::string& value) {
 
 int main(int argc, char** argv) {
  if (argc < 3) {
-  std::cerr << "usage: workflow_bpmn_execute BPMN_FILE VERSION [NAME=VALUE ...]\n";
+  std::cerr << "usage: workflow_bpmn_execute BPMN_FILE VERSION [NAME=VALUE ...]\n"
+            << "       workflow_bpmn_execute --package BPMN_FILE VERSION\n";
   return 2;
  }
  try {
+  if (std::string(argv[1]) == "--package") {
+   if (argc != 4) throw std::invalid_argument("expected --package BPMN_FILE VERSION");
+   namespace publication = raftdb::workflow::publication;
+   const auto file = std::filesystem::u8path(argv[2]);
+   const auto program = Program::load(file,argv[3]);
+   const auto entry = file.filename().generic_u8string();
+   if (!publication::path(entry)) throw std::invalid_argument("invalid workflow entry name");
+   const auto source = json(publication::base64(program.source()));
+   const auto package = "{\"format\":" + json(publication::token_format) + ",\"source\":{\"entry\":" +
+    json(entry) + ",\"files\":{" + json(entry) + ":" + source + "}}}";
+   if (package.size() > publication::max_bytes) throw std::invalid_argument("BPMN package exceeds publication limit");
+   std::cout << package << '\n';
+   return 0;
+  }
   auto engine = Execution::load(std::filesystem::u8path(argv[1]),argv[2]);
   std::cout.imbue(std::locale::classic());
   std::cout << std::setprecision(std::numeric_limits<double>::max_digits10);

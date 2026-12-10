@@ -60,8 +60,18 @@ if(WORKFLOW_XML)
   target_link_libraries(workflow_model PRIVATE workflow_bpmn_document)
   add_library(workflow_bpmn_execution STATIC bpmn_execution.cpp)
   target_link_libraries(workflow_bpmn_execution PUBLIC workflow_bpmn_document OpenSSL::Crypto)
+  if(TARGET workflow_raftdb_cluster)
+    target_compile_definitions(workflow_raftdb_cluster PRIVATE RAFTDB_BPMN_EXECUTION)
+    target_link_libraries(workflow_raftdb_cluster PRIVATE workflow_bpmn_execution)
+  endif()
   add_executable(workflow_bpmn_execute bpmn_execution_cli.cpp)
   target_link_libraries(workflow_bpmn_execute PRIVATE workflow_bpmn_execution)
+  if(TARGET workflow_raftdb_cluster)
+    add_test(NAME workflow_bpmn_token_journal COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/../native-client-tests.py $<TARGET_FILE:workflow_raftdb_cluster>
+      --bpmn-token-journal $<TARGET_FILE:workflow_bpmn_execute>)
+    set_tests_properties(workflow_bpmn_token_journal PROPERTIES TIMEOUT 240)
+  endif()
   add_executable(workflow_bpmn_execution_tests bpmn_execution_tests.cpp)
   target_link_libraries(workflow_bpmn_execution_tests PRIVATE workflow_bpmn_execution)
   add_test(NAME workflow_bpmn_execution COMMAND workflow_bpmn_execution_tests
