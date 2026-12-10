@@ -828,7 +828,8 @@ class Translator {
   const auto predicate=condition(expression);
   if(!pre_test){
    auto* repeat=add(parent,"repeatUntil");
-   leaf(node,repeat);
+   auto* body=add(repeat,"sequence");
+   leaf(node,body);
    add(repeat,"condition","not ("+predicate+")");
    return;
   }

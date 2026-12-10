@@ -219,9 +219,9 @@ def check_standard_loop(mapper, fixture, work):
     repeat = post_process.find(f'.//{BPEL}repeatUntil')
     assert repeat is not None
     body = list(repeat)
-    invoke = repeat.find(BPEL + 'invoke')
-    assert invoke is not None and body[-1].tag == BPEL + 'condition'
-    assert body.index(invoke) < len(body) - 1
+    assert [child.tag for child in body] == [BPEL + 'sequence', BPEL + 'condition']
+    invoke = repeat.find(f'{BPEL}sequence/{BPEL}invoke')
+    assert invoke is not None
     assert repeat.findtext(BPEL + 'condition') == "not ($ReceivedPayload = 'north & west <A17>')"
     assert invoke.get('name') == 'finalize'
     assert post_process.find(f'{BPEL}variables/{BPEL}variable[@name="finalizeLoopCounter"]') is None
