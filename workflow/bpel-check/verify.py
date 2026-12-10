@@ -197,7 +197,8 @@ def check_standard_loop(mapper, fixture, work):
     artifact.write_bytes(mapped)
 
     invalid = [
-        (model.replace('testBefore="true"', 'testBefore="false"'), 'pre-test standard loop'),
+        (model.replace('testBefore="true"', 'testBefore="false"'),
+         'Post-test standard loops with loopMaximum are not supported by this profile'),
         (model.replace(' loopMaximum="3"', ''), 'loopMaximum'),
         (model.replace('loopMaximum="3"', 'loopMaximum="1001"'), 'loopMaximum'),
         (model.replace('<bpmn:loopCondition xsi:type="bpmn:tFormalExpression" language="http://www.w3.org/1999/XPath">getDataObject(\'Received Payload\') = \'north &amp; west &lt;A17&gt;\'</bpmn:loopCondition>', ''), 'Expected one loopCondition'),
@@ -227,7 +228,13 @@ def check_standard_loop(mapper, fixture, work):
                             '<bpmn:standardLoopCharacteristics loopMaximum="3">'),
          'Post-test standard loops with loopMaximum are not supported by this profile'),
         (post_model.replace('<bpmn:standardLoopCharacteristics>',
+                            '<bpmn:standardLoopCharacteristics loopMaximum="">'),
+         'Post-test standard loops with loopMaximum are not supported by this profile'),
+        (post_model.replace('<bpmn:standardLoopCharacteristics>',
                             '<bpmn:standardLoopCharacteristics testBefore="bogus">'),
+         'Expected testBefore to be true or false'),
+        (post_model.replace('<bpmn:standardLoopCharacteristics>',
+                            '<bpmn:standardLoopCharacteristics testBefore="">'),
          'Expected testBefore to be true or false'),
     ])
     print('PASS: BPMN post-test standard loop maps to BPEL repeatUntil with an end-tested XPath condition')

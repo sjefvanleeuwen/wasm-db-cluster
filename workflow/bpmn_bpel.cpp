@@ -814,12 +814,15 @@ class Translator {
    unsupported(node,"Standard loops currently support an abstract Task or one-way Send Task");
   auto* loop=one(node,model,"standardLoopCharacteristics");
   element_kinds(loop,model,{"documentation","loopCondition"});
+  const bool has_test_before=xmlHasProp(loop,BAD_CAST "testBefore")!=nullptr;
   const auto test_before=attr(loop,"testBefore");
   const bool pre_test=test_before=="true"||test_before=="1";
-  if(!pre_test&&!test_before.empty()&&test_before!="false"&&test_before!="0")
+  if((has_test_before&&test_before!="true"&&test_before!="1"&&test_before!="false"&&test_before!="0")||
+     (!has_test_before&&!test_before.empty()))
    unsupported(loop,"Expected testBefore to be true or false");
   const auto maximum=attr(loop,"loopMaximum");
-  if(!pre_test&&!maximum.empty())
+  const bool has_maximum=xmlHasProp(loop,BAD_CAST "loopMaximum")!=nullptr;
+  if(!pre_test&&has_maximum)
    unsupported(loop,"Post-test standard loops with loopMaximum are not supported by this profile");
   auto* expression=one(loop,model,"loopCondition");
   const auto predicate=condition(expression);
