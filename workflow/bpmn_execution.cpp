@@ -470,10 +470,11 @@ void load_correlation(Process& model, xmlNode* subscription, xmlNode* collaborat
  }
  if (members.empty() || members.size() != context.size() || members.size() != properties.size())
   reject(subscription,"correlation subscription must bind exactly the properties of one key");
- for (const auto& [message,bindings] : model.message_keys) {
-  if (bindings.size() != members.size())
+ for (const auto& entry : model.message_keys) {
+  const auto& message = entry.first;
+  if (entry.second.size() != members.size())
    reject(key,"each correlated message needs retrieval expressions for every key member");
-  if (std::none_of(model.nodes.begin(),model.nodes.end(),[&](const Node& node) {
+  if (std::none_of(model.nodes.begin(),model.nodes.end(),[&message](const Node& node) {
       return node.trigger_type == Trigger::message && node.trigger == message;
      })) reject(key,"correlated message must have a receive activity in the process");
  }
