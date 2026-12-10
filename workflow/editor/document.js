@@ -8,7 +8,7 @@ const BpmnEditorDocument = (() => {
   const XSI = 'http://www.w3.org/2001/XMLSchema-instance';
   const SHAPES = new Set(['startEvent', 'endEvent', 'task', 'userTask', 'serviceTask', 'callActivity',
     'exclusiveGateway', 'parallelGateway', 'participant', 'subProcess', 'textAnnotation', 'lane',
-    'dataObjectReference', 'dataStoreReference', 'sendTask', 'receiveTask', 'inclusiveGateway', 'eventBasedGateway']);
+    'dataObjectReference', 'dataStoreReference', 'sendTask', 'receiveTask', 'inclusiveGateway', 'eventBasedGateway', 'group']);
   const BOUNDS = ['x', 'y', 'width', 'height'];
 
   function children(node, ns, name) {
@@ -137,10 +137,9 @@ const BpmnEditorDocument = (() => {
       const base = { element, model, id, label, labelBounds, document };
       if (element.localName === 'BPMNShape') {
         const geometry = child(element, DC, 'Bounds');
-        const eventWithDefinition = model?.localName.endsWith('Event') && Array.from(model.children).some(child =>
-          child.namespaceURI === MODEL && /eventDefinition(?:Ref)?$/i.test(child.localName));
-        if (SHAPES.has(model?.localName) && !eventWithDefinition && bounds(geometry)) {
-          entries.push({ ...base, geometry, kind: 'shape' });
+        const event = BpmnEditorEvents.descriptor(document, model);
+        if ((event ? event.known : SHAPES.has(model?.localName)) && bounds(geometry)) {
+          entries.push({ ...base, geometry, event, kind: 'shape' });
           continue;
         }
       } else {
@@ -205,6 +204,9 @@ const BpmnEditorDocument = (() => {
     if (entry.model.localName === 'textAnnotation') {
       const text = child(entry.model, MODEL, 'text') ?? entry.model.appendChild(create(entry.model, MODEL, 'bpmn', 'text'));
       if (text.textContent !== name) text.textContent = name;
+    } else if (entry.model.localName === 'group') {
+      const value = resolve(entry.document, entry.model, attribute(entry.model, 'categoryValueRef'));
+      if (value?.localName === 'categoryValue' && attribute(value, 'value') !== name) value.setAttribute('value', name);
     } else if (!isDataAssociation(entry.model) && attribute(entry.model, 'name') !== name)
       entry.model.setAttribute('name', name);
     if (geometry) {

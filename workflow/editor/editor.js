@@ -3,6 +3,7 @@
 (() => {
   const documentModel = BpmnEditorDocument;
   const authoring = BpmnEditorAuthoring;
+  const events = BpmnEditorEvents;
   const svgNS = 'http://www.w3.org/2000/svg';
   const control = id => document.getElementById(id);
   const canvas = control('canvas');
@@ -42,6 +43,10 @@
   function labelOf(entry) {
     if (entry.model.localName === 'textAnnotation')
       return documentModel.child(entry.model, documentModel.MODEL, 'text')?.textContent ?? '';
+    if (entry.model.localName === 'group') {
+      const value = documentModel.resolve(entry.document, entry.model, documentModel.attribute(entry.model, 'categoryValueRef'));
+      return documentModel.attribute(value, 'value');
+    }
     return documentModel.attribute(entry.model, 'name');
   }
 
@@ -65,8 +70,9 @@
         ? { x: box.x, y: box.y, width: 30, height: box.height }
         : { x: box.x, y: box.y, width: box.width, height: 30 };
     }
-    if (expanded(entry)) return { x: box.x + 5, y: box.y + 3, width: box.width - 10, height: 20 };
-    return ['startEvent', 'endEvent', 'exclusiveGateway', 'parallelGateway', 'inclusiveGateway', 'eventBasedGateway', 'dataObjectReference',
+    if (expanded(entry) || entry.model.localName === 'group')
+      return { x: box.x + 5, y: box.y + 3, width: box.width - 10, height: 20 };
+    return entry.event || ['exclusiveGateway', 'parallelGateway', 'inclusiveGateway', 'eventBasedGateway', 'dataObjectReference',
       'dataStoreReference'].includes(entry.model.localName)
       ? { x: box.x + box.width / 2 - 60, y: box.y + box.height + 5, width: 120, height: 18 }
       : { x: box.x + 5, y: box.y + 5, width: box.width - 10, height: box.height - 10 };
@@ -96,16 +102,60 @@
     canvas.setAttribute('viewBox', points.length ? `${left} ${top} ${right - left} ${bottom - top}` : '0 0 640 360');
   }
 
+  function drawEvent(group, entry, box) {
+    const { x, y, width, height } = box;
+    const cx = x + width / 2;
+    const cy = y + height / 2;
+    const middle = !['startEvent', 'endEvent'].includes(entry.model.localName);
+    const dashed = entry.event.nonInterrupting ? ' non-interrupting' : '';
+    const style = entry.model.localName === 'endEvent' ? 'shape end-event' : `shape${dashed}`;
+    group.append(svg('ellipse', { cx, cy, rx: width / 2, ry: height / 2, class: style }));
+    if (middle) group.append(svg('ellipse', { cx, cy, rx: Math.max(1, width / 2 - 3),
+      ry: Math.max(1, height / 2 - 3), class: `symbol${dashed}` }));
+    const transform = `translate(${cx} ${cy}) scale(${Math.min(width, height) / 36})`;
+    const outline = 'symbol event-trigger';
+    const solid = entry.event.throwing ? 'filled-symbol event-trigger' : outline;
+    switch (entry.event.trigger) {
+      case 'message':
+        group.append(svg('rect', { x: -9, y: -6, width: 18, height: 12, class: solid, transform }));
+        group.append(svg('path', { d: 'M -9,-6 l 9,7 l 9,-7', class: entry.event.throwing ? 'white-symbol' : outline, transform }));
+        break;
+      case 'timer':
+        group.append(svg('circle', { cx: 0, cy: 0, r: 9, class: outline, transform }));
+        group.append(svg('path', { d: 'M 0,-6 v 6 l 5,2 M -7,0 h 2 M 7,0 h -2 M 0,7 v -2',
+          class: outline, transform }));
+        break;
+      case 'signal':
+        group.append(svg('path', { d: 'M 0,-9 L 9,7 H -9 Z', class: solid, transform }));
+        break;
+      case 'terminate':
+        group.append(svg('circle', { cx: 0, cy: 0, r: 9, class: 'filled-symbol event-trigger', transform }));
+        break;
+      case 'conditional':
+        group.append(svg('path', { d: 'M -7,-9 h 14 v 18 h -14 Z M -4,-5 h 8 M -4,-1 h 8 M -4,3 h 8 M -4,7 h 8',
+          class: outline, transform }));
+        break;
+      case 'link':
+        group.append(svg('path', { d: 'M -9,-3 H 0 V -8 L 9,0 L 0,8 V 3 H -9 Z', class: solid, transform }));
+        break;
+      case 'error':
+        group.append(svg('path', { d: 'M 0,-9 L -9,1 H -1 L -4,9 L 9,-3 H 1 Z', class: solid, transform }));
+        break;
+      case 'escalation':
+        group.append(svg('path', { d: 'M 0,-9 L 8,8 L 0,4 L -8,8 Z', class: solid, transform }));
+        break;
+    }
+  }
+
   function drawShape(group, entry, box) {
     const { x, y, width, height } = box;
     const cx = x + width / 2;
     const cy = y + height / 2;
+    if (entry.event) {
+      drawEvent(group, entry, box);
+      return;
+    }
     switch (entry.model.localName) {
-      case 'startEvent':
-      case 'endEvent':
-        group.append(svg('ellipse', { cx, cy, rx: width / 2, ry: height / 2,
-          class: entry.model.localName === 'endEvent' ? 'shape end-event' : 'shape' }));
-        return;
       case 'exclusiveGateway':
       case 'parallelGateway':
       case 'inclusiveGateway':
@@ -142,6 +192,9 @@
           d: `M ${x + 12},${y} h -12 v ${height} h 12` }), svg('rect', {
           ...box, fill: 'transparent', class: 'annotation-hit'
         }));
+        return;
+      case 'group':
+        group.append(svg('rect', { ...box, rx: 12, class: 'shape group-shape' }));
         return;
       case 'dataObjectReference':
         group.append(svg('path', { class: 'shape data-object', d: `M ${x},${y} h ${width - 11} l 11,11
@@ -220,7 +273,7 @@
 
   function render() {
     const order = entries.map((entry, index) => ({ entry, index }));
-    const layer = entry => ['participant', 'lane'].includes(entry.model.localName) || expanded(entry)
+    const layer = entry => ['participant', 'lane', 'group'].includes(entry.model.localName) || expanded(entry)
       ? 0 : entry.kind === 'edge' ? 1 : 2;
     const area = entry => {
       const box = documentModel.bounds(entry.geometry);
@@ -357,6 +410,20 @@
         field('store').replaceChildren(option('', 'Unlinked data store'), option('?new', 'Create a data store'), ...choices);
         field('store').value = currentRef;
       }
+      const message = entry.model.localName === 'messageFlow';
+      control('message-link').hidden = !message;
+      control('message-name').hidden = true;
+      if (message) {
+        const currentRef = documentModel.attribute(entry.model, 'messageRef');
+        const options = authoring.messages(current).map(node => {
+          const id = documentModel.attribute(node, 'id');
+          return option(id, `${documentModel.attribute(node, 'name') || id} (${id})`);
+        });
+        if (currentRef && !options.some(choice => choice.value === currentRef)) options.push(option(currentRef, currentRef));
+        field('message').replaceChildren(option('', 'No message definition'), option('?new', 'Create a message'), ...options);
+        field('message').value = currentRef;
+        refreshMessageName();
+      }
       control('association-direction').hidden = entry.model.localName !== 'association';
       field('association-direction').value = documentModel.attribute(entry.model, 'associationDirection') || 'None';
       const sequence = entry.model.localName === 'sequenceFlow';
@@ -372,6 +439,15 @@
       control('gateway-instantiation').hidden = !eventGateway;
       field('event-gateway-type').value = documentModel.attribute(entry.model, 'eventGatewayType') || 'Exclusive';
       field('gateway-instantiation').checked = ['true', '1'].includes(documentModel.attribute(entry.model, 'instantiate'));
+      const eventProperties = events.editorProperties(current, entry.model);
+      control('trigger-timer-kind').hidden = eventProperties.trigger !== 'timer';
+      control('trigger-link').hidden = eventProperties.trigger !== 'link';
+      control('trigger-reference').hidden = !['message', 'signal', 'error', 'escalation'].includes(eventProperties.trigger);
+      field('trigger-timer-kind').value = eventProperties.trigger === 'timer' ? eventProperties.expressionType : '';
+      field('trigger-expression').value = eventProperties.expression ?? '';
+      control('trigger-expression').hidden = eventProperties.trigger !== 'conditional' && !eventProperties.expressionType;
+      field('trigger-reference').value = eventProperties.ref ?? '';
+      field('trigger-link').value = eventProperties.linkName ?? '';
       field('documentation').value = documentModel.child(entry.model, documentModel.MODEL, 'documentation')?.textContent ?? '';
     }
     if (draw) render();
@@ -403,6 +479,14 @@
     shapeScope.replaceChildren(...scopes.map(([id, name]) => option(id, name)));
     if (scopes.some(([id]) => id === previousScope)) shapeScope.value = previousScope;
     control('scope-field').hidden = shapeKind.value === 'participant';
+    control('scope-caption').textContent = events.types[shapeKind.value]?.[1] === 'boundaryEvent' ? 'Attach to' : 'In';
+  }
+
+  function refreshMessageName() {
+    const id = field('message').value;
+    const source = current.index.get(id);
+    field('message-name').value = id === '?new' ? 'Message' : documentModel.attribute(source, 'name');
+    control('message-name').hidden = id !== '?new' && !source;
   }
 
   function listDiagrams(selected = '0') {
@@ -655,6 +739,10 @@
   field('sequence-kind').addEventListener('change', () => {
     control('condition').hidden = field('sequence-kind').value !== 'conditional';
   });
+  field('trigger-timer-kind').addEventListener('change', () => {
+    control('trigger-expression').hidden = !field('trigger-timer-kind').value;
+  });
+  field('message').addEventListener('change', refreshMessageName);
   control('add-waypoint').addEventListener('click', () => {
     const points = readWaypoints();
     const before = points.at(-2);
@@ -672,11 +760,15 @@
       const call = entry.model.localName === 'callActivity';
       const sequence = entry.model.localName === 'sequenceFlow';
       const eventGateway = entry.model.localName === 'eventBasedGateway';
+      const eventProperties = events.editorProperties(current, entry.model);
+      const eventChanges = { expressionType: field('trigger-timer-kind').value, expression: field('trigger-expression').value,
+        ref: field('trigger-reference').value.trim(), linkName: field('trigger-link').value };
       const [gatewayType, instantiate] = [field('event-gateway-type').value, field('gateway-instantiation').checked];
       if (pool) authoring.verifyPoolChange(current, entry.model, field('process').value, entries);
       const calledElement = call ? authoring.verifyCalledElement(current, documents, entry.model, field('called-element').value) : null;
       if (sequence) authoring.verifySequenceProperties(entry, field('sequence-kind').value, field('condition').value);
       if (eventGateway) authoring.verifyEventGateway(current, entry.model, gatewayType, instantiate);
+      if (eventProperties.definition) events.verifyProperties(current, documents, eventProperties, eventChanges);
       if (entry.kind === 'shape') {
         const previous = documentModel.bounds(entry.geometry);
         const next = readBounds('shape');
@@ -709,6 +801,8 @@
       }
       if (entry.model.localName === 'dataStoreReference') authoring.setDataStore(current, entry.model,
         field('store').value, field('label').value);
+      if (entry.model.localName === 'messageFlow') authoring.setMessage(current, entry.model,
+        field('message').value, field('message-name').value);
       if (entry.model.localName === 'association') {
         const direction = field('association-direction').value;
         if (direction === 'None') entry.model.removeAttribute('associationDirection');
@@ -718,6 +812,7 @@
       if (sequence) authoring.setSequenceProperties(entry, field('sequence-kind').value, field('condition').value);
       if (authoring.isActivity(entry.model)) authoring.setLoop(entry.model, field('loop-kind').value);
       if (eventGateway) authoring.setEventGateway(entry.model, gatewayType, instantiate);
+      if (eventProperties.definition) events.setProperties(eventProperties, eventChanges);
       authoring.setDocumentation(entry.model, field('documentation').value);
       if (pool) {
         authoring.setPool(current, entry.model, field('process').value, entries);
