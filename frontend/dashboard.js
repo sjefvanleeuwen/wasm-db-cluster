@@ -4,6 +4,7 @@
 const $=id=>document.getElementById(id);
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let cluster=null,running=true,busy=false,loading=false,durableName=null,saving=false,lastSaved='',policyLab=null,inspections=new Map();
+const nodeCardData=new WeakMap();
 const now=()=>Date.now(), wait=ms=>new Promise(r=>setTimeout(r,ms));
 function utc(s,fallback=now()){if(!s)return fallback;if(!/(Z|[+-]\d{2}:\d{2})$/i.test(s))throw Error('Use an explicit UTC offset or Z');const t=Date.parse(s);if(!Number.isSafeInteger(t))throw Error('Invalid timestamp');return t;}
 function leader(){return cluster.leader();}
@@ -19,16 +20,53 @@ function requireIdle(){if(!cluster||busy)throw Error('Another operation is in pr
 function submit(c,id=leader()){const rid=cluster.nextId();cluster.submit(id,{...c,ts:c.ts??now()},rid);return rid;}
 function commit(c){const r=cluster.commit({...c,ts:c.ts??now()});if(r.outcome!=='applied')throw Error(r.outcome);return r.revision;}
 function equal(){const s=cluster.visible();return s.every(x=>x.up)&&new Set(s.map(x=>info(x.id,x).fingerprint)).size===1;}
+function renderNodes(nodes,data,activeMask){
+ const list=$('nodes'),visible=new Set(nodes.map(n=>n.id)),cards=new Map();
+ for(const card of [...list.children]){
+  const id=Number(card.dataset.node);
+  if(visible.has(id))cards.set(id,card);
+  else card.remove();
+ }
+ for(const [position,n] of nodes.entries()){
+  const i=n.id,v=data[position],up=n.up,leading=up&&n.role===2;
+  let card=cards.get(i);
+  // Keep the controls mounted while the simulation ticks. A user can press
+  // a button before a tick and release it after the node status updates.
+  if(!card){
+   card=document.createElement('article');card.className='node';card.dataset.node=i;
+   card.innerHTML='<div class="row spread"><h3>Node '+(i+1)+'</h3><span data-node-role></span></div>'+
+    '<p class="mono small"><span data-node-term></span><br><span data-node-log></span></p>'+
+    '<table><thead><tr><th>SKU</th><th>Label</th><th>Qty</th></tr></thead><tbody></tbody></table>'+
+    '<div class="row" style="margin-top:12px"><button data-node-power data-act="crash" data-i="'+i+'">Crash</button>'+
+    '<button data-act="isolate" data-i="'+i+'">Isolate</button><button data-act="export" data-i="'+i+'">Export .db</button></div>'+
+    '<details style="margin-top:12px"><summary class="small muted">Raft log / payload</summary><pre></pre></details>';
+   list.insertBefore(card,list.children[position]??null);
+  }
+  card.classList.toggle('leader',leading);
+  card.classList.toggle('offline',!up);
+  const role=card.querySelector('[data-node-role]'),vote=n.vote??v.vote??-1;
+  role.className=leading?'green':'muted';
+  role.textContent=!up?'OFFLINE':!(activeMask&(1<<i))?'LEARNER':['FOLLOWER','CANDIDATE','LEADER'][n.role];
+  card.querySelector('[data-node-term]').textContent='Term '+(n.term??v.term??'—')+' · vote '+(vote<0?'—':vote+1);
+  card.querySelector('[data-node-log]').textContent='Log '+(n.last??v.last??0)+' · base '+(n.base??v.base??0)+' · commit '+(n.commit??v.commit??0)+' · applied '+(n.applied??v.applied??0);
+  if(nodeCardData.get(card)!==v){
+   card.querySelector('tbody').innerHTML=(v.inventory||[]).length?v.inventory.map(a=>'<tr><td>'+esc(a.sku)+'</td><td>'+esc(a.label)+'</td><td>'+esc(a.quantity)+'</td></tr>').join(''):'<tr><td colspan="3" class="muted">Empty database</td></tr>';
+   card.querySelector('pre').textContent=(v.log||[]).map(l=>l.index+' T'+l.term+' '+(l.committed?'✓':'…')+' '+(l.payload||'(no-op)')).join('\n');
+   nodeCardData.set(card,v);
+  }
+  const button=card.querySelector('[data-node-power]'),action=up?'crash':'recover';
+  if(button.dataset.act!==action){button.dataset.act=action;button.textContent=up?'Crash':'Recover';}
+  button.disabled=busy;
+  card.querySelector('[data-act="isolate"]').disabled=busy;
+ }
+}
 function render(){
  if(!cluster)return;const x=cluster,s=x.visible(),leaders=s.filter(n=>n.up&&n.role===2).map(n=>n.id),d=s.map(n=>info(n.id,n));const cfg=x.membership(),pop=m=>m.toString(2).replace(/0/g,'').length;const oldMask=cfg?.committedVoters||0,newMask=cfg?.committedJoint||cfg?.jointVoters||0,activeMask=oldMask|newMask;const pending=x.pendingMembership,transition=!!pending||!!newMask||cfg?.configIndex!==cfg?.committedConfigIndex;const count=pop(oldMask);$('quorum-count').textContent=newMask?'Joint '+(Math.floor(count/2)+1)+' + '+(Math.floor(pop(newMask)/2)+1):(Math.floor(count/2)+1)+' / '+count;$('membership-status').textContent=(newMask?'Joint consensus · old '+count+' / new '+pop(newMask)+' voters':count+' voting members')+(pending?' · '+pending.action+' N'+(pending.id+1)+' pending':'');$('add-node').disabled=busy||!cfg||transition||pop(activeMask)>=7;$('remove-node').disabled=busy||!cfg||transition||count<=3;$('resume-membership').disabled=busy||!pending;const choices=s.map(n=>({id:n.id,label:'Node '+(n.id+1)+(activeMask&(1<<n.id)?'':' · learner')}));for(const key of ['target','readnode','tt-node','remove-target']){let el=$(key),prev=el.value,opts=(key==='target'?[{id:'auto',label:'Automatic leader'}]:[]).concat(key==='remove-target'?choices.filter(n=>n.id!==leaders[0]&&(activeMask&(1<<n.id))):choices);if(el.options.length!==opts.length||opts.some((o,i)=>el.options[i]?.value!==String(o.id))){el.replaceChildren(...opts.map(o=>new Option(o.label,o.id)));if(opts.some(o=>String(o.id)===prev))el.value=prev;}}
  $('leaders').textContent=leaders.length?leaders.map(i=>'N'+(i+1)).join(', '):'None';
  $('frames').textContent=x.sent;const eq=s.every(n=>n.up)&&new Set(d.map(n=>n.fingerprint)).size===1;
  $('sync').textContent=eq?'Equal':'Lagging';$('sync').className=eq?'green':'blue';
  $('clock').textContent=(x.ms/1000).toFixed(2)+'s · '+x.dropped+' dropped';
- let html='';
- for(let p=0;p<s.length;p++){const n=s[p],v=d[p],i=n.id,up=n.up,r=n.role;
- html+='<article class="node '+(up&&r===2?'leader':'')+' '+(!up?'offline':'')+'"><div class="row spread"><h3>Node '+(i+1)+'</h3><span class="'+(up&&r===2?'green':'muted')+'">'+(!up?'OFFLINE':!(activeMask&(1<<i))?'LEARNER':['FOLLOWER','CANDIDATE','LEADER'][r])+'</span></div><p class="mono small">Term '+(n.term??v.term??'—')+' · vote '+((n.vote??v.vote??-1)<0?'—':(n.vote??v.vote)+1)+'<br>Log '+(n.last??v.last??0)+' · base '+(n.base??v.base??0)+' · commit '+(n.commit??v.commit??0)+' · applied '+(n.applied??v.applied??0)+'</p><table><thead><tr><th>SKU</th><th>Label</th><th>Qty</th></tr></thead><tbody>'+((v.inventory||[]).length?v.inventory.map(a=>'<tr><td>'+esc(a.sku)+'</td><td>'+esc(a.label)+'</td><td>'+esc(a.quantity)+'</td></tr>').join(''):'<tr><td colspan="3" class="muted">Empty database</td></tr>')+'</tbody></table><div class="row" style="margin-top:12px"><button data-act="'+(up?'crash':'recover')+'" data-i="'+i+'" '+(busy?'disabled':'')+'>'+(up?'Crash':'Recover')+'</button><button data-act="isolate" data-i="'+i+'" '+(busy?'disabled':'')+'>Isolate</button><button data-act="export" data-i="'+i+'">Export .db</button></div><details style="margin-top:12px"><summary class="small muted">Raft log / payload</summary><pre>'+(v.log||[]).map(l=>esc(l.index+' T'+l.term+' '+(l.committed?'✓':'…')+' '+(l.payload||'(no-op)'))).join('\n')+'</pre></details></article>';}
- const open=[...$('nodes').querySelectorAll('details')].map(e=>e.open);$('nodes').innerHTML=html;[...$('nodes').querySelectorAll('details')].forEach((e,i)=>e.open=!!open[i]);
+ renderNodes(s,d,activeMask);
  const pos={};if(s.length===3)s.forEach((n,i)=>pos[n.id]=[[100,100],[300,32],[500,100]][i]);else s.forEach((n,i)=>{const a=-Math.PI/2+i*2*Math.PI/s.length;pos[n.id]=[300+235*Math.cos(a),77+52*Math.sin(a)];});let svg='';
  for(let p=0;p<s.length;p++)for(let q=p+1;q<s.length;q++){const i=s[p].id,j=s[q].id,a=pos[i],b=pos[j],ok=!x.blocked.has(i)&&!x.blocked.has(j)&&s[p].up&&s[q].up;svg+='<line x1="'+a[0]+'" y1="'+a[1]+'" x2="'+b[0]+'" y2="'+b[1]+'" stroke="'+(ok?'#486781':'#e56a78')+'" stroke-width="2" '+(ok?'':'stroke-dasharray="6 5"')+'/>';}
  for(const p of x.queue.slice(0,40)){const a=pos[p.from],b=pos[p.to];if(!a||!b)continue;const f=Math.max(0,Math.min(1,1-(p.due-x.ms)/Math.max(1,x.latency)));svg+='<circle cx="'+(a[0]+(b[0]-a[0])*f)+'" cy="'+(a[1]+(b[1]-a[1])*f)+'" r="4" fill="#8fc5ff"/>';}
@@ -56,7 +94,25 @@ $('reset').onclick=()=>exclusive(async()=>{if(durableName)throw Error('Reset is 
 $('submit').onclick=()=>{try{requireIdle();let t=$('target').value,i=t==='auto'?leader():Number(t);let id=submit(command(),i);status('Request '+id+' accepted into Raft log; awaiting commitment.');render();}catch(e){status(e.message);}};
 $('seed').onclick=()=>{try{requireIdle();let i=leader(),n=0;for(const [sku,label,qty] of [['SSD-01','NVMe SSD',24],['RAM-01','64 GB RAM',16],['CPU-01','Processor',8],['GPU-01','Graphics card',6],['NET-01','Network adapter',32]]){submit({op:'put',sku,label,qty},i);n++;}status(n+' of 5 sample writes accepted; awaiting quorum.');render();}catch(e){status(e.message);}};
 $('compact').onclick=()=>{try{requireIdle();let n=0;for(const s of cluster.visible())if(s.up&&at(s.id,{op:'compact'}).compacted)n++;status('Compacted '+n+' replicas; temporal history preserved.');render();}catch(e){status(e.message);}};
-$('nodes').onclick=async e=>{const b=e.target.closest('button[data-act]');if(!b)return;const i=Number(b.dataset.i),a=b.dataset.act;try{if(a==='export'){let data=cluster.nodes[i]?.up?cluster.nodes[i].image():cluster.images.get(i);if(!data)throw Error('No replica image');const url=URL.createObjectURL(new Blob([data],{type:'application/x-sqlite3'})),link=document.createElement('a');link.href=url;link.download='node-'+(i+1)+'.sqlite';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}else await exclusive(async()=>{if(a==='recover')await cluster.restart(i);else cluster[a](i);});}catch(e){status(e.message);}};
+$('nodes').onclick=async e=>{const b=e.target.closest('button[data-act]');if(!b)return;const i=Number(b.dataset.i),a=b.dataset.act;
+ try{
+  if(a==='export'){
+   const data=cluster.nodes[i]?.up?cluster.nodes[i].image():cluster.images.get(i);
+   if(!data)throw Error('No replica image');
+   const url=URL.createObjectURL(new Blob([data],{type:'application/x-sqlite3'})),link=document.createElement('a');
+   link.href=url;link.download='node-'+(i+1)+'.sqlite';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }else await exclusive(async()=>{
+   if(a==='recover'){
+    status('Recovering node '+(i+1)+'…');render();
+    await cluster.restart(i);
+    status('Node '+(i+1)+' restarted.');
+   }else if(a==='crash'){
+    cluster.crash(i);
+    status('Node '+(i+1)+' is offline.');
+   }else cluster.isolate(i);
+  });
+ }catch(e){status(e.message);}
+};
 $('demo').onclick=()=>exclusive(async()=>{if(durableName)throw Error('Partition demo is disabled for named storage');running=false;$('pause').textContent='Resume';$('demo').disabled=true;try{await fresh();const x=cluster,advance=async(ms)=>{for(let k=0;k<ms;k+=100){x.step(100);render();await wait(15);}};let a=leader();submit({op:'put',sku:'DEMO',label:'Inventory demo',qty:10},a);await advance(1600);x.isolate(a);const bad=submit({op:'put',sku:'DEMO',label:'Uncommitted old leader',qty:999},a);status('Old leader isolated; tries to write 999 without quorum.');await advance(2600);const b=x.leaders().find(i=>i!==a);if(b===undefined)throw Error('No new leader');submit({op:'put',sku:'DEMO',label:'Committed majority',qty:17},b);status('New leader writes 17 through majority.');await advance(1600);x.heal();await advance(2600);const s=x.statuses();status(equal()&&x.status(bad).applied===0&&s.every(n=>info(n.id,n).inventory[0]?.quantity===17)?'PASS: all databases contain 17; the isolated write of 999 was never applied.':'FAIL: inspect replica state');}finally{$('demo').disabled=false;}}).catch(e=>status(e.message));
 const readQueries={inventory:'SELECT sku,label,quantity FROM inventory ORDER BY sku',totals:'SELECT COUNT(*) AS items, COALESCE(SUM(quantity),0) AS total_quantity FROM inventory',audit:'SELECT request_id,log_index,command,outcome FROM local_receipts ORDER BY log_index',schema:"SELECT name,sql FROM sqlite_master WHERE type='table' ORDER BY name"};
 $('query').onchange=()=>{$('readsql').textContent=readQueries[$('query').value];};$('query').onchange();
@@ -73,7 +129,7 @@ $('sql-demo').onclick=()=>output('managed-output',()=>{requireIdle();const name=
 $('compile').onclick=()=>output('output',()=>at(Number($('tt-node').value),{op:'compile-select',sql:$('select').value,params:JSON.parse($('params').value)}));
 $('execute').onclick=()=>output('output',()=>{const id=Number($('tt-node').value);return at(id,{op:'select-snapshot',revision:readRev(id),at:utc($('tt-at').value),sql:$('select').value,params:JSON.parse($('params').value)});});
 $('durable-open').onclick=()=>exclusive(async()=>{const name=$('durable-name').value.trim();if(!/^[A-Za-z0-9_-]{1,48}$/.test(name))throw Error('Use a simple 1–48 character namespace');await flush();const images=await loadUnifiedCheckpoint(name);await fresh(images);durableName=name;lastSaved='';await flush();running=true;$('pause').textContent='Pause';$('reset').disabled=true;$('demo').disabled=true;$('durable-status').textContent=images?'Resumed durable cluster':'New durable cluster';}).catch(e=>$('durable-status').textContent=e.message);
-$('durable-restart').onclick=()=>exclusive(async()=>{if(!durableName)throw Error('Open a durable cluster first');if(cluster.nodes.some(n=>!n?.up))throw Error('Recover all replicas before saving');await flush();const images=await loadUnifiedCheckpoint(durableName);await fresh(images);$('durable-status').textContent='All replicas restored from storage';}).catch(e=>$('durable-status').textContent=e.message);
+$('durable-restart').onclick=()=>exclusive(async()=>{if(!durableName)throw Error('Open a durable cluster first');if(cluster.visible().some(n=>!n.up))throw Error('Recover all replicas before saving');await flush();const images=await loadUnifiedCheckpoint(durableName);await fresh(images);$('durable-status').textContent='All replicas restored from storage';}).catch(e=>$('durable-status').textContent=e.message);
 function labQuery(x,actor,plan,opts={}){const r=x.client(actor,{op:'query',plan,...opts},now());if(r.status!==200)throw Error(r.body.error||r.body.outcome);return r.body;}
 $('policy-demo').onclick=()=>exclusive(async()=>{policyLab?.close();const x=await UnifiedCluster.open();policyLab=x;const put=(op,body)=>{const r=x.commit({op,ts:now(),...body});if(r.outcome!=='applied')throw Error(r.outcome);return r.revision;};put('secBootstrap',{subject:'root',tenant:'A'});for(const [subject,tenant] of [['alice','A'],['bob','B']])put('secIdentity',{actor:'root',subject,value:{tenant,roles:['reader']}});for(const action of ['read','history'])put('secPolicy',{actor:'root',key:action,value:{effect:'allow',action,role:'reader',table:'records',columns:['name']}});const rev=put('temporal',{changes:[{op:'set',table:'records',key:'A1',from:0,value:{tenant:'A',name:'Alpha',salary:100}},{op:'set',table:'records',key:'B1',from:0,value:{tenant:'B',name:'Beta',salary:200}}]});const scan={op:'scan',table:'records'},a=labQuery(x,'alice',scan).rows,b=labQuery(x,'bob',scan).rows;put('secPolicy',{actor:'root',key:'read',value:{effect:'deny',action:'read',subject:'alice',table:'records',columns:'*'}});const revoked=labQuery(x,'alice',scan,{revision:rev,at:500}).rows;put('secPolicy',{actor:'root',key:'read',value:{effect:'allow',action:'read',role:'reader',table:'records',columns:['name']}});$('policy-output').textContent=JSON.stringify({result:a[0]?.values.name==='Alpha'&&b[0]?.values.name==='Beta'&&!Object.hasOwn(a[0].values,'salary')&&revoked.length===0?'PASS: tenant isolation, column masking and historical revocation':'FAIL',alice:a,bob:b,revokedHistorical:revoked},null,2);}).catch(e=>$('policy-output').textContent='Denied or unavailable: '+e.message);
 function requireLab(){if(!policyLab)throw Error('Start the isolated lab first');return policyLab;}
