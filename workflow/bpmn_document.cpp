@@ -152,10 +152,11 @@ void BpmnBundle::load_file(const fs::path& directory, const std::string& file) {
  const auto path=fs::canonical(directory/fs::u8path(file));
  if (!inside(path.lexically_relative(directory))) throw std::invalid_argument("BPMN import is outside the entry directory");
  if (files_.size()>=64) throw std::invalid_argument("BPMN bundle exceeds 64 documents");
- auto document=parse(read_xml(path));
+ auto bytes=read_xml(path);
+ auto document=parse(bytes);
  auto* root=xmlDocGetRootElement(document.get());
  if (!semantic(root,"definitions")) throw std::invalid_argument("Expected BPMN definitions in "+file);
- File source{std::move(document),property(root,"targetNamespace"),{},{},{}};
+ File source{std::move(document),property(root,"targetNamespace"),{},{},{},std::move(bytes)};
  visit_model(root,[&](xmlNode* node) {
   const auto id=property(node,"id");
   if (!id.empty() && !source.ids.emplace(id,node).second) source.duplicate_ids.insert(id);
@@ -362,6 +363,12 @@ BpmnDeployment BpmnBundle::deployment() const {
   definition.validate();
   result.definition=std::move(definition);
  }
+ return result;
+}
+
+std::map<std::string,std::string> BpmnBundle::source_documents() const {
+ std::map<std::string,std::string> result;
+ for(const auto& [name,source]:files_)result.emplace(name,source.source_bytes);
  return result;
 }
 

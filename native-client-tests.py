@@ -74,6 +74,10 @@ with tempfile.TemporaryDirectory() as d:
         for action in ['read','write']:
             submit('secPolicy',actor='root',key=action,value={'effect':'allow','action':action,'role':'writer','table':'records','columns':'*'})
         submit('secPolicy',actor='root',key='deny-secret',value={'effect':'deny','action':'read','role':'writer','table':'records','columns':['secret']})
+        if '--workflow-publication' in sys.argv[2:]:
+            from workflow.publication_tests import verify_publication
+            verify_publication(api,submit,token,leader,until,call,start,stop)
+            sys.exit(0)
         if '--profile-analytics' in sys.argv[2:]:
             from analytics_profile import profile, workload
             fixture=workload()

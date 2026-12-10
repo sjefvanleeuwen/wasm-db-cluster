@@ -1091,7 +1091,7 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
    b=membership_intent(b);reading=true;cmd["op"]="secFence";cmd["membershipIntent"]=b;
   }else
 #endif
-  if(op=="workflowState"){
+  if(op=="workflowState"||op=="workflowDefinition"){
    secured_workflow::validate_lookup(b);reading=true;cmd["op"]="secFence";
   }else if(reading){
    cmd["op"]="secFence";
@@ -1189,6 +1189,12 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
   auto& b=p.body;bool historical=b.contains("revision")||b.contains("at")||b.contains("from")||b.contains("to");
   if(b.contains("revision")&&!b.at("revision").is_number_integer())throw std::runtime_error("Invalid revision");
   I dataRev=b.contains("revision")?b.at("revision").get<I>():rev;if(dataRev<0||dataRev>rev)throw std::runtime_error("Unavailable revision");
+  if(b.at("op")=="workflowDefinition"){
+   if(!policy.tenant_is(b.at("tenant").get<std::string>()))return client_error(403,"Authorization denied");
+   auto record=secured_workflow::publication(node->db,b,dataRev);
+   if(!record.is_null())record=policy.read("WorkflowDefinition",record,historical);
+   return record.is_null()?client_error(404,"Workflow definition unavailable"):client_result(200,std::move(record));
+  }
   if(b.at("op")=="workflowState"){
    if(!policy.tenant_is(b.at("tenant").get<std::string>()))return client_error(403,"Authorization denied");
    auto state=secured_workflow::case_state(node->db,b,dataRev,b.contains("at")?native_query::instant(b.at("at")):at);

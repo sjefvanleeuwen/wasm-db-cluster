@@ -1,4 +1,5 @@
 #include "bpmn_document.hpp"
+#include "publication_bundle.hpp"
 #include <iostream>
 
 namespace {
@@ -12,6 +13,27 @@ void report(std::ostream& out,const std::vector<BpmnDiagnostic>& diagnostics){
   out<<" ("<<location.type<<") ["<<issue.code<<"] "<<issue.reason<<'\n';
  }
 }
+
+std::string package(const BpmnBundle& bundle,const raftdb::workflow::Definition& graph){
+ namespace publication=raftdb::workflow::publication;
+ auto path=[](const std::string& value){
+  if(!publication::path(value))throw std::invalid_argument("Invalid BPMN package path");
+  std::string quoted="\"";
+  for(char c:value){if(c=='\"')quoted+='\\';quoted+=c;}
+  return quoted+'\"';
+ };
+ std::string result="{\"format\":\""+std::string(publication::format)+"\",\"graph\":"+json(graph)+
+                    ",\"source\":{\"entry\":"+path(bundle.entry())+",\"files\":{";
+ bool first=true;
+ for(const auto& [name,bytes]:bundle.source_documents()){
+  if(!first)result+=',';
+  first=false;
+  result+=path(name)+":\""+publication::base64(bytes)+"\"";
+ }
+ result+="}}}";
+ if(result.size()>publication::max_bytes)throw std::invalid_argument("Workflow deployment package exceeds the publication limit");
+ return result;
+}
 }
 
 int main(int argc,char** argv){
@@ -24,18 +46,24 @@ int main(int argc,char** argv){
    return 0;
   }
   const std::string mode=argc>1?argv[1]:"";
+  const bool packaging=mode=="--package" && argc==4;
   const bool inspect=mode=="--inspect" && argc==4;
   const bool exporting=mode=="--export" && argc==5;
   const bool rename=mode=="--set-name" && argc==8;
   const bool link=mode=="--set-reference" && argc==9;
-  if (!inspect && !exporting && !rename && !link)
+  if (!packaging && !inspect && !exporting && !rename && !link)
    throw std::invalid_argument("usage: workflow_model BPMN_FILE VERSION\n"
     "       workflow_model --inspect BPMN_FILE VERSION\n"
+    "       workflow_model --package BPMN_FILE VERSION\n"
     "       workflow_model --export BPMN_FILE VERSION OUTPUT_DIR\n"
     "       workflow_model --set-name BPMN_FILE VERSION OUTPUT_DIR FILE ID NAME\n"
     "       workflow_model --set-reference BPMN_FILE VERSION OUTPUT_DIR FILE ID FIELD VALUE");
   auto bundle=BpmnBundle::read(std::filesystem::u8path(argv[2]),argv[3]);
-  if (inspect) {
+  if (packaging) {
+   const auto deployment=bundle.deployment();
+   if(!deployment.definition){report(std::cerr,deployment.diagnostics);return 1;}
+   std::cout<<package(bundle,*deployment.definition)<<'\n';
+  } else if (inspect) {
    const auto draft=bundle.inspect();
    const auto deployment=bundle.deployment();
    std::cout<<"Draft "<<bundle.entry()<<" version "<<bundle.version()<<'\n';

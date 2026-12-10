@@ -19,7 +19,7 @@ This module is independent of database migration track M. The portable execution
     cmake --build /tmp/raftdb-workflow
     ctest --test-dir /tmp/raftdb-workflow --output-on-failure
 
-The kernel accepts explicit external events, never calls a clock or external system, and produces ordered revision records. Definition IDs and versions must be immutable in the future definition catalog. The current test store is single-threaded and in memory; reconstructing an Engine from that store is not a disk-crash recovery test.
+The kernel accepts explicit external events, never calls a clock or external system, and produces ordered revision records. Published definition versions are immutable. The current test store is single-threaded and in memory; reconstructing an Engine from that store is not a disk-crash recovery test.
 
 ## Authenticated database adapter
 
@@ -34,7 +34,22 @@ The database gateway accepts the following JSON commands at `POST /v1/execute`. 
 
 For example, publish `{"id":"OrderApproval","version":"v1","initial":"review","steps":{"review":{"approve":"done"},"done":{}}}`. Start an instance with `definition: "OrderApproval"` and `version: "v1"`. Its first approval sends `event: "approve"` and `expected: 1`. The receipt's `revision` is a database coordinate. The case's `instanceRevision` counts its transitions.
 
-Grant publication through `WorkflowDefinition` write policy and case commands through `WorkflowCase` write policy. A state lookup requires a current read grant. A pinned time or revision also requires history access for each returned field. The gateway applies each caller's current identity and tenant when reading a case or retrying a command. An authorized retry with the same actor, exact command and `ik` retrieves its original applied or workflow-conflict receipt across leader changes. The enclosing Raft command supports up to 511 bytes including gateway fields. This adapter currently accepts compact executable graphs. BPMN document editing and exchange have their own acceptance tests.
+Grant publication through `WorkflowDefinition` write policy and case commands through `WorkflowCase` write policy. A state lookup requires a current read grant. A pinned time or revision also requires history access for each returned field. The gateway applies each caller's current identity and tenant when reading a case or retrying a command. An authorized retry with the same actor, exact command and `ik` retrieves its original receipt across leader changes.
+
+### Publish a BPMN package
+
+Run `workflow_model --package approval.bpmn v1` to build a deployment package using the native BPMN document validator. The package contains the supported executable graph and the exact original documents, including their diagrams and local BPMN imports, encoded as Base64. The supported graph uses the W8.1 linear event profile. A DMN execution profile is recorded separately as unavailable. Authoring and exchange use their own acceptance tests.
+
+Upload the JSON bytes in parts of up to 96 bytes. The entire package can use up to 2,048 parts. Each write requires `ik`.
+
+| Operation | Fields and result |
+|---|---|
+| `workflowDraft` | Send `tenant`, `draft`, `definition`, `version` and `parts` to stage a named package. |
+| `workflowPart` | Send `tenant`, `draft`, `index` and lowercase `hex`. Parts can arrive in any order. An identical part is safe to retry. |
+| `workflowDeploy` | Send `tenant` and `draft`. The owner's authorized command checks the assembled manifest, graph and source file envelope, then atomically publishes the version. An exact repeat returns its `publicationRevision`. A conflicting version is rejected. |
+| `workflowDefinition` | Send `tenant`, `definition` and `version`. Optional `revision` selects a published version at an earlier recording revision and applies history access. Current `WorkflowDefinition` read policy governs the returned graph, bundle, profile and provenance fields. |
+
+The native BPMN compiler checks executable document semantics before producing the graph. The replicated commit validates the uploaded graph and source manifest, preserving the compiler's input archive as supplied by the authorized publisher. Partial packages cannot start cases or appear as published definitions.
 
 ### Existing application and operator journals
 

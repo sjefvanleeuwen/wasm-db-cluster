@@ -58,6 +58,14 @@ if(WORKFLOW_XML)
   add_executable(workflow_model model_cli.cpp)
   target_link_libraries(workflow_model PRIVATE workflow_bpmn_document)
   add_test(NAME workflow_models COMMAND workflow_model_tests)
+  if(NOT Python3_Interpreter_FOUND)
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+  endif()
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME workflow_bpmn_package COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/publication_tests.py $<TARGET_FILE:workflow_model>
+      ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/approval.bpmn)
+  endif()
   add_executable(workflow_bpmn_document_tests bpmn_document_tests.cpp)
   target_link_libraries(workflow_bpmn_document_tests PRIVATE workflow_bpmn_document)
   add_test(NAME workflow_bpmn_documents COMMAND workflow_bpmn_document_tests

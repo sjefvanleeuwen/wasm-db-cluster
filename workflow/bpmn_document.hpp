@@ -38,6 +38,7 @@ class BpmnBundle {
   std::map<std::string,xmlNode*> ids;
   std::set<std::string> duplicate_ids;
   std::vector<std::string> imports;
+  std::string source_bytes;
  };
 
  std::string entry_, version_;
@@ -59,6 +60,7 @@ public:
                     const std::string& field, const std::string& value);
  BpmnInspection inspect() const;
  BpmnDeployment deployment() const;
+ std::map<std::string,std::string> source_documents() const;
  std::map<std::string,std::string> xml_documents() const;
  void export_to(const std::filesystem::path& directory) const;
 };
