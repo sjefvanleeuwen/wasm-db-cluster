@@ -41,7 +41,7 @@ inline Values values(const Json& json) {
 inline Json values(const Values& vars) {
  auto result = Json::object();
  for (const auto& [key,value] : vars)
-  std::visit([&](const auto& scalar) { result[key] = scalar; },value);
+  result[key] = std::visit([](const auto& scalar) -> Json { return scalar; },value);
  return result;
 }
 
