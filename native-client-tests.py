@@ -84,11 +84,30 @@ with tempfile.TemporaryDirectory() as d:
             for start in range(0,len(fixture['changes']),size):
                 revision=submit('temporal',changes=fixture['changes'][start:start+size])
             auth=token()
-            def query(coordinates,plan):
-                code,result=api(l,{'op':'query','revision':revision,**coordinates,'plan':plan},auth)
-                if code!=200:raise RuntimeError((code,result))
-                return result
-            print(json.dumps(profile(fixture,query,'three-native-raft-processes-https'),indent=2))
+            def distributed_profile():
+                current=l
+                quorum_retries=0
+                def query(coordinates,plan):
+                    body={'op':'query','revision':revision,**coordinates,'plan':plan}
+                    def attempt():
+                        nonlocal current,quorum_retries
+                        if current is None:current=leader()
+                        if current is None:return None
+                        code,result=api(current,body,auth)
+                        if code==200:return result
+                        if code!=503 or not isinstance(result,dict) or result.get('error') not in (
+                                'Leader/quorum unavailable','Quorum unavailable; retry with same idempotency key'):
+                            raise RuntimeError((code,result))
+                        quorum_retries+=1
+                        current=None
+                        return None
+                    # Measure the complete successful read, including any
+                    # quorum retry, against the same pinned revision.
+                    return until(attempt)
+                report=profile(fixture,query,'three-native-raft-processes-https')
+                report['quorumRetries']=quorum_retries
+                return report
+            print(json.dumps(distributed_profile(),indent=2))
             sys.exit(0)
         def change(k,tenant,v):return {'op':'set','table':'records','key':k,'from':0,'value':{'tenant':tenant,'v':v,'secret':99}}
         rev=submit('temporal',changes=[change('a','A',1),change('b','B',2)])
