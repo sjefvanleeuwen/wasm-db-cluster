@@ -24,7 +24,7 @@ struct Node {
 };
 
 bool gateway(xmlNode* node) {
- return is(node,"parallelGateway")||is(node,"exclusiveGateway");
+ return is(node,"parallelGateway")||is(node,"exclusiveGateway")||is(node,"eventBasedGateway");
 }
 
 std::string checked_id(xmlNode* node) {
@@ -272,6 +272,14 @@ class Translator {
     if(!node.incoming.empty()||node.outgoing.size()!=1)unsupported(node.xml,"Invalid start degree");
    }else if(is(node.xml,"endEvent")){
     if(node.incoming.size()!=1||!node.outgoing.empty())unsupported(node.xml,"Invalid end degree");
+   }else if(is(node.xml,"eventBasedGateway")){
+    const auto direction=attr(node.xml,"gatewayDirection"),type=attr(node.xml,"eventGatewayType");
+    const auto instantiate=attr(node.xml,"instantiate");
+    if(node.incoming.size()!=1||node.outgoing.size()!=2||
+       (!direction.empty()&&direction!="Unspecified"&&direction!="Diverging")||
+       (!type.empty()&&type!="Exclusive")||(!instantiate.empty()&&instantiate!="false"&&instantiate!="0")||
+       !attr(node.xml,"default").empty())
+     unsupported(node.xml,"Expected a non-instantiating exclusive event split with two branches");
    }else if(gateway(node.xml)){
     const auto& direction=attr(node.xml,"gatewayDirection");
     const bool fork=node.incoming.size()==1&&node.outgoing.size()>1;
@@ -516,7 +524,7 @@ class Translator {
   return variable;
  }
 
- void emit_message(xmlNode* owner,xmlNode* parent,xmlNode* event,bool receiving) {
+ xmlNode* emit_message(xmlNode* owner,xmlNode* parent,xmlNode* event,bool receiving,bool picked=false) {
   const bool service=is(owner,"serviceTask");
   auto* binding=event?event:owner;
   if(event)element_kinds(event,model,{"documentation","operationRef"});
@@ -554,23 +562,26 @@ class Translator {
   const auto data=message_port_binding(owner,io,ws.input,receiving);
   const auto variable=message_variable(owner,ws.input,"_message");
   if(!receiving)copy(parent,data,variable,ws.input.part,false);
-  auto* activity=add(parent,receiving?"receive":"invoke");
-  prop(activity,"name",activity_name(owner));
+  auto* activity=add(parent,picked?"onMessage":receiving?"receive":"invoke");
+  if(!picked)prop(activity,"name",activity_name(owner));
   prop(activity,"partnerLink",partner_id);
   prop(activity,"portType",prefix(ws.port));
   prop(activity,"operation",method);
   prop(activity,receiving?"variable":"inputVariable",variable);
+  auto* continuation=parent;
   if(receiving){
    const auto instantiating=is(owner,"startEvent");
-   prop(activity,"createInstance",instantiating?"yes":"no");
+   if(!picked)prop(activity,"createInstance",instantiating?"yes":"no");
    correlate(activity,owner,ws.input,inbound,instantiating);
-   copy(parent,variable,data,ws.input.part,true);
+   if(picked)continuation=add(activity,"sequence");
+   copy(continuation,variable,data,ws.input.part,true);
   }else if(service){
    const auto output=message_port_binding(owner,io,*ws.output,true);
    const auto result=message_variable(owner,*ws.output,"_response");
    prop(activity,"outputVariable",result);
    copy(parent,result,output,ws.output->part,true);
   }
+  return continuation;
  }
 
  std::string xpath(xmlNode* expression) const {
@@ -608,7 +619,7 @@ class Translator {
   prop(correlation,"initiate",start?"yes":"no");
  }
 
- void emit_timer(xmlNode* node,xmlNode* parent) {
+ void emit_timer(xmlNode* node,xmlNode* parent,bool alarm=false) {
   element_kinds(node,model,{"documentation","incoming","outgoing","timerEventDefinition"});
   auto* timer=one(node,model,"timerEventDefinition");
   element_kinds(timer,model,{"documentation","timeDuration","timeDate"});
@@ -625,8 +636,8 @@ class Translator {
   if(value.size()>64||!std::regex_match(value,duration?day_time:zoned_date)||
      !type||xmlSchemaValidatePredefinedType(type,BAD_CAST value.c_str(),nullptr)!=0)
    unsupported(expression,duration?"Expected a literal ISO 8601 day/time duration":"Expected a literal timezone-qualified ISO 8601 timestamp");
-  auto* wait=add(parent,"wait");
-  prop(wait,"name",activity_name(node));
+  auto* wait=alarm?parent:add(parent,"wait");
+  if(!alarm)prop(wait,"name",activity_name(node));
   add(wait,duration?"for":"until","'"+value+"'");
  }
 
@@ -654,15 +665,19 @@ class Translator {
   prop(activity,"faultName",prefix({target_,code}));
  }
 
+ xmlNode* receive_event(xmlNode* node) {
+  const auto parallel=attr(node,"parallelMultiple");
+  if(!parallel.empty()&&parallel!="false"&&parallel!="0")unsupported(node,"Parallel multiple events are outside this profile");
+  element_kinds(node,model,{"documentation","incoming","outgoing","messageEventDefinition",
+                             "dataOutput","dataOutputAssociation","outputSet"});
+  return one(node,model,"messageEventDefinition");
+ }
+
  void leaf(xmlNode* node,xmlNode* parent) {
   const auto compensation=attr(node,"isForCompensation");
   if(compensation=="true"||compensation=="1")unsupported(node,"Compensation activities are outside this profile");
   if(is(node,"startEvent")||(is(node,"intermediateCatchEvent")&&one(node,model,"messageEventDefinition",false))){
-   const auto parallel=attr(node,"parallelMultiple");
-   if(!parallel.empty()&&parallel!="false"&&parallel!="0")unsupported(node,"Parallel multiple events are outside this profile");
-   element_kinds(node,model,{"documentation","incoming","outgoing","messageEventDefinition",
-                              "dataOutput","dataOutputAssociation","outputSet"});
-   emit_message(node,parent,one(node,model,"messageEventDefinition"),true);
+   emit_message(node,parent,receive_event(node),true);
   }else if(is(node,"endEvent")&&one(node,model,"messageEventDefinition",false)){
    element_kinds(node,model,{"documentation","incoming","messageEventDefinition",
                               "dataInput","dataInputAssociation","inputSet"});
@@ -713,9 +728,10 @@ class Translator {
   std::vector<std::map<std::string,std::size_t>> branches;
   for(const auto& edge:split.outgoing)branches.push_back(distances(edge.target));
   std::string best;
+  const auto merge_kind=is(split.xml,"eventBasedGateway")?"exclusiveGateway":tag(split.xml);
   std::size_t score=std::numeric_limits<std::size_t>::max();
   for(const auto& [id,node]:graph_){
-   if(!is(node.xml,tag(split.xml))||node.incoming.size()!=branches.size()||node.outgoing.size()!=1)continue;
+   if(!is(node.xml,merge_kind)||node.incoming.size()!=branches.size()||node.outgoing.size()!=1)continue;
    std::size_t total=0;
    bool shared=true;
    for(const auto& branch:branches){
@@ -767,6 +783,37 @@ class Translator {
   region(otherwise->target,join,add(decision,"else"));
  }
 
+ void emit_event_race(const Node& node,const std::string& join,xmlNode* parent) {
+  const Node* message=nullptr;
+  const Node* timer=nullptr;
+  for(const auto& edge:node.outgoing){
+   const auto& target=graph_.at(edge.target);
+   if(!is(target.xml,"intermediateCatchEvent")||target.incoming.size()!=1)
+    unsupported(target.xml,"An event split target must be an exclusive intermediate catch");
+   if(one(target.xml,model,"messageEventDefinition",false)&&!message)message=&target;
+   else if(one(target.xml,model,"timerEventDefinition",false)&&!timer)timer=&target;
+   else unsupported(target.xml,"Expected one Message Catch and one Timer Catch");
+  }
+  if(!message||!timer)unsupported(node.xml,"Expected one Message Catch and one Timer Catch");
+  if(checked_id(message->xml)!=continuation_receive_)
+   unsupported(message->xml,"An event split Message Catch requires the mapped BPMN correlation conversation");
+  const auto parallel=attr(timer->xml,"parallelMultiple");
+  if(!parallel.empty()&&parallel!="false"&&parallel!="0")unsupported(timer->xml,"Parallel multiple events are outside this profile");
+  for(auto* target:{message,timer})
+   if(!emitted_.insert(checked_id(target->xml)).second)unsupported(target->xml,"Event split catch is shared across regions");
+
+  auto* pick=add(parent,"pick");
+  prop(pick,"name",activity_name(node.xml));
+  const auto before=ready_data_;
+  auto* on_message=emit_message(message->xml,pick,receive_event(message->xml),true,true);
+  region(message->outgoing.front().target,join,on_message);
+  ready_data_=before;
+  auto* on_alarm=add(pick,"onAlarm");
+  emit_timer(timer->xml,on_alarm,true);
+  region(timer->outgoing.front().target,join,on_alarm);
+  ready_data_=before;
+ }
+
  void region(std::string current,const std::string& stop,xmlNode* parent,bool terminal_branch=false) {
   auto* sequence=add(parent,"sequence");
   if(current==stop){
@@ -780,6 +827,8 @@ class Translator {
     element_kinds(node.xml,model,{"documentation","incoming","outgoing"});
     if(node.outgoing.size()==1)unsupported(node.xml,"Gateway merge has no matching split in this region");
     const auto join=paired_merge(node);
+    if(is(node.xml,"eventBasedGateway")&&(join.empty()||!stop.empty()||terminal_branch))
+     unsupported(node.xml,"An event split requires a sequential region and a matching exclusive merge");
     if(join.empty()){
      if(!terminal_parallel_||!stop.empty()||terminal_branch||!is(node.xml,"parallelGateway")||node.outgoing.size()!=2)
       unsupported(node.xml,"Gateway branches need a matching merge or the supported terminal parallel fork");
@@ -790,6 +839,7 @@ class Translator {
     }
     if(join==stop)unsupported(node.xml,"Nested split crosses the enclosing merge");
     if(is(node.xml,"exclusiveGateway"))emit_exclusive(node,join,sequence);
+    else if(is(node.xml,"eventBasedGateway"))emit_event_race(node,join,sequence);
     else {
      auto* flow=add(sequence,"flow");
      prop(flow,"name",activity_name(node.xml));

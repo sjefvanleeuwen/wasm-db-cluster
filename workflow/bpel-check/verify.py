@@ -515,6 +515,91 @@ def check_receive_task(mapper, fixture, work, process, bindings):
     return source
 
 
+def check_event_pick(mapper, fixture, work, existing_bindings):
+    directory = work / 'event-pick'
+    directory.mkdir()
+    shutil.copyfile(fixture / 'contract.wsdl', directory / 'contract.wsdl')
+    model = (fixture / 'intake.bpmn').read_text(encoding='utf-8')
+    marker = '<bpmn:intermediateCatchEvent id="catchNotice">'
+    timer = '''<bpmn:intermediateCatchEvent id="noticeDeadline">
+      <bpmn:timerEventDefinition><bpmn:timeDuration>PT4S</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>'''
+    model = model.replace(marker, f'''<bpmn:eventBasedGateway id="waitForNotice" gatewayDirection="Diverging"/>
+    {timer}
+    <bpmn:task id="expired"/>
+    <bpmn:exclusiveGateway id="mergeNotice" gatewayDirection="Converging"/>
+    ''' + marker)
+    model = model.replace('sourceRef="start" targetRef="catchNotice"', 'sourceRef="start" targetRef="waitForNotice"')
+    model = model.replace('sourceRef="catchNotice" targetRef="observeOriginal"',
+                          'sourceRef="catchNotice" targetRef="complete"')
+    model = model.replace('sourceRef="observeOriginal" targetRef="complete"',
+                          'sourceRef="observeOriginal" targetRef="end"')
+    model = model.replace('sourceRef="complete" targetRef="end"', 'sourceRef="complete" targetRef="mergeNotice"')
+    model = model.replace('  </bpmn:process>', '''    <bpmn:sequenceFlow id="waitMessage" sourceRef="waitForNotice" targetRef="catchNotice"/>
+    <bpmn:sequenceFlow id="waitAlarm" sourceRef="waitForNotice" targetRef="noticeDeadline"/>
+    <bpmn:sequenceFlow id="deadlineExpired" sourceRef="noticeDeadline" targetRef="expired"/>
+    <bpmn:sequenceFlow id="expireMerge" sourceRef="expired" targetRef="mergeNotice"/>
+    <bpmn:sequenceFlow id="finishObservation" sourceRef="mergeNotice" targetRef="observeOriginal"/>
+  </bpmn:process>''')
+    source = directory / 'intake.bpmn'
+    source.write_text(model, encoding='utf-8')
+    bindings = directory / existing_bindings.name
+    mapped = convert(mapper, source, '--bindings', bindings)
+    assert existing_bindings.read_bytes() == bindings.read_bytes()
+    process = ET.fromstring(mapped)
+    sequence = process.find(BPEL + 'sequence')
+    pick = sequence.find(BPEL + 'pick')
+    assert pick.attrib == {'name': 'waitForNotice'}
+    message, alarm = list(pick)
+    assert (message.tag, alarm.tag) == (BPEL + 'onMessage', BPEL + 'onAlarm')
+    assert message.get('operation') == 'followUp'
+    correlation = message.find(f'{BPEL}correlations/{BPEL}correlation')
+    assert correlation.attrib == {'set': 'intakeKey', 'initiate': 'no'}
+    assigned = message.find(f'{BPEL}sequence/{BPEL}assign/{BPEL}copy/{BPEL}from')
+    assert assigned.attrib == {'variable': message.get('variable'), 'part': 'followup'}
+    assert message.find(f'{BPEL}sequence/{BPEL}sequence/{BPEL}invoke').get('operation') == 'finish'
+    assert alarm.findtext(BPEL + 'for') == "'PT4S'"
+    assert alarm.find(f'{BPEL}sequence/{BPEL}empty').get('name') == 'expired'
+    common_send, = sequence.findall(BPEL + 'invoke')
+    assert common_send.get('operation') == 'observeOriginal'
+    assert list(sequence).index(pick) < list(sequence).index(common_send) and sequence[-1].tag == BPEL + 'empty'
+
+    dated = directory / 'dated-intake.bpmn'
+    dated.write_text(model.replace('<bpmn:timeDuration>PT4S</bpmn:timeDuration>',
+                                   '<bpmn:timeDate>2000-01-01T00:00:00Z</bpmn:timeDate>'), encoding='utf-8')
+    dated_process = ET.fromstring(convert(mapper, dated, '--bindings', directory / 'dated.wsdl'))
+    assert dated_process.findtext(f'.//{BPEL}pick/{BPEL}onAlarm/{BPEL}until') == "'2000-01-01T00:00:00Z'"
+
+    conversation_start = model.index('    <bpmn:conversation id="intakeConversation">')
+    collaboration_end = model.index('  </bpmn:collaboration>')
+    timer_only = model[:conversation_start] + model[collaboration_end:]
+    first_catch = timer_only.index(marker)
+    last_catch = timer_only.index('</bpmn:intermediateCatchEvent>', first_catch) + len('</bpmn:intermediateCatchEvent>')
+    timer_only = timer_only[:first_catch] + timer.replace('id="noticeDeadline"', 'id="catchNotice"') + timer_only[last_catch:]
+    reject_models(mapper, directory, [
+        (model.replace('id="waitForNotice"', 'id="waitForNotice" instantiate="true"'),
+         'non-instantiating exclusive event split'),
+        (model.replace('id="waitForNotice"', 'id="waitForNotice" eventGatewayType="Parallel"'),
+         'non-instantiating exclusive event split'),
+        (model.replace('<bpmn:exclusiveGateway id="mergeNotice"', '<bpmn:parallelGateway id="mergeNotice"'),
+         'a matching exclusive merge'),
+        (model.replace(timer, '<bpmn:task id="noticeDeadline"/>'),
+         'An event split target must be an exclusive intermediate catch'),
+        (timer_only, 'Expected one Message Catch and one Timer Catch'),
+        (model.replace('<bpmn:timerEventDefinition><bpmn:timeDuration>PT4S</bpmn:timeDuration></bpmn:timerEventDefinition>',
+                       '<bpmn:timerEventDefinition><bpmn:timeCycle>R/PT4S</bpmn:timeCycle></bpmn:timerEventDefinition>'),
+         'Unsupported content in timerEventDefinition'),
+        (model.replace('sourceRef="catchNotice" targetRef="complete"', 'sourceRef="catchNotice" targetRef="mergeNotice"')
+              .replace('sourceRef="mergeNotice" targetRef="observeOriginal"', 'sourceRef="mergeNotice" targetRef="complete"')
+              .replace('sourceRef="complete" targetRef="mergeNotice"', 'sourceRef="complete" targetRef="observeOriginal"'),
+         'A prior activity must initialize the message input'),
+    ], '--bindings', directory / 'invalid.wsdl')
+    artifact = directory / 'intake.bpel'
+    artifact.write_bytes(mapped)
+    print('PASS: correlated Message Catch and Timer Catch map to a pick with branch-local message data')
+    return source, artifact, bindings
+
+
 def validate_schema(document, schema_path):
     lib = ctypes.CDLL(ctypes.util.find_library('xml2'))
     pointer = ctypes.c_void_p
@@ -708,18 +793,20 @@ def verify_terminate_case(endpoint, management, traffic, log):
     print('PASS: Apache ODE exit stopped each case’s active sibling branch and left the other process instance running')
 
 
+def typed_fields(fields):
+    return tuple((f'{{{CONTRACT}}}{name}', value) for name, value in fields)
+
+
+def send_fields(endpoint, action, root, fields):
+    value = ''.join(f'<p:{name}>{escape(text)}</p:{name}>' for name, text in fields)
+    with soap(endpoint, f'<p:{root} xmlns:p="{CONTRACT}">{value}</p:{root}>', 'urn:raftdb:bpel:' + action) as accepted:
+        assert accepted.status in (200, 202)
+
+
 def verify_correlated_cases(endpoint, management, traffic, log):
     cases = [('north', '42', 'original north & west', 'notice north <N>'),
              ('south', '42', 'original south & east', 'notice south <S>'),
              ('south', '7', 'original seven Ö', 'notice seven & done')]
-
-    def elements(fields):
-        return tuple((f'{{{CONTRACT}}}{name}', value) for name, value in fields)
-
-    def send(action, root, fields):
-        value = ''.join(f'<p:{name}>{escape(text)}</p:{name}>' for name, text in fields)
-        with soap(endpoint, f'<p:{root} xmlns:p="{CONTRACT}">{value}</p:{root}>', 'urn:raftdb:bpel:' + action) as accepted:
-            assert accepted.status in (200, 202)
 
     def starts_at(activity):
         return [owner for event, name, owner in activity_trace(log)
@@ -727,7 +814,7 @@ def verify_correlated_cases(endpoint, management, traffic, log):
 
     correlated_ids = []
     for count, (account, key, original, _) in enumerate(cases, 1):
-        send('submit', 'Order', [('account', account), ('orderId', key), ('intro', original)])
+        send_fields(endpoint, 'submit', 'Order', [('account', account), ('orderId', key), ('intro', original)])
         wait_until(lambda: len(starts_at('catchNotice')) == count)
         correlated_ids.append(starts_at('catchNotice')[-1])
     assert len(set(correlated_ids)) == len(cases)
@@ -735,7 +822,7 @@ def verify_correlated_cases(endpoint, management, traffic, log):
     assert 'COMPLETED' not in instance_states(management)
 
     try:
-        send('followUp', 'Notice', [('customer', 'unknown'), ('reference', '42'), ('notes', 'wrong case')])
+        send_fields(endpoint, 'followUp', 'Notice', [('customer', 'unknown'), ('reference', '42'), ('notes', 'wrong case')])
     except HTTPError as error:
         assert error.code in (400, 404, 500), error
         error.close()
@@ -744,17 +831,64 @@ def verify_correlated_cases(endpoint, management, traffic, log):
     for count, (account, key, original, notice) in enumerate(reversed(cases), 1):
         initial = [('account', account), ('orderId', key), ('intro', original)]
         followup = [('customer', account), ('reference', key), ('notes', notice)]
-        send('followUp', 'Notice', followup)
+        send_fields(endpoint, 'followUp', 'Notice', followup)
         actual = {traffic.get(timeout=15)[:4] for _ in range(2)}
         assert actual == {
-            ('/audit', 'urn:raftdb:bpel:observeOriginal', f'{{{CONTRACT}}}Order', elements(initial)),
-            ('/audit', 'urn:raftdb:bpel:finish', f'{{{CONTRACT}}}Notice', elements(followup)),
+            ('/audit', 'urn:raftdb:bpel:observeOriginal', f'{{{CONTRACT}}}Order', typed_fields(initial)),
+            ('/audit', 'urn:raftdb:bpel:finish', f'{{{CONTRACT}}}Notice', typed_fields(followup)),
         }, actual
         wait_until(lambda: instance_states(management).count('COMPLETED') == count)
         assert starts_at('complete') == list(reversed(correlated_ids))[:count]
         assert traffic.empty()
     assert instance_states(management) == ['COMPLETED'] * len(cases)
     print('PASS: Apache ODE routed reverse-order follow-ups to all three composite-key instances and preserved both XML documents')
+
+
+def verify_event_pick(endpoint, management, traffic, log):
+    def started(activity):
+        return [owner for event, name, owner in activity_trace(log)
+                if event == 'ActivityExecStartEvent' and name == activity]
+
+    def launch(count, key):
+        fields = [('account', 'north'), ('orderId', key), ('intro', f'Order {key}')]
+        submitted_at = time.monotonic()
+        send_fields(endpoint, 'submit', 'Order', fields)
+        wait_until(lambda: len(started('waitForNotice')) == count)
+        return fields, started('waitForNotice')[-1], submitted_at
+
+    def sent(action, root, fields):
+        return '/audit', 'urn:raftdb:bpel:' + action, f'{{{CONTRACT}}}{root}', typed_fields(fields)
+
+    input_message, message_owner, _ = launch(1, '42')
+    notice = [('customer', 'north'), ('reference', '42'), ('notes', 'accepted & routed')]
+    send_fields(endpoint, 'followUp', 'Notice', notice)
+    assert {traffic.get(timeout=15)[:4] for _ in range(2)} == {
+        sent('finish', 'Notice', notice), sent('observeOriginal', 'Order', input_message)}
+    wait_until(lambda: instance_states(management) == ['COMPLETED'])
+    assert started('complete') == [message_owner] and not started('expired')
+
+    input_timer, timer_owner, submitted_at = launch(2, '99')
+    recorded = traffic.get(timeout=15)
+    assert recorded[:4] == sent('observeOriginal', 'Order', input_timer)
+    assert recorded[-1] - submitted_at >= 3.9
+    wait_until(lambda: instance_states(management) == ['COMPLETED', 'COMPLETED'])
+    assert started('expired') == [timer_owner] and started('complete') == [message_owner]
+    assert started('observeOriginal') == [message_owner, timer_owner]
+
+    try:
+        send_fields(endpoint, 'followUp', 'Notice', [('customer', 'north'), ('reference', '99'), ('notes', 'late')])
+    except HTTPError as error:
+        assert error.code in (400, 404, 500), error
+        error.close()
+    try:
+        unexpected = traffic.get(timeout=1)
+    except queue.Empty:
+        pass
+    else:
+        raise AssertionError(f'Late reply generated a SOAP delivery: {unexpected}')
+    assert instance_states(management) == ['COMPLETED', 'COMPLETED']
+    assert started('complete') == [message_owner]
+    print('PASS: Apache ODE selects either the correlated message or the timer, rejoins once, and ignores a late reply')
 
 
 def verify_ode(archive, catalina, fixture, artifact, work, cases, final_delay=0, service=False, bindings=None, scenario=None):
@@ -833,11 +967,11 @@ def verify_ode(archive, catalina, fixture, artifact, work, cases, final_delay=0,
                     encoding='utf-8', errors='replace')
             wait_until(deployed)
             management = 'http://127.0.0.1:8080/ode/processes/InstanceManagement'
-            if bindings:
-                verify_correlated_cases(endpoint, management, traffic, log_path)
-                return
             if scenario:
                 scenario(endpoint, management, traffic, log_path)
+                return
+            if bindings:
+                verify_correlated_cases(endpoint, management, traffic, log_path)
                 return
 
             for count, (payload, operations, branches) in enumerate(cases, 1):
@@ -909,6 +1043,7 @@ def main():
         correlated_fixture = args.fixture / 'correlated'
         correlated_output, bindings = check_correlation(args.mapper, correlated_fixture, work)
         receive_source = check_receive_task(args.mapper, correlated_fixture, work, correlated_output, bindings)
+        event_source, event_output, event_bindings = check_event_pick(args.mapper, correlated_fixture, work, bindings)
         if args.bpmn_schema:
             validate_schema(args.fixture / 'intake.bpmn', args.bpmn_schema)
             validate_schema(exclusive_source, args.bpmn_schema)
@@ -920,6 +1055,7 @@ def main():
             validate_schema(sole_terminate_source, args.bpmn_schema)
             validate_schema(correlated_fixture / 'intake.bpmn', args.bpmn_schema)
             validate_schema(receive_source, args.bpmn_schema)
+            validate_schema(event_source, args.bpmn_schema)
             print('PASS: all source fixtures conform to the BPMN XML schema')
         if args.schema:
             assert args.xml_schema
@@ -932,11 +1068,13 @@ def main():
             validate_schema(error_end_output, local)
             validate_schema(terminate_output, local)
             validate_schema(correlated_output, local)
+            validate_schema(event_output, local)
             print('PASS: all generated artifacts conform to the OASIS WS-BPEL 2.0 executable schema')
         if args.varprop_schema:
             assert args.xml_schema
             properties = local_schema(args.varprop_schema, VARPROP_SHA256, args.xml_schema, work)
             validate_varprops(bindings, properties, work)
+            validate_varprops(event_bindings, properties, work)
             print('PASS: generated WSDL properties and aliases conform to the OASIS variable-properties schema')
         if args.ode:
             assert args.catalina_home
@@ -960,6 +1098,8 @@ def main():
                 (SAMPLE, ['sendWest', 'sendEast', 'finish'], ['west', 'east']),
             ])
             verify_ode(args.ode, args.catalina_home, args.fixture, correlated_output, work / 'correlated-receive', [], bindings=bindings)
+            verify_ode(args.ode, args.catalina_home, args.fixture, event_output, work / 'event-pick-ode', [],
+                       bindings=event_bindings, scenario=verify_event_pick)
 
 
 if __name__ == '__main__':
