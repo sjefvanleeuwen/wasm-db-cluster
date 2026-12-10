@@ -229,6 +229,7 @@ static i32 sql_execute(Host&,bool);static int sql_managed(Host&,const std::strin
 #include "native-ontology-assertions.h"
 #include "native-ontology-dependencies.h"
 #include "native-ontology-reasoning.h"
+#include "native-ontology-impact-inferences.h"
 #include "native-ontology-impact.h"
 #include "native-ontology-migration.h"
 static Host parse_command(Db& db,I request,const std::string& raw,bool replicated){

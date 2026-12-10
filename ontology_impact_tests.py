@@ -53,8 +53,11 @@ def verify_impact(api, token, leader, until, call, start, stop):
     v1 = {
         "classes": [{"id": "order", "name": "Order"}, {"id": "supplier", "name": "Supplier"}],
         "properties": [{"id": "total", "class": "order", "name": "Order total", "type": "decimal", "required": True}],
-        "relationships": [{"id": "supplier-link", "source": "order", "target": "supplier", "name": "Supplied by", "maxTargets": 1}],
-        "rules": [],
+        "relationships": [{"id": "supplier-link", "source": "order", "target": "supplier", "name": "Supplied by", "maxTargets": 1},
+                          {"id": "summary", "source": "order", "target": "supplier", "name": "Supplier summary"},
+                          {"id": "backup", "source": "order", "target": "supplier", "name": "Backup supplier"},
+                          {"id": "billing", "source": "order", "target": "supplier", "name": "Billing supplier"}],
+        "rules": [{"id": "summarize", "kind": "subproperty", "child": "supplier-link", "parent": "summary"}],
     }
     stage("v1", "initial", v1)
     published = write("ontologyPublish", tenant="A", draft="initial")
@@ -67,6 +70,8 @@ def verify_impact(api, token, leader, until, call, start, stop):
     record(supplier["relation"], "supplier-1", {})
     asserted = write("ontologyAssert", **scope, version="v1", predicate="supplier-link", subject="order-1",
                      object="supplier-1", assertion="invoice", source="urn:invoice:01", **{"from": 0})
+    write("ontologyAssert", **scope, version="v1", predicate="backup", subject="order-1", object="supplier-1",
+          assertion="backup-agreement", source="urn:backup:01", **{"from": 0})
     consumer = ["consumer", "client-v1", "purchasing-app"]
     reference = ["relationship", "v1", "supplier-link"]
     write("ontologyDependencyRegister", **scope, visibility="tenant", **{"from": consumer, "to": reference})
@@ -75,7 +80,9 @@ def verify_impact(api, token, leader, until, call, start, stop):
 
     v2 = {**v1, "properties": [{**v1["properties"][0], "name": "Net total"}],
           "relationships": [{**v1["relationships"][0], "id": "domestic-supplier", "name": "Domestic supplier"},
-                            {**v1["relationships"][0], "id": "external-supplier", "name": "External supplier"}]}
+                            {**v1["relationships"][0], "id": "external-supplier", "name": "External supplier"},
+                            *v1["relationships"][1:]],
+          "rules": [{"id": "assign-billing", "kind": "subproperty", "child": "backup", "parent": "billing"}]}
     stage("v2", "split", v2)
     query = {"op": "ontologyImpactPreview", "tenant": "A", "draft": "split", "revision": registered["revision"],
              "at": 8, "mapping": {"supplier-link": ["domestic-supplier", "external-supplier"]}}
@@ -88,13 +95,24 @@ def verify_impact(api, token, leader, until, call, start, stop):
     assert changes["total"]["status"] == "renamed" and changes["total"]["after"]["name"] == "Net total"
     assert changes["supplier-link"]["status"] == "split"
     assert any(item["id"] == "supplier-link" and item["before"]["maxTargets"] == 1 for item in before["constraints"])
-    assert before["migrations"] == [{"from": "supplier-link", "candidates": ["domestic-supplier", "external-supplier"],
-                                     "reviewRequired": True}]
+    assert {"from": "supplier-link", "candidates": ["domestic-supplier", "external-supplier"],
+            "reviewRequired": True} in before["migrations"]
     facts = {fact["term"]: fact for fact in before["facts"]}
     assert facts["total"]["value"] == total and facts["total"]["recordingRevision"] == value["revision"]
     assert facts["supplier-link"]["values"]["source"] == "urn:invoice:01"
     assert facts["supplier-link"]["values"]["recordingRevision"] == asserted["revision"]
     assert any(path["nodes"] == [reference, consumer] for path in before["dependencyPaths"])
+    inferred = {item["status"]: item for item in before["inferences"]}
+    removed = inferred["removed"]["before"]["values"]
+    assert removed["predicate"] == "summary"
+    assert removed["proofs"][0]["premises"][0]["values"]["source"] == "urn:invoice:01"
+    assert removed["proofs"][0]["rules"][0]["publicationRevision"] == published["publicationRevision"]
+    added = inferred["added"]["after"]["values"]
+    assert added["predicate"] == "billing"
+    assert added["proofs"][0]["premises"][0]["values"]["source"] == "urn:backup:01"
+    rule = added["proofs"][0]["rules"][0]
+    assert rule["draft"] == "split" and rule["draftRevision"] == before["draft"]["revision"]
+    assert "publicationRevision" not in rule
     request({**query, "mapping": {"supplier-link": ["order"]}}, status=400)
     request(query, outsider, 403)
     assert request(query, author)["facts"] == []
@@ -105,11 +123,18 @@ def verify_impact(api, token, leader, until, call, start, stop):
     policy("impact-author-hide-source", "ontology-author", "read", "deny", "OntologyAssertions", ["source"])
     visible = request(query, author)
     assert any(fact["term"] == "supplier-link" and "source" not in fact["values"] for fact in visible["facts"])
+    assert len(visible["inferences"]) == 2
+    for inference in visible["inferences"]:
+        for side in ("before", "after"):
+            if inference[side] is not None:
+                assert all("source" not in premise["values"] for proof in inference[side]["values"]["proofs"]
+                           for premise in proof["premises"])
     write("secPolicy", key="impact-author-history", value=None)
-    assert request(query, author)["facts"] == []
+    hidden = request(query, author)
+    assert hidden["facts"] == hidden["inferences"] == []
     request({"op": "ontologyGet", **scope, "version": "v2"}, status=404)
     write("ontologyPublish", tenant="A", draft="split")
     assert request({"op": "ontologyGet", **scope, "version": "v1"})["publicationRevision"] == published["publicationRevision"]
     assert request(query) == before
-    print("PASS: pinned ontology impact preview, stable rename and split, dependency and exact authorized historical evidence")
+    print("PASS: pinned ontology impact preview, stable rename and split, authorized historical facts and inference proofs")
     verify_migration(request, write, token, scope, query["revision"], api, leader, until, call, start, stop)

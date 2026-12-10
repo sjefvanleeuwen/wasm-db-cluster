@@ -128,7 +128,12 @@ static void compile_rules(ProofInput& input,const J& scope,const J& publication,
   const auto tag=term.at("kind").get<std::string>();
   if(tag=="subclass")continue;
   auto evidence=scope_values(scope);
-  evidence["publicationRevision"]=publication.at("publicationRevision");
+  if(publication.contains("publicationRevision"))evidence["publicationRevision"]=publication.at("publicationRevision");
+  else{
+   evidence["draftRevision"]=publication.at("draftRevision");
+   evidence["draft"]=publication.at("draft");
+   evidence["source"]=publication.at("source");
+  }
   for(auto it=term.begin();it!=term.end();++it)evidence[it.key()]=it.value();
   auto visible=policy?policy->read(rule_policy,evidence,historical):evidence;
   bool permitted=true;

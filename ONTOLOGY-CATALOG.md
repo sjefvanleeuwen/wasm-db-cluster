@@ -85,6 +85,8 @@ Call `ontologyImpactPreview` with `tenant`, `draft`, `revision` and `at` to comp
 
 For a proposed split, `mapping` can identify candidate replacements. For example, `{"supplier-link":["domestic-supplier","external-supplier"]}` compares the removed relationship and its visible assertions against the two candidate declarations. `limit` bounds evidence and dependency paths. The preview does not publish the draft or activate a consumer.
 
+Relationship or rule changes also compare conclusions over the same visible, recorded premises. The `inferences` list reports additions, removals and changed visible proofs. A committed rule cites its publication revision. A proposed rule cites the draft and revision of its uploaded definition. If the supported reasoning profile or work budget cannot finish the comparison, the response sets `complete` to false.
+
 ## Reviewed consumer migration
 
 A publisher who owns a registered consumer can stage its next contract with `ontologyMigrationDraft` and `ontologyMigrationPart`. The manifest identifies `catalog`, `consumer`, `fromConsumer` and `toConsumer` versions, `baseVersion` and `targetVersion` catalog releases, the preview's `baseRevision`, and a `bindings` object mapping old term IDs to selected replacement IDs. For a relationship split, a binding selects the replacement that preserves meaning for that consumer. Compatible dependencies carry forward by stable ID. A workflow or API with a linked consumer dependency migrates each linked contract independently.

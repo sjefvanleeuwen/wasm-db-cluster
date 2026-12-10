@@ -43,6 +43,13 @@ static J active_publication(Db& db,const J& draft,I revision){
  s.text(1,native_ontology::versions);s.text(2,prefix+":");s.text(3,prefix+";");s.integer(4,revision);s.integer(5,revision);
  return s.row()?J::parse(s.str(0)):J();
 }
+static I draft_revision(Db& db,const std::string& id,I fence){
+ Statement s(db.db,"SELECT COALESCE(MAX(tx_from),0) FROM temporal_versions WHERE relation=? "
+                   "AND entity_key>=? AND entity_key<? AND tx_from<=? AND (tx_to IS NULL OR tx_to>?)");
+ s.text(1,native_ontology::parts);s.text(2,id+":");s.text(3,id+";");s.integer(4,fence);s.integer(5,fence);
+ require(s.row()&&s.number(0)>0,"Ontology draft revision unavailable");
+ return s.number(0);
+}
 
 struct Term {std::string kind;J value;};
 using Terms=std::map<std::string,Term>;
@@ -197,11 +204,21 @@ static J read(Db& db,const J& body,const std::string& actor,const Policy& policy
   for(const auto& path:report.paths)
    evidence.paths.push_back({{"term",id},{"nodes",native_ontology_dependencies::path_json(path.nodes)},{"status",path.status}});
  }
+ const auto candidate_revision=draft_revision(db,key,fence);
+ J inferences=J::array();
+ if(std::any_of(delta.changes.begin(),delta.changes.end(),[](const J& item){
+   return item.at("kind")=="rule"||item.at("kind")=="relationship";
+  })){
+  const J prospective={{"version",draft.at("version")},{"draft",draft.at("draft")},
+                       {"draftRevision",candidate_revision},{"source",draft.at("source")},{"definition",candidate.terms}};
+  inferences=native_ontology_impact_inferences::compare(db,scope,base,prospective,policy,revision,at,limit,evidence.complete);
+ }
  return {{"tenant",scope.at("tenant")},{"catalog",scope.at("catalog")},{"revision",revision},{"at",at},
          {"base",{{"version",scope.at("version")},{"publicationRevision",base.at("publicationRevision")},{"source",base.at("source")}}},
-         {"draft",{{"id",draft.at("draft")},{"version",draft.at("version")},{"source",draft.at("source")}}},
+         {"draft",{{"id",draft.at("draft")},{"version",draft.at("version")},{"source",draft.at("source")},{"revision",candidate_revision}}},
          {"stableIdConflicts",std::move(conflicts)},
          {"changes",std::move(delta.changes)},{"constraints",std::move(delta.checks)},{"migrations",std::move(delta.migrations)},
-         {"facts",std::move(evidence.facts)},{"dependencyPaths",std::move(evidence.paths)},{"complete",evidence.complete}};
+         {"facts",std::move(evidence.facts)},{"inferences",std::move(inferences)},
+         {"dependencyPaths",std::move(evidence.paths)},{"complete",evidence.complete}};
 }
 }
