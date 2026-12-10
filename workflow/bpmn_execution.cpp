@@ -878,6 +878,7 @@ const std::string& Program::process() const { return data_->model.id; }
 const std::string& Program::version() const { return data_->model.version; }
 const std::string& Program::source() const { return data_->source; }
 const std::string& Program::fingerprint() const { return data_->fingerprint; }
+bool Program::has_element(const std::string& id) const { return data_->model.node_ids.count(id) != 0; }
 
 struct Execution::Impl {
  std::shared_ptr<const Program::Data> program;
