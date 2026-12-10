@@ -1320,7 +1320,7 @@ struct Execution::Impl {
   }
   if (node.kind == Kind::subprocess) {
    current.work.emplace(activation,Pending{index,{},0,{},0,{},scope,false,
-                        node.loop_condition.empty() ? 0 : 1});
+                        node.loop_condition.empty() ? std::uint64_t{0} : std::uint64_t{1}});
    current.scopes.emplace(activation,ActiveScope{index,scope,{},{}});
    for (const auto boundary : node.boundaries) arm_boundary(current,trace,boundary,activation,effective);
    enter(current,trace,model.scopes.at(index).initial,effective,activation);
