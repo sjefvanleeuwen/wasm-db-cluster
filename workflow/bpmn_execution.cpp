@@ -880,6 +880,66 @@ const std::string& Program::source() const { return data_->source; }
 const std::string& Program::fingerprint() const { return data_->fingerprint; }
 bool Program::has_element(const std::string& id) const { return data_->model.node_ids.count(id) != 0; }
 
+ReachabilityResult Program::reachability_after(const std::string& element,
+                                                const std::set<std::string>& targets,
+                                                std::size_t max_depth) const {
+ const auto& model = data_->model;
+ const auto source = model.node_ids.find(element);
+ if (source == model.node_ids.end() || max_depth == 0) return {Reachability::unknown, true};
+ const auto supported = [&](const Node& node) {
+  return node.container == process_scope && node.boundaries.empty() && node.kind != Kind::subprocess &&
+         node.kind != Kind::catch_event && node.kind != Kind::boundary &&
+         node.kind != Kind::receive && node.kind != Kind::choreography_task &&
+         node.kind != Kind::inclusive && node.kind != Kind::event_based &&
+         node.kind != Kind::complex && node.loop_condition.empty();
+ };
+ struct Visit { std::size_t node, depth; bool uncertain; };
+ std::vector<Visit> queue;
+ std::map<std::pair<std::size_t,bool>,std::size_t> visited;
+ bool unresolved = !supported(model.nodes[source->second]);
+ bool truncated = false;
+ bool uncertain_target = false;
+ for (const auto flow_index : model.nodes[source->second].outgoing) {
+  const auto& flow = model.flows[flow_index];
+  const bool uncertain = unresolved || !flow.condition.empty();
+  const auto state = std::make_pair(flow.target, uncertain);
+  if (!visited.count(state)) {
+   visited[state] = 1;
+   queue.push_back({flow.target,1,uncertain});
+  }
+ }
+ for (std::size_t cursor = 0; cursor < queue.size(); ++cursor) {
+  const auto visit = queue[cursor];
+  const auto& node = model.nodes[visit.node];
+  if (targets.count(node.id)) {
+   if (!visit.uncertain) return {Reachability::can_reach,false};
+   uncertain_target = true;
+   continue;
+  }
+  const bool node_uncertain = visit.uncertain || !supported(node);
+  if (!supported(node)) unresolved = true;
+  for (const auto flow_index : node.outgoing) {
+   const auto& flow = model.flows[flow_index];
+   const auto depth = visit.depth + 1;
+   if (depth > max_depth) { truncated = true; continue; }
+   const bool fallback_depends_on_conditions =
+       node.kind == Kind::exclusive && node.fallback && *node.fallback == flow_index &&
+       std::any_of(node.outgoing.begin(),node.outgoing.end(),[&](std::size_t sibling) {
+        return sibling != flow_index && !model.flows[sibling].condition.empty();
+       });
+   const bool uncertain = node_uncertain || !flow.condition.empty() || fallback_depends_on_conditions;
+   const auto state = std::make_pair(flow.target, uncertain);
+   const auto previous = visited.find(state);
+   if (previous != visited.end() && previous->second <= depth) continue;
+   visited[state] = depth;
+   queue.push_back({flow.target,depth,uncertain});
+  }
+ }
+ if (uncertain_target || unresolved || truncated)
+  return {Reachability::unknown,truncated};
+ return {Reachability::cannot_reach,false};
+}
+
 struct Execution::Impl {
  std::shared_ptr<const Program::Data> program;
  const Process& model;
