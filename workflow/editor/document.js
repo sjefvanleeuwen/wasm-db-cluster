@@ -144,15 +144,25 @@ const BpmnEditorDocument = (() => {
     const plane = child(node, BPMNDI, 'BPMNPlane');
     const root = resolve(document, plane, attribute(plane, 'bpmnElement'));
     const collaboration = root?.localName === 'collaboration' ? root : null;
+    const visibleRoots = new Set([root, ...children(collaboration, MODEL, 'choreographyRef').map(ref => resolve(document, ref, ref.textContent))]);
     const entries = [];
     const bands = [];
     let skipped = 0;
     const collapsed = [];
     const hiddenShapes = new Set();
+    const expandedCalls = new Map(), collapsedCalls = new Set();
     for (const shape of children(plane, BPMNDI, 'BPMNShape')) {
       const model = resolve(document, shape, attribute(shape, 'bpmnElement'));
       if (model?.localName === 'subChoreography' && !['true', '1'].includes(attribute(shape, 'isExpanded'))) collapsed.push(model);
+      if (model?.localName === 'callChoreography') {
+        const target = resolve(document, model, attribute(model, 'calledChoreographyRef'));
+        if (target?.localName !== 'choreography' || visibleRoots.has(target)) continue;
+        if (['true', '1'].includes(attribute(shape, 'isExpanded'))) expandedCalls.set(shape, target);
+        else collapsedCalls.add(target);
+      }
     }
+    for (const target of expandedCalls.values()) collapsedCalls.delete(target);
+    collapsed.push(...collapsedCalls);
     for (const element of plane?.children ?? []) {
       if (element.namespaceURI !== BPMNDI || !['BPMNShape', 'BPMNEdge'].includes(element.localName)) continue;
       const model = resolve(document, element, attribute(element, 'bpmnElement'));
@@ -163,7 +173,7 @@ const BpmnEditorDocument = (() => {
       const id = attribute(model, 'id');
       const label = child(element, BPMNDI, 'BPMNLabel');
       const labelBounds = child(label, DC, 'Bounds');
-      const base = { element, model, id, label, labelBounds, document, documents, collaboration };
+      const base = { element, model, id, label, labelBounds, document, documents, collaboration, expansionModel: expandedCalls.get(element) };
       if (element.localName === 'BPMNShape') {
         const geometry = child(element, DC, 'Bounds');
         if (attribute(element, 'choreographyActivityShape') && model?.localName === 'participant' && bounds(geometry)) {

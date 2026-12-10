@@ -492,6 +492,67 @@ test('edit imported choreography call mappings and preserve QName and band geome
   assert.match(await download(page), /calledChoreographyRef="library:Tracking"/);
 });
 
+test('expand a local called choreography and exchange its scoped diagram', async t => {
+  const page = await openEditor(t);
+  await page.locator('#open-file').setInputFiles(path.join(__dirname, 'fixtures', 'expanded-call.bpmn'));
+  const selectCall = name => page.locator('#element').selectOption({ label: `${name} (callChoreography)` });
+  const toggle = page.getByLabel('Expand called choreography');
+  const apply = () => page.getByRole('button', { name: 'Apply changes' }).click();
+  const call = page.locator('[data-bpmn-id="Reserve"]');
+  const projected = page.locator('[data-bpmn-id="CheckStock"]');
+  await selectCall('Reserve stock');
+  assert.equal(await projected.count(), 0);
+  assert.equal(await call.locator('.choreography-marker').count(), 1);
+  await toggle.check();
+  await apply();
+  assert.equal(await projected.locator('[data-participant-band]').count(), 2);
+  assert.equal(await call.locator('.choreography-marker').count(), 0);
+  const before = Number(await projected.locator('.choreography-outline').getAttribute('x'));
+  await page.locator('[name="shape-x"]').fill('100');
+  await apply();
+  assert.equal(Number(await projected.locator('.choreography-outline').getAttribute('x')), before + 40);
+  const independentPage = await page.context().newPage();
+  await independentPage.goto(`${origin}/independent-choreography`);
+  const visual = await independentChoreography(independentPage, await download(page), 'Reserve');
+  assert.equal(visual.collapsed, false);
+  await selectCall('Reserve stock again');
+  await toggle.check();
+  await apply();
+  await page.getByRole('status').filter({ hasText: 'only once in the same BPMN diagram' }).waitFor();
+  await selectCall('Reserve stock');
+  await toggle.uncheck();
+  await apply();
+  assert.equal(await projected.count(), 0);
+  const xml = await download(page);
+  const { BpmnModdle } = await import('bpmn-moddle');
+  const moddle = new BpmnModdle({ bpmn: await bpmnSchemaParticipantDescriptor() });
+  const { rootElement, warnings } = await moddle.fromXML(xml);
+  assert.deepEqual(warnings, []);
+  const [caller, standalone] = rootElement.diagrams.map(diagram => diagram.plane);
+  const firstView = caller.planeElement.find(shape => shape.bpmnElement?.id === 'CheckStock');
+  assert.equal(firstView.bounds.x, before + 40);
+  assert.equal(standalone.planeElement.find(shape => shape.id === 'CheckStockShape').bounds.x, 160);
+  const copiedBand = caller.planeElement.find(shape => shape.bpmnElement?.id === 'Buyer');
+  assert.equal(copiedBand.choreographyActivityShape.id, firstView.id);
+  assert.equal(copiedBand.label.bounds.width, 70);
+  assert.equal(caller.planeElement.find(edge => edge.bpmnElement?.id === 'CheckFirst').waypoint.length, 2);
+
+  const { xml: independent } = await moddle.toXML(rootElement, { format: true });
+  await page.locator('#open-file').setInputFiles({ name: 'expanded-call-roundtrip.bpmn', mimeType: 'application/xml', buffer: Buffer.from(independent) });
+  await selectCall('Reserve stock');
+  await toggle.check();
+  await apply();
+  assert.equal(await projected.locator('[data-participant-band]').count(), 2);
+  assert.equal(Number(await projected.locator('.choreography-outline').getAttribute('x')), before + 40);
+  await page.getByRole('button', { name: 'Delete element' }).click();
+  await selectCall('Reserve stock again');
+  await page.getByRole('button', { name: 'Delete element' }).click();
+  const remaining = await moddle.fromXML(await download(page));
+  assert.deepEqual(remaining.warnings, []);
+  assert.equal(remaining.rootElement.diagrams[0].plane.planeElement?.length ?? 0, 0);
+  assert.ok(remaining.rootElement.diagrams[1].plane.planeElement.some(shape => shape.bpmnElement?.id === 'CheckStock'));
+});
+
 test('exchange a combined choreography, pools, and mapped message route', async t => {
   const page = await openEditor(t);
   await page.locator('#new-type').selectOption('collaboration');

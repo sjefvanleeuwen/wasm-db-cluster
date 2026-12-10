@@ -106,14 +106,18 @@ const BpmnEditorAuthoring = (() => {
     return rootNodes(document, 'choreography').map(node => [indexId(node), semanticName(node), linked.has(node)]);
   }
 
-  function copyChoreographyDiagram(document, targetPlane, choreographyModel) {
-    const source = document.diagrams.map(diagram => child(diagram, BPMNDI, 'BPMNPlane')).find(plane =>
-      readRef(document, plane, 'bpmnElement') === choreographyModel);
+  function choreographyDiagram(document, model) {
+    return document.diagrams.map(diagram => child(diagram, BPMNDI, 'BPMNPlane')).find(plane =>
+      readRef(document, plane, 'bpmnElement') === model);
+  }
+
+  function copyChoreographyDiagram(document, targetPlane, choreographyModel, offset) {
+    const source = choreographyDiagram(document, choreographyModel);
     if (!source) return;
     const drawn = [...source.children].filter(element => element.namespaceURI === BPMNDI &&
       ['BPMNShape', 'BPMNEdge'].includes(element.localName));
-    const offset = [...targetPlane.children].map(element => bounds(child(element, DC, 'Bounds'))).filter(Boolean)
-      .reduce((right, box) => Math.max(right, box.x + box.width + 54), 0);
+    const shift = offset ?? { x: [...targetPlane.children].map(element => bounds(child(element, DC, 'Bounds'))).filter(Boolean)
+      .reduce((right, box) => Math.max(right, box.x + box.width + 54), 0), y: 0 };
     const ids = new Map();
     const copies = drawn.map(element => {
       const copy = element.cloneNode(true);
@@ -127,16 +131,20 @@ const BpmnEditorAuthoring = (() => {
         ids.set(indexId(child), fresh);
         child.setAttribute('id', fresh);
       }
-      return copy;
+      return [element, copy];
     });
-    for (const copy of copies) {
+    for (const [original, copy] of copies) {
+      const semantic = readRef(document, original, 'bpmnElement');
+      if (semantic && readRef(document, copy, 'bpmnElement') !== semantic) copy.setAttribute('bpmnElement', indexId(semantic));
       for (const attributeName of ['choreographyActivityShape', 'sourceElement', 'targetElement']) {
-        const reference = BpmnEditorDocument.localDiReference(document, copy, attribute(copy, attributeName));
+        const reference = BpmnEditorDocument.localDiReference(document, original, attribute(original, attributeName));
         if (ids.has(reference)) copy.setAttribute(attributeName, ids.get(reference));
       }
       for (const geometry of [...copy.getElementsByTagNameNS(DC, 'Bounds'), ...children(copy, DI, 'waypoint')]) {
-        const x = attribute(geometry, 'x');
-        if (x && Number.isFinite(Number(x))) setNumbers(geometry, { x: Number(x) + offset });
+        for (const key of ['x', 'y']) {
+          const value = attribute(geometry, key);
+          if (value && Number.isFinite(Number(value))) setNumbers(geometry, { [key]: Number(value) + shift[key] });
+        }
       }
     }
   }
@@ -153,6 +161,80 @@ const BpmnEditorAuthoring = (() => {
     scope.insertBefore(ref, child(scope, MODEL, 'conversationLink') ?? null);
     copyChoreographyDiagram(document, plane, model);
     changed(document);
+  }
+
+  function callProjections(document, plane, target) {
+    return [...plane.children].filter(element => element.namespaceURI === BPMNDI && target.contains(readRef(document, element, 'bpmnElement')));
+  }
+
+  function primaryChoreography(document, entry, target) {
+    const root = readRef(document, entry.element.parentElement, 'bpmnElement');
+    return root === target || linkedChoreographies(document, root).includes(target);
+  }
+
+  function otherCallInDiagram(entry, target, expandedOnly) {
+    return children(entry.element.parentElement, BPMNDI, 'BPMNShape').some(shape => {
+      if (shape === entry.element) return false;
+      const call = readRef(entry.document, shape, 'bpmnElement');
+      return choreography.isCall(call) && readRef(entry.document, call, 'calledChoreographyRef') === target &&
+        (!expandedOnly || choreography.expanded({ model: call, element: shape }));
+    });
+  }
+
+  function verifyCallExpansion(entry, target, value) {
+    if (!value) return;
+    const { document, element } = entry;
+    if (!local(target, 'choreography') || target.ownerDocument !== document.xml)
+      throw new Error('Choose a full choreography in this document to expand this call.');
+    if (primaryChoreography(document, entry, target) || otherCallInDiagram(entry, target, true))
+      throw new Error('A choreography can appear only once in the same BPMN diagram.');
+    const source = choreographyDiagram(document, target);
+    if (!children(source, BPMNDI, 'BPMNShape').some(shape => bounds(child(shape, DC, 'Bounds'))) &&
+        !callProjections(document, element.parentElement, target).some(shape => bounds(child(shape, DC, 'Bounds'))))
+      throw new Error('Add a diagram for the called choreography before expanding it.');
+  }
+
+  function clearCallProjection(entry, target) {
+    const { document, element } = entry;
+    if (local(target, 'choreography') && !primaryChoreography(document, entry, target) && !otherCallInDiagram(entry, target, false))
+      callProjections(document, element.parentElement, target).forEach(shape => shape.remove());
+  }
+
+  function setCallExpansion(entry, oldTarget, oldReference, choice, values, diagramIndex, entries) {
+    const { document, element } = entry;
+    if (oldTarget !== choice) clearCallProjection(entry, oldTarget);
+    if (values.expanded === null) {
+      if (oldReference !== values.reference) element.removeAttribute('isExpanded');
+      return;
+    }
+    if (choreography.expanded(entry) !== values.expanded) element.setAttribute('isExpanded', String(values.expanded));
+    if (!values.expanded) return;
+    const plane = element.parentElement;
+    const projections = callProjections(document, plane, choice);
+    const outer = bounds(entry.geometry);
+    const existing = projections.map(shape => bounds(child(shape, DC, 'Bounds'))).filter(Boolean);
+    if (existing.length && existing.every(box => box.x >= outer.x && box.y >= outer.y &&
+        box.x + box.width <= outer.x + outer.width && box.y + box.height <= outer.y + outer.height)) return;
+    const source = choreographyDiagram(document, choice);
+    if (!source) return;
+    for (const shape of projections) shape.remove();
+    const points = [...source.getElementsByTagNameNS(DC, 'Bounds')].map(bounds).filter(Boolean);
+    for (const waypoint of source.getElementsByTagNameNS(DI, 'waypoint')) {
+      const position = BpmnEditorDocument.point(waypoint);
+      if (position) points.push({ ...position, width: 0, height: 0 });
+    }
+    const outline = {
+      x: Math.min(...points.map(box => box.x)), y: Math.min(...points.map(box => box.y)),
+      right: Math.max(...points.map(box => box.x + box.width)), bottom: Math.max(...points.map(box => box.y + box.height))
+    };
+    const snapshot = BpmnEditorDocument.diagram(document, diagramIndex, entry.documents);
+    const current = snapshot.entries.find(item => item.element === element) ?? entry;
+    const content = choreography.contentBounds(current);
+    BpmnEditorDocument.moveShape(current, { ...outer,
+      width: Math.max(outer.width, outline.right - outline.x + 64),
+      height: Math.max(outer.height, (outline.bottom - outline.y + 90) * outer.height / Math.max(1, content.height)) }, entries);
+    const inner = choreography.contentBounds(current);
+    copyChoreographyDiagram(document, plane, choice, { x: inner.x + 24 - outline.x, y: inner.y + 38 - outline.y });
   }
 
   const choreographyMappings = {
@@ -326,7 +408,7 @@ const BpmnEditorAuthoring = (() => {
       return entries.filter(entry => activities.has(entry.model.localName)).map(entry => [entry.id, semanticName(entry.model)]);
     const { scope } = diagramScope(document, diagramIndex);
     if (choreography.isScope(scope)) return [[indexId(scope), semanticName(scope)],
-      ...entries.filter(choreography.expanded).map(entry => [entry.id, semanticName(entry.model)])];
+      ...entries.filter(entry => choreography.isSub(entry.model) && choreography.expanded(entry)).map(entry => [entry.id, semanticName(entry.model)])];
     if (conversations.has(shapeKind)) {
       if (!isCollaboration(scope)) return [];
       return [[indexId(scope), semanticName(scope)], ...entries.filter(entry => local(entry.model, 'subConversation'))
@@ -336,7 +418,7 @@ const BpmnEditorAuthoring = (() => {
     if (local(scope, 'collaboration') && choreographyPalette.has(shapeKind)) {
       const linked = linkedChoreographies(document, scope);
       choices.push(...linked.map(model => [indexId(model), semanticName(model)]),
-        ...entries.filter(entry => choreography.expanded(entry) && linked.some(model => model.contains(entry.model)))
+        ...entries.filter(entry => choreography.isSub(entry.model) && choreography.expanded(entry) && linked.some(model => model.contains(entry.model)))
           .map(entry => [entry.id, semanticName(entry.model)]));
     }
     if (choreographyTypes.has(shapeKind)) return choices;
@@ -695,7 +777,7 @@ const BpmnEditorAuthoring = (() => {
     const dx = value.x - previous.x;
     const dy = value.y - previous.y;
     const container = local(entry.model, 'participant') ? participantProcess(document, entry.model)
-      : isSubProcess(entry.model) || choreography.isSub(entry.model) ? entry.model : null;
+      : isSubProcess(entry.model) || choreography.isSub(entry.model) ? entry.model : entry.expansionModel;
     const laneMembers = local(entry.model, 'lane') ? new Set([entry.model, ...entry.model.querySelectorAll('*')]
       .filter(model => local(model, 'lane')).flatMap(directLaneIds)) : null;
     const members = entries.filter(candidate => candidate !== entry && candidate.kind === 'shape' &&
@@ -712,11 +794,12 @@ const BpmnEditorAuthoring = (() => {
       return width * height;
     };
     const lane = lanes.reduce((smallest, candidate) => !smallest || area(candidate) < area(smallest) ? candidate : smallest, null);
-    const containingShape = lane ?? entries.find(candidate => (isSubProcess(candidate.model) || choreography.isSub(candidate.model)) &&
-      candidate.model === entry.model.parentElement) ?? (owner && entries.find(candidate => local(candidate.model, 'participant') &&
+    const containingShape = lane ?? entries.find(candidate => ((isSubProcess(candidate.model) || choreography.isSub(candidate.model)) &&
+      candidate.model === entry.model.parentElement) || candidate.expansionModel === entry.model.parentElement) ??
+      (owner && entries.find(candidate => local(candidate.model, 'participant') &&
       participantProcess(document, candidate.model) === owner));
     if (containingShape && (dx || dy || value.width !== previous.width || value.height !== previous.height)) {
-      const box = choreography.isSub(containingShape.model) ? choreography.contentBounds(containingShape) : bounds(containingShape.geometry);
+      const box = choreography.isActivity(containingShape.model) ? choreography.contentBounds(containingShape) : bounds(containingShape.geometry);
       if (value.x < box.x || value.y < box.y || value.x + value.width > box.x + box.width ||
           value.y + value.height > box.y + box.height) throw new Error('Keep the shape inside its container.');
     }
@@ -974,6 +1057,7 @@ const BpmnEditorAuthoring = (() => {
         }
       }
     }
+    if (choreography.isCall(entry.model)) clearCallProjection(entry, readRef(document, entry.model, 'calledChoreographyRef'));
     for (const node of cleanup) {
       if (node.nodeType === Node.ATTRIBUTE_NODE) node.ownerElement.removeAttributeNode(node);
       else node.remove();
@@ -1195,6 +1279,12 @@ const BpmnEditorAuthoring = (() => {
     conversationMembers, addRootDeclaration: (document, type, attributes) => addModel(document, document.xml.documentElement, type, attributes),
     applyChoreography: (entry, values, validated) => choreography.apply(entry, values, { addModel, addDi }, validated),
     applySubChoreography: (entry, values) => choreography.applySub(entry, values, { addModel, addDi }),
-    applyCallChoreography: (entry, roster, values, target) => choreography.applyCall(entry, roster, values, target, { addModel, addDi }),
+    verifyCallExpansion,
+    applyCallChoreography: (entry, roster, values, target, diagramIndex, entries) => {
+      const oldTarget = readRef(entry.document, entry.model, 'calledChoreographyRef');
+      const oldReference = attribute(entry.model, 'calledChoreographyRef');
+      choreography.applyCall(entry, roster, values, target, { addModel, addDi });
+      setCallExpansion(entry, oldTarget, oldReference, target, values, diagramIndex, entries);
+    },
     makeId, isSubProcess, isEventSubProcess, laneChoices, selectedLanes, laneBoundsFor, setLaneMembership };
 })();

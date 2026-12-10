@@ -710,6 +710,7 @@
     const reference = field('called-choreography').value;
     const options = control('call-choreography-mappings').querySelectorAll('select');
     return { reference, mappings: [...options].filter(select => select.value !== '').map(select => [select.dataset.inner, Number(select.value)]),
+      expanded: control('call-choreography-expand').hidden ? null : field('call-choreography-expand').checked,
       editGlobal: reference === '@new' || field('edit-global-choreography').checked,
       title: field('global-choreography-title').value, request: field('global-choreography-request').value,
       response: field('global-choreography-response').value, showRequest: field('call-choreography-request').checked,
@@ -745,6 +746,9 @@
     }));
     const edit = Boolean(config.editableGlobal && values?.editGlobal);
     control('edit-global-choreography').hidden = !config.editableGlobal;
+    control('call-choreography-expand').hidden = !config.sameDocumentChoreography;
+    field('call-choreography-expand').checked = config.sameDocumentChoreography &&
+      (values?.expanded ?? ((reference === documentModel.attribute(entry.model, 'calledChoreographyRef')) && choreography.expanded(entry)));
     field('edit-global-choreography').checked = edit;
     control('global-choreography-fields').hidden = !creating && !edit;
     field('global-choreography-title').value = values?.title ?? documentModel.attribute(config.target, 'name');
@@ -1291,6 +1295,7 @@
       const subChoreography = callChoreography || choreography.isSub(entry.model) ? readSubChoreography() : null;
       if (subChoreography) choreography.verifySub(entry, subChoreography);
       const choreographyTarget = callChoreography && choreography.verifyCall(entry, subChoreography, callChoreography);
+      if (callChoreography) authoring.verifyCallExpansion(entry, choreographyTarget, callChoreography.expanded);
       const [gatewayType, instantiate] = [field('event-gateway-type').value, field('gateway-instantiation').checked];
       if (pool) authoring.verifyPoolChange(current, entry.model, field('process').value, entries);
       const calledElement = call ? authoring.verifyCalledElement(current, documents, entry.model, field('called-element').value) : null;
@@ -1414,7 +1419,7 @@
         openDiagram(entry.id);
       }
       if (callChoreography) {
-        authoring.applyCallChoreography(entry, subChoreography, callChoreography, choreographyTarget);
+        authoring.applyCallChoreography(entry, subChoreography, callChoreography, choreographyTarget, Number(diagramPicker.value), entries);
         openDiagram(entry.id);
       } else if (subChoreography) {
         authoring.applySubChoreography(entry, subChoreography);

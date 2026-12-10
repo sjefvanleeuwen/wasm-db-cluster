@@ -16,4 +16,6 @@
 
 `choreography-event-gateway.bpmn` models a quote with alternatives to book, cancel or time out. The native tests edit the model to check diagnostics for mismatched sender and receiver roles, an incompatible catch event, and a timed branch that involves a participant absent from the preceding activity.
 
+`expanded-call.bpmn` has two calls to the same stock choreography and a separate diagram for the called exchange. Chromium expands one call and checks copied participant bands, labels, and waypoints. The second call exercises the single depiction rule of BPMN DI.
+
 `chor-js/oneTask.bpmn` is copied byte for byte from the chor-js 0.7.1 test resources at revision `0de67c1f5fd53ff1a34b0491dc6b0b4bcd75f111`. It includes a two-message exchange whose return flow is listed first in XML. [Upstream fixture](https://github.com/bptlab/chor-js/blob/0de67c1f5fd53ff1a34b0491dc6b0b4bcd75f111/test/resources/oneTask.bpmn) · [MIT license](chor-js/LICENSE)

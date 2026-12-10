@@ -12,7 +12,7 @@ const BpmnEditorChoreography = (() => {
   const isGlobal = node => local(node, 'globalChoreographyTask');
   const isScope = node => local(node, 'choreography') || isSub(node);
   const isActivity = node => isTask(node) || isSub(node) || isCall(node);
-  const expanded = entry => isSub(entry.model) && ['true', '1'].includes(attribute(entry.element, 'isExpanded'));
+  const expanded = entry => (isSub(entry.model) || isCall(entry.model)) && ['true', '1'].includes(attribute(entry.element, 'isExpanded'));
   const member = (document, node, key) => resolve(document, node, attribute(node, key));
   const refs = (document, node, key) => children(node, MODEL, key).map(ref => resolve(document, ref, ref.textContent));
 
@@ -411,6 +411,7 @@ const BpmnEditorChoreography = (() => {
     const exchange = isGlobal(target) && globalExchange(entry, target);
     const title = flow => attribute(member(exchange.document, flow, 'messageRef'), 'name') || attribute(flow, 'name');
     return { target, editableGlobal: exchange && exchange.document === entry.document,
+      sameDocumentChoreography: local(target, 'choreography') && target.ownerDocument === entry.document.xml,
       request: exchange ? title(exchange.first) : '', response: exchange ? title(exchange.second) : '',
       mappings: children(target, MODEL, 'participant').map(inner => {
         const association = existing.find(item => participantLink(entry, item, 'innerParticipantRef') === inner);
@@ -602,7 +603,7 @@ const BpmnEditorChoreography = (() => {
     if (loop === 'MultiInstanceParallel') path = [-4, 0, 4].map(dx => `M ${x + dx},${y - 4} v 8`).join(' ');
     if (loop === 'MultiInstanceSequential') path = [-3, 0, 3].map(dy => `M ${x - 5},${y + dy} h 10`).join(' ');
     if (path) group.append(svg('path', { class: 'choreography-loop-marker', d: path }));
-    const collapsedCall = call && local(state.target, 'choreography') && !['true', '1'].includes(attribute(entry.element, 'isExpanded'));
+    const collapsedCall = call && local(state.target, 'choreography') && !expanded(entry);
     if (isSub(entry.model) && !expanded(entry) || collapsedCall) {
       const center = path ? x + 17 : x;
       group.append(svg('rect', { x: center - 5, y: y - 5, width: 10, height: 10, class: 'choreography-marker' }),
