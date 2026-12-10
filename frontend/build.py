@@ -1,5 +1,6 @@
 from pathlib import Path
 import base64
+import os
 
 frontend = Path(__file__).resolve().parent
 root = frontend.parent
@@ -40,7 +41,8 @@ for marker, file in [
 ]:
     key = '/* ' + marker + ' */'
     assert s.count(key) == 1, key
-    s = s.replace(key, (root / file).read_text())
+    source = root / 'reference' / file
+    s = s.replace(key, (source if source.is_file() else root / file).read_text())
 assert s.count('STATE_MACHINE_BASE64') == 1
 s = s.replace('STATE_MACHINE_BASE64', base64.b64encode((root / 'core-dist/state-machine.wasm').read_bytes()).decode())
 assert s.count('QUERY_KERNEL_BASE64') == 1
@@ -48,4 +50,6 @@ s = s.replace('QUERY_KERNEL_BASE64', base64.b64encode((root / 'core-dist/query-k
 assert s.count('RAFT_BASE64') == 1
 s = s.replace('RAFT_BASE64', base64.b64encode((root / 'core-dist/raft-node.wasm').read_bytes()).decode())
 (root / 'dist').mkdir(exist_ok=True)
-(root / 'dist/index.html').write_text(s)
+(root / 'dist/reference.html').write_text(s)
+if os.environ.get('RAFTDB_REFERENCE_AS_DEFAULT') == '1':
+    (root / 'dist/index.html').write_text(s) # explicit legacy-only packaging

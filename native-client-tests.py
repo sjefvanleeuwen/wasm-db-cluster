@@ -1,0 +1,205 @@
+# Authenticated native HTTPS client integration, real Raft processes.
+import base64,http.client,json,select,socket,ssl,subprocess,sys,tempfile,time
+from pathlib import Path
+exe=str(Path(sys.argv[1]).resolve())
+def b64(b):return base64.urlsafe_b64encode(b).rstrip(b'=').decode()
+def port_range():
+    for _ in range(100):
+        ss=[socket.socket() for i in range(6)]
+        try:
+            ss[0].bind(('127.0.0.1',0));p=ss[0].getsockname()[1]
+            if p>65529:continue
+            for i in range(1,6):ss[i].bind(('127.0.0.1',p+i))
+            return p
+        except OSError:pass
+        finally:
+            for s in ss:s.close()
+    raise RuntimeError('No ports')
+with tempfile.TemporaryDirectory() as d:
+    p=Path(d);port=port_range();nodes={}
+    def openssl(*args):subprocess.run(['openssl',*map(str,args)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    openssl('req','-x509','-newkey','rsa:2048','-nodes','-days','2','-subj','/CN=Test CA','-keyout',p/'ca.key','-out',p/'ca.pem')
+    for i in range(3):
+        openssl('req','-newkey','rsa:2048','-nodes','-subj',f'/CN=node{i}','-keyout',p/f'node{i}.key','-out',p/f'node{i}.csr')
+        openssl('x509','-req','-in',p/f'node{i}.csr','-CA',p/'ca.pem','-CAkey',p/'ca.key','-CAcreateserial','-days','2','-out',p/f'node{i}.pem')
+    openssl('genpkey','-algorithm','RSA','-pkeyopt','rsa_keygen_bits:2048','-out',p/'jwt.key')
+    openssl('pkey','-in',p/'jwt.key','-pubout','-out',p/'jwt.pem')
+    def token(sub='alice',**kw):
+        h=b64(json.dumps({'alg':'RS256','kid':'test','typ':'JWT'}).encode())
+        payload=b64(json.dumps({'sub':sub,'iss':'test-issuer','aud':'raftdb','exp':int(time.time())+600,**kw}).encode())
+        raw=h+'.'+payload
+        sig=subprocess.run(['openssl','dgst','-sha256','-sign',str(p/'jwt.key')],input=raw.encode(),capture_output=True,check=True).stdout
+        return raw+'.'+b64(sig)
+    def read(q):
+        assert select.select([q.stdout],[],[],8)[0],'Node timeout'
+        line=q.stdout.readline();assert line,(q.poll(),q.stderr.read() if q.poll() is not None else '')
+        return json.loads(line)
+    def start(i):
+        a=[exe,str(p/f'node{i}.sqlite'),str(i),'3',str(port),'--tls',str(p/'ca.pem'),str(p/f'node{i}.pem'),str(p/f'node{i}.key'),str(p),'--api',str(port+3+i),str(p/f'node{i}.pem'),str(p/f'node{i}.key'),str(p/'jwt.pem'),'test-issuer','raftdb','test']
+        q=subprocess.Popen(a,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1);nodes[i]=q
+        assert read(q)=={'ready':i}
+    def call(i,line):
+        q=nodes[i];q.stdin.write(line+'\n');q.stdin.flush();return read(q)
+    def stop(i):
+        q=nodes.pop(i);q.kill();q.wait(timeout=5);q.stdin.close();q.stdout.close();q.stderr.close()
+    def until(f,seconds=12):
+        end=time.monotonic()+seconds
+        while time.monotonic()<end:
+            r=f()
+            if r is not None:return r
+            time.sleep(.05)
+        raise AssertionError('condition timeout')
+    def leader():
+        a=[i for i in nodes if call(i,'status')['role']==2]
+        return a[0] if len(a)==1 else None
+    ctx=ssl.create_default_context(cafile=str(p/'ca.pem'));ctx.check_hostname=False
+    def api(i,body,tok):
+        c=http.client.HTTPSConnection('127.0.0.1',port+3+i,context=ctx,timeout=8)
+        try:
+            c.request('POST','/v1/execute',json.dumps(body),{'Authorization':'Bearer '+tok,'Content-Type':'application/json'})
+            r=c.getresponse();return r.status,json.loads(r.read())
+        finally:c.close()
+    try:
+        for i in range(3):start(i)
+        l=until(leader);seq=0
+        def submit(op,**kw):
+            global seq
+            seq+=1
+            r=call(l,'submit '+str(seq)+' '+json.dumps({'op':op,'ts':1000+seq,**kw},separators=(',',':')))
+            assert r=={'accepted':seq},r
+            receipt=until(lambda:call(l,f'receipt {seq}'));assert receipt['outcome']=='applied',receipt
+            return receipt['revision']
+        submit('secBootstrap',subject='root',tenant='A')
+        submit('secIdentity',actor='root',subject='alice',value={'tenant':'A','roles':['writer']})
+        for action in ['read','write']:
+            submit('secPolicy',actor='root',key=action,value={'effect':'allow','action':action,'role':'writer','table':'records','columns':'*'})
+        submit('secPolicy',actor='root',key='deny-secret',value={'effect':'deny','action':'read','role':'writer','table':'records','columns':['secret']})
+        if '--profile-analytics' in sys.argv[2:]:
+            from analytics_profile import profile, workload
+            fixture=workload()
+            for action in ('read','history'):
+                submit('secPolicy',actor='root',key='analytics-'+action,
+                       value={'effect':'allow','action':action,'role':'writer','table':'analyticsSamples','columns':'*'})
+            size=fixture['batchSize']
+            for start in range(0,len(fixture['changes']),size):
+                revision=submit('temporal',changes=fixture['changes'][start:start+size])
+            auth=token()
+            def distributed_profile():
+                current=l
+                quorum_retries=0
+                def query(coordinates,plan):
+                    body={'op':'query','revision':revision,**coordinates,'plan':plan}
+                    def attempt():
+                        nonlocal current,quorum_retries
+                        if current is None:current=leader()
+                        if current is None:return None
+                        code,result=api(current,body,auth)
+                        if code==200:return result
+                        if code!=503 or not isinstance(result,dict) or result.get('error') not in (
+                                'Leader/quorum unavailable','Quorum unavailable; retry with same idempotency key'):
+                            raise RuntimeError((code,result))
+                        quorum_retries+=1
+                        current=None
+                        return None
+                    # Measure the complete successful read, including any
+                    # quorum retry, against the same pinned revision.
+                    return until(attempt)
+                report=profile(fixture,query,'three-native-raft-processes-https')
+                report['quorumRetries']=quorum_retries
+                return report
+            print(json.dumps(distributed_profile(),indent=2))
+            sys.exit(0)
+        def change(k,tenant,v):return {'op':'set','table':'records','key':k,'from':0,'value':{'tenant':tenant,'v':v,'secret':99}}
+        rev=submit('temporal',changes=[change('a','A',1),change('b','B',2)])
+        tok=token();q={'op':'query','plan':{'op':'scan','table':'records'}}
+        code,r=api(l,q,tok);assert code==200 and [x['values'] for x in r['rows']]==[{'tenant':'A','v':1}],(code,r)
+        analytics={'op':'columnarGroup','input':q['plan'],'by':[],
+                   'measures':[{'fn':'count','as':'n'},{'fn':'sum','field':'v','as':'total'}]}
+        code,r=api(l,{**q,'plan':analytics},tok)
+        assert code==200 and [x['values'] for x in r['rows']]==[{'n':1,'total':1}],(code,r)
+        hidden={**analytics,'measures':[{'fn':'count','field':'secret','as':'n'}]}
+        assert api(l,{**q,'plan':hidden},tok)[0]==400
+        window={'op':'window','input':q['plan'],'partitionBy':[],'orderBy':[{'field':'v'}],
+                'measures':[{'fn':'row_number','as':'n'},{'fn':'sum','field':'v','as':'total'}]}
+        code,r=api(l,{**q,'plan':window},tok)
+        assert code==200 and [x['values'] for x in r['rows']]==[{'tenant':'A','v':1,'n':1,'total':1}],(code,r)
+        assert api(l,{**q,'plan':{**window,'orderBy':[{'field':'secret'}]}},tok)[0]==400
+        framed={**window,'frame':{'unit':'rows','start':1,'end':'unboundedFollowing'}}
+        code,r=api(l,{**q,'plan':framed},tok)
+        assert code==200 and len(r['rows'])==1 and r['rows'][0]['values']['total'] is None,(code,r)
+        hidden_frame={**framed,'measures':[{'fn':'sum','field':'secret','as':'hidden'}]}
+        assert api(l,{**q,'plan':hidden_frame},tok)[0]==400
+        compiled={'op':'query','select':'SELECT v FROM records WHERE v >= ?','params':[1]}
+        code,r=api(l,compiled,tok)
+        assert code==200 and [x['values'] for x in r['rows']]==[{'v':1}],(code,r)
+        assert api(l,{'op':'query','select':'SELECT secret FROM records','params':[]},tok)[0]==400
+        assert api(l,{'op':'query','select':'SELECT v FROM records; DELETE FROM records','params':[]},tok)[0]==400
+        assert api(l,{**compiled,'plan':q['plan']},tok)[0]==400
+        assert api(l,q,token(exp=1))[0]==401
+        assert api(l,q,token(aud='wrong'))[0]==401
+        assert api(l,q,tok[:-2]+'aa')[0]==401
+        assert api(l,{**q,'actor':'root'},tok)[0]==400
+        assert api(l,{'op':'secBootstrap','subject':'evil','tenant':'B'},tok)[0]==400
+        assert api(l,{**q,'revision':rev,'at':50},tok)[1]['rows']==[]
+        submit('secPolicy',actor='root',key='history',value={'effect':'allow','action':'history','role':'writer','table':'records','columns':'*'})
+        code,r=api(l,{**q,'plan':analytics,'revision':rev,'from':0,'to':100},tok)
+        assert code==200 and r['rows']==[{'values':{'n':1,'total':1},'validFrom':0,'validTo':100}],(code,r)
+        submit('secIdentity',actor='root',subject='bob',value={'tenant':'B','roles':['writer']})
+        submit('secIdentity',actor='root',subject='carol',value={'tenant':'A','roles':['writer']})
+        for action in ['read','history','write']:
+            submit('secPolicy',actor='root',key='view-'+action,value={
+                'effect':'allow','action':action,'role':'writer','table':'MaterializedView','columns':'*'})
+        view_change={'op':'set','table':'MaterializedView','key':'sales','from':0,
+                     'value':{'tenant':'A','select':'SELECT COUNT(*) AS n, SUM(v) AS total FROM records'}}
+        code,published=api(l,{'op':'secWrite','ik':'views-0001','changes':[view_change]},tok)
+        assert code==200,(code,published)
+        view={'op':'query','view':'sales','revision':published['revision'],'at':50}
+        expected=[{'values':{'n':1,'total':1},'validFrom':50,'validTo':51}]
+        assert api(l,{'op':'query','view':'sales','at':50},tok)[0]==400
+        assert api(l,{**view,'plan':q['plan']},tok)[0]==400
+        assert api(l,{**view,'op':'export'},tok)[0]==400
+        for cache_hit in [False,True]:
+            code,r=api(l,view,tok)
+            assert code==200 and r['view']=='sales' and r['rows']==expected and r['cacheHit']==cache_hit,(code,r)
+        view_interval={'op':'query','view':'sales','revision':published['revision'],'from':0,'to':100}
+        for cache_hit in [False,True]:
+            code,r=api(l,view_interval,tok)
+            assert code==200 and r['cacheHit']==cache_hit and r['rows']==[
+                {'values':{'n':1,'total':1},'validFrom':0,'validTo':100}],(code,r)
+        code,r=api(l,view,token('carol'))
+        assert code==200 and r['rows']==expected and not r['cacheHit'],(code,r)
+        assert api(l,view,token('bob'))[0]==400
+        for table,field in [('records','v'),('MaterializedView','select')]:
+            submit('secPolicy',actor='root',key='view-deny',value={
+                'effect':'deny','action':'read','role':'writer','table':table,'columns':[field]})
+            assert api(l,view,tok)[0]==400
+            submit('secPolicy',actor='root',key='view-deny',value=None)
+        assert api(l,view,tok)[1]['rows']==expected
+        submit('secIdentity',actor='root',subject='carol',value=None)
+        assert api(l,view,token('carol'))[0]==403
+        updated={**view_change,'from':25,'to':75,'value':{'tenant':'A','select':'SELECT COUNT(*) AS n FROM records'}}
+        code,new_definition=api(l,{'op':'secWrite','ik':'views-0002','changes':[updated]},tok)
+        assert code==200,(code,new_definition)
+        code,r=api(l,{**view,'revision':new_definition['revision']},tok)
+        assert code==200 and r['rows']==[{'values':{'n':1},'validFrom':50,'validTo':51}],(code,r)
+        assert api(l,{**view_interval,'revision':new_definition['revision']},tok)[0]==400
+        code,r=api(l,{**view_interval,'revision':new_definition['revision'],'from':25,'to':75},tok)
+        assert code==200 and r['rows']==[{'values':{'n':1},'validFrom':25,'validTo':75}],(code,r)
+        w={'op':'secWrite','ik':'client-0001','changes':[change('a','A',3)]}
+        assert api(l,w,tok)[0]==200
+        assert api(l,w,tok)[0]==200
+        assert api(l,{**w,'changes':[change('a','A',4)]},tok)[0]==409
+        assert api(l,{'op':'secWrite','ik':'client-0002','changes':[change('b','A',4)]},tok)[0]==403
+        assert api(l,q,tok)[1]['rows'][0]['values']['v']==3
+        assert api(next(i for i in nodes if i!=l),q,tok)[0]==503
+        stop(l);l=until(leader);assert api(l,q,tok)[0]==200
+        code,r=api(l,view,tok)
+        assert code==200 and r['rows']==expected and not r['cacheHit'],(code,r)
+        assert api(l,view,tok)[1]['cacheHit']
+        other=next(i for i in nodes if i!=l);stop(other)
+        assert api(l,q,tok)[0]==503
+        assert api(l,view,tok)[0]==503
+        print('PASS: authenticated materialized views, revision pinning, tenant isolation, policy revocation and leader failover')
+        print('PASS: native HTTPS JWT RS256, tenant/column authorization, temporal history denial, idempotency, leader failover and fresh quorum read fence')
+    finally:
+        for i in list(nodes):stop(i)

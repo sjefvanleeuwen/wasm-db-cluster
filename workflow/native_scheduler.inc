@@ -1,6 +1,9 @@
 // Included after NodeHost and Raft exports. Host-side scheduling only.
-// IDs >= 2 billion are reserved for scheduler proposals; never execute effects here.
+// The client gateway stripes IDs by node (residues 0 through 6 modulo 8).
 static int scheduler_tick(I now){
+#if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
+ if(!allow_tick())return 0;
+#endif
  if(get(1,0)!=2||get(6,0)!=get(4,0))return 0; // one outstanding proposal at a time
  auto& db=node->db;std::string raw;
  {
@@ -34,9 +37,9 @@ static int scheduler_tick(I now){
    ",\"fence\":"+std::to_string(a.number(3))+"}";
  }
  if(raw.empty())return 0;
- I last=db.scalar("SELECT COALESCE(MAX(request_id),1999999999) FROM local_receipts WHERE request_id>=2000000000");
- if(last>=2147483646)throw std::runtime_error("Scheduler request ID space exhausted");
- int request=static_cast<int>(last+1);
+ I last=db.scalar("SELECT COALESCE(MAX(request_id),1999999999) FROM local_receipts WHERE request_id>=2000000000 AND request_id%8=7");
+ if(last+8>2147483646)throw std::runtime_error("Scheduler request ID space exhausted");
+ int request=static_cast<int>(last+8);
  if(raw.size()>=PAYLOAD_BYTES)throw std::runtime_error("Scheduler payload too large");
  std::memcpy(reinterpret_cast<void*>(command_ptr()),raw.data(),raw.size());
  return submit_command(request,static_cast<int>(raw.size()));

@@ -4,11 +4,25 @@ on:
     branches: [main]
     paths:
       - 'frontend/**'
+      - 'workflow/engine.hpp'
+      - 'workflow/activity.hpp'
+      - 'workflow/analytics.hpp'
+      - 'workflow/replicated_*.hpp'
+      - 'workflow/replicated_*.inc'
+      - 'workflow/native_*.inc'
+      - 'analytics_profile.py'
       - '.github/workflows/pages.yml'
   pull_request:
     branches: [main]
     paths:
       - 'frontend/**'
+      - 'workflow/engine.hpp'
+      - 'workflow/activity.hpp'
+      - 'workflow/analytics.hpp'
+      - 'workflow/replicated_*.hpp'
+      - 'workflow/replicated_*.inc'
+      - 'workflow/native_*.inc'
+      - 'analytics_profile.py'
       - '.github/workflows/pages.yml'
   workflow_run:
     workflows: ["RaftDB Core CI"]
@@ -18,14 +32,25 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: raftdb-frontend-${{ github.ref }}
+  group: raftdb-frontend-${{ (github.event_name == 'pull_request' && github.ref) || github.event.workflow_run.head_sha || github.sha }}
   cancel-in-progress: true
 jobs:
   frontend:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch'))
     runs-on: ubuntu-24.04
+    outputs:
+      tested-sha: ${{ steps.revision.outputs.sha }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - name: Record checked-out revision
+        id: revision
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -35,12 +60,32 @@ jobs:
       - name: Install frontend-only dependencies
         run: |
           if [ -f frontend/package-lock.json ]; then npm --prefix frontend ci --no-audit --no-fund; else npm --prefix frontend install --no-audit --no-fund; fi
-      - name: Package dashboard with tested WASM assets
-        run: npm run build:frontend
+      - name: Install reference test driver dependencies
+        run: |
+          if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
+      - name: Package reference dashboard for regression tests
+        run: npm run build:reference
+      - name: Install pinned Emscripten and SQLite source
+        run: |
+          sudo apt-get update && sudo apt-get install -y tcl-dev tcl unzip nlohmann-json3-dev
+          git clone --depth 1 --branch 4.0.15 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install 4.0.15
+          "$RUNNER_TEMP/emsdk/emsdk" activate 4.0.15
+          mkdir -p "$RUNNER_TEMP/raftdb-browser"
+          cd "$RUNNER_TEMP/raftdb-browser"
+          curl -fsSL --retry 3 https://www.sqlite.org/2026/sqlite-src-3540100.zip -o sqlite.zip
+          python3 -c "import hashlib; assert hashlib.sha3_256(open('sqlite.zip','rb').read()).hexdigest()=='877c6f4996ce7adb368686bce21638de9e3d91534832ad3d9d119037d1bc22ad'"
+          unzip -q sqlite.zip
+          echo "SQLITE_SOURCE=$PWD/sqlite-src-3540100" >> "$GITHUB_ENV"
+      - name: Build unified C++ browser engine
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          bash frontend/build-unified.sh
       - name: Install Chromium
         run: npm --prefix frontend exec -- playwright install --with-deps chromium
       - name: Browser integration and UI tests
         env:
+          RAFTDB_PROFILE_ANALYTICS: '1'
           RAFTDB_BASE_URL: http://127.0.0.1:8080/wasm-db-cluster/
           RAFTDB_FULL_BROWSER_TESTS: ${{ (github.event_name == 'workflow_run' || steps.core.outputs.cache-hit != 'true') && '1' || '0' }}
         run: |
@@ -60,6 +105,9 @@ jobs:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: frontend
     runs-on: ubuntu-24.04
+    concurrency:
+      group: raftdb-pages-deployment
+      queue: max
     permissions:
       contents: read
       pages: write
@@ -69,6 +117,19 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/configure-pages@v5
+      - name: Check that the tested revision is still main
+        id: current-main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TESTED_SHA: ${{ needs.frontend.outputs.tested-sha }}
+        run: |
+          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$TESTED_SHA" == "$main_sha" ]]; then
+            echo 'deploy=true' >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping deployment of $TESTED_SHA because main is now $main_sha."
+          fi
       - name: Deploy GitHub Pages
         id: deployment
+        if: steps.current-main.outputs.deploy == 'true'
         uses: actions/deploy-pages@v4

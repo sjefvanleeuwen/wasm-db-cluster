@@ -1,0 +1,112 @@
+
+name: RaftDB WASI / Wasmer CI
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'native-query.h'
+      - 'workflow/engine.hpp'
+      - 'workflow/activity.hpp'
+      - 'workflow/analytics.hpp'
+      - 'workflow/replicated_*.hpp'
+      - 'workflow/replicated_*.inc'
+      - 'workflow/native_*.inc'
+      - 'native-domain.h'
+      - 'native-sql.h'
+      - 'native-raft-runtime.cpp'
+      - 'native-client-tests.py'
+      - 'native-materialized-view.h'
+      - 'native-query-tests.py'
+      - 'native-sql-tests.py'
+      - 'analytics_profile.py'
+      - 'query-aggregate.h'
+      - '.github/workflows/wasi.yml'
+      - '.github/actions/wasmer/**'
+  workflow_run:
+    workflows: ["RaftDB Core CI"]
+    types: [in_progress]
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: raftdb-wasi-${{ github.event.pull_request.number || 'main' }}
+  cancel-in-progress: true
+jobs:
+  wasi:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.head_repository.full_name == github.repository &&
+       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y tcl-dev tcl unzip nlohmann-json3-dev libunwind8 libssl-dev openssl g++
+      - name: Fetch pinned WASI SDK and SQLite source
+        run: |
+          mkdir -p "$RUNNER_TEMP/raftdb-wasi"
+          cd "$RUNNER_TEMP/raftdb-wasi"
+          curl -fsSL --retry 3 https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz -o sdk.tar.gz
+          echo 'b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4  sdk.tar.gz' | sha256sum -c -
+          tar xzf sdk.tar.gz
+          curl -fsSL --retry 3 https://www.sqlite.org/2026/sqlite-src-3540100.zip -o sqlite.zip
+          python3 -c "import hashlib; assert hashlib.sha3_256(open('sqlite.zip','rb').read()).hexdigest()=='877c6f4996ce7adb368686bce21638de9e3d91534832ad3d9d119037d1bc22ad'"
+          unzip -q sqlite.zip
+          echo "WASI_SDK_PATH=$PWD/wasi-sdk-34.0-x86_64-linux" >> "$GITHUB_ENV"
+          echo "SQLITE_SOURCE=$PWD/sqlite-src-3540100" >> "$GITHUB_ENV"
+      - name: Build C++ and SQLite together for WASI
+        run: bash build-wasi.sh
+      - name: Install pinned Wasmer release
+        uses: ./.github/actions/wasmer
+      - name: Verify native kernel suite in Wasmer
+        run: |
+          wasmer --version
+          wasmer run wasi-dist/query-kernel-test.wasm --cranelift
+      - name: Verify persistent standalone database, algebra, security, integrity and managed SQL in Wasmer
+        run: |
+          chmod +x wasmer-local.sh
+          python3 native-runtime-tests.py ./wasmer-local.sh
+          RAFTDB_SKIP_NATIVE_SPILL_TEST=1 python3 native-query-tests.py ./wasmer-local.sh
+          python3 native-domain-tests.py ./wasmer-local.sh
+          python3 native-sql-tests.py ./wasmer-local.sh
+      - name: Profile standalone Wasmer analytical queries
+        run: python3 analytics_profile.py --runtime wasmer ./wasmer-local.sh
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Compare Wasmer against the reference temporal engine
+        run: |
+          if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
+          RAFTDB_REFERENCE_ONLY=1 node cross-target-tests.js ./wasmer-local.sh
+      - name: Verify three independent Wasmer Raft guests over native mTLS
+        run: |
+          chmod +x wasmer-raft-guest.sh
+          c++ -O2 -std=c++17 native-wasi-sidecar.cpp -pthread -lssl -lcrypto -o wasi-dist/raftdb-wasi-sidecar
+          RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-raft-tests.py wasi-dist/raftdb-wasi-sidecar ./wasmer-local.sh --tls
+          RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar
+      - name: Verify dynamic authenticated Wasmer membership
+        run: |
+          chmod +x wasmer-dynamic-guest.sh
+          c++ -O2 -std=c++17 -DRAFTDB_DYNAMIC_MEMBERSHIP native-wasi-sidecar.cpp -pthread -lssl -lcrypto -o wasi-dist/raftdb-wasi-dynamic-sidecar
+          RAFTDB_WASI_GUEST="$PWD/wasmer-dynamic-guest.sh" python3 native-membership-tests.py wasi-dist/raftdb-wasi-dynamic-sidecar
+      - name: Verify experimental identity proof and staging in actual Wasmer guests
+        run: |
+          "$WASI_SDK_PATH/bin/clang++" --target=wasm32-wasip1 -O2 -std=c++17 \
+            -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false -DRAFTDB_LINKED_HOST -DRAFTDB_WASI_PIPE \
+            -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT \
+            -I"$SQLITE_SOURCE" -I"$PWD/wasi-dist/include" native-raft-runtime.cpp raft-node.cpp query-kernel.cpp \
+            "$SQLITE_SOURCE/libsqlite3.a" -lunwind -Wl,-z,stack-size=4194304 -o "$RUNNER_TEMP/identity-experiment.wasm"
+          c++ -O2 -std=c++17 -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT native-wasi-sidecar.cpp -pthread -lssl -lcrypto -o "$RUNNER_TEMP/identity-sidecar"
+          RAFTDB_WASI_RAFT_MODULE="$RUNNER_TEMP/identity-experiment.wasm" RAFTDB_WASI_GUEST="$PWD/wasmer-dynamic-guest.sh" python3 native-membership-tests.py "$RUNNER_TEMP/identity-sidecar" --identity-experiment
+      - uses: actions/upload-artifact@v4
+        with:
+          name: raftdb-wasi-${{ github.event.workflow_run.head_sha || github.sha }}
+          path: |
+            wasi-dist/*.wasm
+            wasi-dist/raftdb-wasi-sidecar
+            wasi-dist/raftdb-wasi-dynamic-sidecar
+          if-no-files-found: error

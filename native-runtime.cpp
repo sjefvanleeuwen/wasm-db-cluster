@@ -10,6 +10,8 @@
 #include <cstdint>
 #include <memory>
 #include <cstring>
+#include <nlohmann/json.hpp>
+#include <algorithm>
 #include "state-machine.cpp"
 using I=sqlite3_int64;
 static constexpr I SAFE=9007199254740991LL, TIME=8640000000000000LL;
@@ -62,13 +64,16 @@ struct Db {
   }catch(...){exec("ROLLBACK");throw;}
  }
 };
-struct Change {std::string relation,key,json;I from;double to;bool set;};
+struct Change {std::string relation,key,json;I from;double to;bool set;bool implicitFrom=false;};
 struct Version {I id,tx,from;double to;std::string json;};
 struct Host {
  Db& db;I request,revision=0,proposed,logical=0;std::string canonical,outcome="applied";Change change;
- std::vector<Version> rows;std::string error;bool open=false;I forcedRevision=0;
+ std::vector<Version> rows;std::string error;bool open=false;I forcedRevision=0;std::vector<Change> changes;
+ nlohmann::json body;I previous=0,at=0,proposedLogical=0;int operation=2,securityOp=-1;
+ nlohmann::json inventoryBefore=nlohmann::json::array(),inventoryAfter=nlohmann::json::array();
 };
 static Host* active=nullptr;
+static i32 domain_execute(Host&,i32);static i32 domain_integrity(Host&);static i32 domain_replay(Host&);static i32 sql_generic_guard(Host&);
 template<class F> static i32 guard(F fn){
  if(!active)return -1;
  try{return fn();}catch(const std::exception& e){active->error=e.what();return -1;}catch(...){active->error="Unknown native host error";return -1;}
@@ -101,58 +106,65 @@ extern "C" i32 host_tx_prior(){return guard([]{
  if(s.str(1)!=c.canonical){c.outcome="rejected: idempotency key conflict";return 1;}c.outcome=s.str(2);return 1;
 });}
 extern "C" i32 host_tx_record(){return guard([]{
- auto& c=h();I last=0,physical=c.proposed,l=0;
+ auto& c=h();I last=0,physical=c.proposed,l=c.proposedLogical;
  Statement s(c.db.db,"SELECT tx,recorded_at,logical FROM temporal_transactions ORDER BY tx DESC LIMIT 1");
- if(s.row()){last=s.number(0);if(s.number(1)>=physical){physical=s.number(1);l=s.number(2)+1;}}
+ if(s.row()){last=s.number(0);if(s.number(1)>physical){physical=s.number(1);l=s.number(2)+1;}else if(s.number(1)==physical)l=std::max(l,s.number(2))+1;}
  if(last>=SAFE||l>SAFE)throw std::runtime_error("Revision or logical clock overflow");
- c.revision=c.forcedRevision?c.forcedRevision:last+1;if(c.revision<=last||c.revision>SAFE)throw std::runtime_error("Non-monotonic replicated revision");c.logical=l;
+ c.revision=c.forcedRevision?c.forcedRevision:last+1;if(c.revision<=last||c.revision>SAFE)throw std::runtime_error("Non-monotonic replicated revision");c.logical=l;c.previous=last;c.at=physical;
  Statement w(c.db.db,"INSERT INTO temporal_transactions VALUES(?,?,?,?)");w.integer(1,c.revision);w.integer(2,c.request);w.integer(3,physical);w.integer(4,l);w.done();return 0;
 });}
-extern "C" i32 host_tx_replay(){return 0;}
-extern "C" i32 host_tx_savepoint(i32 action){return guard([&]{if(action<0||action>2)return -1;h().db.exec(action==0?"SAVEPOINT integrity_guard":action==1?"RELEASE integrity_guard":"ROLLBACK TO integrity_guard");return 0;});}
-extern "C" i32 host_tx_execute(i32 op){if(op!=2)return -1;auto& c=h();return state_replace(c.revision,c.change.from,c.change.to,c.change.set?1:0);}
-extern "C" i32 host_tx_integrity(){return 0;} // local format has no user-defined constraints
+extern "C" i32 host_tx_replay(){return guard([]{return domain_replay(h());});}
+static std::string inventory_key(Host& c,int i){return c.body.at(i==0?"sku":"to").get<std::string>();}
+static nlohmann::json inventory_row(Host& c,int i){
+ Statement s(c.db.db,"SELECT value_json FROM temporal_versions WHERE relation='inventory' AND entity_key=? AND tx_to IS NULL AND valid_from<=? AND (valid_to IS NULL OR valid_to>?)");
+ s.text(1,inventory_key(c,i));s.integer(2,c.at);s.integer(3,c.at);if(!s.row())return nullptr;
+ auto v=nlohmann::json::parse(s.str(0));if(s.row())throw std::runtime_error("Overlapping inventory facts");return v;
+}
+extern "C" i32 host_tx_savepoint(i32 action){return guard([&]{if(action<0||action>2)return -1;auto& c=h();c.db.exec(action==0?"SAVEPOINT integrity_guard":action==1?"RELEASE integrity_guard":"ROLLBACK TO integrity_guard");if(action==0&&c.operation>=3){for(int i=0;i<(c.operation==6?2:1);++i)c.inventoryBefore.push_back(inventory_row(c,i));c.inventoryAfter=c.inventoryBefore;}return 0;});}
+extern "C" i32 host_tx_execute(i32 op){
+ auto& c=h();if(op!=2)return domain_execute(c,op);int sql=sql_generic_guard(c);if(sql)return sql;if(!c.changes.empty())return state_batch();
+ return state_replace(c.revision,c.change.from,c.change.to,c.change.set?1:0);
+}
+extern "C" i32 host_tx_integrity(){return guard([]{return domain_integrity(h());});}
 extern "C" i32 host_tx_reject_integrity(){h().outcome="rejected: temporal referential integrity";return 0;}
 extern "C" i32 host_tx_receipt(i32){return guard([]{auto& c=h();Statement s(c.db.db,"INSERT INTO local_receipts VALUES(?,?,?,?)");s.integer(1,c.request);s.integer(2,c.revision);s.text(3,c.canonical);s.text(4,c.outcome);s.done();return 0;});}
-// Unsupported domains fail closed. These bindings exist to link the shared
-// state module; the CLI exposes no raw SQL, security or distributed endpoints.
-extern "C" double host_tx_inventory_get(i32){return -1;}
-extern "C" i32 host_tx_inventory_write(i32,i32,double){return -1;}
-extern "C" i32 host_tx_inventory_history(i32){return -1;}
-extern "C" i32 host_tx_inventory_reject(i32){return -1;}
-extern "C" i32 host_sec_bootstrapped(){return -1;}
-extern "C" i32 host_sec_identity(){return -1;}
-extern "C" i32 host_sec_admin(){return -1;}
-extern "C" i32 host_sec_metadata(i32){return -1;}
-extern "C" i32 host_sec_count(){return -1;}
-extern "C" i32 host_sec_managed(i32){return -1;}
-extern "C" i32 host_sec_before(i32){return -1;}
-extern "C" i32 host_sec_before_allowed(i32){return -1;}
-extern "C" i32 host_sec_kind(i32){return -1;}
-extern "C" i32 host_sec_after_allowed(i32){return -1;}
-extern "C" i32 host_sec_apply(i32){return -1;}
-extern "C" i32 host_sec_reject(i32){return -1;}
-extern "C" i32 host_batch_count(){return -1;}
-extern "C" i32 host_batch_apply(i32){return -1;}
-extern "C" i32 host_cascade_rules(){return -1;}
-extern "C" i32 host_cascade_prepare(i32){return -1;}
-extern "C" i32 host_cascade_child(i32){return -1;}
-extern "C" i32 host_cascade_delete(i32){return -1;}
-extern "C" i32 host_sql_savepoint(i32){return -1;}
-extern "C" i32 host_sql_mutate(){return -1;}
-extern "C" i32 host_sql_boundaries(){return -1;}
-extern "C" i32 host_sql_validate(i32){return -1;}
+// Inventory's current state is derived from its authoritative temporal
+// facts. Stage both affected rows, then persist history within the savepoint.
+extern "C" double host_tx_inventory_get(i32 i){const auto& v=h().inventoryAfter.at(i);return v.is_null()?-1:v.at("quantity").get<double>();}
+extern "C" i32 host_tx_inventory_write(i32 i,i32 action,double qty){return guard([&]{
+ auto& c=h();auto& v=c.inventoryAfter.at(i);
+ if(action==0)v={{"sku",inventory_key(c,i)},{"label",c.body.at("label")},{"quantity",static_cast<I>(qty)}};
+ else if(action==1)v=nullptr;
+ else if(action==2&&!v.is_null())v["quantity"]=v["quantity"].get<I>()+static_cast<I>(qty);
+ else return -1;return 0;
+});}
+extern "C" i32 host_tx_inventory_history(i32 n){return guard([&]{
+ auto& c=h();for(int i=0;i<n;++i){const auto& v=c.inventoryAfter.at(i);if(v==c.inventoryBefore.at(i))continue;
+  c.change={"inventory",inventory_key(c,i),v.is_null()?"":v.dump(),c.at,INF,!v.is_null()};
+  if(state_replace(c.revision,c.at,INF,c.change.set?1:0)!=0)return -1;
+ }return 0;
+});}
+extern "C" i32 host_tx_inventory_reject(i32 reason){h().outcome=reason==0?"rejected: missing item or quantity out of range":"rejected: invalid transfer";return 1;}
+extern "C" i32 host_batch_count(){return static_cast<i32>(h().changes.size());}
+extern "C" i32 host_batch_apply(i32 row){return guard([&]{auto& c=h();c.change=c.changes.at(row);if(c.change.implicitFrom)c.change.from=c.at;return state_replace(c.revision,c.change.from,c.change.to,c.change.set?1:0);});}
 static I integer(const std::string& s,I min,I max){
  I v=0;auto r=std::from_chars(s.data(),s.data()+s.size(),v);
  if(r.ec!=std::errc()||r.ptr!=s.data()+s.size()||v<min||v>max)throw std::runtime_error("Invalid integer: "+s);return v;
 }
 static bool letter(char c){return (c>='a'&&c<='z')||(c>='A'&&c<='Z');}
+static bool workflow_relation(const std::string& name){
+ return name=="workflow_events"||name=="workflow_timers"||name=="workflow_activities";
+}
 static void validate_names(const std::string& relation,const std::string& key){
  if(relation.empty()||relation.size()>48||!letter(relation[0]))throw std::runtime_error("Invalid relation");
  std::string lower;
  for(char c:relation){if(!letter(c)&&!(c>='0'&&c<='9')&&c!='_')throw std::runtime_error("Invalid relation");lower+=c>='A'&&c<='Z'?c+32:c;}
- if(lower=="inventory"||lower=="securityidentity"||lower=="securitypolicy"||lower=="temporalconstraint"||lower=="sqlschema")throw std::runtime_error("Reserved relation");
+ if(lower=="inventory"||lower=="securityidentity"||lower=="securitypolicy"||lower=="temporalconstraint"||lower=="sqlschema"||workflow_relation(lower))throw std::runtime_error("Reserved relation");
  if(key.empty()||key.size()>100)throw std::runtime_error("Invalid key (1-100 UTF-8 bytes)");
+}
+static void validate_read_names(const std::string& relation,const std::string& key){
+ if(relation=="inventory"||workflow_relation(relation)){if(key.empty()||key.size()>100||key.find('\0')!=std::string::npos)throw std::runtime_error("Invalid key");return;}
+ validate_names(relation,key);
 }
 static std::string quote(const std::string& s){
  std::string r="\"";const char* hex="0123456789abcdef";
@@ -163,14 +175,39 @@ static std::string canonical_json(Db& db,const std::string& raw){
  Statement v(db.db,"SELECT json_valid(?)");v.text(1,raw);if(!v.row()||v.number(0)!=1)throw std::runtime_error("Invalid JSON");
  Statement s(db.db,"SELECT json_type(?),json(?)");s.text(1,raw);s.text(2,raw);if(!s.row()||s.str(0)!="object")throw std::runtime_error("Expected JSON object");return s.str(1);
 }
+#include "native-query.h"
+#include "native-select.h"
+#if !defined(RAFTDB_NATIVE_CLUSTER)
+#include "native-materialized-view.h"
+#endif
+static Host parse_temporal(Db& db,I request,const std::string& raw,bool replicated){
+ using namespace native_query;
+ require(raw.size()<(replicated?512u:65537u),"Command size invalid");auto j=parse(raw);
+ require(j.is_object()&&j.at("op")=="temporal","Only temporal command supported");
+ I recorded=instant(j.at("ts"));const auto& changes=j.at("changes");require(changes.is_array()&&!changes.empty()&&changes.size()<=8,"Expected 1–8 temporal changes");
+ std::set<std::pair<std::string,std::string>> seen;std::vector<Change> batch;
+ for(const auto& ch:changes){
+  require(ch.is_object()&&ch.at("op").is_string()&&ch.at("table").is_string()&&ch.at("key").is_string(),"Invalid temporal change");
+  auto op=ch.at("op").get<std::string>(),table=ch.at("table").get<std::string>(),k=ch.at("key").get<std::string>();validate_names(table,k);require(k.find('\0')==std::string::npos,"Invalid key");
+  require(seen.emplace(table,k).second,"At most one change per entity");
+  I from=ch.contains("from")?instant(ch.at("from")):recorded;double to=ch.contains("to")&&!ch.at("to").is_null()?double(instant(ch.at("to"))):INF;
+  require((!ch.contains("to")||ch.at("to").is_null()||ch.contains("from"))&&from<to,"Invalid temporal span");
+  bool set=op=="set";require(set||op=="delete","Invalid temporal operation");std::string v;
+  if(set){require(ch.at("value").is_object(),"Expected JSON object");v=normalized(ch.at("value")).dump();}
+  batch.push_back({table,k,v,from,to,set,!ch.contains("from")});
+ }
+ Host c{db,request,0,recorded,0,raw,"applied",batch.front()};c.changes=std::move(batch);c.body=j;if(j.contains("lc")){require(j["lc"].is_number_integer()&&j["lc"].get<double>()>=0&&j["lc"].get<double>()<=SAFE,"Invalid logical clock");c.proposedLogical=j["lc"].get<I>();}return c;
+}
+#include "native-domain.h"
+#include "native-sql.h"
 static void mutate(Db& db,Host& c,bool emit=true){
  if(active)throw std::runtime_error("Reentrant native state");active=&c;
- try{if(state_apply(2,0)!=0)throw std::runtime_error(c.error.empty()?"C++ state apply failed":c.error);active=nullptr;}
+ try{if(state_apply(c.operation,c.operation>=3?c.body.value("qty",0.0):0.0)!=0)throw std::runtime_error(c.error.empty()?"C++ state apply failed":c.error);active=nullptr;}
  catch(...){if(c.open){try{db.exec("ROLLBACK");}catch(...){}}active=nullptr;throw;}
  if(emit)std::cout<<"{\"revision\":"<<c.revision<<",\"outcome\":"<<quote(c.outcome)<<"}\n";
 }
 static void read(Db& db,const std::string& relation,const std::string& key,I revision,I at,bool history){
- validate_names(relation,key);
+ validate_read_names(relation,key);
  if(!history&&revision>db.scalar("SELECT COALESCE(MAX(tx),0) FROM temporal_transactions"))throw std::runtime_error("Revision unavailable");
  Statement s(db.db,history?"SELECT valid_from,valid_to,tx_from,tx_to,value_json FROM temporal_versions WHERE relation=? AND entity_key=? ORDER BY tx_from,valid_from,version_id":"SELECT valid_from,valid_to,tx_from,tx_to,value_json FROM temporal_versions WHERE relation=? AND entity_key=? AND tx_from<=? AND (tx_to IS NULL OR tx_to>?) AND valid_from<=? AND (valid_to IS NULL OR valid_to>?) ORDER BY valid_from");
  s.text(1,relation);s.text(2,key);if(!history){s.integer(3,revision);s.integer(4,revision);s.integer(5,at);s.integer(6,at);}
@@ -191,6 +228,40 @@ int main(int argc,char** argv){
    std::string relation=argv[5],key=argv[6];validate_names(relation,key);bool set=op=="set";std::string value=set?canonical_json(db,argv[9]):"";
    std::string command="["+quote(op)+","+std::to_string(recorded)+","+quote(relation)+","+quote(key)+","+std::to_string(from)+","+(to==INF?"null":std::to_string(static_cast<I>(to)))+","+(set?value:"null")+"]";
    Host c{db,request,0,recorded,0,command,"applied",{relation,key,value,from,to,set}};mutate(db,c);return c.outcome=="applied"?0:2;
+  }
+  if(op=="apply"&&argc==5){auto c=parse_command(db,integer(argv[3],1,SAFE),argv[4],false);mutate(db,c);return c.outcome=="applied"?0:2;}
+  if((op=="query"||op=="spill-query")&&argc==7){auto revision=integer(argv[3],0,SAFE),from=integer(argv[4],-TIME,TIME);double to=std::string(argv[5])=="null"?INF:double(integer(argv[5],-TIME,TIME));std::cout<<native_query::query(db,revision,from,to,false,argv[6],{},op=="spill-query").dump()<<"\n";return 0;}
+  if(op=="secure-query"&&argc==8){auto subject=native_domain::sec_name(native_query::J(argv[3]));auto revision=integer(argv[4],0,SAFE),from=integer(argv[5],-TIME,TIME);double to=std::string(argv[6])=="null"?INF:double(integer(argv[6],-TIME,TIME));std::cout<<native_domain::secured_query(db,subject,revision,from,to,false,true,argv[7]).dump()<<"\n";return 0;}
+  if(op=="secure-snapshot"&&argc==7){auto subject=native_domain::sec_name(native_query::J(argv[3]));auto revision=integer(argv[4],0,SAFE),at=integer(argv[5],-TIME,TIME);std::cout<<native_domain::secured_query(db,subject,revision,at,double(at)+1,true,true,argv[6]).dump()<<"\n";return 0;}
+  if((op=="snapshot"||op=="spill-snapshot")&&argc==6){auto revision=integer(argv[3],0,SAFE),at=integer(argv[4],-TIME,TIME);std::cout<<native_query::query(db,revision,at,double(at)+1,true,argv[5],{},op=="spill-snapshot").dump()<<"\n";return 0;}
+#if !defined(RAFTDB_NATIVE_CLUSTER)
+  if((op=="view-refresh"&&argc==8)||(op=="view-refresh-snapshot"&&argc==7)){
+   auto name=native_query::name(argv[3]);
+   auto revision=integer(argv[4],0,SAFE),from=integer(argv[5],-TIME,TIME);
+   bool snapshot=op=="view-refresh-snapshot";
+   double to=snapshot?double(from)+1:std::string(argv[6])=="null"?INF:double(integer(argv[6],-TIME,TIME));
+   auto result=native_materialized_view::refresh(db,name,{revision,double(from),to,snapshot},argv[snapshot?6:7]);
+   std::cout<<result.dump()<<"\n";return 0;
+  }
+  if((op=="view-read"||op=="view-drop")&&argc==5){
+   auto name=native_query::name(argv[3]);
+   auto revision=integer(argv[4],0,SAFE);
+   auto result=op=="view-read"?native_materialized_view::read(db,name,revision):native_materialized_view::drop(db,name,revision);
+   std::cout<<result.dump()<<"\n";return 0;
+  }
+#endif
+  if(op=="compile-select"&&argc==5){std::cout<<native_select::compile(argv[3],native_query::parse(argv[4])).dump()<<"\n";return 0;}
+  if(op=="select"&&argc==8){auto revision=integer(argv[3],0,SAFE),from=integer(argv[4],-TIME,TIME);double to=std::string(argv[5])=="null"?INF:double(integer(argv[5],-TIME,TIME));auto plan=native_select::compile(argv[6],native_query::parse(argv[7]));std::cout<<native_query::query(db,revision,from,to,false,plan.dump()).dump()<<"\n";return 0;}
+  if(op=="select-snapshot"&&argc==7){auto revision=integer(argv[3],0,SAFE),at=integer(argv[4],-TIME,TIME);auto plan=native_select::compile(argv[5],native_query::parse(argv[6]));std::cout<<native_query::query(db,revision,at,double(at)+1,true,plan.dump()).dump()<<"\n";return 0;}
+  if(op=="secure-select"&&argc==9){auto subject=native_domain::sec_name(native_query::J(argv[3]));auto revision=integer(argv[4],0,SAFE),from=integer(argv[5],-TIME,TIME);double to=std::string(argv[6])=="null"?INF:double(integer(argv[6],-TIME,TIME));auto plan=native_select::compile(argv[7],native_query::parse(argv[8]));std::cout<<native_domain::secured_query(db,subject,revision,from,to,false,true,plan.dump()).dump()<<"\n";return 0;}
+  if(op=="sql-query"&&argc==7){
+   auto revision=integer(argv[3],0,SAFE),at=integer(argv[4],-TIME,TIME);
+   std::cout<<native_sql::query(db,revision,at,argv[5],native_query::parse(argv[6])).dump()<<"\n";return 0;
+  }
+  if(op=="sql-plan"&&argc==9){
+   auto revision=integer(argv[3],0,SAFE),at=integer(argv[4],-TIME,TIME),recorded=integer(argv[6],-TIME,TIME);
+   double to=std::string(argv[5])=="null"?INF:double(integer(argv[5],-TIME,TIME));
+   std::cout<<native_sql::plan(db,revision,at,to,recorded,argv[7],native_query::parse(argv[8])).dump()<<"\n";return 0;
   }
   if(op=="get"&&argc==7){read(db,argv[3],argv[4],integer(argv[5],0,SAFE),integer(argv[6],-TIME,TIME),false);return 0;}
   if(op=="history"&&argc==5){read(db,argv[3],argv[4],0,0,true);return 0;}

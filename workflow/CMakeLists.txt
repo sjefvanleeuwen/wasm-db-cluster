@@ -11,11 +11,14 @@ add_test(NAME workflow_kernel COMMAND workflow_tests)
 option(WORKFLOW_LOCAL_SQLITE "Build native local RaftDB adapter tests" ON)
 if(WORKFLOW_LOCAL_SQLITE)
   find_package(SQLite3 REQUIRED)
+  find_package(nlohmann_json REQUIRED)
+  add_library(workflow_query_kernel STATIC ../query-kernel.cpp)
+  target_compile_features(workflow_query_kernel PRIVATE cxx_std_17)
   add_executable(workflow_temporal_tests temporal_tests.cpp)
   target_link_libraries(workflow_temporal_tests PRIVATE raftdb_workflow SQLite::SQLite3)
   add_executable(workflow_raftdb_local ../native-runtime.cpp)
   target_compile_features(workflow_raftdb_local PRIVATE cxx_std_17)
-  target_link_libraries(workflow_raftdb_local PRIVATE SQLite::SQLite3)
+  target_link_libraries(workflow_raftdb_local PRIVATE SQLite::SQLite3 nlohmann_json::nlohmann_json workflow_query_kernel)
   add_test(NAME workflow_temporal
     COMMAND ${CMAKE_COMMAND} -DLOCAL=$<TARGET_FILE:workflow_raftdb_local>
       -DTEST=$<TARGET_FILE:workflow_temporal_tests>
@@ -30,7 +33,7 @@ if(WORKFLOW_REPLICATED AND WORKFLOW_LOCAL_SQLITE)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
   add_executable(workflow_raftdb_cluster ../native-raft-runtime.cpp ../raft-node.cpp)
   target_compile_features(workflow_raftdb_cluster PRIVATE cxx_std_17)
-  target_link_libraries(workflow_raftdb_cluster PRIVATE SQLite::SQLite3 OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
+  target_link_libraries(workflow_raftdb_cluster PRIVATE SQLite::SQLite3 OpenSSL::SSL OpenSSL::Crypto Threads::Threads nlohmann_json::nlohmann_json workflow_query_kernel)
   add_test(NAME workflow_raft_udp COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/replicated_tests.py
     $<TARGET_FILE:workflow_raftdb_cluster> $<TARGET_FILE:workflow_raftdb_local>)

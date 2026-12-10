@@ -1,0 +1,170 @@
+name: Experimental identity verification
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'identity-*.h'
+      - 'identity-*-test.cpp'
+      - 'identity-network-namespace-test.sh'
+      - 'native-raft-tests.py'
+      - 'native-membership-tests.py'
+      - 'native-raft-runtime.cpp'
+      - 'native-wasi-sidecar.cpp'
+      - 'native-tls-transport.h'
+      - 'native-identity-fence.h'
+      - 'raft-node.cpp'
+      - 'native-runtime.cpp'
+      - 'native-*.h'
+      - 'workflow/engine.hpp'
+      - 'workflow/activity.hpp'
+      - 'workflow/analytics.hpp'
+      - 'workflow/replicated_*.hpp'
+      - 'workflow/replicated_*.inc'
+      - 'workflow/native_*.inc'
+      - 'frontend/identity-dashboard-test.js'
+      - 'query-kernel.cpp'
+      - 'query-aggregate.h'
+      - 'raft-pipe-codec.h'
+      - 'wasmer-dynamic-guest.sh'
+      - '.github/workflows/identity-experiment.yml'
+      - '.github/actions/wasmer/**'
+  push:
+    branches: [main]
+    paths:
+      - 'native-membership-tests.py'
+      - 'identity-*.h'
+      - 'identity-*-test.cpp'
+      - 'identity-network-namespace-test.sh'
+      - 'native-raft-tests.py'
+      - 'raft-node.cpp'
+      - 'native-raft-runtime.cpp'
+      - 'native-wasi-sidecar.cpp'
+      - 'native-tls-transport.h'
+      - 'native-identity-fence.h'
+      - 'wasmer-dynamic-guest.sh'
+      - 'native-runtime.cpp'
+      - 'native-*.h'
+      - 'workflow/engine.hpp'
+      - 'workflow/activity.hpp'
+      - 'workflow/analytics.hpp'
+      - 'workflow/replicated_*.hpp'
+      - 'workflow/replicated_*.inc'
+      - 'workflow/native_*.inc'
+      - 'frontend/identity-dashboard-test.js'
+      - 'query-kernel.cpp'
+      - 'query-aggregate.h'
+      - 'raft-pipe-codec.h'
+      - '.github/workflows/identity-experiment.yml'
+      - '.github/actions/wasmer/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  identity:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install existing C++ dependencies
+        run: sudo apt-get update && sudo apt-get install -y clang libsqlite3-dev libssl-dev nlohmann-json3-dev
+      - name: Compile and execute identity tests
+        run: |
+          clang++ -std=c++17 -O1 -g -fsanitize=address,undefined identity-lifecycle-test.cpp -o /tmp/identity-lifecycle-test
+          /tmp/identity-lifecycle-test
+          clang++ -std=c++17 -O1 -g -fsanitize=address,undefined identity-enrollment-test.cpp -pthread -lcrypto -o /tmp/identity-enrollment-test
+          /tmp/identity-enrollment-test
+          clang++ -std=c++17 -O1 -g -fsanitize=address,undefined identity-raft-kernel-test.cpp -o /tmp/identity-raft-kernel-test
+          /tmp/identity-raft-kernel-test
+          clang++ -std=c++17 -O1 -g -fsanitize=address,undefined identity-hard-state-test.cpp -lcrypto -o /tmp/identity-hard-state-test
+          /tmp/identity-hard-state-test
+          clang++ -std=c++17 -O1 -g -fsanitize=address,undefined identity-rotation-policy-test.cpp -o /tmp/identity-rotation-policy-test
+          /tmp/identity-rotation-policy-test
+          clang++ -std=c++17 -O1 -g -fsanitize=address,undefined identity-peer-discovery-test.cpp -o /tmp/identity-peer-discovery-test
+          /tmp/identity-peer-discovery-test
+          clang++ -std=c++17 -O1 -g -fsanitize=address,undefined identity-recovery-proof-test.cpp -lcrypto -o /tmp/identity-recovery-proof-test
+          /tmp/identity-recovery-proof-test
+      - name: Verify signed recovery staging transaction
+        run: |
+          clang++ -O1 -g -std=c++17 -DRAFTDB_LINKED_HOST -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT identity-recovery-staging-test.cpp raft-node.cpp query-kernel.cpp -pthread -lsqlite3 -lssl -lcrypto -o /tmp/identity-recovery-staging-test
+          /tmp/identity-recovery-staging-test
+      - name: Compile experimental native host and sidecar
+        run: |
+          clang++ -O1 -std=c++17 -DRAFTDB_LINKED_HOST -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT -DRAFTDB_RECOVERY_FAULT_TEST native-raft-runtime.cpp raft-node.cpp query-kernel.cpp -pthread -lsqlite3 -lssl -lcrypto -o /tmp/raftdb-identity-experiment
+          clang++ -O1 -std=c++17 -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT native-wasi-sidecar.cpp -pthread -lssl -lcrypto -o /tmp/raftdb-identity-sidecar-experiment
+      - name: Compile shared WASI pipe host on native toolchain
+        run: |
+          clang++ -O1 -std=c++17 -DRAFTDB_LINKED_HOST -DRAFTDB_WASI_PIPE -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT native-raft-runtime.cpp raft-node.cpp query-kernel.cpp -lsqlite3 -o /tmp/raftdb-identity-pipe-experiment
+          bash -n wasmer-dynamic-guest.sh
+      - name: Verify experimental identity status and recovery over real TLS
+        run: |
+          clang++ -O1 -g -std=c++17 -fsanitize=address,undefined identity-transport-test.cpp -pthread -lssl -lcrypto -o /tmp/identity-transport-test
+          RAFTDB_IDENTITY_TRANSPORT_TEST=/tmp/identity-transport-test python3 native-membership-tests.py /tmp/raftdb-identity-experiment --identity-experiment
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Chromium for the identity dashboard test
+        run: |
+          if [ -f frontend/package-lock.json ]; then npm --prefix frontend ci --no-audit --no-fund; else npm --prefix frontend install --no-audit --no-fund; fi
+          npm --prefix frontend exec -- playwright install --with-deps chromium
+      - name: Verify controlled rotation and lost-disk recovery in native processes
+        env:
+          RAFTDB_RECOVERY_IMPORTER: /tmp/raftdb-identity-experiment
+          RAFTDB_RECOVERY_RUNTIME: native
+          RAFTDB_IDENTITY_DASHBOARD_TEST: frontend/identity-dashboard-test.js
+        run: |
+          python3 native-membership-tests.py /tmp/raftdb-identity-experiment --identity-experiment --rotation-experiment
+          python3 native-membership-tests.py /tmp/raftdb-identity-experiment --identity-experiment --rotation-experiment --enrollment
+      - name: Verify experimental sidecar and guest proof protocol over real TLS
+        env:
+          RAFTDB_WASI_GUEST: /tmp/raftdb-identity-pipe-experiment
+          RAFTDB_RECOVERY_IMPORTER: /tmp/raftdb-identity-experiment
+          RAFTDB_RECOVERY_RUNTIME: wasmer
+        run: |
+          python3 native-membership-tests.py /tmp/raftdb-identity-sidecar-experiment --identity-experiment
+          python3 native-membership-tests.py /tmp/raftdb-identity-sidecar-experiment --identity-experiment --rotation-experiment
+          python3 native-membership-tests.py /tmp/raftdb-identity-sidecar-experiment --identity-experiment --rotation-experiment --enrollment
+  identity-wasmer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y tcl-dev tcl unzip nlohmann-json3-dev libunwind8 libssl-dev libsqlite3-dev openssl g++
+      - name: Fetch pinned WASI SDK and SQLite source
+        run: |
+          mkdir -p "$RUNNER_TEMP/raftdb-wasi"
+          cd "$RUNNER_TEMP/raftdb-wasi"
+          curl -fsSL --retry 3 https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz -o sdk.tar.gz
+          echo 'b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4  sdk.tar.gz' | sha256sum -c -
+          tar xzf sdk.tar.gz
+          curl -fsSL --retry 3 https://www.sqlite.org/2026/sqlite-src-3540100.zip -o sqlite.zip
+          python3 -c "import hashlib; assert hashlib.sha3_256(open('sqlite.zip','rb').read()).hexdigest()=='877c6f4996ce7adb368686bce21638de9e3d91534832ad3d9d119037d1bc22ad'"
+          unzip -q sqlite.zip
+          echo "WASI_SDK_PATH=$PWD/wasi-sdk-34.0-x86_64-linux" >> "$GITHUB_ENV"
+          echo "SQLITE_SOURCE=$PWD/sqlite-src-3540100" >> "$GITHUB_ENV"
+      - name: Build the experimental identity WASI guest
+        run: bash build-wasi.sh --identity
+      - name: Install pinned Wasmer release
+        uses: ./.github/actions/wasmer
+      - name: Prepare experimental guest launcher
+        run: chmod +x wasmer-dynamic-guest.sh
+      - name: Verify experimental identity proof and staging in actual Wasmer guests
+        run: |
+          c++ -O2 -std=c++17 -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT native-wasi-sidecar.cpp -pthread -lssl -lcrypto -o "$RUNNER_TEMP/identity-sidecar"
+          c++ -O1 -std=c++17 -DRAFTDB_LINKED_HOST -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT -DRAFTDB_RECOVERY_FAULT_TEST native-raft-runtime.cpp raft-node.cpp query-kernel.cpp -pthread -lsqlite3 -lssl -lcrypto -o "$RUNNER_TEMP/identity-importer"
+          export RAFTDB_RECOVERY_IMPORTER="$RUNNER_TEMP/identity-importer" RAFTDB_RECOVERY_RUNTIME=wasmer
+          export RAFTDB_WASI_RAFT_MODULE="$PWD/wasi-dist/raftdb-raft-identity.wasm" RAFTDB_WASI_GUEST="$PWD/wasmer-dynamic-guest.sh"
+          python3 native-membership-tests.py "$RUNNER_TEMP/identity-sidecar" --identity-experiment --rotation-experiment
+          python3 native-membership-tests.py "$RUNNER_TEMP/identity-sidecar" --identity-experiment --rotation-experiment --enrollment
+  identity-network:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install networking test tools
+        run: sudo apt-get update && sudo apt-get install -y clang libsqlite3-dev libssl-dev nlohmann-json3-dev openssl iproute2
+      - name: Verify cross-namespace DNS, TLS and Raft fault recovery
+        run: |
+          clang++ -O2 -std=c++17 identity-network-peer-test.cpp -pthread -lssl -lcrypto -o /tmp/identity-network-peer-test
+          clang++ -O1 -std=c++17 native-runtime.cpp query-kernel.cpp -lsqlite3 -o /tmp/identity-network-local
+          clang++ -O1 -std=c++17 -DRAFTDB_LINKED_HOST -DRAFTDB_DYNAMIC_MEMBERSHIP -DRAFTDB_IDENTITY_LOG_EXPERIMENT native-raft-runtime.cpp raft-node.cpp query-kernel.cpp -pthread -lsqlite3 -lssl -lcrypto -o /tmp/identity-network-host
+          sudo bash identity-network-namespace-test.sh /tmp/identity-network-peer-test /tmp/identity-network-host /tmp/identity-network-local

@@ -5,7 +5,10 @@ on:
       - 'workflow/**'
       - 'native-raft-runtime.cpp'
       - 'native-runtime.cpp'
-      - 'native-tls-transport.h'
+      - 'native-*.h'
+      - 'query-kernel.cpp'
+      - 'query-aggregate.h'
+      - '.github/actions/wasmer/**'
       - 'raft-node.cpp'
       - 'state-machine.cpp'
       - '.github/workflows/workflow-engine.yml'
@@ -14,7 +17,10 @@ on:
       - 'workflow/**'
       - 'native-raft-runtime.cpp'
       - 'native-runtime.cpp'
-      - 'native-tls-transport.h'
+      - 'native-*.h'
+      - 'query-kernel.cpp'
+      - 'query-aggregate.h'
+      - '.github/actions/wasmer/**'
       - 'raft-node.cpp'
       - 'state-machine.cpp'
       - '.github/workflows/workflow-engine.yml'
@@ -26,7 +32,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y libxml2-dev
+      - run: sudo apt-get update && sudo apt-get install -y libxml2-dev nlohmann-json3-dev
       - run: cmake -S workflow -B build/workflow -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build/workflow --parallel
       - run: ctest --test-dir build/workflow --output-on-failure
@@ -67,11 +73,8 @@ jobs:
         run: |
           mkdir -p build/workflow-wasi
           /tmp/wasi-sdk-34.0-x86_64-linux/bin/clang++ workflow/extension_tests.cpp -std=c++17 -O2 -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false -lunwind -o build/workflow-wasi/extension_tests.wasm
-      - name: Install Wasmer
-        run: |
-          curl -fsSL https://get.wasmer.io -o /tmp/install-wasmer.sh
-          sh /tmp/install-wasmer.sh v7.4.2
-          echo "$HOME/.wasmer/bin" >> "$GITHUB_PATH"
+      - name: Install the database's pinned Wasmer release
+        uses: ./.github/actions/wasmer
       - name: Run WASI module in Wasmer
         run: wasmer run build/workflow-wasi/extension_tests.wasm
       - uses: actions/upload-artifact@v4

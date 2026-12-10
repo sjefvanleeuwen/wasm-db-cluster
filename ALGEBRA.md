@@ -21,6 +21,88 @@ gateway.query(sessionToken,plan,{mode:'interval',from:0,to:100000});
 
 Queries have plan-depth, node-count, result-row and operator-work limits. These are basic safeguards, not a complete resource sandbox. Remaining phase 3 work: temporal foreign-key/coverage constraints at mutation time, richer predicates and SQL null semantics, outer/anti joins, cost-based optimization, indexed pushdown, streaming execution and query-language compilation. Eleven initial algebra tests cover boundaries, joins, interval sets, aggregation, historical revisions, graph traversal and invalid plans.
 
+## Columnar temporal grouping
+
+Use the shared C++ plan operator `columnarGroup` with snapshot and interval queries in the native, Wasmer or unified browser runtime. The authenticated query API applies current row and column policy before grouping historical or current facts. The operator reads the requested revision and valid time and keeps its working state in memory for the duration of the query.
+
+```json
+{
+  "op": "columnarGroup",
+  "input": {"op": "scan", "table": "sales"},
+  "by": ["region"],
+  "measures": [
+    {"fn": "count", "as": "orders"},
+    {"fn": "sum", "field": "amount", "as": "total"}
+  ]
+}
+```
+
+`by` may be empty for a global aggregate. Use up to 16 scalar group fields and 16 measures. Supported measures are `count`, `sum`, `avg`, `min` and `max`. Field-based measures skip nulls. `count` without a field counts rows. Snapshot groups appear in first-input order. Interval results use half-open slices, omit gaps with no input rows and coalesce adjacent equal results. Use `sort` to choose an output order.
+
+The operator accepts up to 50,000 input rows, 10,000 groups and 4 MiB of encoded distinct group keys. An interval group is capped at 10,000 input slices, and results and interval work share the existing query kernel limits.
+
+## Snapshot window functions
+
+The shared C++ `window` operator appends fields to authorized snapshot rows. Give `partitionBy` zero to 16 scalar field names, `orderBy` one to 16 keys in the existing sort format, and `measures` one to 16 unique output aliases.
+
+```json
+{
+  "op": "window",
+  "input": {"op": "scan", "table": "sales"},
+  "partitionBy": ["region"],
+  "orderBy": [{"field": "saleTime", "direction": "asc"}],
+  "measures": [
+    {"fn": "row_number", "as": "sequence"},
+    {"fn": "sum", "field": "amount", "as": "runningTotal"}
+  ]
+}
+```
+
+Ranking supports `row_number`, `rank` and `dense_rank`. Ties follow stable input order for `row_number`. `rank` and `dense_rank` give tied rows the same rank. Aggregate frames leave ranking unchanged. Window ordering controls the calculation and the output retains input order. Use an outer `sort` to order the result.
+
+The default aggregate frame runs from the first row in the partition through the current row. An explicit `frame` has a `unit`, `start` and `end`. For example, `"frame": {"unit":"rows","start":-2,"end":1}` includes two preceding rows, the current row and one following row when those rows exist in the partition.
+
+- `rows` counts ordered rows. `groups` counts groups tied across the full `orderBy` list. Both use integer offsets from −10,000 to 10,000.
+- `range` uses numeric distance in the direction of the sort. A nonzero finite offset requires one numeric or nullable numeric order key. A zero offset includes the current peer group and supports multiple order keys. For a null current key, finite bounds use the null peer group.
+- All three units accept `"unboundedPreceding"` as the start and `"unboundedFollowing"` as the end. Both bounds are inclusive. Frames are clipped to the partition, and a frame can be empty. On an empty frame, `count` returns zero and other aggregates return null.
+
+The operator accepts up to 10,000 input rows and 4 MiB of encoded distinct partition keys. Framed aggregates combine bounded blocks of authorized input. The original running frame preserves left-to-right accumulation.
+
+## Standalone analytical materialized views
+
+The trusted standalone operator can persist a query result from an explicit revision and valid-time context. Use the same commands with the native executable or after the database path in the Wasmer launcher.
+
+| Command after `raftdb-local DB` | Behavior |
+|---|---|
+| `view-refresh-snapshot NAME REV VALID_AT PLAN_JSON` | Build or refresh a snapshot result |
+| `view-refresh NAME REV FROM TO PLAN_JSON` | Build or refresh an interval result, with `null` for an open end |
+| `view-read NAME REV` | Read the materialized result when its source revision matches |
+| `view-drop NAME REV` | Remove the materialization when its source revision matches |
+
+Refresh keeps the plan and valid-time context fixed for a view name and atomically replaces the result at the same or a newer revision. A failed refresh preserves the previous result. To use a different definition, use a new name or drop the existing view explicitly. The database stores up to 128 views and 64 MiB of encoded definitions and results, with at most 4 MiB per result. The materialization does not advance the authoritative revision. Views are available through the standalone trusted operator, outside the browser and authenticated Raft query path.
+
+## Authenticated materialized views
+
+Publish a view definition as a temporal row in `MaterializedView` using the existing authenticated `secWrite` path. Its entity key is the view name. The row contains `tenant` and either a `plan` or a restricted `select` with optional `params`. Grant the intended principals read and history permissions on the definition and the data it queries.
+
+For example, the `sales` definition may have the value below.
+
+```json
+{"tenant":"A","select":"SELECT COUNT(*) AS n, SUM(amount) AS total FROM orders"}
+```
+
+Send a named snapshot query to `POST /v1/execute`. Both coordinates are explicit, so the definition and input data are read at the same transaction revision and valid-time instant.
+
+```json
+{"op":"query","view":"sales","revision":42,"at":1000}
+```
+
+For an interval, replace `at` with `from` and `to`. Use `null` for an open end. One definition must cover the entire requested interval. If the definition changes within that window, query each applicable interval explicitly.
+
+Every request commits the normal read fence. The leader checks current access to the definition and uses the caller's current identity and rules to scope result reuse. When a result is absent, it runs the plan with policies applied to each source scan. A result includes the view name, source revision, rows, and `cacheHit`.
+
+Definitions follow normal Raft replication and snapshots. Each leader holds up to 16 results and 4 MiB of encoded cache data in memory. A name resolves again at its requested revision after failover or restart, and a leader can recompute the result from committed data. Named views are available through the query operation.
+
 
 ## Phase 3 extensions
 Left outer temporal join and anti join preserve unmatched portions of the left interval; outer join requires an explicit list of right-side fields for NULL extension. Comparisons with NULL yield unknown; NOT and boolean combinations preserve three-valued logic, and filtering retains true only. Inner equijoins choose the smaller input as their hash build side; output ordering is unspecified. The conservative plan optimizer removes duplicate coalescing without pushing predicates across authorization boundaries. This is initial cost-aware execution, not a full cost-based optimizer.

@@ -5,10 +5,6 @@
 #include "activity.hpp"
 namespace workflow_replication {
 using namespace raftdb::workflow;
-static bool is_command(Db& db,const std::string& raw){
- Statement q(db.db,"SELECT CASE WHEN json_valid(?) THEN json_extract(?,'$.op') ELSE '' END");
- q.text(1,raw);q.text(2,raw);return q.row()&&q.str(0)=="workflow";
-}
 static void name(const std::string& value){
  if(value.empty()||value.size()>48)throw std::runtime_error("Invalid workflow identifier");
  for(unsigned char c:value)if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='_'||c=='-'))

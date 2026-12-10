@@ -334,7 +334,7 @@ with tempfile.TemporaryDirectory() as d:
             result=call(leader_id,'scheduler-tick 2000')
             return result['accepted'] or None
         sr=until(tick_scheduler)
-        assert sr>=2000000000
+        assert sr>=2000000000 and sr%8==7
         st=until(lambda:all_receipts(sr))['revision']
         for i in nodes:
             assert call(i,f'get workflow_events auto-timer:2 {st} 2000')[0]['value']['to']=='approved'
@@ -349,7 +349,7 @@ with tempfile.TemporaryDirectory() as d:
         wf_submit(807,wf('wall-timer','',0,wall,graph,timer={**timer,'due':wall+200}))
         current=until(leader);assert call(current,'scheduler-on')=={'enabled':True}
         def wall_receipt():
-            return all_receipts(sr2+1)
+            return all_receipts(sr2+8)
         wrev=until(wall_receipt)['revision']
         assert call(current,'scheduler-off')=={'enabled':False}
         for i in nodes:

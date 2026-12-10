@@ -33,8 +33,14 @@ with tempfile.TemporaryDirectory() as d:
         assert c.execute('SELECT recorded_at,logical FROM temporal_transactions ORDER BY tx').fetchall() == [(1000,0),(1000,1),(1000,2)]
         assert c.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
         assert c.execute('SELECT COUNT(*) FROM local_receipts').fetchone()[0] == 3
+        restored = str(Path(d) / 'restored.sqlite')
+        with sqlite3.connect(restored) as backup:
+            c.backup(backup)
+    assert call('latest', path=restored) == 3
+    assert call('get', 'products', 'A', 2, 150, path=restored)[0]['value'] == {'price':85}
+    assert call('delete', 3, 1000, 'products', 'A', 125, 175, path=restored)['revision'] == 3
     foreign = str(Path(d) / 'foreign.sqlite')
     with sqlite3.connect(foreign) as c:
         c.execute('CREATE TABLE other(x)')
     call('init', path=foreign, expected=1)
-    print('PASS: standalone C++ runtime, real cross-process persistence, bitemporal correction/deletion, idempotency, monotonic HLC, reserved relation and foreign database rejection')
+    print('PASS: standalone C++ runtime, cross-process persistence, SQLite backup reopening, bitemporal correction/deletion, idempotency, monotonic HLC, reserved relation and foreign database rejection')

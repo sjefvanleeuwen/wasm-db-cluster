@@ -4,7 +4,7 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
 (async()=>{const browser=await chromium.launch({headless:true});try{
  const page=await browser.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
  await page.route('**/*',route=>route.request().url().startsWith(base)?route.continue():route.abort());
- await page.goto(base);await page.waitForFunction(()=>document.querySelector('#engine')?.textContent==='WASM ONLINE',{},{timeout:30000});
+ await page.goto(base+'reference.html');await page.waitForFunction(()=>document.querySelector('#engine')?.textContent==='WASM ONLINE',{},{timeout:30000});
  await page.locator('#seed').click();await page.waitForFunction(()=>[...document.querySelectorAll('#nodes article')].length===3&&[...document.querySelectorAll('#nodes article')].every(x=>x.textContent.includes('SSD-01'))&&document.querySelector('#sync').textContent==='Equal',{},{timeout:15000});
  await page.locator('#demo').click();await page.waitForFunction(()=>document.querySelector('#status').textContent.startsWith('PASS:'),{},{timeout:30000});
  await page.locator('#temporal-demo').click();await page.waitForFunction(()=>document.querySelector('#tt-output').textContent.includes('PASS: historical knowledge preserved'),{},{timeout:30000});
