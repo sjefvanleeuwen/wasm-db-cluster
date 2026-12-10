@@ -550,14 +550,20 @@ test('exchange analytic flow conditions, loop markers and event-based gateway se
   const apply = () => page.getByRole('button', { name: 'Apply changes' }).click();
   await page.getByRole('button', { name: 'Create BPMN' }).click();
   await addElement(page, 'exclusiveGateway', 'Process_1');
+  await page.locator('[name="gateway-direction"]').selectOption('Diverging');
+  await apply();
   await addElement(page, 'inclusiveGateway', 'Process_1');
   await addElement(page, 'sendTask', 'Process_1');
   await page.locator('[name="loop-kind"]').selectOption('standard');
+  await page.locator('[name="loop-condition"]').fill('$remaining > 0');
+  await page.locator('[name="task-implementation"]').fill('##WebService');
   await page.getByText('Documentation', { exact: true }).click();
   await page.locator('[name="documentation"]').fill('Send confirmation through the order service.');
   await apply();
   await addElement(page, 'receiveTask', 'Process_1');
   await page.locator('[name="loop-kind"]').selectOption('sequential');
+  await page.locator('[name="loop-cardinality"]').fill('$count');
+  await page.locator('[name="loop-completion"]').fill('$finished = true()');
   await apply();
   await addElement(page, 'receiveTask', 'Process_1');
   await addElement(page, 'receiveTask', 'Process_1');
@@ -576,6 +582,10 @@ test('exchange analytic flow conditions, loop markers and event-based gateway se
   await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'receiveTask_1');
   await page.locator('[name="sequence-kind"]').selectOption('default');
   await apply();
+  await page.locator('[data-bpmn-id="exclusiveGateway_1"]').press('Enter');
+  await page.locator('[name="gateway-direction"]').selectOption('Converging');
+  await apply();
+  await page.getByRole('status').filter({ hasText: 'converging gateway cannot have multiple outgoing' }).waitFor();
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'sendTask_1');
   await page.getByRole('status').filter({ hasText: 'to a receive task' }).waitFor();
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'receiveTask_2');
@@ -610,6 +620,8 @@ test('exchange analytic flow conditions, loop markers and event-based gateway se
         flow: [activity('exclusiveGateway_1').default.id, condition.$type, condition.body],
         activities: [send.$type, send.loopCharacteristics.$type, send.documentation[0].text,
           receive.$type, receive.loopCharacteristics.$type, receive.loopCharacteristics.isSequential],
+        authoredDetails: [activity('exclusiveGateway_1').gatewayDirection, send.implementation, send.loopCharacteristics.loopCondition.body,
+          receive.loopCharacteristics.loopCardinality.body, receive.loopCharacteristics.completionCondition.body],
         notation: ['sendTask_1', 'inclusiveGateway_1', 'eventBasedGateway_1'].map(id =>
           registry.getGraphics(id).querySelectorAll('path, circle').length),
         exported: (await viewer.saveXML()).xml
@@ -621,6 +633,7 @@ test('exchange analytic flow conditions, loop markers and event-based gateway se
   assert.deepEqual(evidence.flow, ['sequenceFlow_2', 'bpmn:FormalExpression', expression]);
   assert.deepEqual(evidence.activities, ['bpmn:SendTask', 'bpmn:StandardLoopCharacteristics',
     'Send confirmation through the order service.', 'bpmn:ReceiveTask', 'bpmn:MultiInstanceLoopCharacteristics', true]);
+  assert.deepEqual(evidence.authoredDetails, ['Diverging', '##WebService', '$remaining > 0', '$count', '$finished = true()']);
   assert.ok(evidence.notation.every(count => count > 0));
   await page.locator('#open-file').setInputFiles({
     name: 'analytic-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(evidence.exported)
@@ -851,6 +864,10 @@ test('exchange local XML Schema and WSDL 2.0 references with an editable XPath a
   await page.getByRole('status').filter({ hasText: 'needs both From and To' }).waitFor();
   await from.fill('order:priority/text()');
   await to.fill('order:priority');
+  await page.getByRole('button', { name: 'Add assignment', exact: true }).click();
+  await page.locator('[name="xpath-from-2"]').fill('order:orderId/text()');
+  await page.locator('[name="xpath-to-2"]').fill('order:orderId');
+  await page.locator('[name="xpath-transformation"]').fill('./order:ExpressOrder');
   await apply();
 
   await page.getByRole('button', { name: 'Export folder' }).click();
@@ -877,14 +894,15 @@ test('exchange local XML Schema and WSDL 2.0 references with an editable XPath a
       const task = registry.get('Task_Order').businessObject;
       const data = registry.get('Reference_Order').businessObject.dataObjectRef;
       const [mapping] = task.dataInputAssociations;
-      const [assignment] = mapping.assignment;
       return {
         warnings: warnings.map(warning => warning.message),
         imports: viewer.getDefinitions().imports.map(item => [item.importType, item.location]),
         operation: [task.operationRef.id, task.operationRef.implementationRef, task.operationRef.$parent.implementationRef],
         item: [data.itemSubjectRef.id, data.itemSubjectRef.structureRef],
         endpoints: [mapping.sourceRef[0].id, mapping.targetRef.id],
-        assignment: [assignment.from.body, assignment.to.body, assignment.from.language, assignment.to.language],
+        assignments: mapping.assignment.map(assignment => [assignment.from.body, assignment.to.body,
+          assignment.from.language, assignment.to.language]),
+        transformation: [mapping.transformation.body, mapping.transformation.language],
         exported: (await viewer.saveXML()).xml
       };
     } finally { viewer.destroy(); }
@@ -896,7 +914,11 @@ test('exchange local XML Schema and WSDL 2.0 references with an editable XPath a
   assert.deepEqual(evidence.operation, ['Operation_Expedite', 'svc:expediteOrder', 'svc:OrderOperations']);
   assert.deepEqual(evidence.item, ['itemDefinition_1', 'order:ExpressOrderType']);
   assert.deepEqual(evidence.endpoints, ['Reference_Order', 'Input_Order']);
-  assert.deepEqual(evidence.assignment, ['order:priority/text()', 'order:priority', ...Array(2).fill('http://www.w3.org/1999/XPath')]);
+  const xpath = 'http://www.w3.org/1999/XPath';
+  assert.deepEqual(evidence.assignments, [
+    ['order:priority/text()', 'order:priority', xpath, xpath], ['order:orderId/text()', 'order:orderId', xpath, xpath]
+  ]);
+  assert.deepEqual(evidence.transformation, ['./order:ExpressOrder', xpath]);
   await page.locator('#open-file').setInputFiles({
     name: 'typed-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(evidence.exported)
   });
@@ -905,6 +927,9 @@ test('exchange local XML Schema and WSDL 2.0 references with an editable XPath a
   assert.match(await page.getByRole('status').textContent(), /Task_Order WSDL operation/);
   await page.locator('[data-bpmn-id="Mapping_Order"]').press('Enter');
   assert.equal(await to.inputValue(), 'order:priority');
+  await page.getByRole('button', { name: 'Remove assignment 1' }).click();
+  await apply();
+  assert.equal(await to.inputValue(), 'order:orderId');
 });
 
 test('exchange collaboration conversations, grouped messages and nested participant links', async t => {
