@@ -103,6 +103,14 @@ int main(int argc,char** argv){
    check(!provider.unwrap(tampered,output.value),"Ciphertext tampering was accepted");
    check(record.envelope.nonce==old.envelope.nonce&&record.envelope.tag==old.envelope.tag&&
          record.envelope.ciphertext==old.envelope.ciphertext,"Rewrap changed secret ciphertext");
+  }else if(command=="restore"){
+   Pkcs11KeyProvider provider(module,serial,pin,{"token-1","token-2"},"token-2");
+   const auto rotated=read_record();
+   const auto original=read_record();
+   check(rotated.envelope.key.provider_version=="token-2","Restored record has the wrong active key version");
+   check(original.envelope.key.provider_version=="token-1","Restored record lost its original key version");
+   verify_secret(provider,rotated.envelope);
+   verify_secret(provider,original.envelope);
   }else if(command=="sessions"){
    Pkcs11KeyProvider first(module,serial,pin,{"token-1"},"token-1");
    Pkcs11KeyProvider second(module,serial,pin,{"token-1"},"token-1");
