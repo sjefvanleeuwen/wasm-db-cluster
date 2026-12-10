@@ -188,6 +188,7 @@ const BpmnEditorAuthoring = (() => {
 
   function palette(document, diagramIndex) {
     const { scope } = diagramScope(document, diagramIndex);
+    if (local(scope, 'globalConversation')) return [['participant', types.participant]];
     if (isCollaboration(scope)) return Object.entries(types);
     if (local(scope, 'process') || local(scope, 'subProcess')) return Object.entries(types).filter(([type]) =>
       type !== 'participant' && !conversations.has(type));
@@ -669,6 +670,9 @@ const BpmnEditorAuthoring = (() => {
       } else if (node.namespaceURI === MODEL) {
         const target = removableReferences.has(node.localName) && resolve(document, node, node.textContent);
         if (removed.has(target)) cleanup.push(node);
+        if (['innerParticipantRef', 'outerParticipantRef'].includes(node.localName) &&
+            removed.has(resolve(document, node, node.textContent)) && !membership.includes(node.parentElement))
+          throw new Error('A call conversation mapping still references this participant.');
         for (const { localName, namespaceURI, value } of node.attributes) {
           if (namespaceURI || !dependentReferences.has(localName) || !removed.has(resolve(document, node, value))) continue;
           if (localName === 'default') cleanup.push(node.getAttributeNode(localName));
@@ -716,6 +720,10 @@ const BpmnEditorAuthoring = (() => {
         if (message && ['sourceRef', 'targetRef'].some(key =>
           participantFor(document, collaboration, readRef(document, message, key)) === participant)) cleanup.push(reference);
       }
+      for (const association of children(node, MODEL, 'participantAssociation')) {
+        const outer = child(association, MODEL, 'outerParticipantRef');
+        if (outer && resolve(document, outer, outer.textContent) === participant) cleanup.push(association);
+      }
     }
     return cleanup;
   }
@@ -731,10 +739,13 @@ const BpmnEditorAuthoring = (() => {
 
   function verifyCalledCollaboration(document, documents, conversation, value) {
     const normalized = value.trim();
-    if (!normalized || normalized === attribute(conversation, 'calledCollaborationRef')) return normalized;
-    const target = resolveImported(document, documents, conversation, normalized);
-    if (!isCollaboration(target) || target === conversationCollaboration(conversation))
+    if (normalized === attribute(conversation, 'calledCollaborationRef')) return normalized;
+    const target = normalized && resolveImported(document, documents, conversation, normalized);
+    if (normalized && (!isCollaboration(target) || target === conversationCollaboration(conversation)))
       throw new Error('Enter another collaboration or global conversation ID or QName from the bundle.');
+    const previous = resolveImported(document, documents, conversation, attribute(conversation, 'calledCollaborationRef'));
+    if (previous !== target && children(conversation, MODEL, 'participantAssociation').length)
+      throw new Error('Remove the existing participant mappings before changing the called collaboration.');
     return normalized;
   }
 
@@ -871,5 +882,7 @@ const BpmnEditorAuthoring = (() => {
     setSequenceProperties, verifyEventGateway, setEventGateway, messages, setMessage, isActivity: model => activities.has(model?.localName),
     loopType, setLoop, setDocumentation, isConversation, incompleteConversations, verifyCalledCollaboration,
     availableConversationMessages, selectedConversationMessages: (document, node) => conversationMembers(document, node, 'messageFlowRef'),
-    setConversationMessages, addActivityPort: (document, activity, output) => dataPort(document, activity, output).port };
+    setConversationMessages, addActivityPort: (document, activity, output) => dataPort(document, activity, output).port,
+    conversationMembers, addRootDeclaration: (document, type, attributes) => addModel(document, document.xml.documentElement, type, attributes),
+    makeId };
 })();

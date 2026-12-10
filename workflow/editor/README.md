@@ -19,7 +19,7 @@ The Analytic palette adds send and receive tasks, inclusive and event-based gate
 
 **Open folder** also loads `.xsd`, `.wsdl` and `.wsdl2` assets. The service task inspector shows the resolved WSDL binding and accepts an existing BPMN operation by ID or QName. **Bind from local WSDL 2.0** creates the BPMN declarations and initial task I/O for a selected operation. Data object and store reference properties can select XML Schema types by QName. On a data association, **XPath assignment** edits its first `from` and `to` expressions. Folder export keeps the external files and their relative paths. [Common Executable modeling coverage](MODELING-COVERAGE.md#w85-common-executable-modeling)
 
-In a collaboration, create a **Conversation**, **Sub-conversation** or **Call conversation** and use **Conversation link** to connect it to participating pools or their interaction nodes. Select message flows to group within an atomic or sub-conversation. A call conversation can name another collaboration or a global conversation by ID or QName. [Conversation modeling coverage](MODELING-COVERAGE.md#w86-full-process-modeling)
+In a collaboration, create a **Conversation**, **Sub-conversation** or **Call conversation** and use **Conversation link** to connect it to participating pools or their interaction nodes. Select and apply message flows to group within an atomic or sub-conversation. For grouped named messages, **Add correlation key** defines a shared XPath extraction. A call conversation can name another collaboration or a global conversation by ID or QName, then associate its participants using **Participant mappings**. [Conversation modeling coverage](MODELING-COVERAGE.md#w86-full-process-modeling)
 
 ## Browser and interchange tests
 

@@ -11,6 +11,7 @@ const routes = new Map([
   ['/editor.html', ['editor.html', 'text/html']],
   ['/editor.js', ['editor.js', 'text/javascript']],
   ['/authoring.js', ['authoring.js', 'text/javascript']],
+  ['/conversations.js', ['conversations.js', 'text/javascript']],
   ['/document.js', ['document.js', 'text/javascript']],
   ['/events.js', ['events.js', 'text/javascript']],
   ['/executable.js', ['executable.js', 'text/javascript']],
@@ -927,6 +928,8 @@ test('exchange collaboration conversations, grouped messages and nested particip
   await page.getByText('Connect elements', { exact: true }).click();
   await connect(page, 'messageFlow', 'sendTask_1', 'receiveTask_1');
   await page.locator('[name="label"]').fill('Design feedback');
+  await page.locator('[name="message"]').selectOption('?new');
+  await page.locator('[name="message-name"]').fill('Design feedback payload');
   await apply();
   await connect(page, 'conversationLink', 'participant_1', 'participant_2');
   await page.getByRole('status').filter({ hasText: 'link' }).filter({ hasText: 'connect a conversation' }).waitFor();
@@ -935,6 +938,10 @@ test('exchange collaboration conversations, grouped messages and nested particip
   await page.locator('[data-bpmn-id="conversation_1"]').press('Enter');
   await page.locator('[name="conversation-messages"]').selectOption('messageFlow_1');
   await apply();
+  await page.locator('[name="correlation-name"]').fill('Design identifier');
+  await page.locator('[name="correlation-xpath"]').fill('designId/text()');
+  await page.getByRole('button', { name: 'Add correlation key' }).click();
+  assert.match(await page.locator('#correlation-keys').textContent(), /Design identifier/);
   await connect(page, 'conversationLink', 'participant_1', 'subConversation_1');
   await connect(page, 'conversationLink', 'participant_2', 'subConversation_1');
   await addElement(page, 'conversation', 'subConversation_1');
@@ -952,6 +959,12 @@ test('exchange collaboration conversations, grouped messages and nested particip
     .find(property => property.name === 'messageFlowRefs');
   // Semantic.xsd spells the XML child of tConversationNode in the singular.
   messageReference.name = 'messageFlowRef';
+  // Semantic.xsd declares the two ParticipantAssociation references as child elements.
+  for (const property of descriptor.types.find(type => type.name === 'ParticipantAssociation').properties) delete property.isAttr;
+  const messagePath = descriptor.types.find(type => type.name === 'CorrelationPropertyRetrievalExpression').properties
+    .find(property => property.name === 'messagePath');
+  // The concrete expression still uses the property tag in Semantic.xsd.
+  messagePath.xml = { serialize: 'property' };
   const moddle = new BpmnModdle({ bpmn: descriptor });
   const { rootElement: definitions, warnings } = await moddle.fromXML(xml);
   const collaboration = definitions.rootElements.find(element => element.$type === 'bpmn:Collaboration');
@@ -959,6 +972,10 @@ test('exchange collaboration conversations, grouped messages and nested particip
   assert.deepEqual(warnings, []);
   assert.deepEqual([atomic.name, ...atomic.participantRef.map(party => party.id), ...atomic.messageFlowRef.map(flow => flow.id)],
     ['Design exchange', 'participant_1', 'participant_2', 'messageFlow_1']);
+  const [key] = atomic.correlationKeys;
+  const [retrieval] = key.correlationPropertyRef[0].correlationPropertyRetrievalExpression;
+  assert.deepEqual([key.name, retrieval.messageRef.id, retrieval.messagePath.body, retrieval.messagePath.language],
+    ['Design identifier', 'message_1', 'designId/text()', 'http://www.w3.org/1999/XPath']);
   assert.deepEqual(compound.conversationNodes.map(node => [node.id, ...node.participantRef.map(party => party.id)]),
     [['conversation_2', 'participant_1', 'participant_2']]);
   assert.deepEqual(collaboration.conversationLinks.map(link => [link.sourceRef.id, link.targetRef.id]), [
@@ -986,6 +1003,15 @@ test('exchange collaboration conversations, grouped messages and nested particip
   await page.locator('[name="called-collaboration"]').fill('Reusable_1');
   await apply();
   assert.match(await page.getByRole('status').textContent(), /Edited conversation-export\.bpmn/);
+  assert.equal(await page.locator('[data-bpmn-id="callConversation_1"] .conversation-marker').count(), 0);
+  await connect(page, 'conversationLink', 'participant_1', 'callConversation_1');
+  await connect(page, 'conversationLink', 'participant_2', 'callConversation_1');
+  await page.locator('[data-bpmn-id="callConversation_1"]').press('Enter');
+  await page.locator('[name="inner-participant"]').selectOption('Role_Design');
+  await page.locator('[name="outer-participant"]').selectOption('participant_1');
+  await page.getByRole('button', { name: 'Add participant mapping' }).click();
+  assert.match(await page.locator('#participant-mappings').textContent(), /Design role → Designer/);
+  assert.equal(await page.locator('[data-bpmn-id="conversationLink_7"] .label').textContent(), 'Design role');
   await page.locator('[data-bpmn-id="conversationLink_1"]').press('Enter');
   await page.getByRole('button', { name: 'Delete element' }).click();
   const edited = await download(page);
@@ -994,8 +1020,16 @@ test('exchange collaboration conversations, grouped messages and nested particip
   const [rewrittenAtomic, , call] = rewritten.rootElements.find(element => element.$type === 'bpmn:Collaboration').conversations;
   assert.deepEqual(remaining, []);
   assert.equal(call.calledCollaborationRef.id, 'Reusable_1');
+  assert.deepEqual(call.participantAssociations.map(pair => [pair.innerParticipantRef.id, pair.outerParticipantRef.id]),
+    [['Role_Design', 'participant_1']]);
   assert.deepEqual(rewrittenAtomic.participantRef.map(party => party.id), ['participant_2']);
   assert.deepEqual(rewrittenAtomic.messageFlowRef ?? [], []);
+  await page.locator('#new-type').selectOption('globalConversation');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await page.locator('#document option:checked').filter({ hasText: 'globalConversation.bpmn' }).waitFor({ state: 'attached' });
+  assert.deepEqual(await page.locator('#shape-kind option').allTextContents(), ['Pool']);
+  await addElement(page, 'participant');
+  assert.equal(await page.locator('[name="process"]').isVisible(), false);
 });
 
 test('create reusable BPMN service, message and item bindings from a local WSDL 2.0 operation', async t => {
