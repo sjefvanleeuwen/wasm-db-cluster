@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<wsdl:description xmlns:wsdl="http://www.w3.org/ns/wsdl" xmlns:xs="http://www.w3.org/2001/XMLSchema"
+                  xmlns:order="urn:raftdb:fixture:order-types" targetNamespace="urn:raftdb:fixture:order-service">
+  <wsdl:types>
+    <xs:import namespace="urn:raftdb:fixture:order-types" schemaLocation="../types/order.xsd"/>
+  </wsdl:types>
+  <wsdl:interface name="OrderOperations">
+    <wsdl:operation name="checkOrder" pattern="http://www.w3.org/ns/wsdl/in-only">
+      <wsdl:input messageLabel="In" element="order:Order"/>
+    </wsdl:operation>
+    <wsdl:operation name="expediteOrder" pattern="http://www.w3.org/ns/wsdl/in-only">
+      <wsdl:input messageLabel="In" element="order:ExpressOrder"/>
+    </wsdl:operation>
+  </wsdl:interface>
+</wsdl:description>

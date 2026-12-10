@@ -13,6 +13,7 @@ const routes = new Map([
   ['/authoring.js', ['authoring.js', 'text/javascript']],
   ['/document.js', ['document.js', 'text/javascript']],
   ['/events.js', ['events.js', 'text/javascript']],
+  ['/executable.js', ['executable.js', 'text/javascript']],
   ['/editor.css', ['editor.css', 'text/css']],
   ['/viewer.js', [require.resolve('bpmn-js/dist/bpmn-viewer.development.js'), 'text/javascript']]
 ]);
@@ -813,4 +814,94 @@ test('edit and exchange the MIWG A.3.0 boundary exception-flow reference', async
   await page.locator('#document option:checked').filter({ hasText: 'boundary-reference-export.bpmn' }).waitFor({ state: 'attached' });
   assert.equal(await boundary.locator('.label').textContent(), 'Review new instructions');
   assert.equal(await boundary.locator('.shape.non-interrupting').count(), 1);
+});
+
+test('exchange local XML Schema and WSDL 2.0 references with an editable XPath assignment', async t => {
+  const page = await openEditor(t, true);
+  const fixture = path.join(__dirname, 'fixtures', 'typed-service');
+  await page.locator('#open-folder').setInputFiles(fixture);
+  await page.locator('#document option:checked').filter({ hasText: 'order.bpmn' }).waitFor({ state: 'attached' });
+  assert.match(await page.getByRole('status').textContent(), /order\.bpmn · \d+ diagram elements/);
+  await page.locator('[data-bpmn-id="Task_Order"]').press('Enter');
+  const apply = () => page.getByRole('button', { name: 'Apply changes' }).click();
+  const operation = page.locator('[name="service-operation"]');
+  assert.equal(await operation.inputValue(), 'Operation_Check');
+  assert.equal(await page.locator('#service-binding').textContent(), 'services/order.wsdl · OrderOperations / checkOrder');
+  await operation.fill('Operation_NotDefined');
+  await apply();
+  await page.getByRole('status').filter({ hasText: 'resolved in an imported WSDL' }).waitFor();
+  await operation.fill('Operation_Expedite');
+  await apply();
+  assert.equal(await page.locator('#service-binding').textContent(), 'services/order.wsdl · OrderOperations / expediteOrder');
+  await page.locator('[data-bpmn-id="Reference_Order"]').press('Enter');
+  const schema = page.locator('[name="schema-type"]');
+  assert.equal(await schema.inputValue(), 'order:OrderType');
+  await schema.fill('order:NoSuchOrder');
+  await apply();
+  await page.getByRole('status').filter({ hasText: 'declared XML Schema' }).waitFor();
+  await schema.fill('order:ExpressOrderType');
+  await apply();
+  await page.locator('[data-bpmn-id="Mapping_Order"]').press('Enter');
+  const from = page.locator('[name="xpath-from"]');
+  const to = page.locator('[name="xpath-to"]');
+  assert.equal(await from.inputValue(), 'order:orderId/text()');
+  await to.fill('');
+  await apply();
+  await page.getByRole('status').filter({ hasText: 'needs both From and To' }).waitFor();
+  await from.fill('order:priority/text()');
+  await to.fill('order:priority');
+  await apply();
+
+  await page.getByRole('button', { name: 'Export folder' }).click();
+  await page.getByRole('status').filter({ hasText: 'Exported 3 bundle files.' }).waitFor();
+  const bundle = await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const bytes = async (directory, name) => (await (await directory.getFileHandle(name)).getFile()).text();
+    return {
+      xml: await bytes(root, 'order.bpmn'),
+      schema: await bytes(await root.getDirectoryHandle('types'), 'order.xsd'),
+      service: await bytes(await root.getDirectoryHandle('services'), 'order.wsdl')
+    };
+  });
+  assert.equal(bundle.schema, await fs.readFile(path.join(fixture, 'types', 'order.xsd'), 'utf8'));
+  assert.equal(bundle.service, await fs.readFile(path.join(fixture, 'services', 'order.wsdl'), 'utf8'));
+
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent`);
+  const evidence = await independent.evaluate(async xml => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      const { warnings } = await viewer.importXML(xml);
+      const registry = viewer.get('elementRegistry');
+      const task = registry.get('Task_Order').businessObject;
+      const data = registry.get('Reference_Order').businessObject.dataObjectRef;
+      const [mapping] = task.dataInputAssociations;
+      const [assignment] = mapping.assignment;
+      return {
+        warnings: warnings.map(warning => warning.message),
+        imports: viewer.getDefinitions().imports.map(item => [item.importType, item.location]),
+        operation: [task.operationRef.id, task.operationRef.implementationRef, task.operationRef.$parent.implementationRef],
+        item: [data.itemSubjectRef.id, data.itemSubjectRef.structureRef],
+        endpoints: [mapping.sourceRef[0].id, mapping.targetRef.id],
+        assignment: [assignment.from.body, assignment.to.body, assignment.from.language, assignment.to.language],
+        exported: (await viewer.saveXML()).xml
+      };
+    } finally { viewer.destroy(); }
+  }, bundle.xml);
+  assert.deepEqual(evidence.warnings, []);
+  assert.deepEqual(evidence.imports, [
+    ['http://www.w3.org/2001/XMLSchema', 'types/order.xsd'], ['http://www.w3.org/TR/wsdl20/', 'services/order.wsdl']
+  ]);
+  assert.deepEqual(evidence.operation, ['Operation_Expedite', 'svc:expediteOrder', 'svc:OrderOperations']);
+  assert.deepEqual(evidence.item, ['itemDefinition_1', 'order:ExpressOrderType']);
+  assert.deepEqual(evidence.endpoints, ['Reference_Order', 'Input_Order']);
+  assert.deepEqual(evidence.assignment, ['order:priority/text()', 'order:priority', ...Array(2).fill('http://www.w3.org/1999/XPath')]);
+  await page.locator('#open-file').setInputFiles({
+    name: 'typed-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(evidence.exported)
+  });
+  await page.locator('#document option:checked').filter({ hasText: 'typed-export.bpmn' }).waitFor({ state: 'attached' });
+  assert.match(await page.getByRole('status').textContent(), /Missing local imports:/);
+  assert.match(await page.getByRole('status').textContent(), /Task_Order WSDL operation/);
+  await page.locator('[data-bpmn-id="Mapping_Order"]').press('Enter');
+  assert.equal(await to.inputValue(), 'order:priority');
 });

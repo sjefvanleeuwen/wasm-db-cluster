@@ -39,11 +39,21 @@ Covered attributes refer to XML authoring or editing through the browser, plus i
 
 [Table 2.2](https://www.omg.org/spec/BPMN/2.0.2/PDF#page=34) · [Chromium authoring and interchange tests](editor.test.cjs)
 
+## W8.5 Common Executable modeling
+
+| Tables 2.3–2.4 requirement | Implementation and evidence | Remaining coverage |
+|---|---|---|
+| XML Schema types and item definitions | Open and export a local BPMN bundle with explicitly imported XML Schemas. Resolve declared types and element QNames and set a data object's or store reference's item definition through the editor. Chromium checks an edited type in a WSDL-backed model exchanged through bpmn-js, and verifies unchanged schema bytes and paths. | Schema includes, transitive type resolution, type projection to all I/O and process declarations, and collection checks. |
+| WSDL service interfaces and operations | The service task inspector resolves a BPMN operation through its interface and input message to an explicitly imported local WSDL interface and operation. It changes the task binding to another resolved operation. Chromium exercises WSDL 2.0 with a handwritten service bundle, edits the binding, and tests both missing and invalid references. | Author interface and operation declarations from WSDL; separate WSDL 1.1 evidence; additional descriptors, bindings and message typing. |
+| XPath data access and assignments | Edit the first `from` and `to` XPath assignment for a data association. Chromium exchanges both expressions, their language, and their data endpoints via bpmn-js. | Multiple assignment authoring, transformations, and XPath-specific support across all applicable expression fields. Runtime evaluation belongs to the execution milestones. |
+| Process elements and supporting classes | Prior Descriptive and Analytic increments cover an initial subset of tasks, subprocesses, gateways, events and I/O structures. | Process-specific constraints, gateway directions, user-task rendering and resources, executable loop details, event I/O, and complete matrix evidence. |
+
+[Tables 2.3–2.4, BPMN imports, and data access](https://www.omg.org/spec/BPMN/2.0.2/PDF#page=36) · [Chromium tests](editor.test.cjs) · [Typed service fixture](fixtures/typed-service)
+
 ## Following checkpoints
 
 | Checkpoint | Coverage status |
 |---|---|
-| W8.5 Common Executable | Tables 2.3 and 2.4 remain open. Track process structure, event and activity attributes, input/output and assignments, service bindings via WSDL, XML Schema types and XPath data access. |
 | W8.6 Full Process Modeling | Clause 2.2.1 and corresponding model and DI clauses remain open. Track processes, advanced collaboration and conversation elements, and independent exchange. |
 
 [Tables 2.2–2.4](https://www.omg.org/spec/BPMN/2.0.2/PDF#page=34) · [Process Modeling conformance](https://www.omg.org/spec/BPMN/2.0.2/PDF#page=32)

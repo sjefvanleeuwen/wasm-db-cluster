@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="editor.css">
   <script defer src="document.js"></script>
   <script defer src="events.js"></script>
+  <script defer src="executable.js"></script>
   <script defer src="authoring.js"></script>
   <script defer src="editor.js"></script>
 </head>
@@ -81,6 +82,9 @@
         <label id="process-link" hidden>Pool process <select name="process"></select></label>
         <label id="call-link" hidden>Called element <input name="called-element"></label>
         <label id="object-name" hidden>Data object name <input name="object-name"></label>
+        <label id="schema-type" hidden>XML Schema type or element QName <input name="schema-type"></label>
+        <label id="service-operation" hidden>Service operation <input name="service-operation"></label>
+        <p id="service-binding" class="under-field" hidden></p>
         <label id="store-link" hidden>Data store <select name="store"></select></label>
         <label id="message-link" hidden>Message <select name="message"></select></label>
         <label id="message-name" hidden>Message name <input name="message-name"></label>
@@ -125,6 +129,11 @@
           <legend>Route waypoints</legend>
           <div id="waypoints"></div>
           <button type="button" id="add-waypoint">Add bend</button>
+        </fieldset>
+        <fieldset id="xpath-fields" hidden>
+          <legend>XPath assignment</legend>
+          <label>From <textarea name="xpath-from" rows="2"></textarea></label>
+          <label>To <textarea name="xpath-to" rows="2"></textarea></label>
         </fieldset>
         <fieldset>
           <legend>Label bounds</legend>

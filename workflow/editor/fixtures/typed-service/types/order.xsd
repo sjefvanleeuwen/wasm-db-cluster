@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:order="urn:raftdb:fixture:order-types"
+           targetNamespace="urn:raftdb:fixture:order-types" elementFormDefault="qualified">
+  <xs:complexType name="OrderType">
+    <xs:sequence><xs:element name="orderId" type="xs:string"/></xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="ExpressOrderType">
+    <xs:complexContent>
+      <xs:extension base="order:OrderType">
+        <xs:sequence><xs:element name="priority" type="xs:positiveInteger"/></xs:sequence>
+      </xs:extension>
+    </xs:complexContent>
+  </xs:complexType>
+  <xs:element name="Order" type="order:OrderType"/>
+  <xs:element name="ExpressOrder" type="order:ExpressOrderType"/>
+</xs:schema>
