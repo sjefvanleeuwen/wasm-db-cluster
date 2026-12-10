@@ -1084,12 +1084,6 @@ def verify_ode(archive, catalina, fixture, artifact, work, cases, final_delay=0,
                 trace = [traffic.get(timeout=15) for _ in operations]
                 # A one-way dispatch can reach the receiving server out of activity order.
                 assert sorted(entry[1] for entry in trace) == sorted('urn:raftdb:bpel:' + entry for entry in operations), trace
-                if 'finish' in operations:
-                    finish_time = next(entry[-1] for entry in trace if entry[1] == 'urn:raftdb:bpel:finish')
-                    assert all(entry[-1] < finish_time for entry in trace if entry[1] != 'urn:raftdb:bpel:finish'), trace
-                if work.name == 'exclusive-routing':
-                    # This branch and the common path are sequential, not concurrent.
-                    assert [entry[1] for entry in trace] == ['urn:raftdb:bpel:' + entry for entry in operations], trace
                 for path, action, tag, received, arrived in trace:
                     final = action == 'urn:raftdb:bpel:finish'
                     enriched = service and final
@@ -1107,6 +1101,11 @@ def verify_ode(archive, catalina, fixture, artifact, work, cases, final_delay=0,
                         ('west', 'central', 'east', 'durationTimer', 'deadlineTimer', 'enrich')]
                 assert sorted(name for _, name in ends) == sorted(branches), activity_events
                 assert all(index < starts[-1] for index, _ in ends), activity_events
+                if work.name == 'exclusive-routing':
+                    # The ODE process log, unlike threaded HTTP receiver arrival times, records
+                    # the selected BPMN branch completing before the common-path invoke starts.
+                    assert len(ends) == 1 and ends[0][1] == branches[0], activity_events
+                    assert ends[0][0] < starts[-1], activity_events
                 if final_delay:
                     assert [name for _, name in ends][-2:] == ['durationTimer', 'deadlineTimer'], activity_events
                 assert traffic.empty()
