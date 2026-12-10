@@ -340,7 +340,7 @@ const BpmnEditorAuthoring = (() => {
       const last = entries.filter(entry => local(entry.model, 'participant'))
         .reduce((bottom, entry) => {
           const box = bounds(entry.geometry);
-          return Math.max(bottom, box.y + box.height + 54);
+          return Math.max(bottom, box.y + box.height + 92);
         }, 42);
       setNumbers(shape.appendChild(create(shape, DC, 'dc', 'Bounds')), { x: 42, y: last, width, height });
       changed(document);
@@ -871,5 +871,5 @@ const BpmnEditorAuthoring = (() => {
     setSequenceProperties, verifyEventGateway, setEventGateway, messages, setMessage, isActivity: model => activities.has(model?.localName),
     loopType, setLoop, setDocumentation, isConversation, incompleteConversations, verifyCalledCollaboration,
     availableConversationMessages, selectedConversationMessages: (document, node) => conversationMembers(document, node, 'messageFlowRef'),
-    setConversationMessages };
+    setConversationMessages, addActivityPort: (document, activity, output) => dataPort(document, activity, output).port };
 })();

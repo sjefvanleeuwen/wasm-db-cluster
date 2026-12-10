@@ -11,5 +11,9 @@
     <wsdl:operation name="expediteOrder" pattern="http://www.w3.org/ns/wsdl/in-only">
       <wsdl:input messageLabel="In" element="order:ExpressOrder"/>
     </wsdl:operation>
+    <wsdl:operation name="amendOrder" pattern="http://www.w3.org/ns/wsdl/in-out">
+      <wsdl:input messageLabel="In" element="order:Order"/>
+      <wsdl:output messageLabel="Out" element="order:ExpressOrder"/>
+    </wsdl:operation>
   </wsdl:interface>
 </wsdl:description>

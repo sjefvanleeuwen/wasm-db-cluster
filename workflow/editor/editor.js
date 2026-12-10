@@ -438,6 +438,10 @@
       control('service-operation').hidden = !service;
       field('service-operation').value = service ? documentModel.attribute(entry.model, 'operationRef') : '';
       refreshServiceBinding();
+      const bindings = service ? executable.availableWsdlOperations(documents) : [];
+      control('wsdl-operation').hidden = !bindings.length;
+      if (service) field('wsdl-operation').replaceChildren(option('', 'Keep BPMN operation'),
+        ...bindings.map(binding => option(binding.key, binding.label)));
       const dataAssociation = documentModel.isDataAssociation(entry.model);
       control('xpath-fields').hidden = !dataAssociation;
       const mapping = dataAssociation ? executable.assignment(entry.model) : {};
@@ -828,6 +832,7 @@
       const typed = object?.localName === 'dataObject' ? object : entry.model.localName === 'dataStoreReference' ? entry.model : null;
       const structure = field('schema-type').value.trim();
       const operation = field('service-operation').value.trim();
+      const wsdl = field('wsdl-operation').value;
       const from = field('xpath-from').value;
       const to = field('xpath-to').value;
       const [gatewayType, instantiate] = [field('event-gateway-type').value, field('gateway-instantiation').checked];
@@ -839,8 +844,9 @@
       if (eventGateway) authoring.verifyEventGateway(current, entry.model, gatewayType, instantiate);
       if (eventProperties.definition) events.verifyProperties(current, documents, eventProperties, eventChanges);
       const typeChanged = typed && executable.validateType(current, documents, typed, structure);
-      const serviceChanged = entry.model.localName === 'serviceTask' &&
-        executable.validateService(current, documents, entry.model, operation);
+      const service = entry.model.localName === 'serviceTask';
+      const newBinding = service && wsdl ? executable.verifyNewService(documents, wsdl) : null;
+      const serviceChanged = service && !newBinding && executable.validateService(current, documents, entry.model, operation);
       const assignmentChanged = documentModel.isDataAssociation(entry.model) && executable.validateAssignment(entry.model, from, to);
       if (entry.kind === 'shape') {
         const previous = documentModel.bounds(entry.geometry);
@@ -893,6 +899,7 @@
       if (eventProperties.definition) events.setProperties(eventProperties, eventChanges);
       if (typeChanged) executable.setType(current, typed, structure);
       if (serviceChanged) executable.setService(entry.model, operation);
+      if (newBinding) executable.createServiceBinding(current, documents, entry.model, newBinding);
       if (assignmentChanged) executable.setAssignment(entry.model, from, to);
       authoring.setDocumentation(entry.model, field('documentation').value);
       if (pool) {
