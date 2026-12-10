@@ -269,6 +269,7 @@ static int execute(Host& host){
  plan["publisher"]=actor;plan["schemaRevision"]=host.revision;
  store(host,active,key(plan,"catalog"),plan);
  store(host,adoptions,version_key(plan),plan);
+ native_ontology_dependencies::schema_adopted(host,plan);
  return 0;
 }
 static J read(Db& db,const J& body,I rev,I at){

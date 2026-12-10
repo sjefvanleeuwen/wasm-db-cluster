@@ -270,7 +270,8 @@ static void install_application(Db& db,const Snapshot& snap){
     db.scalar("SELECT COUNT(*) FROM temporal_transactions WHERE tx<1 OR request_id<1 OR recorded_at NOT BETWEEN -8640000000000000 AND 8640000000000000 OR logical>9007199254740991")||
     db.scalar("SELECT COUNT(*) FROM local_receipts r LEFT JOIN temporal_transactions t ON t.tx=r.log_index AND t.request_id=r.request_id WHERE t.tx IS NULL OR r.outcome NOT IN ('applied','rejected: authorization denied','rejected: security already initialized','rejected: temporal referential integrity','rejected: mixed managed and generic writes','rejected: idempotency key conflict','rejected: stale SQL snapshot','rejected: temporal SQL schema or constraint violation','rejected: use temporal SQL for managed relations','rejected: missing item or quantity out of range','rejected: invalid transfer',"
       "'rejected: ontology catalog conflict','rejected: ontology draft not validated','rejected: ontology draft not reviewed','rejected: incomplete ontology draft','rejected: invalid ontology definition',"
-      "'rejected: ontology schema conflict','rejected: invalid ontology schema','rejected: ontology schema constraint')")||
+      "'rejected: ontology schema conflict','rejected: invalid ontology schema','rejected: ontology schema constraint',"
+      "'rejected: ontology dependency conflict','rejected: ontology dependency limit')")||
     db.scalar("SELECT COUNT(*) FROM temporal_transactions t LEFT JOIN local_receipts r ON r.log_index=t.tx AND r.request_id=t.request_id WHERE r.request_id IS NULL")||
     db.scalar("SELECT COUNT(*) FROM temporal_versions v LEFT JOIN temporal_transactions a ON a.tx=v.tx_from LEFT JOIN temporal_transactions b ON b.tx=v.tx_to WHERE a.tx IS NULL OR (v.tx_to IS NOT NULL AND b.tx IS NULL) OR v.valid_from NOT BETWEEN -8640000000000000 AND 8640000000000000 OR (v.valid_to IS NOT NULL AND v.valid_to NOT BETWEEN -8640000000000000 AND 8640000000000000) OR NOT json_valid(v.value_json)")||
     db.scalar("SELECT COUNT(*) FROM temporal_versions WHERE json_type(value_json)!='object'"))
@@ -1065,7 +1066,8 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
   const bool catalogLookup=native_ontology::lookup(op);
   const bool schemaLookup=native_ontology_schema::lookup(op);
   const bool assertionLookup=native_ontology_assertions::lookup(op);
-  bool reading=op=="query"||op=="export"||catalogLookup||schemaLookup||assertionLookup;
+  const bool dependencyLookup=native_ontology_dependencies::lookup(op);
+  bool reading=op=="query"||op=="export"||catalogLookup||schemaLookup||assertionLookup||dependencyLookup;
   if(b.contains("actor")||b.contains("ts")||b.contains("lc"))throw std::runtime_error("Reserved field");
   J cmd={{"actor",actor},{"ts",ts}};
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
@@ -1083,6 +1085,7 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
    if(catalogLookup)b=native_ontology::lookup_body(b);
    else if(schemaLookup)b=native_ontology_schema::lookup_body(b);
    else if(assertionLookup)b=native_ontology_assertions::lookup_body(b);
+   else if(dependencyLookup)b=native_ontology_dependencies::lookup_body(b);
    else if(b.contains("view")){
     const bool snapshot=b.size()==4&&b.contains("at");
     const bool interval=b.size()==5&&b.contains("from")&&b.contains("to");
@@ -1093,9 +1096,11 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
    if(b.contains("select"))b["plan"]=native_select::compile(b.at("select").get<std::string>(),b.value("params",J::array()));
   }else{
    if(op!="secWrite"&&op!="secIdentity"&&op!="secPolicy"&&op!="secConstraint"&&
-      !native_ontology::mutation(op)&&!native_ontology_schema::mutation(op)&&!native_ontology_assertions::mutation(op))
+      !native_ontology::mutation(op)&&!native_ontology_schema::mutation(op)&&!native_ontology_assertions::mutation(op)&&
+      !native_ontology_dependencies::mutation(op))
     throw std::runtime_error("Unsupported operation");
    cmd=b;cmd["actor"]=actor;cmd["ts"]=ts;if(!cmd.contains("ik"))throw std::runtime_error("Idempotency key required");
+   if(native_ontology_dependencies::mutation(op))cmd=native_ontology_dependencies::wire_command(cmd);
   }
   auto raw=cmd.dump();int id=client_id();parse(node->db,id,raw);
   std::memcpy(reinterpret_cast<void*>(command_ptr()),raw.data(),raw.size());
@@ -1179,6 +1184,13 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
  try{
   native_domain::Policy policy(node->db,rev,at,p.actor);if(!policy.present())return client_error(403,"Authorization denied");
   auto& b=p.body;
+  if(native_ontology_dependencies::lookup(b.at("op").get<std::string>())){
+   if(!native_ontology_dependencies::allowed(policy,b))return client_error(403,"Authorization denied");
+   const auto revision=b.value("revision",rev);
+   if(revision>rev)return client_error(400,"Unavailable revision");
+   auto result=native_ontology_dependencies::read(node->db,b,p.actor,policy,revision);
+   return result.is_null()?client_error(404,"Ontology dependency unavailable"):client_result(200,std::move(result));
+  }
   if(native_ontology_schema::lookup(b.at("op").get<std::string>())){
    if(!native_ontology_schema::allowed(policy,b))return client_error(403,"Authorization denied");
    const auto revision=b.value("revision",rev);

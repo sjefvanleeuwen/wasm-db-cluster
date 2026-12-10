@@ -82,6 +82,10 @@ with tempfile.TemporaryDirectory() as d:
             from ontology_schema_tests import verify_schema
             verify_schema(api,token,leader,until,call,start,stop)
             sys.exit(0)
+        if '--ontology-dependencies' in sys.argv[2:]:
+            from ontology_dependency_tests import verify_dependencies
+            verify_dependencies(api,token,leader,until,call,start,stop)
+            sys.exit(0)
         if '--profile-analytics' in sys.argv[2:]:
             from analytics_profile import profile, workload
             fixture=workload()

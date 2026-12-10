@@ -11,9 +11,11 @@ on:
       - 'native-ontology-catalog.h'
       - 'native-ontology-schema.h'
       - 'native-ontology-assertions.h'
+      - 'native-ontology-dependencies.h'
       - 'ontology_catalog_tests.py'
       - 'ontology_schema_tests.py'
       - 'ontology_assertions_tests.py'
+      - 'ontology_dependency_tests.py'
       - 'native-sql.h'
       - 'native-raft-runtime.cpp'
       - 'native-client-tests.py'
@@ -92,6 +94,7 @@ jobs:
           RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar
           RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar --ontology-catalog
           RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar --ontology-schema
+          RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar --ontology-dependencies
       - name: Verify dynamic authenticated Wasmer membership
         run: |
           chmod +x wasmer-dynamic-guest.sh

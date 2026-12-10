@@ -267,10 +267,12 @@ static int execute(Host& host){
   return 0;
  }
  for(const auto& [term,identity]:new_terms)store(host,identities,term,identity);
- store(host,versions,published_id,J{{"tenant",draft.at("tenant")},{"catalog",draft.at("catalog")},
+ const J version={{"tenant",draft.at("tenant")},{"catalog",draft.at("catalog")},
        {"version",draft.at("version")},{"source",draft.at("source")},{"author",draft.at("author")},
        {"reviewer",draft.at("reviewer")},{"publisher",actor},{"publicationRevision",host.revision},
-       {"definition",std::move(catalog.terms)}});
+       {"definition",std::move(catalog.terms)}};
+ store(host,versions,published_id,version);
+ native_ontology_dependencies::catalog_published(host,version);
  return 0;
 }
 static J read(Db& db,const J& body,I revision){
