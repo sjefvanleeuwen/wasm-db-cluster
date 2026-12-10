@@ -720,19 +720,19 @@ class Translator {
    if(!technology.empty()&&technology!="##WebService")unsupported(node,"Message tasks require the WSDL implementation");
    const auto instantiate=attr(node,"instantiate");
    if(!instantiate.empty()&&instantiate!="false"&&instantiate!="0")unsupported(node,"Only non-instantiating Receive Tasks are supported");
-   element_kinds(node,model,{"documentation","incoming","outgoing","ioSpecification","dataOutputAssociation"});
+   element_kinds(node,model,{"documentation","incoming","outgoing","ioSpecification","dataOutputAssociation","standardLoopCharacteristics"});
    emit_message(node,parent,nullptr,true);
   }else if(is(node,"sendTask")||is(node,"serviceTask")){
    const auto technology=attr(node,"implementation");
    if(!technology.empty()&&technology!="##WebService")unsupported(node,"Message tasks require the WSDL implementation");
    if(is(node,"serviceTask"))
-    element_kinds(node,model,{"documentation","incoming","outgoing","ioSpecification","dataInputAssociation","dataOutputAssociation"});
-   else element_kinds(node,model,{"documentation","incoming","outgoing","ioSpecification","dataInputAssociation"});
+    element_kinds(node,model,{"documentation","incoming","outgoing","ioSpecification","dataInputAssociation","dataOutputAssociation","standardLoopCharacteristics"});
+   else element_kinds(node,model,{"documentation","incoming","outgoing","ioSpecification","dataInputAssociation","standardLoopCharacteristics"});
    emit_message(node,parent,nullptr,false);
   }else if(is(node,"intermediateCatchEvent")){
    emit_timer(node,parent);
   }else{
-   element_kinds(node,model,{"documentation","incoming","outgoing"});
+   element_kinds(node,model,{"documentation","incoming","outgoing","standardLoopCharacteristics"});
    prop(add(parent,"empty"),"name",activity_name(node));
   }
  }
@@ -809,6 +809,48 @@ class Translator {
   region(otherwise->target,join,add(decision,"else"));
  }
 
+ void emit_standard_loop(xmlNode* node,xmlNode* parent) {
+  if(!is(node,"task")&&!is(node,"sendTask"))
+   unsupported(node,"Standard loops currently support an abstract Task or one-way Send Task");
+  auto* loop=one(node,model,"standardLoopCharacteristics");
+  element_kinds(loop,model,{"documentation","loopCondition"});
+  if(attr(loop,"testBefore")!="true"&&attr(loop,"testBefore")!="1")
+   unsupported(loop,"This profile requires a pre-test standard loop (testBefore=true)");
+  const auto maximum=attr(loop,"loopMaximum");
+  static const std::regex integer(R"([0-9]+)");
+  if(!std::regex_match(maximum,integer))
+   unsupported(loop,"Expected a non-negative literal loopMaximum no greater than 1000");
+  unsigned long limit=0;
+  try {
+   limit=std::stoul(maximum);
+  }catch(const std::exception&){
+   unsupported(loop,"Expected a non-negative literal loopMaximum no greater than 1000");
+  }
+  if(limit>1000)unsupported(loop,"Expected a non-negative literal loopMaximum no greater than 1000");
+  auto* expression=one(loop,model,"loopCondition");
+  const auto predicate=condition(expression);
+  const auto counter=variable_name(attr(node,"id")+"LoopCounter","loopCounter");
+  auto* declaration=add(variables_,"variable");
+  prop(declaration,"name",counter);
+  prop(declaration,"type",prefix({schema,"integer"}));
+
+  auto* sequence=add(parent,"sequence");
+  auto* initialize=add(sequence,"assign");
+  auto* initial_copy=add(initialize,"copy");
+  add(add(initial_copy,"from"),"literal","0");
+  prop(add(initial_copy,"to"),"variable",counter);
+
+  auto* loop_activity=add(sequence,"while");
+  auto* test=add(loop_activity,"condition",predicate+" and $"+counter+" < "+std::to_string(limit));
+  (void)test;
+  auto* body=add(loop_activity,"sequence");
+  leaf(node,body);
+  auto* increment=add(body,"assign");
+  auto* increment_copy=add(increment,"copy");
+  add(increment_copy,"from","$"+counter+" + 1");
+  prop(add(increment_copy,"to"),"variable",counter);
+ }
+
  void emit_event_race(const Node& node,const std::string& join,xmlNode* parent) {
   const Node* message=nullptr;
   const Node* timer=nullptr;
@@ -878,7 +920,9 @@ class Translator {
    }else{
     if(is(node.xml,"serviceTask")&&(!stop.empty()||terminal_branch))unsupported(node.xml,"Service Task response writes require a sequential path");
     if(current==continuation_receive_&&(!stop.empty()||terminal_branch))unsupported(node.xml,"Correlated receives require a sequential path");
-    leaf(node.xml,sequence);
+    if(one(node.xml,model,"standardLoopCharacteristics",false))
+     emit_standard_loop(node.xml,sequence);
+    else leaf(node.xml,sequence);
     if(node.outgoing.empty()){
      if(!stop.empty())unsupported(node.xml,"Gateway branch ended before its matching merge");
      break;

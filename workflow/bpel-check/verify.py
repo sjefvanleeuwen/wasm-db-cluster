@@ -148,6 +148,65 @@ def check_exclusive(mapper, fixture, work):
     return source, artifact
 
 
+def check_standard_loop(mapper, fixture, work):
+    model = (fixture / 'intake.bpmn').read_text(encoding='utf-8')
+    model = model.replace('xmlns:tns=', 'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:tns=', 1)
+    model = model.replace('<bpmn:operation id="finishOperation"',
+                          '<bpmn:operation id="sendLoopOperation" name="sendLoop"><bpmn:inMessageRef>tns:IntakeMessage</bpmn:inMessageRef></bpmn:operation>\n'
+                          '    <bpmn:operation id="finishOperation"', 1)
+    model = model.replace('<bpmn:messageFlow id="finishMessage"',
+                          '<bpmn:messageFlow id="loopMessage" sourceRef="tns:finalize" targetRef="tns:Audit" messageRef="tns:IntakeMessage"/>\n'
+                          '    <bpmn:messageFlow id="finishMessage"', 1)
+    model = model.replace('<bpmn:task id="finalize" name="Write &amp; audit"/>', '''<bpmn:sendTask id="finalize" name="finalize" operationRef="tns:sendLoopOperation" messageRef="tns:IntakeMessage">
+      <bpmn:ioSpecification><bpmn:dataInput id="loopPayload" itemSubjectRef="tns:PayloadItem"/>
+        <bpmn:inputSet><bpmn:dataInputRefs>loopPayload</bpmn:dataInputRefs></bpmn:inputSet><bpmn:outputSet/>
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation><bpmn:sourceRef>localPayload</bpmn:sourceRef><bpmn:targetRef>loopPayload</bpmn:targetRef></bpmn:dataInputAssociation>
+      <bpmn:standardLoopCharacteristics testBefore="true" loopMaximum="3">
+        <bpmn:loopCondition xsi:type="bpmn:tFormalExpression" language="http://www.w3.org/1999/XPath">getDataObject('Received Payload') = 'north &amp; west &lt;A17&gt;'</bpmn:loopCondition>
+      </bpmn:standardLoopCharacteristics>
+    </bpmn:sendTask>''')
+    contract = (fixture / 'contract.wsdl').read_text(encoding='utf-8')
+    contract = contract.replace('<wsdl:operation name="finish">',
+                                '<wsdl:operation name="sendLoop"><wsdl:input message="tns:OrderMessage"/></wsdl:operation>\n'
+                                '    <wsdl:operation name="finish">', 1)
+    contract = contract.replace('<wsdl:operation name="finish">\n',
+                                '<wsdl:operation name="sendLoop">\n'
+                                '      <soap:operation soapAction="urn:raftdb:bpel:sendLoop"/>\n'
+                                '      <wsdl:input><soap:body use="literal"/></wsdl:input>\n'
+                                '    </wsdl:operation>\n'
+                                '    <wsdl:operation name="finish">\n', 1)
+    directory = work / 'standard-loop'
+    directory.mkdir()
+    source = directory / 'intake.bpmn'
+    source.write_text(model, encoding='utf-8')
+    (directory / 'contract.wsdl').write_text(contract, encoding='utf-8')
+    mapped = convert(mapper, source)
+    process = ET.fromstring(mapped)
+    loop = process.find(f'.//{BPEL}while')
+    assert loop is not None
+    assert loop.findtext(BPEL + 'condition') == "$ReceivedPayload = 'north & west <A17>' and $finalizeLoopCounter < 3"
+    assert loop.find(f'{BPEL}sequence/{BPEL}invoke').get('name') == 'finalize'
+    increments = [node for node in loop.findall(f'{BPEL}sequence/{BPEL}assign/{BPEL}copy/{BPEL}from')
+                  if (node.text or '').strip() == '$finalizeLoopCounter + 1']
+    assert len(increments) == 1
+    assert 'expression' not in increments[0].attrib
+    counter = process.find(f'{BPEL}variables/{BPEL}variable[@name="finalizeLoopCounter"]')
+    assert counter is not None and counter.get('type').endswith(':integer')
+    artifact = directory / 'intake.bpel'
+    artifact.write_bytes(mapped)
+
+    invalid = [
+        (model.replace('testBefore="true"', 'testBefore="false"'), 'pre-test standard loop'),
+        (model.replace(' loopMaximum="3"', ''), 'loopMaximum'),
+        (model.replace('loopMaximum="3"', 'loopMaximum="1001"'), 'loopMaximum'),
+        (model.replace('<bpmn:loopCondition xsi:type="bpmn:tFormalExpression" language="http://www.w3.org/1999/XPath">getDataObject(\'Received Payload\') = \'north &amp; west &lt;A17&gt;\'</bpmn:loopCondition>', ''), 'Expected one loopCondition'),
+    ]
+    reject_models(mapper, directory, invalid)
+    print('PASS: BPMN pre-test standard loop maps to a capped BPEL while with initialized counter and XPath condition')
+    return source, artifact
+
+
 def check_timers(mapper, fixture, work):
     model = (fixture / 'intake.bpmn').read_text(encoding='utf-8')
     model = model.replace('xmlns:tns=', 'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:tns=', 1)
@@ -993,7 +1052,40 @@ def verify_event_pick(endpoint, management, traffic, log):
     print('PASS: Apache ODE selects either the correlated message or the timer, rejoins once, and ignores a late reply')
 
 
-def verify_ode(archive, catalina, fixture, artifact, work, cases, final_delay=0, service=False, bindings=None, scenario=None):
+def verify_standard_loop_case(endpoint, management, traffic, log):
+    inputs = [(SAMPLE, 3), ('no loop', 0)]
+    for count, (payload, expected_loops) in enumerate(inputs, 1):
+        body = f'<m:Order xmlns:m="{CONTRACT}">{escape(payload)}</m:Order>'
+        with soap(endpoint, body, 'urn:raftdb:bpel:submit') as accepted:
+            assert accepted.status in (200, 202)
+        expected = ['urn:raftdb:bpel:sendWest', 'urn:raftdb:bpel:sendEast']
+        expected.extend(['urn:raftdb:bpel:sendLoop'] * expected_loops)
+        expected.append('urn:raftdb:bpel:finish')
+        received = [traffic.get(timeout=15) for _ in expected]
+        assert sorted(entry[1] for entry in received) == sorted(expected), received
+        assert all(entry[0] == '/audit' and entry[2] == f'{{{CONTRACT}}}Order' and entry[3] == payload
+                   for entry in received), received
+        wait_until(lambda: instance_states(management).count('COMPLETED') == count)
+        events = activity_trace(log)
+        completes = [(index, owner) for index, (event, name, owner) in enumerate(events)
+                     if (event, name) == ('ActivityExecStartEvent', 'complete')]
+        assert len(completes) == count, events
+        complete_index, instance = completes[-1]
+        starts = [(index, name) for index, (event, name, owner) in enumerate(events)
+                  if owner == instance and event == 'ActivityExecStartEvent' and name == 'finalize']
+        ends = [(index, name) for index, (event, name, owner) in enumerate(events)
+                if owner == instance and event == 'ActivityExecEndEvent' and name == 'finalize']
+        assert len(starts) == expected_loops and len(ends) == expected_loops, events
+        assert all(index < complete_index for index, _ in ends), events
+        if starts:
+            branch_ends = [index for index, (event, name, owner) in enumerate(events)
+                           if owner == instance and event == 'ActivityExecEndEvent' and name in ('west', 'east')]
+            assert len(branch_ends) == 2 and max(branch_ends) < starts[0][0], events
+        assert traffic.empty()
+    print('PASS: Apache ODE executed the BPMN pre-test loop three times at its cap and skipped its false condition')
+
+
+def verify_ode(archive, catalina, fixture, artifact, work, cases, final_delay=0, service=False, bindings=None, scenario=None, contract_local=False):
     assert sha256(archive.read_bytes()).hexdigest() == ODE_SHA256
     base = work / 'tomcat'
     base.mkdir(parents=True)
@@ -1010,7 +1102,7 @@ def verify_ode(archive, catalina, fixture, artifact, work, cases, final_delay=0,
                      'debugeventlistener.dumpToStdOut=true\n')
     process = ode / 'WEB-INF' / 'processes' / 'intake'
     process.mkdir(parents=True, exist_ok=True)
-    contract = (artifact.parent if service or bindings else fixture) / 'contract.wsdl'
+    contract = (artifact.parent if service or bindings or contract_local else fixture) / 'contract.wsdl'
     for artifact_file in (artifact, contract, fixture / 'deploy.xml'):
         shutil.copyfile(artifact_file, process / artifact_file.name)
     if bindings:
@@ -1143,6 +1235,7 @@ def main():
         work = Path(scratch)
         output = check_structure(args.mapper, args.fixture, work)
         exclusive_source, exclusive_output = check_exclusive(args.mapper, args.fixture, work)
+        standard_loop_source, standard_loop_output = check_standard_loop(args.mapper, args.fixture, work)
         timer_source, timer_output = check_timers(args.mapper, args.fixture, work)
         service_source, service_output = check_service(args.mapper, args.fixture, work)
         message_end_source, message_end_output = check_message_end(args.mapper, args.fixture, work)
@@ -1157,6 +1250,7 @@ def main():
         if args.bpmn_schema:
             validate_schema(args.fixture / 'intake.bpmn', args.bpmn_schema)
             validate_schema(exclusive_source, args.bpmn_schema)
+            validate_schema(standard_loop_source, args.bpmn_schema)
             validate_schema(timer_source, args.bpmn_schema)
             validate_schema(service_source, args.bpmn_schema)
             validate_schema(message_end_source, args.bpmn_schema)
@@ -1173,6 +1267,7 @@ def main():
             local = local_schema(args.schema, XSD_SHA256, args.xml_schema, work)
             validate_schema(output, local)
             validate_schema(exclusive_output, local)
+            validate_schema(standard_loop_output, local)
             validate_schema(timer_output, local)
             validate_schema(service_output, local)
             validate_schema(message_end_output, local)
@@ -1201,6 +1296,8 @@ def main():
                        scenario=verify_error_case)
             verify_ode(args.ode, args.catalina_home, args.fixture, fault_observer_output, work / 'observed-terminal-error', [],
                        scenario=lambda *case: verify_error_case(*case, observe_payload=True))
+            verify_ode(args.ode, args.catalina_home, args.fixture, standard_loop_output, work / 'standard-loop', [],
+                       scenario=verify_standard_loop_case, contract_local=True)
             verify_ode(args.ode, args.catalina_home, args.fixture, output, work / 'parallel', [
                 (SAMPLE, ['sendWest', 'sendEast', 'finish'], ['west', 'east']),
             ])
