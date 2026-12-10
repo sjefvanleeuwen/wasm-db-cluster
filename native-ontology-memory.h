@@ -19,7 +19,7 @@ static bool mutation(const std::string& op){
  return op=="ontologyNoteAppend"||op=="ontologyNotePropose"||op=="ontologyNoteReview";
 }
 static bool lookup(const std::string& op){
- return op=="ontologyNoteGet"||op=="ontologyNoteProposalGet"||op=="ontologyRecall";
+ return op=="ontologyNoteGet"||op=="ontologyNoteHistory"||op=="ontologyNoteProposalGet"||op=="ontologyRecall";
 }
 static J scope(const J& input){return native_ontology_assertions::version_key_body(input);}
 static std::string storage_key(const J& body,const char* field){
@@ -74,6 +74,16 @@ static J lookup_body(const J& input){
  body["op"]=op;
  if(pinned)body["revision"]=native_ontology_schema::revision(input.at("revision"));
  if(timed)body["at"]=native_query::instant(input.at("at"));
+ if(op=="ontologyNoteHistory"){
+  const bool ended=input.contains("to"),limited=input.contains("limit");
+  require(input.size()==6+pinned+ended+limited&&!timed,"Invalid note history fields");
+  body["note"]=sec_name(input.at("note"));
+  body["from"]=native_query::instant(input.at("from"));
+  body["to"]=ended&&!input.at("to").is_null()?J(native_query::instant(input.at("to"))):J();
+  require(body.at("to").is_null()||body.at("from")<body.at("to"),"Invalid note history interval");
+  body["limit"]=native_query::count(input.value("limit",J(64)),1,128);
+  return body;
+ }
  if(op=="ontologyRecall"){
   require(input.size()==7+pinned+timed,"Invalid ontology recall fields");
   body["classId"]=sec_name(input.at("classId"));
@@ -164,6 +174,40 @@ static J visible_note(Db& db,const J& stored,const char* table,const Policy& pol
  if(evidence.is_null())visible.erase("evidence");
  else visible["evidence"]=std::move(evidence);
  return visible.empty()?J(nullptr):visible;
+}
+static J note_history(Db& db,const J& body,const Policy& policy,I revision){
+ const auto from=body.at("from").get<I>();
+ const auto to=valid_end(body);
+ const auto limit=body.at("limit").get<std::size_t>();
+ Statement query(db.db,"SELECT valid_from,valid_to,value_json FROM temporal_versions "
+  "WHERE relation=? AND entity_key=? AND tx_from<=? AND (tx_to IS NULL OR tx_to>?) "
+  "AND (valid_to IS NULL OR valid_to>?) AND (? IS NULL OR valid_from<?) ORDER BY valid_from,version_id");
+ query.text(1,notes);query.text(2,storage_key(body,"note"));query.integer(3,revision);query.integer(4,revision);
+ query.integer(5,from);query.end(6,to);query.end(7,to);
+ J rows=J::array(),next_from=nullptr;
+ std::size_t scanned=0;
+ while(query.row()){
+  require(++scanned<=20000,"Note history scan limit");
+  auto visible=visible_note(db,J::parse(query.str(2)),note_policy,policy,revision,true);
+  if(visible.is_null())continue;
+  if(rows.size()==limit){
+   next_from=rows.back().at("validTo");
+   require(!next_from.is_null(),"Overlapping note history intervals");
+   break;
+  }
+  const auto start=std::max(from,query.number(0));
+  const auto end=query.null(1)?to:std::min(to,double(query.number(1)));
+  rows.push_back({{"validFrom",start},{"validTo",end==INF?J():J(static_cast<I>(end))},
+                  {"note",std::move(visible)}});
+ }
+ auto result=scope(body);
+ result["note"]=body.at("note");
+ result["revision"]=revision;
+ result["from"]=from;
+ result["to"]=body.at("to");
+ result["rows"]=std::move(rows);
+ result["nextFrom"]=next_from;
+ return result;
 }
 static int execute(Host& host){
  const auto& body=host.body;
@@ -274,6 +318,7 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
  require(policy.tenant_is(body.at("tenant").get<std::string>()),"Ontology memory lookup denied");
  const bool historical=body.contains("revision")||body.contains("at");
  if(body.at("op")=="ontologyRecall")return recall(db,body,policy,revision,at,historical);
+ if(body.at("op")=="ontologyNoteHistory")return note_history(db,body,policy,revision);
  if(body.at("op")=="ontologyNoteProposalGet"){
   auto proposal=native_ontology::record(db,proposals,storage_key(body,"proposal"),revision);
   return proposal.is_null()?J(nullptr):visible_note(db,proposal,proposal_policy,policy,revision,historical);

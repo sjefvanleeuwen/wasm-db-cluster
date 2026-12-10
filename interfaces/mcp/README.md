@@ -11,6 +11,7 @@ This MCP server uses standard input and output and connects to the HTTPS RaftDB 
 | `explain_inference` | Read derived relationships with each independently visible proof and its published rule. |
 | `preview_ontology_impact` | Compare a staged draft to the publication active at a pinned point. |
 | `append_note` and `read_note` | Commit or retrieve a note, with a source reference and authenticated recording identity. |
+| `read_note_history` | Read the visible portions of a saved note's validity timeline at one recording revision. |
 | `propose_note_correction` and `read_note_proposal` | Propose a correction against the note's recording revision and read its review status. |
 | `review_note_correction` | Approve or reject a pending correction under the caller's review policy. |
 
@@ -25,5 +26,7 @@ Writes require a caller-supplied idempotency key. A committed append returns its
 `append_note` and `propose_note_correction` accept an optional `evidence` object with an assertion ID in `assertion`, a committed `revision` and an effective instant in `at`. The assertion must be active in the note's catalog version at that point. Saving a linked note, proposing a correction with evidence and approving it require authorization to read the cited assertion and its endpoints at the pin. Approval also requires access to the proposal's `evidence` field. A correction inherits the previous citation when `evidence` is omitted. Pass `null` to remove it on approval.
 
 `read_note` and `read_note_proposal` resolve a permitted citation within the same Raft authorization fence as the note or proposal. They return its `at` and `revision` with the visible assertion fields. Losing access to the catalog, assertion or endpoint hides the entire citation. Field policies can hide individual citation fields such as the assertion's source or recording revision. The note's own recording identity and `source` retain their existing policy.
+
+`read_note_history` takes the note's catalog scope and ID, a starting instant `from`, and an optional exclusive `to`. Omit `to` or pass `null` for an open interval. Each row gives the clipped `validFrom` and `validTo`, with the note's permitted fields and citation at that slice. The returned `revision` identifies the observed recording snapshot. To continue, pass `nextFrom` as `from` and reuse that `revision` and the original `to`. The default limit is 64 visible rows and the maximum is 128. A `null` continuation means there are no more visible rows. Each call checks current read and history permissions for the note and its citations.
 
 Run `python3 native-client-tests.py core-dist/raftdb-raft-local --ontology-memory --mcp` to verify writes and review controls through a real MCP client and Raft gateway.

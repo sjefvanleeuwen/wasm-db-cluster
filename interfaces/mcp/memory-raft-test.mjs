@@ -24,8 +24,12 @@ try {
     return result.structuredContent;
   }
   const receipt = await tool('append_note', note);
+  const historyArgs = { ...scope, note: note.note, from: 6, to: 25, limit: 1 };
   if (process.argv[2] === 'minority') {
     assert.deepEqual(receipt, { state: 'unconfirmed', ik: note.ik, retryWithSameKey: true });
+    const history = await client.callTool({ name: 'read_note_history', arguments: historyArgs });
+    assert.equal(history.isError, true);
+    assert.equal(history.structuredContent, undefined);
   } else {
     assert.equal(receipt.state, 'committed');
     assert.deepEqual(await tool('append_note', note), receipt);
@@ -37,6 +41,9 @@ try {
     assert.equal(result.note.evidence.revision, evidence.revision);
     assert.equal(result.note.evidence.assertion.assertion, evidence.assertion);
     assert.equal(result.note.evidence.assertion.source, 'urn:evidence:signed-receipt');
+    const history = await tool('read_note_history', { ...historyArgs, revision: receipt.revision });
+    assert.deepEqual(history, { kind: 'asserted', ...scope, note: note.note, revision: receipt.revision,
+      from: 6, to: 25, nextFrom: null, rows: [{ validFrom: 6, validTo: 25, note: result.note }] });
     const correction = { ...note, proposal: 'mcp-proposal', source: 'urn:note:correction', text: 'Corrected from MCP',
       expected: receipt.revision, ik: 'mcp-note-0002' };
     const proposed = await tool('propose_note_correction', correction);
@@ -44,6 +51,8 @@ try {
     const status = await tool('read_note_proposal', { ...scope, proposal: correction.proposal });
     assert.equal(status.proposal.state, 'pending');
     assert.deepEqual(status.proposal.evidence, result.note.evidence);
+    const afterProposal = await tool('read_note_history', historyArgs);
+    assert.deepEqual(afterProposal.rows, history.rows);
     const denied = await tool('review_note_correction', {
       ...scope, proposal: correction.proposal, decision: 'approve', ik: 'mcp-note-0003',
     });
