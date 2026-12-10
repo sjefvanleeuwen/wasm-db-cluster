@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><title>BPMN executor WebAssembly regression</title>
+<body><pre id="output">RUNNING</pre><script>
+var Module = {
+ arguments: ['/fixtures'],
+ print: function(s){document.getElementById('output').textContent += '\n'+s;},
+ printErr: function(s){document.getElementById('output').textContent += '\n'+s;},
+ onExit: function(code){document.body.dataset.result=String(code);},
+ onAbort: function(reason){document.body.dataset.result='abort';document.getElementById('output').textContent += '\n'+reason;}
+};
+</script><script src="workflow_bpmn_execution_tests.js"></script></body>

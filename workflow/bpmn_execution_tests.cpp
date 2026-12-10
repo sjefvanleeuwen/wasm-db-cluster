@@ -61,6 +61,20 @@ void routing(const std::filesystem::path& fixture) {
  }
 }
 
+void declared_xml_encoding() {
+ const char latin1[]=
+  "<?xml version='1.0' encoding='ISO-8859-1'?>"
+  "<bpmn:definitions xmlns:bpmn='http://www.omg.org/spec/BPMN/20100524/MODEL' "
+  "targetNamespace='urn:encoding'><bpmn:process id='encoded' isExecutable='true'>"
+  "<bpmn:startEvent id='start'/><bpmn:userTask id='review' name='caf\xe9'/>"
+  "<bpmn:endEvent id='end'/><bpmn:sequenceFlow id='one' sourceRef='start' targetRef='review'/>"
+  "<bpmn:sequenceFlow id='two' sourceRef='review' targetRef='end'/></bpmn:process>"
+  "</bpmn:definitions>";
+ const auto program=Program::compile(std::string(latin1,sizeof(latin1)-1),"v1");
+ check(program.source().find("caf\xc3\xa9")!=std::string::npos,
+       "declared ISO-8859-1 BPMN input is decoded and normalized to UTF-8");
+}
+
 void standard_loop(const std::filesystem::path& fixture) {
  const auto program = Program::load(fixture,"loop-v1");
  auto process = Execution(program);
@@ -789,6 +803,7 @@ int main(int argc, char** argv) {
  if (argc != 2) return 2;
  try {
   const auto fixtures = std::filesystem::u8path(argv[1]);
+  declared_xml_encoding();
   routing(fixtures/"routing.bpmn");
   standard_loop(fixtures/"standard-loop.bpmn");
   parallel(fixtures/"parallel.bpmn");

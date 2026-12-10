@@ -50,6 +50,8 @@ jobs:
       - uses: emscripten-core/setup-emsdk@v15
         with:
           version: '5.0.1'
+      - name: Build the BPMN executor and XPath dependency for WebAssembly
+        run: bash workflow/build-portable-executor.sh emscripten
       - run: |
           mkdir -p build/workflow-web
           em++ workflow/extension_tests.cpp -std=c++17 -O2 -fexceptions -sEXIT_RUNTIME=1 -sENVIRONMENT=web -o build/workflow-web/extension_tests.js
@@ -63,10 +65,19 @@ jobs:
           trap 'kill $! || true' EXIT
           for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8765/browser_smoke.html >/dev/null && break; sleep 1; done
           node workflow/browser_smoke.cjs
+      - name: Run the BPMN executor in Chromium WebAssembly
+        run: |
+          python3 -m http.server 8766 --directory build/portable-executor/emscripten/workflow > /tmp/workflow-executor-http.log 2>&1 &
+          trap 'kill $! || true' EXIT
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8766/browser_executor_smoke.html >/dev/null && break; sleep 1; done
+          node workflow/browser_executor_smoke.cjs
       - uses: actions/upload-artifact@v4
         with:
           name: workflow-browser-wasm
-          path: build/workflow-web/
+          path: |
+            build/workflow-web/
+            build/portable-executor/emscripten/workflow/workflow_bpmn_execution_tests.*
+            build/portable-executor/emscripten/workflow/browser_executor_smoke.html
   wasi-wasmer:
     runs-on: ubuntu-24.04
     steps:
@@ -76,17 +87,21 @@ jobs:
           curl -fsSL https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz -o /tmp/wasi.tar.gz
           echo 'b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4  /tmp/wasi.tar.gz' | sha256sum -c -
           tar xzf /tmp/wasi.tar.gz -C /tmp
+          echo 'WASI_SDK_PATH=/tmp/wasi-sdk-34.0-x86_64-linux' >> "$GITHUB_ENV"
       - name: Compile C++ WASI test
         run: |
           mkdir -p build/workflow-wasi
           /tmp/wasi-sdk-34.0-x86_64-linux/bin/clang++ workflow/extension_tests.cpp -std=c++17 -O2 -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false -lunwind -o build/workflow-wasi/extension_tests.wasm
           /tmp/wasi-sdk-34.0-x86_64-linux/bin/clang++ workflow/choreography_message_tests.cpp -std=c++17 -O2 -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false -lunwind -o build/workflow-wasi/choreography_message_tests.wasm
+      - name: Build the BPMN executor and XPath dependency for WASI
+        run: bash workflow/build-portable-executor.sh wasi
       - name: Install the database's pinned Wasmer release
         uses: ./.github/actions/wasmer
       - name: Run WASI module in Wasmer
         run: |
           wasmer run build/workflow-wasi/extension_tests.wasm
           wasmer run build/workflow-wasi/choreography_message_tests.wasm
+          wasmer run build/portable-executor/wasi/workflow/workflow_bpmn_execution_tests.wasm --volume "$PWD/workflow/fixtures/execution:/fixtures" -- /fixtures
       - uses: actions/upload-artifact@v4
         with:
           name: workflow-wasi

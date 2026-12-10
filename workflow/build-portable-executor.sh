@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+mode=${1:?usage: build-portable-executor.sh emscripten|wasi}
+repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+build_root=${BUILD_ROOT:-"$repo_root/build/portable-executor/$mode"}
+prefix="$build_root/libxml-install"
+source_dir="$build_root/libxml2-2.14.6"
+archive="$build_root/libxml2-2.14.6.tar.xz"
+
+mkdir -p "$build_root"
+curl -fsSL --retry 3 --retry-connrefused \
+  https://download.gnome.org/sources/libxml2/2.14/libxml2-2.14.6.tar.xz -o "$archive"
+printf '%s  %s\n' '7ce458a0affeb83f0b55f1f4f9e0e55735dbfc1a9de124ee86fb4a66b597203a' "$archive" | sha256sum --check
+tar -xJf "$archive" -C "$build_root"
+
+cross_args=()
+if [[ "$mode" == wasi ]]; then
+  : "${WASI_SDK_PATH:?WASI_SDK_PATH must point to the pinned wasi-sdk}"
+  toolchain="$WASI_SDK_PATH/share/cmake/wasi-sdk.cmake"
+  cross_args+=("-DCMAKE_TOOLCHAIN_FILE=$toolchain")
+  cpp_flags='-fwasm-exceptions -mllvm -wasm-use-legacy-eh=false'
+  exe_flags='-fwasm-exceptions'
+elif [[ "$mode" == emscripten ]]; then
+  cpp_flags=''
+  exe_flags=''
+else
+  echo "unknown portable executor target: $mode" >&2
+  exit 2
+fi
+
+cmake -S "$source_dir" -B "$build_root/libxml-build" \
+  "${cross_args[@]}" \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_INSTALL_PREFIX="$prefix" \
+  -DBUILD_SHARED_LIBS=OFF \
+  -DLIBXML2_WITH_XPATH=ON \
+  -DLIBXML2_WITH_OUTPUT=ON \
+  -DLIBXML2_WITH_THREADS=OFF \
+  -DLIBXML2_WITH_THREAD_ALLOC=OFF \
+  -DLIBXML2_WITH_ICONV=ON \
+  -DLIBXML2_WITH_MODULES=OFF \
+  -DLIBXML2_WITH_PROGRAMS=OFF \
+  -DLIBXML2_WITH_TESTS=OFF \
+  -DLIBXML2_WITH_HTML=OFF \
+  -DLIBXML2_WITH_CATALOG=OFF \
+  -DLIBXML2_WITH_SCHEMAS=OFF \
+  -DLIBXML2_WITH_SCHEMATRON=OFF \
+  -DLIBXML2_WITH_RELAXNG=OFF \
+  -DLIBXML2_WITH_XINCLUDE=OFF \
+  -DLIBXML2_WITH_XPTR=OFF \
+  -DLIBXML2_WITH_READER=OFF \
+  -DLIBXML2_WITH_WRITER=OFF \
+  -DLIBXML2_WITH_ZLIB=OFF \
+  -DLIBXML2_WITH_ICU=OFF
+cmake --build "$build_root/libxml-build" --parallel --target install
+
+project_args=(
+  -DWORKFLOW_LOCAL_SQLITE=OFF
+  -DWORKFLOW_REPLICATED=OFF
+  -DWORKFLOW_XML=ON
+  -DWORKFLOW_LIBXML2_ROOT="$prefix"
+  -DCMAKE_BUILD_TYPE=Release
+)
+if [[ "$mode" == wasi ]]; then
+  project_args+=("-DCMAKE_TOOLCHAIN_FILE=$toolchain"
+    -DWORKFLOW_WASI=ON
+    "-DCMAKE_CXX_FLAGS=$cpp_flags" "-DCMAKE_EXE_LINKER_FLAGS=$exe_flags")
+elif [[ "$mode" == emscripten ]]; then
+  project_args+=(-DCMAKE_CXX_FLAGS=-fexceptions)
+fi
+
+if [[ "$mode" == emscripten ]]; then
+  emcmake cmake -S "$repo_root/workflow" -B "$build_root/workflow" \
+    "${project_args[@]}"
+else
+  cmake -S "$repo_root/workflow" -B "$build_root/workflow" "${project_args[@]}"
+fi
+cmake --build "$build_root/workflow" --parallel --target workflow_bpmn_execution_tests
+
+if [[ "$mode" == emscripten ]]; then
+  cp "$repo_root/workflow/browser_executor_smoke.html" "$build_root/workflow/"
+fi

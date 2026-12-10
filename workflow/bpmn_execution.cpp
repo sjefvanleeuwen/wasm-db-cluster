@@ -1,13 +1,13 @@
 #include "bpmn_execution.hpp"
 #include "bpmn_message.hpp"
 #include "bpmn_document.hpp"
+#include "sha256.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <cmath>
 #include <limits>
 #include <libxml/xpathInternals.h>
-#include <openssl/evp.h>
 #include <regex>
 
 namespace raftdb::workflow::bpmn {
@@ -837,11 +837,7 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
 
 std::string program_fingerprint(const std::string& version, const std::string& source) {
  const auto frame = "raftdb-bpmn-token-v1\n" + version + '\n' + source;
- std::array<unsigned char,32> digest{};
- unsigned int length = 0;
- if (EVP_Digest(frame.data(),frame.size(),digest.data(),&length,EVP_sha256(),nullptr) != 1 ||
-     length != digest.size())
-  throw std::runtime_error("cannot fingerprint BPMN program");
+ const auto digest=raftdb::workflow::sha256(frame);
  constexpr char digits[] = "0123456789abcdef";
  std::string result;
  result.reserve(digest.size()*2);
