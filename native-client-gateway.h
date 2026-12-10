@@ -11,6 +11,7 @@
 #include <sstream>
 #include <charconv>
 #include <nlohmann/json.hpp>
+#include "native-ontology-read-cursors.h"
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
 #include "native-identity-dashboard.h"
 #endif
@@ -36,6 +37,7 @@ private:
  }
  SSL_CTX* ctx=nullptr;EVP_PKEY* key=nullptr;int listener=-1;std::thread worker;std::atomic<bool> stop{false};
  std::mutex mutex;std::shared_ptr<Request> queued;std::string issuer,audience,kid;
+ OntologyReadCursors ontology_cursors;
  static std::string decode(const std::string& s){
   if(s.empty()||s.size()%4==1)throw std::runtime_error("Invalid token encoding");
   const std::string chars="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -105,10 +107,13 @@ private:
    std::string token=a->second.substr(7),actor;try{actor=verify(token);}catch(...){send_response(s.get(),fd,401,{{"error","Unauthorized"}});return;}
    auto body=membership?J{{"op","membershipStatus"}}:gateway_parse(bytes.substr(end+4));
    if(!body.is_object())throw std::runtime_error("Invalid request");
+   const bool ontology_read=body.value("op",std::string())=="ontologyEntityRead";
+   const auto selection=ontology_read?ontology_cursors.prepare(body,actor):std::string();
    auto q=std::make_shared<Request>();q->actor=actor;q->token=token;q->body=std::move(body);q->deadline=Clock::now()+std::chrono::seconds(4);
    {std::lock_guard<std::mutex> g(mutex);queued=q;}
    std::unique_lock<std::mutex> g(q->mutex);q->cv.wait_until(g,q->deadline,[&]{return q->done||stop;});
    auto status=q->done?q->status:503;auto result=q->done?q->response:J{{"error","Quorum unavailable; retry with same idempotency key"}};g.unlock();
+   if(ontology_read&&status==200)ontology_cursors.publish(actor,selection,result);
    send_response(s.get(),fd,status,result);
   }catch(...){send_response(s.get(),fd,400,{{"error","Invalid request"}});}
  }

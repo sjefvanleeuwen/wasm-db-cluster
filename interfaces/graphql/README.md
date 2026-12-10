@@ -25,6 +25,22 @@ The sample uses class ID `order` and relationship ID `supplier-link`. Stable IDs
 
 `Revision` is a decimal string. `ValidTime` is a UTC timestamp with up to three fractional digits. Business properties use their own codecs, including nanosecond `Instant` and `LocalTime` and string-encoded `BigInt` and `Decimal`. The `_scheduledOccurrence` query resolves an authorized row's date, time and zone properties with explicit transition rules and an optional fold choice. It returns both the original named zone and the resolved instant with their original precision.
 
-Point reads accept a key and optional valid time and revision. Entity roots in the same GraphQL operation share those coordinates and run with their nested relationships in one fenced Raft read. Current point reads use current read permissions. Supplying a historical coordinate applies history permission at each hop. The catalog's `shapes` field exposes imported SHACL metadata, including source graphs and declared cardinality. Interval queries, pagination and atomic nested mutations are tracked in the Phase 6 roadmap.
+Point reads accept a key and optional valid time and revision. Entity roots in the same GraphQL operation share those coordinates and run with their nested relationships in one fenced Raft read. Current point reads use current read permissions. Supplying a historical coordinate applies history permission at each hop. The catalog's `shapes` field exposes imported SHACL metadata, including source graphs and declared cardinality.
+
+Use `_history_order` to return effective-time segments at a selected recording revision. `from` is inclusive and `to` is exclusive. Leaving out `to` reads the open interval. Nested segments intersect the authorized parent's, relationship's and target's effective windows.
+
+```graphql
+query OrderHistory($key: ID!, $from: ValidTime!, $to: ValidTime, $after: String) {
+  _history_order(key: $key, from: $from, to: $to, first: 20, after: $after) {
+    nodes {
+      _revision _validFrom _validTo total
+      supplier_hlink(first: 20) { nodes { _validFrom _validTo label } hasNext nextCursor }
+    }
+    hasNext nextCursor
+  }
+}
+```
+
+Use `_page_supplier_hlink` inside a point result to page its authorized targets. A connection returns at most 64 items. Pass its `nextCursor` as the connection's `after` in the same selection, with the same principal, coordinates and page size. Each continuation keeps the original recording revision and reapplies current permissions at the parent, relationship and target. One operation accepts one continuation. An opaque cursor belongs to the gateway process that issued it. After a restart or if the gateway has evicted it, start from the first page.
 
 Run `npm test` for scalar and schema tests. Run `python3 native-client-tests.py core-dist/raftdb-raft-local --ontology-graphql` from the repository root for the three-voter HTTPS test.

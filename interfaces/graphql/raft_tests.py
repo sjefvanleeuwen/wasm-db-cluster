@@ -8,6 +8,7 @@ import select
 import subprocess
 
 from ontology_catalog_tests import encoded_parts
+from .timeline_tests import verify_timeline
 
 
 def verify_graphql(api, token, leader, until, ca, first_gateway_port, *, test_mcp=False):
@@ -71,11 +72,11 @@ def verify_graphql(api, token, leader, until, ca, first_gateway_port, *, test_mc
     assert status == 200, plan
     revision = write('ontologySchemaApply', tenant='A', draft='graph-schema', base=plan['base'])['schemaRevision']
 
-    def insert(class_id, key, values):
+    def insert(class_id, key, values, start=0, end=None):
         binding = plan['classes'][class_id]
         fields = {prop['id']: prop['field'] for prop in binding['properties']}
         return write('secWrite', changes=[{
-            'op': 'set', 'table': binding['relation'], 'key': key, 'from': 0,
+            'op': 'set', 'table': binding['relation'], 'key': key, 'from': start, **({'to': end} if end is not None else {}),
             'value': {'tenant': 'A', **{fields[prop]: val for prop, val in values.items()}},
         }])
 
@@ -183,6 +184,8 @@ def verify_graphql(api, token, leader, until, ca, first_gateway_port, *, test_mc
             'date': '2024-10-27', 'time': '02:30:00.123456789', 'zone': 'Europe/Amsterdam',
             'instant': '2024-10-27T01:30:00.123456789Z', 'zoneRulesVersion': '2024a', 'offsetSeconds': 3600,
         }}}, occurrence
+        verify_timeline(request, write, insert, exact, scope, plan['classes']['order'], root, reader, live_reader,
+                        api, leader, until, test_mcp)
         write('secIdentity', subject='alice', value={'tenant': 'A', 'roles': ['writer']})
         request(path=schema_path, expected=403)
         request(query, expected=403)

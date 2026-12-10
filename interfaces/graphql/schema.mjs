@@ -3,7 +3,7 @@ import {
   GraphQLList, GraphQLNonNull, GraphQLObjectType, GraphQLSchema, GraphQLString,
 } from 'graphql';
 import { decodeScalar, Revision, scalarByType, ValidTime } from './scalars.mjs';
-import { entityKey, entityPaths, loadEntities } from './selection.mjs';
+import { entityKey, entityPaths, loadEntities, pageCursor } from './selection.mjs';
 
 const required = type => new GraphQLNonNull(type);
 const list = type => new GraphQLList(required(type));
@@ -26,6 +26,10 @@ const propertyType = type => {
 const coordinates = {
   revision: { type: Revision },
   at: { type: ValidTime },
+};
+const pagination = {
+  first: { type: required(GraphQLInt), defaultValue: 20 },
+  after: { type: GraphQLString },
 };
 
 function pointQuery(binding, key, revision, at) {
@@ -150,16 +154,29 @@ export async function publishedSchema(scope, execute) {
   }
   const terms = new Map(definition.properties.map(property => [property.id, property]));
   const types = new Map();
-  const typeName = id => 'Entity_' + identifier(id);
+  const timelines = new Map();
+  const connections = new Map();
+  const typeName = (id, timeline) => (timeline ? 'History_' : 'Entity_') + identifier(id);
   const relationships = new Map(definition.classes.map(cls => [cls.id, new Map()]));
   for (const relationship of definition.relationships) {
     relationships.get(relationship.source).set(identifier(relationship.id), relationship);
   }
-  for (const cls of definition.classes) {
+  function connection(id, timeline) {
+    const name = (timeline ? 'HistoryPage_' : 'EntityPage_') + identifier(id);
+    if (!connections.has(name)) connections.set(name, new GraphQLObjectType({ name,
+      fields: () => ({
+        nodes: { type: required(list((timeline ? timelines : types).get(id))) },
+        hasNext: { type: required(GraphQLBoolean) },
+        nextCursor: { type: GraphQLString, resolve: (page, _, context) => pageCursor(context, page) },
+      }),
+    }));
+    return connections.get(name);
+  }
+  function entityType(cls, timeline) {
     const binding = adoption.classes[cls.id];
     if (!binding) throw new Error('Missing class binding');
-    types.set(cls.id, new GraphQLObjectType({
-      name: typeName(cls.id),
+    return new GraphQLObjectType({
+      name: typeName(cls.id, timeline),
       description: cls.name,
       fields: () => {
         const fields = {
@@ -167,6 +184,10 @@ export async function publishedSchema(scope, execute) {
           _revision: { type: required(Revision), resolve: row => String(row.revision) },
           _at: { type: required(ValidTime), resolve: row => new Date(row.at).toISOString() },
         };
+        if (timeline) {
+          fields._validFrom = { type: required(ValidTime), resolve: row => new Date(row.validFrom).toISOString() };
+          fields._validTo = { type: ValidTime, resolve: row => row.validTo == null ? null : new Date(row.validTo).toISOString() };
+        }
         for (const prop of binding.properties) {
           fields[identifier(prop.id)] = {
             type: propertyType(prop.type),
@@ -175,20 +196,30 @@ export async function publishedSchema(scope, execute) {
           };
         }
         for (const [field, relationship] of relationships.get(cls.id)) {
-          const targetType = types.get(relationship.target);
-          const singular = relationship.maxTargets === 1;
-          fields[field] = {
-            type: singular ? targetType : list(targetType),
-            description: relationship.name,
-            resolve(row) {
-              const targets = row.relationships[relationship.id];
-              return singular ? targets[0] ?? null : targets;
-            },
+          if (!timeline) {
+            const targetType = types.get(relationship.target);
+            const singular = relationship.maxTargets === 1;
+            fields[field] = {
+              type: singular ? targetType : list(targetType),
+              description: relationship.name,
+              resolve(row) {
+                const targets = row.relationships[relationship.id];
+                return singular ? targets[0] ?? null : targets;
+              },
+            };
+          }
+          fields[timeline ? field : '_page_' + field] = {
+            type: connection(relationship.target, timeline), args: pagination, description: relationship.name,
+            resolve: (row, _args, _context, info) => row.relationships['_' + info.path.key],
           };
         }
         return fields;
       },
-    }));
+    });
+  }
+  for (const cls of definition.classes) {
+    types.set(cls.id, entityType(cls, false));
+    timelines.set(cls.id, entityType(cls, true));
   }
   const fields = {
     _catalog: {
@@ -198,12 +229,22 @@ export async function publishedSchema(scope, execute) {
     _scheduledOccurrence: scheduledOccurrence(adoption),
   };
   for (const cls of definition.classes) {
+    function select(args, context, info, timeline) {
+      const { paths, after } = entityPaths(info, cls.id, relationships, typeName, timeline, args.after);
+      const root = { classId: cls.id, key: entityKey(args.key), paths };
+      if (timeline) root.first = args.first;
+      return loadEntities(context, scope, root, args, after);
+    }
     fields[identifier(cls.id)] = {
       type: types.get(cls.id),
       args: { key: { type: required(GraphQLID) }, ...coordinates },
-      resolve: (_, args, context, info) => loadEntities(context, scope, {
-        classId: cls.id, key: entityKey(args.key), paths: entityPaths(info, cls.id, relationships, typeName),
-      }, args),
+      resolve: (_, args, context, info) => select(args, context, info, false),
+    };
+    fields['_history_' + identifier(cls.id)] = {
+      type: connection(cls.id, true),
+      args: { key: { type: required(GraphQLID) }, revision: { type: Revision }, from: { type: required(ValidTime) },
+        to: { type: ValidTime }, ...pagination },
+      resolve: (_, args, context, info) => select(args, context, info, true),
     };
   }
   return new GraphQLSchema({
