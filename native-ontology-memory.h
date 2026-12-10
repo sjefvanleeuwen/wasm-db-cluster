@@ -25,6 +25,14 @@ static J scope(const J& input){return native_ontology_assertions::version_key_bo
 static std::string storage_key(const J& body,const char* field){
  return native_ontology::version_key(body)+":"+body.at(field).get<std::string>();
 }
+static J evidence_coordinates(const J& input){
+ if(input.is_null())return nullptr;
+ require(input.is_object()&&input.size()==3,"Invalid note evidence coordinates");
+ const auto revision=native_ontology_schema::revision(input.at("revision"));
+ require(revision>0,"A note citation requires a committed evidence revision");
+ return {{"assertion",sec_name(input.at("assertion"))},{"revision",revision},
+         {"at",native_query::instant(input.at("at"))}};
+}
 static J mutation_body(const J& input){
  auto body=scope(input);
  const auto op=input.at("op").get<std::string>();
@@ -40,10 +48,12 @@ static J mutation_body(const J& input){
   return body;
  }
  const bool proposing=op=="ontologyNotePropose",ended=input.contains("to");
- require(input.size()==11+ended+(proposing?2:0),"Invalid memory command fields");
+ const bool has_evidence=input.contains("evidence");
+ require(input.size()==11+ended+has_evidence+(proposing?2:0),"Invalid memory command fields");
  body["note"]=sec_name(input.at("note"));
  body["text"]=native_ontology::text(input.at("text"),160);
  body["source"]=native_ontology::text(input.at("source"),96);
+ if(has_evidence)body["evidence"]=evidence_coordinates(input.at("evidence"));
  body["from"]=native_query::instant(input.at("from"));
  if(ended&&input.at("to")!=nullptr){
   body["to"]=native_query::instant(input.at("to"));
@@ -82,6 +92,7 @@ static J note_value(const J& body,const std::string& actor,I revision){
  for(const char* field:{"note","text","source"})record[field]=body.at(field);
  record["recordedBy"]=actor;
  record["recordingRevision"]=revision;
+ if(body.contains("evidence")&&!body.at("evidence").is_null())record["evidence"]=body.at("evidence");
  return record;
 }
 static J draft_value(const J& body,I revision){
@@ -91,6 +102,7 @@ static J draft_value(const J& body,I revision){
  record["proposedBy"]=body.at("actor");
  record["proposalRevision"]=revision;
  record["state"]="pending";
+ if(body.contains("evidence"))record["evidence"]=body.at("evidence");
  return record;
 }
 static bool allowed(const Policy& policy,const J& body,I revision){
@@ -114,6 +126,45 @@ static int save_note(Host& host,const J& value,const std::string& key,I from,dou
  host.change={notes,key,value.dump(),from,to,true};
  return state_replace(host.revision,from,to,1);
 }
+static bool catalog_read_allowed(const Policy& policy,const J& body){
+ return native_ontology_schema::allowed(policy,{{"tenant",body.at("tenant")},{"op","ontologySchemaGet"}});
+}
+static J cited_assertion(Db& db,const J& note,const J& link,const Policy& policy,I fence){
+ using namespace native_ontology_assertions;
+ const auto revision=link.at("revision").get<I>();
+ const auto at=link.at("at").get<I>();
+ const auto to=double(at)+1;
+ if(revision>fence||!catalog_read_allowed(policy,note))return nullptr;
+ const auto key=native_ontology::key(note,"catalog")+":"+link.at("assertion").get<std::string>();
+ const auto rows=native_domain::facts(db,assertions,revision,at,to,key);
+ if(rows.empty())return nullptr;
+ require(rows.size()==1,"Overlapping cited assertion versions");
+ const auto& stored=rows.front().value;
+ const auto& value=stored.at("value");
+ if(value.at("asserted")!=true||value.at("version")!=note.at("version")||
+    value.at("tenant")!=note.at("tenant"))return nullptr;
+ auto visible=visible_assertion(policy,value,true);
+ if(visible.is_null())return nullptr;
+ std::size_t work=0;
+ for(const char* role:{"subject","object"}){
+  const auto relation=stored.at(std::string(role)+"Relation").get<std::string>();
+  const auto spans=endpoint_spans(db,value,relation,role,revision,at,to,&policy,true,work);
+  if(!covers(spans,at,to))return nullptr;
+ }
+ return {{"revision",revision},{"at",at},{"assertion",std::move(visible)}};
+}
+static bool evidence_allowed(Host& host,const J& note,const Policy& policy){
+ const auto item=note.find("evidence");
+ return item==note.end()||item->is_null()||!cited_assertion(host.db,note,*item,policy,host.previous).is_null();
+}
+static J visible_note(Db& db,const J& stored,const char* table,const Policy& policy,I revision,bool historical){
+ auto visible=policy.read(table,stored,historical);
+ if(!visible.contains("evidence")||visible.at("evidence").is_null())return visible;
+ auto evidence=cited_assertion(db,stored,visible.at("evidence"),policy,revision);
+ if(evidence.is_null())visible.erase("evidence");
+ else visible["evidence"]=std::move(evidence);
+ return visible.empty()?J(nullptr):visible;
+}
 static int execute(Host& host){
  const auto& body=host.body;
  const auto op=body.at("op").get<std::string>();
@@ -125,25 +176,34 @@ static int execute(Host& host){
  if(op=="ontologyNoteAppend"){
   const auto key=storage_key(body,"note");
   if(!native_domain::facts(host.db,notes,host.previous,-TIME,INF,key).empty())return native_ontology::reject(host,conflict);
+  if(!evidence_allowed(host,body,policy))return native_ontology::reject(host,denied);
   return save_note(host,note_value(body,actor,host.revision),key,body.at("from").get<I>(),valid_end(body));
  }
  const auto proposal_key=storage_key(body,"proposal");
  auto proposal=native_ontology::record(host.db,proposals,proposal_key,host.previous);
  const bool proposing=op=="ontologyNotePropose";
+ const bool approving=!proposing&&body.at("decision")=="approve";
  if(proposing?!proposal.is_null():proposal.is_null()||proposal.at("state")!="pending")
   return native_ontology::reject(host,conflict);
- if(!proposing&&policy.read(proposal_policy,proposal,false).is_null())
-  return native_ontology::reject(host,denied);
+ if(!proposing){
+  const auto visible=policy.read(proposal_policy,proposal,false);
+  if(visible.is_null()||(approving&&proposal.contains("evidence")&&!visible.contains("evidence")))
+   return native_ontology::reject(host,denied);
+ }
  if(proposing)proposal=draft_value(body,host.revision);
  const auto key=storage_key(proposal,"note");
  const auto from=proposal.at("from").get<I>(),expected=proposal.at("expected").get<I>();
  const auto to=valid_end(proposal);
  const auto prior=native_domain::facts(host.db,notes,host.previous,from,to,key);
- const bool approving=!proposing&&body.at("decision")=="approve";
  if(proposing||approving){
   if(prior.empty()||policy.read(note_policy,prior.front().value,false).is_null())
    return native_ontology::reject(host,denied);
   if(!covers_version(prior,from,to,expected))return native_ontology::reject(host,conflict);
+  if(proposing&&!proposal.contains("evidence")&&prior.front().value.contains("evidence")){
+   proposal["evidence"]=prior.front().value.at("evidence");
+   if(!policy.write(proposal_policy,proposal))return native_ontology::reject(host,denied);
+  }
+  if(!evidence_allowed(host,proposal,policy))return native_ontology::reject(host,denied);
  }
  if(approving){
   auto value=note_value(proposal,actor,host.revision);
@@ -162,7 +222,7 @@ static int execute(Host& host){
 }
 static bool can_read(const Policy& policy,const J& body){
  if(body.at("op")!="ontologyRecall")return policy.tenant_is(body.at("tenant").get<std::string>());
- return native_ontology_schema::allowed(policy,{{"tenant",body.at("tenant")},{"op","ontologySchemaGet"}});
+ return catalog_read_allowed(policy,body);
 }
 static J recall(Db& db,const J& body,const Policy& policy,I revision,I at,bool historical){
  const auto scope_key=native_ontology::version_key(body);
@@ -216,12 +276,12 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
  if(body.at("op")=="ontologyRecall")return recall(db,body,policy,revision,at,historical);
  if(body.at("op")=="ontologyNoteProposalGet"){
   auto proposal=native_ontology::record(db,proposals,storage_key(body,"proposal"),revision);
-  return proposal.is_null()?J(nullptr):policy.read(proposal_policy,proposal,historical);
+  return proposal.is_null()?J(nullptr):visible_note(db,proposal,proposal_policy,policy,revision,historical);
  }
  const auto rows=native_domain::facts(db,notes,revision,at,double(at)+1,storage_key(body,"note"));
  if(rows.empty())return nullptr;
  require(rows.size()==1,"Overlapping note versions");
- return policy.read(note_policy,rows.front().value,historical);
+ return visible_note(db,rows.front().value,note_policy,policy,revision,historical);
 }
 static J receipt(Db& db,const J& body,const std::string& actor){
  Statement query(db.db,"SELECT request_id,log_index FROM local_receipts "
