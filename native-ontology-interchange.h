@@ -470,6 +470,24 @@ static int count_literal(const Quad& count){
  require(parsed.ec==std::errc()&&parsed.ptr==end&&value>=0&&value<=64,"SHACL count exceeds supported range");
  return value;
 }
+static J messages(ModelGraph& graph,const std::string& shape,const std::string& shape_graph){
+ const auto entries=graph.values(shape,iri(shacl,"message"));
+ require(entries.size()<=8,"SHACL message limit exceeded");
+ std::set<std::string> languages;
+ J result=J::array();
+ for(const auto* entry:entries){
+  require(entry->graph==shape_graph&&entry->literal,
+          "SHACL message must be a literal in its shape graph");
+  require(entry->datatype==iri(xsd,"string")||entry->datatype==iri(rdf,"langString"),
+          "SHACL message must be an xsd:string or language-tagged string");
+  require(entry->object.size()<=512,"SHACL message exceeds 512 UTF-8 bytes");
+  require((entry->datatype==iri(rdf,"langString"))==!entry->language.empty(),
+          "Invalid SHACL message language tag");
+  require(languages.emplace(entry->language).second,"Duplicate SHACL message language tag");
+  result.push_back({{"text",entry->object},{"language",entry->language.empty()?J():J(entry->language)}});
+ }
+ return result;
+}
 static const Quad* shape_parameter(ModelGraph& graph,const std::string& node,const std::string& predicate,
                                    const std::string& shape_graph){
  const auto values=graph.values(node,predicate);
@@ -589,6 +607,8 @@ static Model compile(const Dataset& data){
   term_id(term,false);
   metadata(graph,term);
   (void)display_label(graph,term,"");
+  require(graph.values(term,iri(shacl,"message")).empty(),
+          "SHACL messages on NodeShape are unsupported; declare them on PropertyShape");
   auto fields=graph.values(term,iri(shacl,"property"));
   require(!fields.empty(),"SHACL node shape needs a property shape");
   for(const auto* field:fields){
@@ -607,6 +627,8 @@ static Model compile(const Dataset& data){
             {"class",focus_class},{"predicate",relationships.at(path->object)}};
    if(!target_class)shape["targetPredicate"]=target_predicate;
    if(object_target)shape["targetEndpoint"]="object";
+   auto shape_messages=messages(graph,property_shape,field->graph);
+   if(!shape_messages.empty())shape["messages"]=std::move(shape_messages);
    if(auto constraint=graph.one(property_shape,iri(shacl,"class"))){
     require(constraint->graph==field->graph&&!constraint->literal,"Invalid SHACL value class");
     shape["valueClass"]=classes.at(constraint->object);
@@ -651,3 +673,4 @@ static Model compile(const Dataset& data){
  return result;
 }
 }
+
