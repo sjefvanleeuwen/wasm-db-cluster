@@ -122,6 +122,7 @@ class Translator {
  std::set<std::string> emitted_;
  std::set<std::string> ready_data_;
  std::string start_;
+ bool terminal_parallel_=false;
 
  struct CorrelationProperty {
   std::string name;
@@ -217,7 +218,7 @@ class Translator {
 
  void read_graph() {
   NodeIndex flow_ids;
-  std::size_t ends=0;
+  std::size_t ends=0,terminate_ends=0,none_ends=0;
   for(auto* element=process_->children;element;element=element->next){
    if(element->type!=XML_ELEMENT_NODE)continue;
    if(!in(element,model))unsupported(element,"Unsupported process extension");
@@ -235,14 +236,23 @@ class Translator {
    if(is(element,"startEvent")){
     if(!start_.empty())unsupported(element,"Only one Message Start Event is supported");
     start_=id;
-   }else if(is(element,"endEvent"))++ends;
+   }else if(is(element,"endEvent")){
+    ++ends;
+    if(one(element,model,"terminateEventDefinition",false))++terminate_ends;
+    bool none=true;
+    for(auto* child=element->children;child;child=child->next){
+     if(child->type==XML_ELEMENT_NODE&&(!in(child,model)||(!is(child,"documentation")&&!is(child,"incoming"))))none=false;
+    }
+    if(none)++none_ends;
+   }
    else if(!is(element,"task")&&!is(element,"sendTask")&&!is(element,"receiveTask")&&!is(element,"serviceTask")&&
            !is(element,"intermediateCatchEvent")&&!gateway(element))
     unsupported(element,"Flow node is outside this BPEL profile");
    if(!graph_.emplace(id,Node{element,{},{}}).second)unsupported(element,"Duplicate flow node");
   }
-  if(start_.empty()||ends!=1||graph_.size()>256||flow_ids.size()>512)
-   unsupported(process_,"Expected one start and one end within the mapping limits");
+  terminal_parallel_=ends==2&&terminate_ends==1&&none_ends==1;
+  if(start_.empty()||(ends!=1&&!terminal_parallel_)||graph_.size()>256||flow_ids.size()>512)
+   unsupported(process_,"Expected one start and one end or a terminal parallel fork within the mapping limits");
 
   // Source document order controls deterministic branch emission.
   for(auto* flow:children(process_,model,"sequenceFlow")){
@@ -620,6 +630,14 @@ class Translator {
   add(wait,duration?"for":"until","'"+value+"'");
  }
 
+ void forbid_end_message(xmlNode* node,const std::string& diagnostic) const {
+  const auto id=checked_id(node);
+  for(auto* flow:messages_){
+   if(element_ref(flow,attr(flow,"sourceRef"))==id||element_ref(flow,attr(flow,"targetRef"))==id)
+    unsupported(flow,diagnostic);
+  }
+ }
+
  void emit_error_end(xmlNode* node,xmlNode* definition,xmlNode* parent) {
   element_kinds(node,model,{"documentation","incoming","errorEventDefinition"});
   element_kinds(definition,model,{"documentation"});
@@ -630,11 +648,7 @@ class Translator {
   if(!attr(error,"structureRef").empty())unsupported(definition,"Error End fault data is outside this BPEL profile");
   const auto code=attr(error,"errorCode");
   if(!name(code))unsupported(definition,"Error End requires an Error code that is an XML NCName");
-  const auto id=checked_id(node);
-  for(auto* flow:messages_){
-   if(element_ref(flow,attr(flow,"sourceRef"))==id||element_ref(flow,attr(flow,"targetRef"))==id)
-    unsupported(flow,"An Error End cannot send or receive a message");
-  }
+  forbid_end_message(node,"An Error End cannot send or receive a message");
   auto* activity=add(parent,"throw");
   prop(activity,"name",activity_name(node));
   prop(activity,"faultName",prefix({target_,code}));
@@ -655,6 +669,11 @@ class Translator {
    emit_message(node,parent,one(node,model,"messageEventDefinition"),false);
   }else if(auto* error=is(node,"endEvent")?one(node,model,"errorEventDefinition",false):nullptr){
    emit_error_end(node,error,parent);
+  }else if(auto* terminate=is(node,"endEvent")?one(node,model,"terminateEventDefinition",false):nullptr){
+   element_kinds(node,model,{"documentation","incoming","terminateEventDefinition"});
+   element_kinds(terminate,model,{"documentation"});
+   forbid_end_message(node,"A Terminate End cannot send or receive a message");
+   prop(add(parent,"exit"),"name",activity_name(node));
   }else if(is(node,"receiveTask")){
    const auto technology=attr(node,"implementation");
    if(!technology.empty()&&technology!="##WebService")unsupported(node,"Message tasks require the WSDL implementation");
@@ -706,7 +725,6 @@ class Translator {
    }
    if(shared&&total<score){score=total;best=id;}
   }
-  if(best.empty())unsupported(split.xml,"Gateway branches need a matching merge of the same kind");
   return best;
  }
 
@@ -749,7 +767,7 @@ class Translator {
   region(otherwise->target,join,add(decision,"else"));
  }
 
- void region(std::string current,const std::string& stop,xmlNode* parent) {
+ void region(std::string current,const std::string& stop,xmlNode* parent,bool terminal_branch=false) {
   auto* sequence=add(parent,"sequence");
   if(current==stop){
    add(sequence,"empty");
@@ -762,20 +780,28 @@ class Translator {
     element_kinds(node.xml,model,{"documentation","incoming","outgoing"});
     if(node.outgoing.size()==1)unsupported(node.xml,"Gateway merge has no matching split in this region");
     const auto join=paired_merge(node);
+    if(join.empty()){
+     if(!terminal_parallel_||!stop.empty()||terminal_branch||!is(node.xml,"parallelGateway")||node.outgoing.size()!=2)
+      unsupported(node.xml,"Gateway branches need a matching merge or the supported terminal parallel fork");
+     auto* flow=add(sequence,"flow");
+     prop(flow,"name",activity_name(node.xml));
+     for(const auto& edge:node.outgoing)region(edge.target,"",flow,true);
+     return;
+    }
     if(join==stop)unsupported(node.xml,"Nested split crosses the enclosing merge");
     if(is(node.xml,"exclusiveGateway"))emit_exclusive(node,join,sequence);
     else {
      auto* flow=add(sequence,"flow");
      prop(flow,"name",activity_name(node.xml));
-     for(const auto& edge:node.outgoing)region(edge.target,join,flow);
+     for(const auto& edge:node.outgoing)region(edge.target,join,flow,terminal_branch);
     }
     const auto& close=graph_.at(join);
     element_kinds(close.xml,model,{"documentation","incoming","outgoing"});
     if(!emitted_.insert(join).second)unsupported(close.xml,"Gateway merge is shared across regions");
     current=close.outgoing.front().target;
    }else{
-    if(is(node.xml,"serviceTask")&&!stop.empty())unsupported(node.xml,"Service Task response writes require a sequential path");
-    if(current==continuation_receive_&&!stop.empty())unsupported(node.xml,"Correlated receives require a sequential path");
+    if(is(node.xml,"serviceTask")&&(!stop.empty()||terminal_branch))unsupported(node.xml,"Service Task response writes require a sequential path");
+    if(current==continuation_receive_&&(!stop.empty()||terminal_branch))unsupported(node.xml,"Correlated receives require a sequential path");
     leaf(node.xml,sequence);
     if(node.outgoing.empty()){
      if(!stop.empty())unsupported(node.xml,"Gateway branch ended before its matching merge");

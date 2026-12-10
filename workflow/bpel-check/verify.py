@@ -369,6 +369,55 @@ def check_error_end(mapper, fixture, work):
     return source, artifact
 
 
+def check_terminate_end(mapper, fixture, work):
+    model = (fixture / 'intake.bpmn').read_text(encoding='utf-8')
+    directory = work / 'terminate-end'
+    directory.mkdir()
+    shutil.copyfile(fixture / 'contract.wsdl', directory / 'contract.wsdl')
+    end = '<bpmn:endEvent id="done" name="Done"/>'
+    terminate = '<bpmn:endEvent id="terminate"><bpmn:terminateEventDefinition id="terminateEvent"/></bpmn:endEvent>'
+    single = directory / 'single.bpmn'
+    single.write_text(model.replace(end, terminate.replace('id="terminate"', 'id="done"')), encoding='utf-8')
+    assert list(ET.fromstring(convert(mapper, single)).find(BPEL + 'sequence'))[-1].tag == BPEL + 'exit'
+
+    variant = model.replace('xmlns:tns=', 'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:tns=', 1)
+    timers = '''<bpmn:intermediateCatchEvent id="fastDelay"><bpmn:timerEventDefinition>
+      <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">PT2S</bpmn:timeDuration>
+    </bpmn:timerEventDefinition></bpmn:intermediateCatchEvent>
+    <bpmn:intermediateCatchEvent id="slowDelay"><bpmn:timerEventDefinition>
+      <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">PT12S</bpmn:timeDuration>
+    </bpmn:timerEventDefinition></bpmn:intermediateCatchEvent>'''
+    variant = variant.replace('<bpmn:parallelGateway id="merge" gatewayDirection="Converging"/>', timers)
+    variant = variant.replace('<bpmn:task id="finalize" name="Write &amp; audit"/>', terminate)
+    variant = variant.replace('sourceRef="west" targetRef="merge"', 'sourceRef="west" targetRef="fastDelay"')
+    variant = variant.replace('sourceRef="east" targetRef="merge"', 'sourceRef="east" targetRef="slowDelay"')
+    variant = variant.replace('sourceRef="merge" targetRef="finalize"', 'sourceRef="fastDelay" targetRef="terminate"')
+    variant = variant.replace('sourceRef="finalize" targetRef="complete"', 'sourceRef="slowDelay" targetRef="complete"')
+    source = directory / 'intake.bpmn'
+    source.write_text(variant, encoding='utf-8')
+    mapped = convert(mapper, source)
+    parallel = list(ET.fromstring(mapped).find(BPEL + 'sequence'))[-1]
+    assert parallel.tag == BPEL + 'flow' and len(parallel) == 2
+    assert parallel[0].find(f'{BPEL}wait/{BPEL}for').text == "'PT2S'"
+    assert parallel[0][-1].tag == BPEL + 'exit' and parallel[0][-1].attrib == {'name': 'terminate'}
+    assert parallel[1].find(f'{BPEL}wait/{BPEL}for').text == "'PT12S'"
+    assert parallel[1][-2].tag == BPEL + 'invoke' and parallel[1][-2].get('operation') == 'finish'
+    assert parallel[1][-1].tag == BPEL + 'empty'
+    reject_models(mapper, directory, [
+        (variant.replace('<bpmn:terminateEventDefinition id="terminateEvent"/>', ''), 'one end or a terminal parallel fork'),
+        (variant.replace(end, end[:-2] + '><bpmn:terminateEventDefinition/></bpmn:endEvent>'), 'one end or a terminal parallel fork'),
+        (variant.replace('parallelGateway id="fork"', 'exclusiveGateway id="fork"'), 'matching merge or the supported terminal parallel fork'),
+        (variant.replace('id="terminate"><bpmn:terminateEventDefinition', 'id="terminate"><bpmn:dataInput/><bpmn:terminateEventDefinition'),
+         'Unsupported content in endEvent'),
+        (variant.replace('id="finishMessage" sourceRef="tns:complete"', 'id="finishMessage" sourceRef="tns:terminate"'),
+         'A Terminate End cannot send or receive a message'),
+    ])
+    artifact = directory / 'intake.bpel'
+    artifact.write_bytes(mapped)
+    print('PASS: Terminate End emits exit, including a bounded terminal parallel fork whose other branch remains cancellable')
+    return source, single, artifact
+
+
 def check_correlation(mapper, fixture, work):
     source = fixture / 'intake.bpmn'
     directory = work / 'correlation'
@@ -566,16 +615,7 @@ def verify_error_case(endpoint, management, traffic, log):
     assert trace == {('/audit', 'urn:raftdb:bpel:' + operation, f'{{{CONTRACT}}}Order', SAMPLE)
                      for operation in ('sendWest', 'sendEast')}, trace
 
-    def failed():
-        response = instance_listing(management)
-        instances = ET.fromstring(response).findall('.//{*}instance-info')
-        assert len(instances) <= 1, response
-        if instances and instances[0].findtext('{*}status') == 'FAILED':
-            return response, instances[0]
-        assert not any(instance.findtext('{*}status') in ('COMPLETED', 'TERMINATED', 'ERROR') for instance in instances), response
-        return None
-
-    response, instance = wait_until(failed)
+    response, instance = terminal_instance(management, 'FAILED')
     ident = instance.findtext('{*}iid')
     fault_name = instance.findtext('{*}fault-info/{*}name')
     if not fault_name:
@@ -590,6 +630,41 @@ def verify_error_case(endpoint, management, traffic, log):
         assert events.index(('ActivityExecEndEvent', branch, ident)) < throw, events
     assert traffic.empty()
     print('PASS: Apache ODE recorded the qualified OrderRejected fault after both branches and no terminal SOAP message')
+
+
+def terminal_instance(management, expected):
+    def finished():
+        response = instance_listing(management)
+        instances = ET.fromstring(response).findall('.//{*}instance-info')
+        assert len(instances) <= 1, response
+        if instances:
+            state = instances[0].findtext('{*}status')
+            if state == expected:
+                return response, instances[0]
+            assert state not in ('COMPLETED', 'TERMINATED', 'FAILED', 'ERROR'), response
+        return None
+
+    return wait_until(finished)
+
+
+def verify_terminate_case(endpoint, management, traffic, log):
+    body = f'<m:Order xmlns:m="{CONTRACT}">{escape(SAMPLE)}</m:Order>'
+    with soap(endpoint, body, 'urn:raftdb:bpel:submit') as accepted:
+        assert accepted.status in (200, 202)
+    trace = {traffic.get(timeout=15)[:4] for _ in range(2)}
+    assert trace == {('/audit', 'urn:raftdb:bpel:' + operation, f'{{{CONTRACT}}}Order', SAMPLE)
+                     for operation in ('sendWest', 'sendEast')}, trace
+    _, instance = terminal_instance(management, 'TERMINATED')
+    assert instance.find('{*}fault-info') is None, ET.tostring(instance)
+    ident = instance.findtext('{*}iid')
+    events = activity_trace(log)
+    exit_start = events.index(('ActivityExecStartEvent', 'terminate', ident))
+    assert events.index(('ActivityExecEndEvent', 'fastDelay', ident)) < exit_start, events
+    assert events.index(('ActivityExecStartEvent', 'slowDelay', ident)) < exit_start, events
+    assert ('ActivityExecEndEvent', 'slowDelay', ident) not in events, events
+    assert ('ActivityExecStartEvent', 'complete', ident) not in events, events
+    assert traffic.empty()
+    print('PASS: Apache ODE exit terminated the instance and stopped its active sibling before the sibling SOAP send')
 
 
 def verify_correlated_cases(endpoint, management, traffic, log):
@@ -641,7 +716,7 @@ def verify_correlated_cases(endpoint, management, traffic, log):
     print('PASS: Apache ODE routed reverse-order follow-ups to all three composite-key instances and preserved both XML documents')
 
 
-def verify_ode(archive, catalina, fixture, artifact, work, cases, final_delay=0, service=False, bindings=None, fault=False):
+def verify_ode(archive, catalina, fixture, artifact, work, cases, final_delay=0, service=False, bindings=None, scenario=None):
     assert sha256(archive.read_bytes()).hexdigest() == ODE_SHA256
     base = work / 'tomcat'
     base.mkdir(parents=True)
@@ -720,8 +795,8 @@ def verify_ode(archive, catalina, fixture, artifact, work, cases, final_delay=0,
             if bindings:
                 verify_correlated_cases(endpoint, management, traffic, log_path)
                 return
-            if fault:
-                verify_error_case(endpoint, management, traffic, log_path)
+            if scenario:
+                scenario(endpoint, management, traffic, log_path)
                 return
 
             for count, (payload, operations, branches) in enumerate(cases, 1):
@@ -789,6 +864,7 @@ def main():
         service_source, service_output = check_service(args.mapper, args.fixture, work)
         message_end_source, message_end_output = check_message_end(args.mapper, args.fixture, work)
         error_end_source, error_end_output = check_error_end(args.mapper, args.fixture, work)
+        terminate_source, sole_terminate_source, terminate_output = check_terminate_end(args.mapper, args.fixture, work)
         correlated_fixture = args.fixture / 'correlated'
         correlated_output, bindings = check_correlation(args.mapper, correlated_fixture, work)
         receive_source = check_receive_task(args.mapper, correlated_fixture, work, correlated_output, bindings)
@@ -799,6 +875,8 @@ def main():
             validate_schema(service_source, args.bpmn_schema)
             validate_schema(message_end_source, args.bpmn_schema)
             validate_schema(error_end_source, args.bpmn_schema)
+            validate_schema(terminate_source, args.bpmn_schema)
+            validate_schema(sole_terminate_source, args.bpmn_schema)
             validate_schema(correlated_fixture / 'intake.bpmn', args.bpmn_schema)
             validate_schema(receive_source, args.bpmn_schema)
             print('PASS: all source fixtures conform to the BPMN XML schema')
@@ -811,6 +889,7 @@ def main():
             validate_schema(service_output, local)
             validate_schema(message_end_output, local)
             validate_schema(error_end_output, local)
+            validate_schema(terminate_output, local)
             validate_schema(correlated_output, local)
             print('PASS: all generated artifacts conform to the OASIS WS-BPEL 2.0 executable schema')
         if args.varprop_schema:
@@ -820,7 +899,8 @@ def main():
             print('PASS: generated WSDL properties and aliases conform to the OASIS variable-properties schema')
         if args.ode:
             assert args.catalina_home
-            verify_ode(args.ode, args.catalina_home, args.fixture, error_end_output, work / 'terminal-error', [], fault=True)
+            verify_ode(args.ode, args.catalina_home, args.fixture, terminate_output, work / 'terminal-exit', [], scenario=verify_terminate_case)
+            verify_ode(args.ode, args.catalina_home, args.fixture, error_end_output, work / 'terminal-error', [], scenario=verify_error_case)
             verify_ode(args.ode, args.catalina_home, args.fixture, output, work / 'parallel', [
                 (SAMPLE, ['sendWest', 'sendEast', 'finish'], ['west', 'east']),
             ])
