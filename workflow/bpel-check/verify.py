@@ -1293,7 +1293,8 @@ def main():
                        scenario=verify_error_case)
             verify_ode(args.ode, args.catalina_home, args.fixture, fault_observer_output, work / 'observed-terminal-error', [],
                        scenario=lambda *case: verify_error_case(*case, observe_payload=True))
-            verify_ode(args.ode, args.catalina_home, args.fixture, standard_loop_output, work / 'standard-loop', [],\n                       scenario=verify_standard_loop_case, contract_local=True)\n            verify_ode(args.ode, args.catalina_home, args.fixture, output, work / 'parallel', [
+            verify_ode(args.ode, args.catalina_home, args.fixture, standard_loop_output, work / 'standard-loop', [],
+                       scenario=verify_standard_loop_case, contract_local=True)\n            verify_ode(args.ode, args.catalina_home, args.fixture, output, work / 'parallel', [
                 (SAMPLE, ['sendWest', 'sendEast', 'finish'], ['west', 'east']),
             ])
             verify_ode(args.ode, args.catalina_home, args.fixture, exclusive_output, work / 'exclusive-routing', [
