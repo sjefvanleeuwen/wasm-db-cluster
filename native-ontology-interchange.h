@@ -393,6 +393,30 @@ public:
   require(!value->literal,"Expected an RDF resource");
   return term_id(value->object,false);
  }
+ std::vector<std::string> iri_list(const std::string& head,const std::string& expected_graph,
+                                   std::size_t maximum=64){
+  std::vector<std::string> result;
+  std::set<std::string> visited;
+  auto current=term_id(head,true);
+  const auto nil=iri(rdf,"nil"),first=iri(rdf,"first"),rest=iri(rdf,"rest");
+  while(current!=nil){
+   require(visited.emplace(current).second,"Cyclic SHACL RDF list");
+   require(result.size()<maximum,"SHACL sh:in list exceeds 64 values");
+   auto first_values=values(current,first),rest_values=values(current,rest);
+   require(first_values.size()==1&&rest_values.size()==1,"Malformed SHACL RDF list cell");
+   const auto* item=first_values.front();
+   const auto* tail=rest_values.front();
+   require(item->graph==expected_graph&&tail->graph==expected_graph,
+           "SHACL sh:in RDF list must stay in the property shape graph");
+   require(!item->literal,"SHACL sh:in values must be named IRIs");
+   auto identifier=term_id(item->object,false);
+   require(identifier.size()<=100,"SHACL sh:in value exceeds relationship endpoint limit");
+   result.push_back(std::move(identifier));
+   require(!tail->literal,"SHACL RDF list rest must be a resource");
+   current=term_id(tail->object,true);
+  }
+  return result;
+ }
  void verify_complete()const{
   for(const auto& node:nodes)for(const auto* quad:node.second){
    if(consumed.count(quad))continue;
@@ -738,6 +762,11 @@ static Model compile(const Dataset& data){
     }
    }else{
     shape["predicate"]=relationships.at(path->object);
+    if(const auto* values=shape_parameter(graph,property_shape,iri(shacl,"in"),field->graph)){
+     require(!values->literal,"SHACL sh:in must point to an RDF list");
+     auto allowed=graph.iri_list(values->object,field->graph);
+     shape["allowedValues"]=std::move(allowed);
+    }
    }
    if(!target_class)shape["targetPredicate"]=target_predicate;
    if(object_target)shape["targetEndpoint"]="object";
@@ -792,6 +821,7 @@ static Model compile(const Dataset& data){
    }
    require((shape.contains("valueClass")||shape.contains("minCount")||shape.contains("maxCount")||
             shape.contains("qualifiedClass")||shape.contains("hasValue")||shape.contains("disjoint")||
+            shape.contains("allowedValues")||
             shape.contains("minInclusive")||shape.contains("maxInclusive")||
             shape.contains("minLength")||shape.contains("maxLength"))&&shape.value("minCount",0)<=shape.value("maxCount",64),
            "Invalid SHACL relationship constraints");

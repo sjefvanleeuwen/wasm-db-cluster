@@ -246,6 +246,7 @@ def verify_interchange(api, token, leader, until, call, start, stop):
     verify_disjoint(request, write, draft, publish)
     verify_numeric_bounds(request, write, draft, publish)
     verify_string_lengths(request, write, draft, publish)
+    verify_in_constraint(request, write, draft, publish)
 
 
 def qualified_fixture():
@@ -1203,3 +1204,114 @@ def verify_string_lengths(request, write, draft, publish):
     assert report(valid, 10)["conforms"] and report(valid, 20)["results"][0]["length"] == 1
     print("PASS: SHACL string min/max code-point bounds, RDF roundtrip, pinned temporal snapshots and atomic correction")
 
+
+def in_constraint_fixture(values=None, *, literal_value=False, blank_value=False, cycle=False, extra_graph=False):
+    values = [BASE + "supplier-a", BASE + "supplier-b"] if values is None else values
+    cells = [f"_:in-{index}" for index in range(len(values))]
+    model = {"@id": MODEL, "@graph": [
+        {"@id": BASE + "order", "@type": [OWL + "Class"]},
+        {"@id": BASE + "supplier", "@type": [OWL + "Class"]},
+        {"@id": BASE + "link", "@type": [OWL + "ObjectProperty"],
+         RDFS + "domain": [ref(BASE + "order")], RDFS + "range": [ref(BASE + "supplier")]},
+    ]}
+    members = []
+    for index, cell in enumerate(cells):
+        item = literal(values[index]) if literal_value and index == 0 else \
+               ref("_:allowed-blank") if blank_value and index == 0 else ref(values[index])
+        tail = cells[index + 1] if index + 1 < len(cells) else "http://www.w3.org/1999/02/22-rdf-syntax-ns#nil"
+        if cycle and index + 1 == len(cells):
+            tail = cells[0]
+        members.append({"@id": cell, "http://www.w3.org/1999/02/22-rdf-syntax-ns#first": [item],
+                        "http://www.w3.org/1999/02/22-rdf-syntax-ns#rest": [ref(tail)]})
+    shape = {"@id": "_:in-shape", "@type": [SH + "PropertyShape"], SH + "path": [ref(BASE + "link")],
+             SH + "in": [ref(cells[0] if cells else "http://www.w3.org/1999/02/22-rdf-syntax-ns#nil")]}
+    shapes = {"@id": SHAPES, "@graph": [
+        {"@id": BASE + "order-shape", "@type": [SH + "NodeShape"], SH + "targetClass": [ref(BASE + "order")],
+         SH + "property": [ref("_:in-shape")]}, shape, *members,
+    ]}
+    if extra_graph:
+        shapes["@graph"].remove(members[0])
+        return [model, shapes, {"@id": BASE + "other-shapes", "@graph": [members[0]]}]
+    return [model, shapes]
+
+
+def verify_in_constraint(request, write, draft, publish):
+    scope = {"tenant": "A", "catalog": "in-links", "version": "v1"}
+    for name, document, diagnostic in [
+        ("in-literal", in_constraint_fixture(literal_value=True), "named IRIs"),
+        ("in-blank", in_constraint_fixture(blank_value=True), "Blank RDF identifiers"),
+        ("in-cycle", in_constraint_fixture(cycle=True), "Cyclic SHACL RDF list"),
+        ("in-cross-graph", in_constraint_fixture(extra_graph=True), "property shape graph"),
+    ]:
+        preview = draft(name, "unused", document, catalog=scope["catalog"])
+        assert not preview["supported"] and diagnostic in preview["diagnostic"], (name, preview)
+        rejected = write("ontologyValidate", 409, tenant="A", draft=name)
+        assert rejected["outcome"] == "rejected: invalid ontology definition"
+    empty = draft("in-empty", "unused", in_constraint_fixture(values=[]), catalog=scope["catalog"])
+    assert empty["supported"] and empty["shapes"][0]["allowedValues"] == []
+    too_many = draft("in-too-many", "unused", in_constraint_fixture([BASE + f"s{i}" for i in range(65)]),
+                     catalog=scope["catalog"])
+    assert not too_many["supported"] and "exceeds 64 values" in too_many["diagnostic"]
+
+    preview = draft("in-main", "v1", in_constraint_fixture(), catalog=scope["catalog"])
+    assert preview["supported"] and preview["shapes"][0]["allowedValues"] == [BASE + "supplier-a", BASE + "supplier-b"]
+    publish("in-main")
+    exported = request({"op": "ontologyExport", **scope, "format": "nquads-v1"})["document"]
+    imported = draft("in-roundtrip", "v2", exported, "nquads-v1", catalog=scope["catalog"])
+    assert imported["shapes"] == preview["shapes"] and imported["definition"] == preview["definition"]
+
+    schema_key = {"tenant": "A", "draft": "in-schema"}
+    write("ontologySchemaDraft", **{**scope, **schema_key}, parts=0)
+    plan = request({"op": "ontologySchemaPreview", **schema_key})
+    schema_revision = write("ontologySchemaApply", **schema_key, base=plan["base"])["schemaRevision"]
+    baseline = write("ontologyGraphWrite", tenant="A", catalog=scope["catalog"], version="v1",
+                     schemaRevision=schema_revision, dataRevision=schema_revision, **{"from": 0, "to": 30},
+                     edits=[["create", "order", "order-1", {}],
+                            *[["create", "supplier", key, {}]
+                              for key in (BASE + "supplier-a", BASE + "supplier-b", BASE + "supplier-c")]])["revision"]
+
+    def report(revision, at):
+        return request({"op": "ontologyValidateSnapshot", **scope, "revision": revision, "at": at,
+                        "facts": "asserted"})
+
+    def add_edge(assertion, obj, start, end):
+        return write("ontologyAssert", **{"tenant": "A", "catalog": scope["catalog"], "version": "v1",
+            "assertion": assertion, "predicate": "link", "subject": "order-1", "object": obj,
+            "source": "urn:in:test", "from": start, "to": end})["revision"]
+
+    valid = add_edge("allowed-a", BASE + "supplier-a", 0, 20)
+    assert report(valid, 5)["conforms"]
+    exported_assertion = request({"op": "ontologyAssertions", **scope, "predicate": "link", "entity": "order-1",
+                                  "direction": "outgoing", "at": 5, "revision": valid,
+                                  "format": "nquads-v1"})["document"]
+    invalid_assertion = exported_assertion.replace(BASE + "supplier-a", BASE + "supplier-c", 1)
+    raw = invalid_assertion.encode("utf-8")
+    chunks = [raw[offset:offset+96].hex() for offset in range(0, len(raw), 96)]
+    import_key = {"tenant": "A", "draft": "in-import-disallowed"}
+    write("ontologyAssertionImportDraft", **{**scope, **import_key}, base=valid,
+          format="nquads-v1", parts=len(chunks))
+    for index, chunk in enumerate(chunks):
+        write("ontologyAssertionImportPart", **import_key, index=index, hex=chunk)
+    import_rejected = write("ontologyAssertionImportApply", 409, **import_key)
+    assert import_rejected["outcome"] == "rejected: ontology graph constraint"
+    assert report(valid, 5)["conforms"]
+    invalid = add_edge("disallowed-c", BASE + "supplier-c", 5, 20)
+    failure = report(invalid, 5)
+    assert not failure["conforms"] and failure["results"][0]["component"] == SH + "InConstraintComponent"
+    assert failure["results"][0]["value"] == BASE + "supplier-c"
+    assert report(invalid, 4)["conforms"] and report(invalid, 20)["conforms"]
+    assert report(valid, 5)["conforms"]
+    graph = {"tenant": "A", "catalog": scope["catalog"], "version": "v1", "schemaRevision": schema_revision,
+             "dataRevision": invalid, "from": 10, "to": 15, "source": "urn:in:atomic"}
+    rejected = write("ontologyGraphWrite", 409, **graph,
+                     edits=[["connect", "link", "atomic-invalid", "order-1", BASE + "supplier-c"]])
+    assert rejected["outcome"] == "rejected: ontology graph constraint"
+    assert report(rejected["revision"], 12)["results"][0]["value"] == BASE + "supplier-c"
+    corrected = write("ontologyGraphWrite", **graph,
+                      edits=[["disconnect", "link", "disallowed-c", "order-1", BASE + "supplier-c"],
+                             ["connect", "link", "allowed-b", "order-1", BASE + "supplier-b"]])["revision"]
+    assert not report(corrected, 9)["conforms"] and report(corrected, 12)["conforms"]
+    assert not report(corrected, 15)["conforms"]
+    assert report(corrected, 5)["results"][0]["value"] == BASE + "supplier-c"
+    assert report(invalid, 12)["results"][0]["value"] == BASE + "supplier-c"
+    print("PASS: SHACL sh:in named-IRI profile, RDF roundtrip, rejection cases, temporal snapshots and atomic rollback/correction")
