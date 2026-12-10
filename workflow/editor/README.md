@@ -21,6 +21,8 @@ The Analytic palette adds send and receive tasks, inclusive and event-based gate
 
 In a collaboration, create a **Conversation**, **Sub-conversation** or **Call conversation** and use **Conversation link** to connect it to participating pools or their interaction nodes. Select and apply message flows to group within an atomic or sub-conversation. For grouped named messages, **Add correlation key** defines a shared XPath extraction. A call conversation can name another collaboration or a global conversation by ID or QName, then associate its participants using **Participant mappings**. [Conversation modeling coverage](MODELING-COVERAGE.md#w86-full-process-modeling)
 
+For richer process models, the palette includes manual, script and business-rule tasks, complex gateways, and transaction, ad-hoc and event subprocesses. Select a subprocess in **In** to author its children. The editor stores script bodies, gateway activation and subprocess completion expressions in the BPMN XML. [Process element coverage](MODELING-COVERAGE.md#w86-full-process-modeling)
+
 ## Browser and interchange tests
 
 ```sh

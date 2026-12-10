@@ -9,7 +9,8 @@ const BpmnEditorDocument = (() => {
   const SHAPES = new Set(['startEvent', 'endEvent', 'task', 'userTask', 'serviceTask', 'callActivity',
     'exclusiveGateway', 'parallelGateway', 'participant', 'subProcess', 'textAnnotation', 'lane',
     'dataObjectReference', 'dataStoreReference', 'sendTask', 'receiveTask', 'inclusiveGateway', 'eventBasedGateway', 'group',
-    'conversation', 'subConversation', 'callConversation']);
+    'conversation', 'subConversation', 'callConversation', 'manualTask', 'scriptTask', 'businessRuleTask',
+    'adHocSubProcess', 'transaction', 'complexGateway']);
   const BOUNDS = ['x', 'y', 'width', 'height'];
 
   function children(node, ns, name) {

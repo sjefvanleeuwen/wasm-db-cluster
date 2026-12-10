@@ -21,7 +21,7 @@
   const edgeSource = control('edge-source');
   const edgeTarget = control('edge-target');
   const boundsKeys = ['x', 'y', 'width', 'height'];
-  const implementationTasks = new Set(['userTask', 'serviceTask', 'sendTask', 'receiveTask']);
+  const implementationTasks = new Set(['userTask', 'serviceTask', 'sendTask', 'receiveTask', 'businessRuleTask']);
   let documents = new Map();
   let current = null;
   let entries = [];
@@ -56,7 +56,7 @@
   }
 
   function expanded(entry) {
-    return entry.model.localName === 'subProcess' &&
+    return authoring.isSubProcess(entry.model) &&
       ['true', '1'].includes(documentModel.attribute(entry.element, 'isExpanded'));
   }
 
@@ -79,7 +79,7 @@
       return { x: box.x + 5, y: box.y + 3, width: box.width - 10, height: 20 };
     if (authoring.isConversation(entry.model))
       return { x: box.x + box.width / 2 - 60, y: box.y + box.height + 5, width: 120, height: 18 };
-    return entry.event || ['exclusiveGateway', 'parallelGateway', 'inclusiveGateway', 'eventBasedGateway', 'dataObjectReference',
+    return entry.event || ['exclusiveGateway', 'parallelGateway', 'inclusiveGateway', 'eventBasedGateway', 'complexGateway', 'dataObjectReference',
       'dataStoreReference'].includes(entry.model.localName)
       ? { x: box.x + box.width / 2 - 60, y: box.y + box.height + 5, width: 120, height: 18 }
       : { x: box.x + 5, y: box.y + 5, width: box.width - 10, height: box.height - 10 };
@@ -182,6 +182,7 @@
       case 'parallelGateway':
       case 'inclusiveGateway':
       case 'eventBasedGateway':
+      case 'complexGateway':
         group.append(svg('polygon', { points: `${cx},${y} ${x + width},${cy} ${cx},${y + height} ${x},${cy}`, class: 'shape' }));
         if (entry.model.localName === 'parallelGateway') {
           group.append(svg('path', { class: 'symbol', d: `M ${cx - 9},${cy} h 18 M ${cx},${cy - 9} v 18` }));
@@ -194,6 +195,9 @@
           const parallel = documentModel.attribute(entry.model, 'eventGatewayType') === 'Parallel';
           group.append(svg('path', { class: 'symbol', transform: `translate(${cx},${cy})`,
             d: parallel ? 'M -5,0 h 10 m -5,-5 v 10' : 'M 0,-7 l 6.7,5 l -2.6,7.8 h -8.2 l -2.6,-7.8 z' }));
+        } else if (entry.model.localName === 'complexGateway') {
+          group.append(svg('path', { class: 'symbol', d: `M ${cx - 9},${cy} h 18 M ${cx},${cy - 9} v 18
+            M ${cx - 6},${cy - 6} l 12,12 M ${cx + 6},${cy - 6} l -12,12` }));
         } else if (['true', '1'].includes(documentModel.attribute(entry.element, 'isMarkerVisible'))) {
           group.append(svg('path', { class: 'symbol',
             d: `M ${cx - 6},${cy - 6} l 12,12 m 0,-12 l -12,12` }));
@@ -231,9 +235,14 @@
         return;
       }
       default:
-        group.append(svg('rect', { ...box, rx: 9,
-          class: expanded(entry) ? 'shape subprocess' : entry.model.localName === 'callActivity' ? 'shape call-activity' : 'shape' }));
+        const style = [
+          'shape', expanded(entry) ? 'subprocess' : '', entry.model.localName === 'callActivity' ? 'call-activity' : '',
+          authoring.isEventSubProcess(entry.model) ? 'event-subprocess' : ''
+        ].filter(Boolean).join(' ');
+        group.append(svg('rect', { ...box, rx: 9, class: style }));
     }
+    if (entry.model.localName === 'transaction') group.append(svg('rect', { x: x + 3, y: y + 3,
+      width: Math.max(1, width - 6), height: Math.max(1, height - 6), rx: 7, class: 'symbol transaction-outline' }));
     if (entry.model.localName === 'userTask') {
       group.append(svg('path', { class: 'symbol', transform: `translate(${x + 8},${y + 6})`,
         d: 'M 7,5 a 3,3 0 1 0 0,-6 a 3,3 0 1 0 0,6 M 1,16 v -4 a 6,6 0 0 1 12,0 v 4 z M 4,16 v -4 M 10,16 v -4' }));
@@ -246,8 +255,17 @@
         class: sending ? 'filled-symbol' : 'symbol' }));
       group.append(svg('path', { class: sending ? 'white-symbol' : 'symbol',
         d: `M ${x + 8},${y + 8} l 8,5 l 8,-5` }));
+    } else if (entry.model.localName === 'manualTask') {
+      group.append(svg('path', { class: 'symbol', transform: `translate(${x + 8},${y + 7})`,
+        d: 'M 0,10 L 4,9 V 3 Q 4,0 6,1 V 7 L 7,2 Q 8,0 9,2 V 8 L 10,3 Q 11,2 12,4 V 9 L 13,6 Q 14,5 15,7 L 14,12 Q 13,16 7,16 Z' }));
+    } else if (entry.model.localName === 'scriptTask') {
+      group.append(svg('path', { class: 'symbol', transform: `translate(${x + 8},${y + 7})`,
+        d: 'M 2,1 H 14 Q 17,3 14,5 H 12 V 14 Q 12,17 9,17 H 0 Q 3,15 3,13 V 3 Q 1,4 0,2 Z M 5,6 H 10 M 5,9 H 10 M 5,12 H 10' }));
+    } else if (entry.model.localName === 'businessRuleTask') {
+      group.append(svg('path', { class: 'symbol', transform: `translate(${x + 8},${y + 7})`,
+        d: 'M 0,0 H 17 V 14 H 0 Z M 0,4 H 17 M 0,9 H 17 M 6,4 V 14' }));
     }
-    const collapsed = entry.model.localName === 'callActivity' || (entry.model.localName === 'subProcess' && !expanded(entry));
+    const collapsed = entry.model.localName === 'callActivity' || (authoring.isSubProcess(entry.model) && !expanded(entry));
     const loop = authoring.loopType(entry.model);
     if (collapsed) group.append(svg('path', { class: 'symbol', transform: `translate(${cx - (loop === 'none' ? 6 : 14)},${y + height - 16})`,
       d: 'M 0,0 h 12 v 12 h -12 z M 2.5,6 h 7 M 6,2.5 v 7' }));
@@ -260,6 +278,10 @@
       group.append(svg('path', { class: `symbol loop-marker ${loop}`, transform: `translate(${cx + (collapsed ? 2 : -6)},${y + height - 16})`,
         d: marker[loop] }));
     }
+    if (entry.model.localName === 'adHocSubProcess') group.append(svg('path', {
+      class: 'symbol ad-hoc-marker', transform: `translate(${cx + (collapsed || loop !== 'none' ? 18 : -7)},${y + height - 14})`,
+      d: 'M 0,6 C 4,-2 7,14 14,6'
+    }));
   }
 
   function drawFlowMarker(group, entry, points) {
@@ -497,6 +519,16 @@
       refreshLoopFields();
       control('task-implementation').hidden = !implementationTasks.has(entry.model.localName);
       field('task-implementation').value = documentModel.attribute(entry.model, 'implementation');
+      control('script-task').hidden = entry.model.localName !== 'scriptTask';
+      field('script-format').value = documentModel.attribute(entry.model, 'scriptFormat');
+      field('script-body').value = documentModel.child(entry.model, documentModel.MODEL, 'script')?.textContent ?? '';
+      control('complex-activation').hidden = entry.model.localName !== 'complexGateway';
+      field('complex-activation').value = documentModel.child(entry.model, documentModel.MODEL, 'activationCondition')?.textContent ?? '';
+      control('ad-hoc').hidden = entry.model.localName !== 'adHocSubProcess';
+      field('ad-hoc-ordering').value = documentModel.attribute(entry.model, 'ordering') || 'Parallel';
+      field('ad-hoc-completion').value = documentModel.child(entry.model, documentModel.MODEL, 'completionCondition')?.textContent ?? '';
+      control('transaction-method').hidden = entry.model.localName !== 'transaction';
+      field('transaction-method').value = documentModel.attribute(entry.model, 'method');
       const eventGateway = entry.model.localName === 'eventBasedGateway';
       control('event-gateway-type').hidden = !eventGateway;
       control('gateway-direction').hidden = !entry.model.localName.endsWith('Gateway');
@@ -1037,6 +1069,30 @@
         const implementation = field('task-implementation').value.trim();
         if (implementation) entry.model.setAttribute('implementation', implementation);
         else entry.model.removeAttribute('implementation');
+      }
+      if (entry.model.localName === 'scriptTask') {
+        const format = field('script-format').value.trim();
+        if (format) entry.model.setAttribute('scriptFormat', format);
+        else entry.model.removeAttribute('scriptFormat');
+        const before = documentModel.child(entry.model, documentModel.MODEL, 'script');
+        const source = field('script-body').value;
+        if (!source) before?.remove();
+        else {
+          const target = before ?? entry.model.appendChild(documentModel.create(entry.model, documentModel.MODEL, 'bpmn', 'script'));
+          if (target.textContent !== source) target.textContent = source;
+        }
+      }
+      if (entry.model.localName === 'complexGateway') executable.writeXPath(entry.model, 'activationCondition', field('complex-activation').value);
+      if (entry.model.localName === 'adHocSubProcess') {
+        const ordering = field('ad-hoc-ordering').value;
+        if (ordering !== (documentModel.attribute(entry.model, 'ordering') || 'Parallel'))
+          entry.model.setAttribute('ordering', ordering);
+        executable.writeXPath(entry.model, 'completionCondition', field('ad-hoc-completion').value);
+      }
+      if (entry.model.localName === 'transaction') {
+        const method = field('transaction-method').value.trim();
+        if (method) entry.model.setAttribute('method', method);
+        else entry.model.removeAttribute('method');
       }
       if (eventGateway) authoring.setEventGateway(entry.model, gatewayType, instantiate);
       if (eventProperties.definition) events.setProperties(eventProperties, eventChanges);

@@ -1103,3 +1103,92 @@ test('create reusable BPMN service, message and item bindings from a local WSDL 
   assert.deepEqual(output.ports, [[['amendOrder input', 'types1:Order']], [['amendOrder output', 'types1:ExpressOrder']]]);
   assert.deepEqual(output.sets, ['dataInput_1', 'dataOutput_1']);
 });
+
+test('exchange additional process tasks, complex branching and specialized subprocesses', async t => {
+  const page = await openEditor(t);
+  const apply = () => page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await addElement(page, 'manualTask', 'Process_1');
+  await addElement(page, 'complexGateway', 'Process_1');
+  await page.locator('[name="complex-activation"]').fill('$approvedCount >= 2');
+  await apply();
+  await addElement(page, 'eventSubProcess', 'Process_1');
+  await addElement(page, 'startEvent', 'subProcess_1');
+  await page.getByRole('status').filter({ hasText: 'needs one start event with a trigger' }).waitFor();
+  await addElement(page, 'signalStartEvent', 'subProcess_1');
+  await addElement(page, 'userTask', 'subProcess_1');
+  await addElement(page, 'messageStartEvent', 'subProcess_1');
+  await page.getByRole('status').filter({ hasText: 'needs one start event with a trigger' }).waitFor();
+  await addElement(page, 'adHocSubProcess', 'Process_1');
+  await page.locator('[name="ad-hoc-ordering"]').selectOption('Sequential');
+  await page.locator('[name="ad-hoc-completion"]').fill('$reviewed = true()');
+  await apply();
+  await addElement(page, 'endEvent', 'adHocSubProcess_1');
+  await page.getByRole('status').filter({ hasText: 'cannot contain start or end events' }).waitFor();
+  await addElement(page, 'businessRuleTask', 'adHocSubProcess_1');
+  await addElement(page, 'scriptTask', 'adHocSubProcess_1');
+  await page.locator('[name="script-format"]').fill('application/javascript');
+  await page.locator('[name="script-body"]').fill('orderStatus = "reviewed";');
+  await apply();
+  await addElement(page, 'transaction', 'Process_1');
+  await page.locator('[name="transaction-method"]').fill('##Store');
+  await apply();
+  await addElement(page, 'serviceTask', 'transaction_1');
+
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'manualTask_1', 'subProcess_1');
+  await page.getByRole('status').filter({ hasText: 'cannot have incoming or outgoing sequence flows' }).waitFor();
+  await connect(page, 'sequenceFlow', 'startEvent_1', 'userTask_1');
+  await connect(page, 'sequenceFlow', 'complexGateway_1', 'transaction_1');
+  await page.locator('[name="sequence-kind"]').selectOption('conditional');
+  await page.locator('[name="condition"]').fill('$hasCapacity = true()');
+  await apply();
+  assert.equal(await page.locator('.event-subprocess').count(), 1);
+  assert.equal(await page.locator('.transaction-outline').count(), 1);
+  assert.equal(await page.locator('.ad-hoc-marker').count(), 1);
+  const xml = await download(page);
+
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent`);
+  const output = await independent.evaluate(async xml => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      const { warnings } = await viewer.importXML(xml);
+      const registry = viewer.get('elementRegistry');
+      const model = id => registry.get(id).businessObject;
+      const script = model('scriptTask_1');
+      const adHoc = model('adHocSubProcess_1');
+      const event = model('subProcess_1');
+      const transaction = model('transaction_1');
+      return {
+        warnings: warnings.map(warning => warning.message),
+        script: [script.$type, script.scriptFormat, script.script],
+        kinds: [model('manualTask_1').$type, model('businessRuleTask_1').$type],
+        scopes: [event, adHoc, transaction].map(parent => parent.flowElements.map(element => element.id)),
+        event: [event.triggeredByEvent, model('startEvent_1').eventDefinitions[0].$type],
+        adHoc: [adHoc.ordering, adHoc.completionCondition.body],
+        transaction: transaction.method,
+        gateway: [model('complexGateway_1').activationCondition.body, model('sequenceFlow_2').conditionExpression.body],
+        expanded: viewer.getDefinitions().diagrams[0].plane.planeElement.filter(drawing =>
+          ['subProcess_1', 'adHocSubProcess_1', 'transaction_1'].includes(drawing.bpmnElement.id)).map(drawing => drawing.isExpanded),
+        exported: (await viewer.saveXML()).xml
+      };
+    } finally { viewer.destroy(); }
+  }, xml);
+  assert.deepEqual(output.warnings, []);
+  assert.deepEqual(output.script, ['bpmn:ScriptTask', 'application/javascript', 'orderStatus = "reviewed";']);
+  assert.deepEqual(output.kinds, ['bpmn:ManualTask', 'bpmn:BusinessRuleTask']);
+  assert.deepEqual(output.scopes, [['startEvent_1', 'userTask_1', 'sequenceFlow_1'], ['businessRuleTask_1', 'scriptTask_1'], ['serviceTask_1']]);
+  assert.deepEqual(output.event, [true, 'bpmn:SignalEventDefinition']);
+  assert.deepEqual(output.adHoc, ['Sequential', '$reviewed = true()']);
+  assert.equal(output.transaction, '##Store');
+  assert.deepEqual(output.gateway, ['$approvedCount >= 2', '$hasCapacity = true()']);
+  assert.deepEqual(output.expanded, [true, true, true]);
+  await page.locator('#open-file').setInputFiles({
+    name: 'extra-process-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(output.exported)
+  });
+  await page.locator('#document option:checked').filter({ hasText: 'extra-process-export.bpmn' }).waitFor({ state: 'attached' });
+  assert.equal(await page.locator('.transaction-outline').count(), 1);
+  assert.equal(await page.locator('.event-subprocess').count(), 1);
+  assert.equal(await page.locator('.ad-hoc-marker').count(), 1);
+});
