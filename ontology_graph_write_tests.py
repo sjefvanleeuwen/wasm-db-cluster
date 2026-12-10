@@ -31,7 +31,8 @@ def verify_graph_write(request, write, scope, schema_revision, data_revision, or
         ["create", "supplier", "s1", {}], ["connect", "supplied-by", "g-a", "g1", "s1"],
     ])
     created = request(first)
-    assert request(first) == created
+    retried = request(first)
+    assert retried == created, {"created": created, "retried": retried}
     revision = created["revision"]
     assert records(order_table, "g1", revision=revision)[0] == {"tenant": "A", amount: decimal("3.40"), note: "buyer"}
     assert records(supplier_table, "s1", revision=revision) == [{"tenant": "A"}]

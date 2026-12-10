@@ -1122,6 +1122,43 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
    else if(op==native_ontology_assertion_import::part_op)cmd["op"]=native_ontology_assertion_import::wire_part;
   }
   auto raw=cmd.dump();int id=client_id();parse(node->db,id,raw);
+  if(op=="ontologyGraphWrite"){
+   const auto candidate=parse_command(node->db,id,raw,false);
+   const auto& key=candidate.body.at("ik").get_ref<const std::string&>();
+   Statement existing(node->db.db,"SELECT request_id,log_index,command,outcome FROM local_receipts "
+    "WHERE json_extract(command,'$.actor')=? AND json_extract(command,'$.ik')=? ORDER BY log_index LIMIT 1");
+   existing.text(1,actor);existing.text(2,key);
+   if(existing.row()){
+    const int prior_request=static_cast<int>(existing.number(0));
+    const I prior_revision=existing.number(1);
+    const auto prior_command=existing.str(2),prior_outcome=existing.str(3);
+    const auto prior=parse_command(node->db,prior_request,prior_command,false);
+    if(native_domain::replay_key(prior.body)!=native_domain::replay_key(candidate.body))
+     return client_result(409,J{{"requestId",id},{"revision",prior_revision},
+                                {"outcome","rejected: idempotency key conflict"}});
+    native_domain::Policy policy(node->db,native_domain::latest(node->db),native_domain::policy_time(node->db),actor);
+    if(!native_ontology_graph_write::allowed(policy,candidate.body))return client_error(403,"Authorization denied");
+    auto receipt=native_ontology_graph_write::receipt(node->db,candidate.body,actor,id,prior_revision,prior_outcome);
+    return client_result(prior_outcome=="applied"?200:prior_outcome=="rejected: authorization denied"?403:409,
+                         std::move(receipt));
+   }
+   for(int index=get(16,0)+1;index<=get(4,0);++index){
+    const int prior_request=get(13,index);if(prior_request<=0)continue;
+    const auto* payload=reinterpret_cast<const char*>(payload_ptr(index));if(!payload)continue;
+    try{
+     const auto prior=parse_command(node->db,prior_request,std::string(payload),false);
+     if(!prior.body.contains("ik")||prior.body.value("actor",std::string())!=actor||prior.body.at("ik")!=key)continue;
+     if(native_domain::replay_key(prior.body)!=native_domain::replay_key(candidate.body))
+      return client_result(409,J{{"requestId",id},{"revision",0},
+                                 {"outcome","rejected: idempotency key conflict"}});
+     const int prior_term=get(11,index);
+     if(prior_term!=get(2,0))return client_error(503,"Graph write with this idempotency key is awaiting quorum");
+     if(std::none_of(pending.begin(),pending.end(),[&](const ClientOperation& item){return item.id==prior_request;}))
+      pending.push_back({prior_request,prior_term,false,actor,candidate.body});
+     return J{{"pending",prior_request}};
+    }catch(...){if(node->fatal)throw;}
+   }
+  }
   std::memcpy(reinterpret_cast<void*>(command_ptr()),raw.data(),raw.size());
   int term=get(2,0);if(submit_command(id,int(raw.size()))!=id)return client_error(503,"Leader/quorum unavailable");
   pending.push_back({id,term,reading,actor,std::move(b)});return J{{"pending",id}};

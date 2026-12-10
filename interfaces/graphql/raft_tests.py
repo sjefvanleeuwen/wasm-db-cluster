@@ -119,7 +119,10 @@ def verify_graphql(api, token, leader, until, ca, first_gateway_port, *, test_mc
 
     server = subprocess.Popen(['node', script], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
-        assert select.select([server.stdout], [], [], 8)[0], 'GraphQL server did not start'
+        if not select.select([server.stdout], [], [], 8)[0]:
+            code = server.poll()
+            detail = server.stderr.read() if code is not None else 'still running without startup output'
+            raise AssertionError(f'GraphQL server did not start (exit={code}): {detail}')
         line = server.stdout.readline()
         assert line.startswith('RaftDB GraphQL listening on '), server.stderr.read()
         port = int(line.rsplit(' ', 1)[1])
@@ -160,8 +163,6 @@ def verify_graphql(api, token, leader, until, ca, first_gateway_port, *, test_mc
         assert live_order['supplier_hlink']['_revision'] == current['data']['supplier']['_revision'] == live_order['_revision']
         no_history = request(query, auth=live_reader)
         assert no_history['data']['order'] is None, no_history
-        from interfaces.graphql.graph_write_tests import verify_graphql_mutations
-        verify_graphql_mutations(request, root, revision, edge["revision"])
         verify_mcp('visible')
         if test_mcp:
             write('secPolicy', key='hide-contract-assertion', value={
@@ -187,8 +188,14 @@ def verify_graphql(api, token, leader, until, ca, first_gateway_port, *, test_mc
             'date': '2024-10-27', 'time': '02:30:00.123456789', 'zone': 'Europe/Amsterdam',
             'instant': '2024-10-27T01:30:00.123456789Z', 'zoneRulesVersion': '2024a', 'offsetSeconds': 3600,
         }}}, occurrence
-        verify_timeline(request, write, insert, exact, scope, plan['classes']['order'], root, reader, live_reader,
-                        api, leader, until, test_mcp)
+        graph_data_revision = verify_timeline(
+            request, write, insert, exact, scope, plan['classes']['order'], root, reader, live_reader,
+            api, leader, until, test_mcp)
+        from interfaces.graphql.graph_write_tests import verify_graphql_mutations
+        verify_graphql_mutations(
+            request, root, revision, graph_data_revision,
+            direct=lambda body: api(leader(), body, root)[1],
+        )
         write('secIdentity', subject='alice', value={'tenant': 'A', 'roles': ['writer']})
         request(path=schema_path, expected=403)
         request(query, expected=403)
