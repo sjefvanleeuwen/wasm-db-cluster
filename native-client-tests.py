@@ -19,9 +19,15 @@ with tempfile.TemporaryDirectory() as d:
     p=Path(d);port=port_range();nodes={}
     def openssl(*args):subprocess.run(['openssl',*map(str,args)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     openssl('req','-x509','-newkey','rsa:2048','-nodes','-days','2','-subj','/CN=Test CA','-keyout',p/'ca.key','-out',p/'ca.pem')
+    graphql_test = '--ontology-graphql' in sys.argv[2:]
     for i in range(3):
         openssl('req','-newkey','rsa:2048','-nodes','-subj',f'/CN=node{i}','-keyout',p/f'node{i}.key','-out',p/f'node{i}.csr')
-        openssl('x509','-req','-in',p/f'node{i}.csr','-CA',p/'ca.pem','-CAkey',p/'ca.key','-CAcreateserial','-days','2','-out',p/f'node{i}.pem')
+        extra = []
+        if graphql_test:
+            extensions = p/'gateway.cnf'
+            extensions.write_text('subjectAltName=IP:127.0.0.1\n')
+            extra = ['-extfile', extensions]
+        openssl('x509','-req','-in',p/f'node{i}.csr','-CA',p/'ca.pem','-CAkey',p/'ca.key','-CAcreateserial','-days','2','-out',p/f'node{i}.pem',*extra)
     openssl('genpkey','-algorithm','RSA','-pkeyopt','rsa_keygen_bits:2048','-out',p/'jwt.key')
     openssl('pkey','-in',p/'jwt.key','-pubout','-out',p/'jwt.pem')
     def token(sub='alice',**kw):
@@ -85,6 +91,10 @@ with tempfile.TemporaryDirectory() as d:
         if '--ontology-dependencies' in sys.argv[2:]:
             from ontology_dependency_tests import verify_dependencies
             verify_dependencies(api,token,leader,until,call,start,stop)
+            sys.exit(0)
+        if graphql_test:
+            from interfaces.graphql.raft_tests import verify_graphql
+            verify_graphql(api, token, leader, until, p/'ca.pem', port+3)
             sys.exit(0)
         if '--profile-analytics' in sys.argv[2:]:
             from analytics_profile import profile, workload

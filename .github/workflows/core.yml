@@ -43,6 +43,7 @@ on:
       - 'native-raft-runtime.cpp'
       - 'native-client-gateway.h'
       - 'native-client-tests.py'
+      - 'interfaces/graphql/**'
       - 'native-tls-transport.h'
       - 'native-raft-tests.py'
       - 'native-runtime-tests.py'
@@ -146,6 +147,7 @@ on:
       - 'native-raft-runtime.cpp'
       - 'native-client-gateway.h'
       - 'native-client-tests.py'
+      - 'interfaces/graphql/**'
       - 'native-tls-transport.h'
       - 'native-raft-tests.py'
       - 'native-runtime-tests.py'
@@ -230,6 +232,11 @@ jobs:
         run: |
           python3 analytics_profile.py core-dist/raftdb-local
           python3 native-client-tests.py core-dist/raftdb-raft-local --profile-analytics
+      - name: Verify the versioned GraphQL API
+        run: |
+          npm --prefix interfaces/graphql ci --ignore-scripts --no-audit --no-fund
+          npm --prefix interfaces/graphql test
+          python3 native-client-tests.py core-dist/raftdb-raft-local --ontology-graphql
       - name: Publish versioned core build artifact
         uses: actions/upload-artifact@v4
         with:
