@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
   <title>RaftDB BPMN Editor</title>
   <link rel="stylesheet" href="editor.css">
   <script defer src="document.js"></script>
@@ -12,6 +12,7 @@
   <script defer src="choreography.js"></script>
   <script defer src="authoring.js"></script>
   <script defer src="conversations.js"></script>
+  <script defer src="workflow-bindings.js"></script>
   <script defer src="editor.js"></script>
 </head>
 <body>
@@ -26,6 +27,38 @@
       <button id="save-file" type="button" disabled>Save BPMN</button>
       <button id="save-folder" type="button" disabled>Export folder</button>
     </div>
+    <details id="workflow-publication">
+      <summary>RaftDB workflow publication</summary>
+      <div class="workflow-grid">
+        <label>Bearer token <input id="workflow-token" type="password" autocomplete="off" spellcheck="false"></label>
+        <label>Tenant <input id="workflow-tenant" maxlength="48" autocomplete="off"></label>
+        <label>Ontology catalog <input id="workflow-catalog" maxlength="48" autocomplete="off"></label>
+        <label>Ontology version <input id="workflow-ontology-version" maxlength="48" autocomplete="off"></label>
+        <label>Definition ID <input id="workflow-definition" maxlength="48" autocomplete="off"></label>
+        <label>Workflow version <input id="workflow-version" maxlength="48" autocomplete="off"></label>
+        <button id="workflow-load-ontology" type="button">Load published ontology</button>
+        <button id="workflow-open-definition" type="button">Open published workflow version</button>
+        <button id="workflow-save-project" type="button">Save project package</button>
+        <label class="button">Open project package<input id="workflow-open-project" type="file" accept=".raftdb-workflow.json,application/json"></label>
+        <button id="workflow-publish" type="button">Publish workflow version</button>
+      </div>
+      <p id="workflow-status" role="status">Enter an authorized token and exact tenant/catalog/version.</p>
+      <section id="workflow-bindings" hidden aria-label="Ontology task bindings">
+        <h2>Ontology bindings</h2>
+        <div class="workflow-grid">
+          <label>Task <select id="workflow-task"></select></label>
+          <label>Rule <select id="workflow-rule"></select></label>
+          <label>Binding direction <select id="workflow-direction"><option value="inputs">Input</option><option value="outputs">Output</option></select></label>
+          <label>Mapping name <input id="workflow-mapping-name" maxlength="48"></label>
+          <label>Ontology property <select id="workflow-property"></select></label>
+          <label>Property type <input id="workflow-property-type" readonly></label>
+          <button id="workflow-add-mapping" type="button">Add mapping</button>
+          <button id="workflow-apply-binding" type="button">Apply task binding</button>
+        </div>
+        <ul id="workflow-mapping-list"></ul>
+        <p id="workflow-compatibility" role="status"></p>
+      </section>
+    </details>
   </header>
   <main>
     <section class="workspace" aria-label="Diagram workspace">

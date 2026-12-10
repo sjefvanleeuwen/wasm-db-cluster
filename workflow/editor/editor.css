@@ -123,3 +123,11 @@ fieldset { margin: 12px 0; padding: 8px; border: 1px solid #d6deea; border-radiu
   aside { border-top: 1px solid #d6deea; border-left: 0; }
   #canvas { height: 45vh; }
 }
+/* RaftDB workflow publication controls */
+#workflow-publication{margin-top:12px;padding:12px;border:1px solid #53667c;border-radius:8px}
+#workflow-publication summary{cursor:pointer;font-weight:650}
+.workflow-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-top:12px;align-items:end}
+.workflow-grid label{display:flex;flex-direction:column;gap:4px}
+#workflow-publication input,#workflow-publication select{max-width:100%}
+#workflow-bindings{margin:12px 0 0;padding:12px;border:1px solid #53667c;border-radius:8px}
+#workflow-mapping-list{max-height:180px;overflow:auto}
