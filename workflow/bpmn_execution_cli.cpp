@@ -71,6 +71,7 @@ void print(const Execution& engine, const ExecutionStep& step) {
   if (!task.trigger.empty()) std::cout << ",\"trigger\":" << json(task.trigger);
   if (task.due) std::cout << ",\"due\":" << *task.due;
   if (task.correlated) std::cout << ",\"correlated\":true";
+  if (task.attached_to) std::cout << ",\"attachedTo\":" << task.attached_to;
   std::cout << '}';
  }
  std::cout << "],\"complexWaitingForReset\":{";

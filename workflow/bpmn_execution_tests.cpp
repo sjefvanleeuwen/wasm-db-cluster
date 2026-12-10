@@ -291,6 +291,120 @@ void correlation(const std::filesystem::path& fixture) {
        event(done,"flow.take","fulfilled"),"matching composite key resumes the process");
  rejects([&] { reopened.deliver(message,{{"incomingOrder",order},{"incomingAttempt",2.0}}); });
 }
+
+Work pending(const ExecutionStep& step,const std::string& element) {
+ const auto found = std::find_if(step.work.begin(),step.work.end(),[&](const Work& task) { return task.element==element; });
+ if (found==step.work.end()) throw std::runtime_error("missing pending BPMN work: " + element);
+ return *found;
+}
+
+void boundary(const std::filesystem::path& fixture) {
+ const auto program = Program::load(fixture,"v1");
+ auto execution = Execution(program);
+ const auto armed = execution.start({},1000);
+ const auto owner = pending(armed,"review").activation;
+ const auto reminder = pending(armed,"reminder");
+ const auto signal = pending(armed,"status");
+ const auto cancel = pending(armed,"cancel");
+ const auto deadline = pending(armed,"deadline");
+ check(armed.work.size()==5 && reminder.due==3000 && deadline.due==6000 &&
+       reminder.attached_to==owner && signal.attached_to==owner &&
+       cancel.attached_to==owner && deadline.attached_to==owner,"boundary waits arm with their owner's activation");
+ const auto saved = execution.checkpoint();
+ auto broken = saved;
+ broken.work.at(reminder.activation).attached_to = deadline.activation;
+ rejects([&] { Execution::restore(program,broken); });
+ broken = saved;
+ broken.work.erase(reminder.activation);
+ rejects([&] { Execution::restore(program,broken); });
+ broken = saved;
+ broken.work.at(owner).fired_boundary_timers = {"deadline"};
+ rejects([&] { Execution::restore(program,broken); });
+ rejects([&] { execution.complete(signal.activation); });
+ rejects([&] { execution.fire_timer(reminder.activation,2999,3000); });
+
+ const auto fired = execution.fire_timer(reminder.activation,3000,3000);
+ check(pending(fired,"review").activation==owner && event(fired,"flow.take","remind") &&
+       !event(fired,"activity.discard","review"),"non-interrupting duration takes the handler without stopping its owner");
+ auto restored = Execution::restore(program,execution.checkpoint());
+ rejects([&] { restored.fire_timer(reminder.activation,3000,3000); });
+ const auto signaled = restored.trigger(signal.activation,"statusUpdate",3100);
+ const auto rearmed = pending(signaled,"status");
+ check(rearmed.activation!=signal.activation && rearmed.attached_to==owner &&
+       pending(signaled,"noticeTask").activation>signal.activation,"non-interrupting signal rearms with a new activation");
+ rejects([&] { restored.trigger(signal.activation,"statusUpdate",3200); });
+ const auto signaled_again = restored.trigger(rearmed.activation,"statusUpdate",3200);
+ check(std::count_if(signaled_again.work.begin(),signaled_again.work.end(),[](const Work& task) {
+  return task.element=="noticeTask";
+ })==2,"each further signal starts an independent handler");
+ const auto normal = restored.complete(owner,{},3300);
+ check(normal.work.size()==3 && event(normal,"flow.take","finish") &&
+       event(normal,"activity.discard","deadline") && event(normal,"activity.discard","cancel") &&
+       std::none_of(normal.work.begin(),normal.work.end(),[](const Work& task) { return task.attached_to!=0; }),
+       "normal completion withdraws listeners and preserves handler work");
+ rejects([&] { restored.fire_timer(deadline.activation,6000,6000); });
+ for (const auto& task : normal.work) restored.complete(task.activation);
+ check(restored.snapshot().status==Status::completed,"all parallel boundary handlers have completed");
+
+ auto interrupted = Execution::restore(program,saved);
+ interrupted.trigger(signal.activation,"statusUpdate",2000);
+ const auto timed_out = interrupted.fire_timer(deadline.activation,6000,6000);
+ check(timed_out.work.size()==1 && timed_out.work.front().element=="noticeTask" &&
+       event(timed_out,"activity.discard","review") && event(timed_out,"activity.discard","reminder") &&
+       event(timed_out,"flow.take","expire") && !event(timed_out,"flow.take","finish"),
+       "interrupting duration discards its task and siblings without canceling an outstanding handler");
+ rejects([&] { interrupted.complete(owner); });
+ rejects([&] { interrupted.trigger(cancel.activation,"cancellation"); });
+ auto cancelled = Execution::restore(program,saved);
+ const auto by_message = cancelled.trigger(cancel.activation,"cancellation",1500);
+ check(by_message.status==Status::completed && event(by_message,"activity.discard","review") &&
+       event(by_message,"flow.take","abort") && !event(by_message,"flow.take","finish"),
+       "interrupting message follows only its exception flow");
+
+ auto invalid = program.source();
+ auto at = invalid.find("attachedToRef=\"review\"");
+ invalid.replace(at,std::string("attachedToRef=\"review\"").size(),"attachedToRef=\"start\"");
+ rejects([&] { Program::compile(invalid,"bad-owner"); });
+ invalid = program.source();
+ at = invalid.find("targetRef=\"review\"");
+ invalid.replace(at,std::string("targetRef=\"review\"").size(),"targetRef=\"reminder\"");
+ rejects([&] { Program::compile(invalid,"bad-incoming-flow"); });
+}
+
+void parallel_boundaries(const std::filesystem::path& fixture) {
+ const auto program = Program::load(fixture,"v1");
+ auto execution = Execution(program);
+ const auto armed = execution.start({},1000);
+ check(armed.work.size()==4 && armed.work[0].element=="review" && armed.work[2].element=="review" &&
+       armed.work[1].attached_to==armed.work[0].activation && armed.work[3].attached_to==armed.work[2].activation,
+       "parallel visits of the same activity have separate boundary waits");
+ auto reopened = Execution::restore(program,execution.checkpoint());
+ const auto first = reopened.fire_timer(armed.work[1].activation,6000,6000);
+ check(first.work.size()==2 && first.work[0].activation==armed.work[2].activation &&
+       first.work[1].activation==armed.work[3].activation,"interrupting one visit keeps the other activity and deadline");
+ rejects([&] { reopened.complete(armed.work[0].activation); });
+ const auto done = reopened.complete(armed.work[2].activation,{},6000);
+ check(done.status==Status::completed && event(done,"flow.take","finish"),
+       "second visit can follow its normal path");
+}
+
+void correlated_boundary(const std::filesystem::path& fixture) {
+ const auto program = Program::load(fixture,"v1");
+ auto execution = Execution(program);
+ const std::string order = "R-123";
+ const auto armed = execution.start({{"order",order}});
+ const auto cancel = pending(armed,"cancel");
+ check(cancel.correlated && cancel.attached_to==pending(armed,"review").activation,
+       "boundary message is bound to the activity and the case correlation key");
+ auto reopened = Execution::restore(program,execution.checkpoint());
+ rejects([&] { reopened.trigger(cancel.activation,"cancellation"); });
+ rejects([&] { reopened.deliver("cancellation",{{"incomingOrder",false}}); });
+ rejects([&] { reopened.deliver("cancellation",{{"incomingOrder",std::string("other")}}); });
+ check(pending(reopened.snapshot(),"cancel").activation==cancel.activation,"bad messages preserve boundary work");
+ const auto done = reopened.deliver("cancellation",{{"incomingOrder",order}});
+ check(done.status==Status::completed && event(done,"activity.discard","review") &&
+       event(done,"flow.take","abort"),"matched boundary message cancels the scoped activity");
+}
 }
 
 int main(int argc, char** argv) {
@@ -306,6 +420,9 @@ int main(int argc, char** argv) {
   checkpoints(fixtures);
   timer(fixtures/"timer.bpmn");
   correlation(fixtures/"correlation.bpmn");
+  boundary(fixtures/"boundary.bpmn");
+  parallel_boundaries(fixtures/"boundary-parallel.bpmn");
+  correlated_boundary(fixtures/"boundary-correlation.bpmn");
  } catch (const std::exception& failure) {
   std::cerr << failure.what() << '\n';
   return 1;

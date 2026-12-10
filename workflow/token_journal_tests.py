@@ -54,6 +54,8 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     race_definition, _ = deploy('event-based.bpmn', 'eventRace', 'event-package')
     timer_definition, _ = deploy('timer.bpmn', 'timerRace', 'timer-package')
     correlation_definition, _ = deploy('correlation.bpmn', 'correlatedOrder', 'correlation-package')
+    boundary_definition, _ = deploy('boundary.bpmn', 'boundaryReview', 'boundary-package')
+    boundary_correlation, _ = deploy('boundary-correlation.bpmn', 'correlatedBoundary', 'boundary-message-package')
     graph = {'id': 'parallel', 'version': 'v1', 'initial': 'done', 'steps': {'done': {}}}
     collision = {'op': 'workflowPublish', 'tenant': 'A', 'ik': 'token-compact-collision', 'graph': graph}
     assert request(collision, 409)['outcome'] == 'workflow-conflict'
@@ -115,6 +117,32 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
         incoming = {'incomingOrder': order, 'incomingAttempt': attempt}
         assert request({**ack, 'values': incoming, 'ik': f'correlation-{reason}'}, 409)['outcome'] == 'workflow-invalid'
     assert request(correlation_query)['state'] == subscription
+
+    def boundary_case(instance, definition, values=None):
+        body = {**definition, 'instance': instance}
+        lookup = {'op': 'workflowState', 'tenant': 'A', 'instance': instance}
+        request({'op': 'workflowTokenStart', **body, 'at': 100, 'ik': f'{instance}-start', 'values': values or {}})
+        state = request(lookup)['state']
+        return body, lookup, {task['element']: task for task in state['work']}
+
+    kept_pin, kept_query, kept_work = boundary_case('boundary-continues', boundary_definition)
+    owner = kept_work['review']['activation']
+    reminder = kept_work['reminder']
+    assert reminder['attachedTo'] == owner and reminder['due'] == 2100
+    remind = {'op': 'workflowTokenFire', **kept_pin, 'at': 2100, 'ik': 'boundary-reminder-fired',
+              'expected': 1, 'activation': reminder['activation']}
+    reminded = request(remind)
+    kept = request(kept_query)['state']
+    assert {task['element'] for task in kept['work']} == {'review', 'status', 'deadline', 'cancel', 'reminderTask'}
+
+    cancelled_pin, cancelled_query, cancelled_work = boundary_case('boundary-interrupts', boundary_definition)
+    cancelled_armed = request(cancelled_query)['state']
+    boundary_pin, boundary_query, boundary_work = boundary_case(
+        'boundary-correlates', boundary_correlation, {'order': 'supplier-42'})
+    correlated_armed = request(boundary_query)['state']
+    assert boundary_work['cancel']['correlated']
+    assert boundary_work['cancel']['attachedTo'] == boundary_work['review']['activation']
+
     first, second = [task['activation'] for task in active['work']]
     finish_first = {'op': 'workflowTokenComplete', **pin, 'at': 200, 'ik': 'token-first',
                     'expected': 1, 'activation': first, 'values': {}}
@@ -138,6 +166,9 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     assert request(race_query)['state'] == armed
     assert request(timer_query)['state'] == timer_armed
     assert request(correlation_query)['state'] == subscription
+    assert request(kept_query)['state'] == kept and request(remind) == reminded
+    assert request(cancelled_query)['state'] == cancelled_armed
+    assert request(boundary_query)['state'] == correlated_armed
     assert request(finish_first) == partial_receipt
     stale = {**finish_first, 'activation': second, 'ik': 'token-stale'}
     assert request(stale, 409)['outcome'] == 'workflow-conflict'
@@ -162,6 +193,47 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     assert correlated['terminal'] and correlated['data']['attempt'] == 2
     assert ('activity.catch', 'received') in {(event['type'], event['element']) for event in correlated['trace']}
 
+    duplicate = {**remind, 'expected': 2, 'ik': 'boundary-reminder-again'}
+    assert request(duplicate, 409)['outcome'] == 'workflow-invalid'
+    signal = {'op': 'workflowTokenTrigger', **kept_pin, 'at': 2200, 'ik': 'boundary-status-delivered',
+              'expected': 2, 'activation': kept_work['status']['activation'], 'ref': 'statusUpdate'}
+    signaled = request(signal)
+    assert request(signal) == signaled
+    current = request(kept_query)['state']
+    listener = next(task for task in current['work'] if task['element'] == 'status')
+    assert listener['activation'] != kept_work['status']['activation'] and listener['attachedTo'] == owner
+    assert 'reminder' not in {task['element'] for task in current['work']}
+    complete = {'op': 'workflowTokenComplete', **kept_pin, 'at': 2300, 'ik': 'boundary-normal-finish',
+                'expected': 3, 'activation': owner, 'values': {}}
+    request(complete)
+    handlers = request(kept_query)['state']
+    assert handlers['state'] == 'waiting' and {task['element'] for task in handlers['work']} == {'reminderTask', 'noticeTask'}
+    for expected, task in enumerate(handlers['work'], start=4):
+        request({**complete, 'expected': expected, 'activation': task['activation'], 'ik': f'boundary-branch-{expected}'})
+    assert request(kept_query)['state']['terminal']
+
+    expire = {'op': 'workflowTokenFire', **cancelled_pin, 'at': 5100, 'ik': 'boundary-expired',
+              'expected': 1, 'activation': cancelled_work['deadline']['activation']}
+    expiry = request(expire)
+    assert request(expire) == expiry
+    terminal = request(cancelled_query)['state']
+    trace = {(event['type'], event['element']) for event in terminal['trace']}
+    assert terminal['terminal'] and not terminal['work']
+    assert {('activity.discard', 'review'), ('activity.discard', 'reminder'), ('flow.take', 'expire')} <= trace
+    assert ('flow.take', 'finish') not in trace
+    request({**complete, **cancelled_pin, 'at': 5200, 'expected': 2, 'ik': 'boundary-cancelled-finish',
+             'activation': cancelled_work['review']['activation']}, 409)
+
+    cancel = {'op': 'workflowTokenDeliver', **boundary_pin, 'at': 200, 'ik': 'boundary-correlated-cancel',
+              'expected': 1, 'ref': 'cancellation', 'values': {'incomingOrder': 'supplier-42'}}
+    request(cancel, 403, outside)
+    assert request({**cancel, 'ik': 'boundary-unmatched-cancel', 'values': {'incomingOrder': 'supplier-43'}},
+                   409)['outcome'] == 'workflow-invalid'
+    assert request(boundary_query)['state'] == correlated_armed
+    cancellation = request(cancel)
+    assert request(cancel) == cancellation
+    assert request(boundary_query)['state']['terminal']
+
     finish_second = {**finish_first, 'at': 300, 'ik': 'token-second', 'expected': 2, 'activation': second}
     last = request(finish_second)
     final = request(query)['state']
@@ -172,4 +244,4 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     assert request({**query, 'at': 150})['state'] == active
     request(query, 403, outside)
     start(original_leader)
-    print('PASS: immutable BPMN programs, token checkpoints, event waits, receipts, and history across snapshot catch-up and failover')
+    print('PASS: durable BPMN markings, boundary and correlation waits, receipts and history across snapshot catch-up and failover')

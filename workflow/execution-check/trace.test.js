@@ -38,6 +38,13 @@ const scenarios = [
   })),
   { name: 'duration timer wins the event race', model: 'timer', actions: [{ node: 'deadline', fire: 5250 }] },
   { name: 'signal withdraws the duration timer', model: 'timer', actions: [{ node: 'reply', trigger: 'replySignal' }] },
+  { name: 'non-interrupting reminder and normal task completion', model: 'boundary',
+    actions: [{ node: 'reminder', fire: 2000 }, { node: 'review' }, { node: 'reminderTask' }] },
+  { name: 'interrupting deadline preserves an already-started reminder', model: 'boundary',
+    actions: [{ node: 'reminder', fire: 2000 }, { node: 'deadline', fire: 5000 }, { node: 'reminderTask' }] },
+  { name: 'interrupting message withdraws task and timers', model: 'boundary',
+    actions: [{ node: 'cancel', trigger: 'cancellation' }] },
+  { name: 'normal task completion withdraws all boundary waits', model: 'boundary', actions: [{ node: 'review' }] },
 ];
 
 // bpmn-engine delegates formal expressions to callers. This resolver covers the four
@@ -105,7 +112,7 @@ async function* native(scenario) {
 
 async function* reference({ model, inputs, actions }) {
   const source = await readFile(join(fixtures, `${model}.bpmn`), 'utf8');
-  const engine = new Engine(model === 'timer' ? { source } : { source, expressions });
+  const engine = new Engine(model === 'timer' || model === 'boundary' ? { source } : { source, expressions });
   const listener = new EventEmitter();
   const events = [];
   const waits = new Set();
@@ -135,6 +142,10 @@ async function* reference({ model, inputs, actions }) {
         if (action.fire) timer.callback(...timer.args);
         else pending.signal({ id: action.trigger });
         assert.equal(engine.environment.timers.executing.length, 0, 'reference removes the timer when the race resolves');
+      } else if (action.fire) {
+        const timer = engine.environment.timers.executing.find(({ owner }) => owner.id === action.node);
+        assert(timer && Math.abs(timer.delay - action.fire) < 250, 'reference schedules the boundary duration');
+        timer.callback(...timer.args);
       } else if (action.trigger) pending.signal({ id: action.trigger });
       else pending.signal(dataOutputs.length ? { ioSpecification: { dataOutputs } } : {});
       yield snapshot();

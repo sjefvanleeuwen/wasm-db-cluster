@@ -50,6 +50,8 @@ inline Json encode(const Checkpoint& saved) {
  for (const auto& [id,task] : saved.work) {
   Json active = {{"id",id},{"node",task.element},{"inputs",values(task.inputs)},{"race",task.race}};
   if (task.due) active["due"] = *task.due;
+  if (task.attached_to) active["attachedTo"] = task.attached_to;
+  if (!task.fired_boundary_timers.empty()) active["firedBoundaryTimers"] = task.fired_boundary_timers;
   work.push_back(std::move(active));
  }
  for (const auto& [id,gateway] : saved.races) races.push_back({{"id",id},{"node",gateway}});
@@ -78,12 +80,23 @@ inline Checkpoint decode(const Json& json) {
   saved.tokens.emplace(token.key(),static_cast<std::size_t>(count));
  }
  for (const auto& task : work) {
-  if (!task.is_object() || task.size() != 4+task.contains("due"))
+  if (!task.is_object() || task.size() != 4+task.contains("due")+task.contains("attachedTo")+
+       task.contains("firedBoundaryTimers"))
    throw std::invalid_argument("invalid BPMN checkpoint work");
   const auto id = unsigned_number(task.at("id"));
   const auto due = task.contains("due") ? std::optional<Instant>(instant(task.at("due"))) : std::nullopt;
-  if (!saved.work.emplace(id,CheckpointWork{task.at("node").get<std::string>(),
-      values(task.at("inputs")),unsigned_number(task.at("race")),due}).second)
+  CheckpointWork pending{task.at("node").get<std::string>(),values(task.at("inputs")),unsigned_number(task.at("race")),due,0,{}};
+  if (task.contains("attachedTo")) {
+   pending.attached_to = unsigned_number(task.at("attachedTo"));
+   if (!pending.attached_to) throw std::invalid_argument("invalid BPMN boundary owner");
+  }
+  if (task.contains("firedBoundaryTimers")) {
+   const auto& fired = task.at("firedBoundaryTimers");
+   if (!fired.is_array() || fired.empty() || fired.size() > 256)
+    throw std::invalid_argument("invalid BPMN checkpoint fired boundary timers");
+   pending.fired_boundary_timers = fired.get<std::vector<std::string>>();
+  }
+  if (!saved.work.emplace(id,std::move(pending)).second)
    throw std::invalid_argument("duplicate BPMN activation");
  }
  for (const auto& race : races) {
@@ -117,6 +130,7 @@ inline Json projection(const ExecutionStep& result) {
   if (!task.trigger.empty()) active["trigger"] = task.trigger;
   if (task.due) active["due"] = *task.due;
   if (task.correlated) active["correlated"] = true;
+  if (task.attached_to) active["attachedTo"] = task.attached_to;
   work.push_back(std::move(active));
  }
  for (const auto& event : result.trace)

@@ -45,6 +45,7 @@ struct Work {
  std::string trigger;
  std::optional<Instant> due;
  bool correlated = false;
+ std::uint64_t attached_to = 0;
 };
 
 enum class Status { ready, waiting, blocked, completed };
@@ -63,6 +64,8 @@ struct CheckpointWork {
  Values inputs;
  std::uint64_t race;
  std::optional<Instant> due;
+ std::uint64_t attached_to = 0;
+ std::vector<std::string> fired_boundary_timers;
 };
 
 struct Checkpoint {
