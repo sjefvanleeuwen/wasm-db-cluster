@@ -192,6 +192,8 @@ def verify_graphql(api, token, leader, until, ca, first_gateway_port, *, test_mc
         request(path=schema_path, expected=403)
         request(query, expected=403)
         verify_mcp('revoked')
+        from interfaces.graphql.sdk_graph_tests import verify_sdk
+        verify_sdk(write, model, scope, edge['revision'], root, port, api, token, leader, until)
         print('PASS: GraphQL publication, exact scalars, pinned schedules, historical traversal and authorization over Raft HTTPS')
         if test_mcp:
             print('PASS: MCP scoped recall, named evidence, temporal history, alternate proofs and draft impact over Raft HTTPS')

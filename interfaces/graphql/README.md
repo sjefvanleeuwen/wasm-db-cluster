@@ -50,3 +50,30 @@ Run `npm test` for scalar and schema tests. Run `python3 native-client-tests.py 
 The generated `ontologyGraphWrite` mutation uses the published class and relationship IDs to define its inputs. Supply the active `schemaRevision`, the `dataRevision` you read, one effective interval, an idempotency key and up to eight edits. Each edit selects one generated field such as `create_order`, `correct_order`, `connect_supplier_hlink` or `disconnect_supplier_hlink`. Provide a source for edge edits.
 
 Creation inputs enforce required properties and reuse the exact scalar codecs. Correction fields are optional, with explicit null clearing an optional property. The resolver submits one Raft command for the whole graph. The returned receipt identifies the committed revision and retains the same request ID and revision on retry. Inspect the ontology catalog documentation for the wire contract and effective-interval checks.
+
+## Generated TypeScript client
+
+Save the authenticated GraphQL schema response from `/v1/graphql/TENANT/CATALOG/VERSION/schema` and generate the SDK against that exact path. The generated module uses the platform Fetch API and requires no runtime GraphQL package.
+
+```sh
+node generate-sdk.mjs model.graphql /v1/graphql/A/trade/v1 trade-client.ts
+```
+
+```ts
+const db = new RaftDBGraphQLClient({
+  endpoint: "https://db.example.test/v1/graphql/A/trade/v1",
+  token: getAccessToken,
+});
+const order = await db.find_order({
+  key: "order-1",
+  revision: "421",
+  at: "2026-03-04T11:00:00.123Z",
+  select: { total: true, supplier_hlink: { label: true } },
+});
+```
+
+Use `include` to select the entity's scalar fields alongside nested relationships. Generated result types preserve nullable fields and the selected shape. Decimal, big integer, bytes, temporal and revision scalars retain their exact string encodings in requests and responses. The client exposes `write` with typed mutation inputs when the schema declares an atomic graph mutation.
+
+`history_<class>` accepts an effective interval, optional recording revision and page size. Pass the returned `nextCursor` as `after` with the same scope, window, page size and selection. For a nested paginated field, use `{ $page: { first: 20, after }, select: { nodes: { _key: true }, nextCursor: true } }` in its selection. The server checks authorization on every continuation.
+
+An SDK remains pinned to its generated tenant, catalog and version. Supply `reviewedConsumer` to opt into a compatible read migration. The adapter checks the consumer's current completed review against the stable IDs, physical bindings, field types, relationships and shapes of both published versions on each read. An explicitly pinned read before the migration still uses the original version. A reviewed compatibility client allows reads. Generate the new client for writes and for reviewed mappings that replace stable IDs.

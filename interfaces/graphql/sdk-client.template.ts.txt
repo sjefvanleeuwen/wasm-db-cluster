@@ -1,0 +1,207 @@
+export type Decimal = string;
+export type BigIntString = string;
+export type Bytes = string;
+export type LocalDate = string;
+export type LocalTime = string;
+export type Instant = string;
+export type Zone = string;
+export type Revision = string;
+export type ValidTime = string;
+export type Point = { key: string; at?: ValidTime; revision?: Revision };
+export type HistoryWindow = {
+  key: string;
+  from: ValidTime;
+  to?: ValidTime | null;
+  revision?: Revision;
+  first?: number;
+  after?: string;
+};
+export type Page<T> = { nodes: ReadonlyArray<T>; hasNext: boolean; nextCursor: string | null };
+export type PageSelection<S> = { $page: { first?: number; after?: string }; select: S };
+
+type Scalar = string | number | boolean;
+type ElementOf<T> = T extends ReadonlyArray<infer E> ? E : T;
+type ChildSelection<T> = Selection<T> | (T extends Page<unknown> ? PageSelection<Selection<T>> : never);
+export type Selection<T> = {
+  [K in keyof T]?: ElementOf<NonNullable<T[K]>> extends Scalar ? true : ChildSelection<ElementOf<NonNullable<T[K]>>>;
+};
+type UnwrapSelection<S> = S extends { $page: object; select: infer Inner } ? Inner : S;
+type NestedOf<V, S> = V extends null ? null :
+  V extends ReadonlyArray<infer E> ? ReadonlyArray<Picked<E, UnwrapSelection<S>>> : Picked<V, UnwrapSelection<S>>;
+export type Picked<T, S> = { [K in keyof T & keyof S]: S[K] extends true ? T[K] : NestedOf<T[K], S[K]> };
+type Includes<T> = {
+  [K in keyof T as ElementOf<NonNullable<T[K]>> extends Scalar ? never : K]?:
+    ChildSelection<ElementOf<NonNullable<T[K]>>>;
+};
+type ValidSelection<T, S> = {
+  [K in keyof S]: K extends keyof T
+    ? S[K] extends true ? true
+      : S[K] extends { $page: object; select: infer Inner }
+        ? { select: ValidSelection<ElementOf<NonNullable<T[K]>>, Inner> }
+        : ValidSelection<ElementOf<NonNullable<T[K]>>, S[K]>
+    : never;
+};
+type OneOf<T> = {
+  [K in keyof T]-?: { [P in K]-?: NonNullable<T[P]> } & { [P in Exclude<keyof T, K>]?: never };
+}[keyof T];
+type ScalarKeys<T> = { [K in keyof T]-?: ElementOf<NonNullable<T[K]>> extends Scalar ? K : never }[keyof T];
+type ScalarFields<T> = { [K in ScalarKeys<T>]: true };
+
+export type Compatibility = {
+  tenant: string;
+  catalog: string;
+  baseVersion: string;
+  targetVersion: string;
+  consumer: string;
+  migrationRevision: Revision;
+};
+export type ClientOptions = {
+  endpoint: string;
+  token: () => string | Promise<string>;
+  fetch?: typeof globalThis.fetch;
+  reviewedConsumer?: string;
+};
+type WireType = { required: boolean; name: string } | { required: boolean; item: WireType };
+type Arguments = Record<string, [type: string, value: unknown]>;
+type Variables = { declarations: string[]; values: Record<string, unknown> };
+const slug = /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/;
+const revisionPattern = /^(0|[1-9][0-9]{0,15})$/;
+const isRevision = (value: unknown): value is Revision =>
+  typeof value === 'string' && revisionPattern.test(value) && BigInt(value) <= BigInt(Number.MAX_SAFE_INTEGER);
+
+function variables(args: Arguments, request: Variables): string {
+  const bindings: string[] = [];
+  for (const [name, [type, value]] of Object.entries(args)) {
+    if (value === undefined) continue;
+    const symbol = 'v' + request.declarations.length;
+    request.declarations.push('$' + symbol + ':' + type);
+    request.values[symbol] = value;
+    bindings.push(name + ':$' + symbol);
+  }
+  return bindings.length ? '(' + bindings.join(',') + ')' : '';
+}
+
+function object(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid GraphQL object');
+  return value as Record<string, unknown>;
+}
+
+function selectionText(selection: object, request: Variables, depth = 0): string {
+  if (depth > 8) throw new Error('SDK selection is too deeply nested');
+  const fields: string[] = [];
+  for (const [field, value] of Object.entries(selection)) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(field)) throw new Error('Invalid GraphQL field');
+    if (value === true) {
+      fields.push(field);
+      continue;
+    }
+    const child = object(value);
+    if (Object.hasOwn(child, '$page')) {
+      const page = object(child.$page);
+      const parameters = variables({ first: ['Int!', page.first], after: ['String', page.after] }, request);
+      fields.push(field + parameters + selectionText(object(child.select), request, depth + 1));
+    } else {
+      fields.push(field + selectionText(child, request, depth + 1));
+    }
+  }
+  if (fields.length === 0) throw new Error('Select at least one field');
+  return '{' + fields.join(' ') + '}';
+}
+
+function selectedValue(value: unknown, type: WireType, selection: unknown): unknown {
+  if (value === null && !type.required) return null;
+  if ('item' in type) {
+    if (!Array.isArray(value)) throw new Error('GraphQL response has an invalid list');
+    return value.map(item => selectedValue(item, type.item, selection));
+  }
+  const fields = (outputTypes as Record<string, Record<string, WireType>>)[type.name];
+  if (fields) {
+    const record = object(value);
+    let chosen = object(selection);
+    if (Object.hasOwn(chosen, '$page')) chosen = object(chosen.select);
+    const entries = Object.entries(chosen).map(([field, nested]) => {
+      if (!Object.hasOwn(fields, field) || !Object.hasOwn(record, field)) throw new Error('GraphQL response has an unavailable field');
+      return [field, selectedValue(record[field], fields[field], nested)];
+    });
+    return Object.fromEntries(entries);
+  }
+  if (type.name === 'Boolean' && typeof value === 'boolean') return value;
+  if (type.name === 'Float' && typeof value === 'number' && Number.isFinite(value)) return value;
+  if (['Int', 'SafeInteger'].includes(type.name) && typeof value === 'number' && Number.isSafeInteger(value)) return value;
+  if (type.name === 'Revision' && isRevision(value)) return value;
+  if (!['Boolean', 'Float', 'Int', 'SafeInteger', 'Revision'].includes(type.name) && typeof value === 'string') return value;
+  throw new Error('GraphQL response has an invalid ' + type.name + ' scalar');
+}
+
+export class RaftDBGraphQLClient {
+  private readonly endpoint: URL;
+  private readonly token: ClientOptions['token'];
+  private readonly send: typeof globalThis.fetch;
+  private readonly consumer?: string;
+  constructor(options: ClientOptions) {
+    const url = new URL(options.endpoint);
+    if ((url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname))) ||
+        url.username || url.password) throw new Error('Use an authenticated GraphQL endpoint');
+    if (url.pathname !== contractPath || url.search || url.hash) throw new Error('The endpoint must target the generated catalog version');
+    if (options.reviewedConsumer !== undefined && !slug.test(options.reviewedConsumer)) throw new Error('Invalid reviewed consumer ID');
+    this.endpoint = url;
+    this.token = options.token;
+    this.send = options.fetch ?? globalThis.fetch;
+    this.consumer = options.reviewedConsumer;
+  }
+
+  async compatibility(): Promise<Compatibility | null> {
+    if (!this.consumer) return null;
+    return this.lookupCompatibility(await this.token());
+  }
+
+  private async lookupCompatibility(token: string): Promise<Compatibility | null> {
+    if (!this.consumer) return null;
+    const location = new URL(contractPath + '/compatibility/' + this.consumer, this.endpoint.origin);
+    const response = await this.send(location.toString(), { headers: { authorization: 'Bearer ' + token }, redirect: 'error' });
+    if (!response.ok) throw new Error('Reviewed catalog compatibility is unavailable');
+    const result = await response.json() as Compatibility;
+    const [, , , tenant, catalog, version] = contractPath.split('/');
+    if (result.tenant !== tenant || result.catalog !== catalog || result.baseVersion !== version ||
+        result.consumer !== this.consumer || typeof result.targetVersion !== 'string' ||
+        !slug.test(result.targetVersion) || result.targetVersion === version ||
+        !isRevision(result.migrationRevision)) {
+      throw new Error('Reviewed catalog compatibility does not match the generated contract');
+    }
+    return result;
+  }
+
+  private async request<T>(root: string, args: Arguments, selection: object, type: WireType, mutation = false): Promise<T> {
+    if (mutation && this.consumer) throw new Error('A compatibility client supports reads only');
+    const token = await this.token();
+    const compatibility = mutation ? null : await this.lookupCompatibility(token);
+    const requested = args.revision?.[1];
+    if (requested != null && !isRevision(requested)) throw new Error('Invalid RaftDB revision');
+    const useTarget = compatibility && (requested == null || BigInt(requested) >= BigInt(compatibility.migrationRevision));
+    const endpoint = useTarget && compatibility
+      ? new URL(contractPath.slice(0, contractPath.lastIndexOf('/') + 1) + compatibility.targetVersion, this.endpoint.origin)
+      : this.endpoint;
+    const request: Variables = { declarations: [], values: {} };
+    const rootArgs = variables(args, request);
+    const fields = selectionText(selection, request);
+    const definitions = request.declarations.length ? '(' + request.declarations.join(',') + ')' : '';
+    const response = await this.send(endpoint.toString(), {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+      redirect: 'error',
+      body: JSON.stringify({
+        query: (mutation ? 'mutation' : 'query') + ' RaftDBOperation' + definitions + '{' + root + rootArgs + fields + '}',
+        variables: request.values,
+      }),
+    });
+    const result = await response.json() as { data?: Record<string, unknown>; errors?: { message: string }[] };
+    if (!response.ok || result.errors?.length || !result.data || !Object.hasOwn(result.data, root)) {
+      throw new Error(result.errors?.[0]?.message ?? 'RaftDB GraphQL request failed');
+    }
+    return selectedValue(result.data[root], type, selection) as T;
+  }
+
+  /* root methods */
+
+  /* write method */
+}
