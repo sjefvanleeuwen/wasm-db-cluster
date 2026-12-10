@@ -2,6 +2,7 @@
 #include "bpmn_bpel_contract.hpp"
 #include <deque>
 #include <limits>
+#include <libxml/xmlschemastypes.h>
 #include <regex>
 
 namespace raftdb::workflow::bpel {
@@ -202,7 +203,7 @@ class Translator {
     if(!start_.empty())unsupported(element,"Only one Message Start Event is supported");
     start_=id;
    }else if(is(element,"endEvent"))++ends;
-   else if(!is(element,"task")&&!is(element,"sendTask")&&!gateway(element))
+   else if(!is(element,"task")&&!is(element,"sendTask")&&!is(element,"intermediateCatchEvent")&&!gateway(element))
     unsupported(element,"Flow node is outside this BPEL profile");
    if(!graph_.emplace(id,Node{element,{},{}}).second)unsupported(element,"Duplicate flow node");
   }
@@ -379,6 +380,36 @@ class Translator {
   }
  }
 
+ std::string xpath(xmlNode* expression) const {
+  element_kinds(expression,model,{});
+  auto language=attr(expression,"language");
+  if(language.empty())language=attr(definitions_,"expressionLanguage");
+  if(!language.empty()&&language!="http://www.w3.org/1999/XPath")unsupported(expression,"Expected XPath 1.0");
+  return content(expression);
+ }
+
+ void emit_timer(xmlNode* node,xmlNode* parent) {
+  element_kinds(node,model,{"documentation","incoming","outgoing","timerEventDefinition"});
+  auto* timer=one(node,model,"timerEventDefinition");
+  element_kinds(timer,model,{"documentation","timeDuration","timeDate"});
+  auto* duration=one(timer,model,"timeDuration",false);
+  auto* date=one(timer,model,"timeDate",false);
+  if((duration==nullptr)==(date==nullptr))unsupported(timer,"Expected exactly one duration or absolute date timer");
+  auto* expression=duration?duration:date;
+  auto value=trim(xpath(expression));
+  if(value.size()>1&&(value.front()=='\''||value.front()=='"')&&value.back()==value.front())
+   value=value.substr(1,value.size()-2);
+  static const std::regex day_time(R"(P(?:[0-9]+D)?(?:T(?:[0-9]+H)?(?:[0-9]+M)?(?:[0-9]+(?:\.[0-9]+)?S)?)?)");
+  static const std::regex zoned_date(R"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2}))");
+  auto* type=xmlSchemaGetBuiltInType(duration?XML_SCHEMAS_DURATION:XML_SCHEMAS_DATETIME);
+  if(value.size()>64||!std::regex_match(value,duration?day_time:zoned_date)||
+     !type||xmlSchemaValidatePredefinedType(type,BAD_CAST value.c_str(),nullptr)!=0)
+   unsupported(expression,duration?"Expected a literal ISO 8601 day/time duration":"Expected a literal timezone-qualified ISO 8601 timestamp");
+  auto* wait=add(parent,"wait");
+  prop(wait,"name",activity_name(node));
+  add(wait,duration?"for":"until","'"+value+"'");
+ }
+
  void leaf(xmlNode* node,xmlNode* parent) {
   const auto compensation=attr(node,"isForCompensation");
   if(compensation=="true"||compensation=="1")unsupported(node,"Compensation activities are outside this profile");
@@ -391,6 +422,8 @@ class Translator {
    if(!technology.empty()&&technology!="##WebService")unsupported(node,"Send Task requires the WSDL implementation");
    element_kinds(node,model,{"documentation","incoming","outgoing","ioSpecification","dataInputAssociation"});
    emit_message(node,parent,nullptr,false);
+  }else if(is(node,"intermediateCatchEvent")){
+   emit_timer(node,parent);
   }else{
    element_kinds(node,model,{"documentation","incoming","outgoing"});
    prop(add(parent,"empty"),"name",activity_name(node));
@@ -431,11 +464,7 @@ class Translator {
  }
 
  std::string condition(xmlNode* expression) const {
-  element_kinds(expression,model,{});
-  auto language=attr(expression,"language");
-  if(language.empty())language=attr(definitions_,"expressionLanguage");
-  if(!language.empty()&&language!="http://www.w3.org/1999/XPath")unsupported(expression,"Expected XPath 1.0");
-  const auto text=content(expression);
+  const auto text=xpath(expression);
   static const std::regex comparison(R"xpath(\s*getDataObject\s*\(\s*(?:'([^']*)'|"([^"]*)")\s*\)\s*(!?=)\s*('[^']*'|"[^"]*")\s*)xpath");
   std::smatch parsed;
   if(text.size()>1024||!std::regex_match(text,parsed,comparison))

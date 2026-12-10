@@ -142,6 +142,53 @@ def check_exclusive(mapper, fixture, work):
     return source, artifact
 
 
+def check_timers(mapper, fixture, work):
+    model = (fixture / 'intake.bpmn').read_text(encoding='utf-8')
+    model = model.replace('xmlns:tns=', 'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:tns=', 1)
+    def timer(name, kind, value):
+        return (f'<bpmn:intermediateCatchEvent id="{name}"><bpmn:timerEventDefinition>'
+                f'<bpmn:{kind} xsi:type="bpmn:tFormalExpression">{value}</bpmn:{kind}>'
+                '</bpmn:timerEventDefinition></bpmn:intermediateCatchEvent>')
+
+    duration = timer('durationTimer', 'timeDuration', 'PT1S')
+    deadline = timer('deadlineTimer', 'timeDate', "'2000-01-01T00:00:00Z'")
+    model = model.replace('<bpmn:task id="finalize" name="Write &amp; audit"/>', f'{duration}\n    {deadline}')
+    model = model.replace('targetRef="finalize"', 'targetRef="durationTimer"')
+    model = model.replace('sourceRef="finalize"', 'sourceRef="deadlineTimer"')
+    model = model.replace('<bpmn:sequenceFlow id="notify"',
+                          '<bpmn:sequenceFlow id="nextTimer" sourceRef="durationTimer" targetRef="deadlineTimer"/>\n'
+                          '    <bpmn:sequenceFlow id="notify"')
+
+    directory = work / 'timers'
+    directory.mkdir()
+    shutil.copyfile(fixture / 'contract.wsdl', directory / 'contract.wsdl')
+    source = directory / 'intake.bpmn'
+    source.write_text(model, encoding='utf-8')
+    mapped = convert(mapper, source)
+    waits = ET.fromstring(mapped).findall(f'{BPEL}sequence/{BPEL}wait')
+    assert len(waits) == 2
+    assert (waits[0].get('name'), waits[0].findtext(BPEL + 'for')) == ('durationTimer', "'PT1S'")
+    assert (waits[1].get('name'), waits[1].findtext(BPEL + 'until')) == ('deadlineTimer', "'2000-01-01T00:00:00Z'")
+    for bad_model, message in [
+        (model.replace('PT1S', 'PT'), 'ISO 8601 day/time duration'),
+        (model.replace('PT1S', "concat('PT','1S')"), 'ISO 8601 day/time duration'),
+        (model.replace('2000-01-01T00:00:00Z', '2000-02-31T00:00:00Z'), 'timezone-qualified ISO 8601 timestamp'),
+        (model.replace('2000-01-01T00:00:00Z', '2000-01-01T00:00:00'), 'timezone-qualified ISO 8601 timestamp'),
+        (model.replace('timeDuration', 'timeCycle'), 'Unsupported content in timerEventDefinition'),
+        (model.replace('</bpmn:timeDuration>', '</bpmn:timeDuration><bpmn:timeDate>2000-01-01T00:00:00Z</bpmn:timeDate>'),
+         'Expected exactly one duration or absolute date timer'),
+    ]:
+        candidate = directory / 'invalid.bpmn'
+        candidate.write_text(bad_model, encoding='utf-8')
+        result = subprocess.run([mapper, candidate], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+        assert result.returncode != 0 and not result.stdout and message.encode() in result.stderr, result.stderr.decode()
+
+    artifact = directory / 'intake.bpel'
+    artifact.write_bytes(mapped)
+    print('PASS: one-shot duration and deadline activity with calendar, cycle and expression checks')
+    return source, artifact
+
+
 def validate_schema(document, schema_path):
     lib = ctypes.CDLL(ctypes.util.find_library('xml2'))
     pointer = ctypes.c_void_p
@@ -212,7 +259,7 @@ def activity_trace(log):
     return result
 
 
-def verify_ode(archive, catalina, fixture, artifact, work, cases):
+def verify_ode(archive, catalina, fixture, artifact, work, cases, final_delay=0):
     assert sha256(archive.read_bytes()).hexdigest() == ODE_SHA256
     base = work / 'tomcat'
     base.mkdir(parents=True)
@@ -250,7 +297,8 @@ def verify_ode(archive, catalina, fixture, artifact, work, cases):
                 contents = self.rfile.read(int(self.headers['Content-Length']))
             envelope = ET.fromstring(contents)
             payload = envelope.find(f'{{{SOAP}}}Body/{{{CONTRACT}}}Order')
-            traffic.put((self.path, self.headers.get('SOAPAction', '').strip('"'), payload.text if payload is not None else None))
+            traffic.put((self.path, self.headers.get('SOAPAction', '').strip('"'),
+                         payload.text if payload is not None else None, time.monotonic()))
             self.send_response(202)
             self.send_header('Content-Length', '0')
             self.end_headers()
@@ -286,12 +334,15 @@ def verify_ode(archive, catalina, fixture, artifact, work, cases):
 
             for count, (payload, operations, branches) in enumerate(cases, 1):
                 body = f'<m:Order xmlns:m="{CONTRACT}">{escape(payload)}</m:Order>'
+                submitted_at = time.monotonic()
                 with soap(endpoint, body, 'urn:raftdb:bpel:submit') as accepted:
                     assert accepted.status in (200, 202)
                 trace = [traffic.get(timeout=15) for _ in operations]
                 # A one-way dispatch can reach the receiving server out of activity order.
                 assert sorted(entry[1] for entry in trace) == sorted('urn:raftdb:bpel:' + entry for entry in operations), trace
-                assert all(path == '/audit' and received == payload for path, _, received in trace), trace
+                assert all(path == '/audit' and received == payload for path, _, received, _ in trace), trace
+                assert all(arrived - submitted_at >= final_delay for _, action, _, arrived in trace
+                           if action == 'urn:raftdb:bpel:finish'), trace
                 wait_until(lambda: completed(count))
                 activity_events = activity_trace(log_path)
                 starts = [index for index, (event, name, _) in enumerate(activity_events)
@@ -299,9 +350,12 @@ def verify_ode(archive, catalina, fixture, artifact, work, cases):
                 assert len(starts) == count, activity_events
                 instance = activity_events[starts[-1]][2]
                 ends = [(index, name) for index, (event, name, owner) in enumerate(activity_events)
-                        if event == 'ActivityExecEndEvent' and owner == instance and name in ('west', 'central', 'east')]
+                        if event == 'ActivityExecEndEvent' and owner == instance and name in
+                        ('west', 'central', 'east', 'durationTimer', 'deadlineTimer')]
                 assert sorted(name for _, name in ends) == sorted(branches), activity_events
                 assert all(index < starts[-1] for index, _ in ends), activity_events
+                if final_delay:
+                    assert [name for _, name in ends][-2:] == ['durationTimer', 'deadlineTimer'], activity_events
                 assert traffic.empty()
             print(f'PASS: Apache ODE completed {len(cases)} {work.name} case(s) with exact SOAP payloads and activity traces')
         except Exception:
@@ -335,10 +389,12 @@ def main():
         work = Path(scratch)
         output = check_structure(args.mapper, args.fixture, work)
         exclusive_source, exclusive_output = check_exclusive(args.mapper, args.fixture, work)
+        timer_source, timer_output = check_timers(args.mapper, args.fixture, work)
         if args.bpmn_schema:
             validate_schema(args.fixture / 'intake.bpmn', args.bpmn_schema)
             validate_schema(exclusive_source, args.bpmn_schema)
-            print('PASS: parallel and exclusive fixtures conform to the BPMN XML schema')
+            validate_schema(timer_source, args.bpmn_schema)
+            print('PASS: parallel, exclusive and timer fixtures conform to the BPMN XML schema')
         if args.schema:
             assert args.xml_schema
             content = args.schema.read_bytes()
@@ -349,7 +405,8 @@ def main():
                                               args.xml_schema.resolve().as_uri().encode()))
             validate_schema(output, local)
             validate_schema(exclusive_output, local)
-            print('PASS: both generated artifacts conform to the OASIS WS-BPEL 2.0 executable schema')
+            validate_schema(timer_output, local)
+            print('PASS: all generated artifacts conform to the OASIS WS-BPEL 2.0 executable schema')
         if args.ode:
             assert args.catalina_home
             verify_ode(args.ode, args.catalina_home, args.fixture, output, work / 'parallel', [
@@ -360,6 +417,9 @@ def main():
                 ('central', ['finish'], ['central']),
                 ('fallback', ['sendEast', 'finish'], ['east']),
             ])
+            verify_ode(args.ode, args.catalina_home, args.fixture, timer_output, work / 'one-shot-timers', [
+                (SAMPLE, ['sendWest', 'sendEast', 'finish'], ['west', 'east', 'durationTimer', 'deadlineTimer']),
+            ], final_delay=0.95)
 
 
 if __name__ == '__main__':
