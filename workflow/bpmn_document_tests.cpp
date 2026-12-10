@@ -269,6 +269,19 @@ int main(int argc,char** argv) {
   check(has_issue(inclusive_gateway.inspect().diagnostics,"Join","invalid-choreography-inclusive-gateway-participation"),
         "After an inclusive merge the initiator must have participated in every preceding branch activity");
 
+  const std::string complex_gateway_file="choreography-complex-gateway.bpmn";
+  auto complex_gateway=BpmnBundle::read(choreography_path.parent_path()/complex_gateway_file,"choreography-complex-gateway");
+  const auto complex_model=complex_gateway.inspect();
+  check(complex_model.diagnostics.empty() &&
+        resolves(complex_model,complex_gateway_file,"AssessThreshold","default",complex_gateway_file,"LateArrival"),
+        "A choreography Complex Gateway accepts a threshold activation condition and an outgoing default flow");
+  complex_gateway.set_reference(complex_gateway_file,"AssessThreshold","default","QuoteOne");
+  check(has_issue(complex_gateway.inspect().diagnostics,"AssessThreshold","invalid-choreography-complex-default"),
+        "A choreography Complex Gateway must not select an incoming flow as its default");
+  complex_gateway.set_reference(complex_gateway_file,"AssessThreshold","default","ReviewQuotes");
+  check(has_issue(complex_gateway.inspect().diagnostics,"AssessThreshold","invalid-choreography-complex-default"),
+        "A choreography Complex Gateway default reference must be a sequence flow");
+
   const std::string links_file="choreography-links.bpmn";
   auto linked=BpmnBundle::read(choreography_path.parent_path()/links_file,"choreography-links");
   const auto linked_model=linked.inspect();

@@ -581,6 +581,74 @@ test('exchange choreography inclusive gateways with common initiators and condit
   await page.getByRole('status').filter({ hasText: 'inclusive split must have the same initiating participant' }).waitFor();
 });
 
+test('exchange a complex choreography gateway and its threshold and default flow', async t => {
+  const page = await openEditor(t);
+  await page.locator('#new-type').selectOption('choreography');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  for (const kind of ['choreographyTask', 'choreographyTask', 'choreographyTask', 'complexGateway',
+    'choreographyTask', 'endEvent']) await addElement(page, kind);
+  const apply = () => page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByText('Connect elements', { exact: true }).click();
+  const flow = (source, target) => connect(page, 'sequenceFlow', source, target);
+  await flow('choreographyTask_1', 'complexGateway_1');
+  await flow('choreographyTask_2', 'complexGateway_1');
+  await flow('choreographyTask_3', 'complexGateway_1');
+  const activation = '$sequenceFlow_1 + $sequenceFlow_2 + $sequenceFlow_3 >= 2';
+  const condition = '$waitingForStart = true()';
+  const gateway = page.locator('[data-bpmn-id="complexGateway_1"]');
+  await gateway.locator('polygon.shape').click();
+  assert.equal(await gateway.locator('path.symbol').count(), 1);
+  await page.locator('[name="complex-activation"]').fill(activation);
+  await page.locator('[name="gateway-direction"]').selectOption('Mixed');
+  await apply();
+  await flow('complexGateway_1', 'choreographyTask_4');
+  await page.locator('[name="sequence-kind"]').selectOption('conditional');
+  await page.locator('[name="condition"]').fill(condition);
+  await apply();
+  await flow('complexGateway_1', 'endEvent_1');
+  await page.locator('[name="sequence-kind"]').selectOption('default');
+  await apply();
+
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent-choreography`);
+  const checked = await independent.evaluate(async xml => {
+    const modeler = new window.ChorJS({ container: '#viewer' });
+    try {
+      await modeler.importXML(xml);
+      const registry = modeler.get('elementRegistry');
+      const threshold = registry.get('complexGateway_1');
+      const gateway = threshold.businessObject;
+      const model = {
+        type: gateway.$type,
+        direction: gateway.gatewayDirection,
+        activation: gateway.activationCondition.body,
+        incoming: threshold.incoming.map(edge => edge.id),
+        outgoing: threshold.outgoing.map(edge => [edge.target.id,
+          edge.businessObject.conditionExpression?.body ?? '', gateway.default === edge.businessObject])
+      };
+      modeler.get('modeling').updateLabel(threshold, 'Assess available quotes');
+      return { model, ...(await modeler.saveXML({ format: true })) };
+    } finally {
+      modeler.destroy();
+    }
+  }, await download(page));
+  assert.deepEqual(checked.model, {
+    type: 'bpmn:ComplexGateway',
+    direction: 'Mixed',
+    activation,
+    incoming: ['sequenceFlow_1', 'sequenceFlow_2', 'sequenceFlow_3'],
+    outgoing: [['choreographyTask_4', condition, false], ['endEvent_1', '', true]]
+  });
+  await page.locator('#open-file').setInputFiles({
+    name: 'complex-roundtrip.bpmn', mimeType: 'application/xml', buffer: Buffer.from(checked.xml)
+  });
+  await page.getByText('Assess available quotes', { exact: true }).waitFor();
+  await gateway.locator('polygon.shape').click();
+  assert.equal(await page.locator('[name="complex-activation"]').inputValue(), activation);
+  assert.equal(await page.locator('[name="gateway-direction"]').inputValue(), 'Mixed');
+  assert.match(await download(page), /default="sequenceFlow_5"/);
+});
+
 test('model named choreography links and verify the equivalent activity sequence', async t => {
   const page = await openEditor(t);
   await page.locator('#new-type').selectOption('choreography');

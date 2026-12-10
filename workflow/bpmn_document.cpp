@@ -288,6 +288,13 @@ BpmnInspection BpmnBundle::inspect() const {
      if (target->file!=file || !semantic(flow,"sequenceFlow") ||
          trim_space(property(flow,field=="incoming"?"targetRef":"sourceRef"))!=location.id)
       result.diagnostics.push_back({location,"inconsistent-flow-reference",field+" does not match the endpoint of "+value});
+    } else if (field=="default" && semantic(owner,"complexGateway") &&
+               (semantic(owner->parent,"choreography") || semantic(owner->parent,"subChoreography"))) {
+     auto* flow=element(target->file,target->id);
+     if (!semantic(flow,"sequenceFlow") || flow->parent!=owner->parent ||
+         trim_space(property(flow,"sourceRef"))!=location.id)
+      result.diagnostics.push_back({location,"invalid-choreography-complex-default",
+                                    "The default sequence flow must leave the complex choreography gateway"});
     }
     result.references.push_back({std::move(location),field,value,std::move(target)});
    };

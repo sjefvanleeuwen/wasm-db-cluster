@@ -55,7 +55,7 @@ const BpmnEditorAuthoring = (() => {
     'boundaryConditionalNonInterrupting', ...choreographyOnlyBoundaries]);
   const choreographyPalette = new Set(['startEvent', 'endEvent', 'timerStartEvent', 'signalStartEvent', 'conditionalStartEvent', 'choreographyMultipleStart',
     'timerCatch', 'signalCatch', 'conditionalCatch', 'linkCatch', 'linkThrow', 'terminateEndEvent', ...choreographyTypes, 'exclusiveGateway', 'parallelGateway',
-    'inclusiveGateway', 'eventBasedGateway', 'textAnnotation', ...choreographyBoundaries]);
+    'inclusiveGateway', 'eventBasedGateway', 'complexGateway', 'textAnnotation', ...choreographyBoundaries]);
   const artifacts = new Set(['association', 'textAnnotation', 'group']);
   const conversations = new Set(['conversation', 'subConversation', 'callConversation']);
   const dataShapes = new Set(['dataObjectReference', 'dataStoreReference']);
