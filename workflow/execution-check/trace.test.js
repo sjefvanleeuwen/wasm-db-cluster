@@ -55,6 +55,10 @@ const scenarios = [
     actions: [{ node: 'reply', trigger: 'replySignal' }, { node: 'human' }] },
   { name: 'interrupting embedded boundary preserves its started observation branch', model: 'subprocess',
     actions: [{ node: 'observe', fire: 2000 }, { node: 'deadline', fire: 5000 }, { node: 'observer' }] },
+  { name: 'terminate process withdraws its embedded race and parked join', model: 'terminate-process',
+    actions: [{ node: 'stage' }, { node: 'abort' }] },
+  { name: 'terminate embedded review preserves the parent join and observer', model: 'terminate-subprocess',
+    actions: ['stage', 'prepare', 'abortReview', 'report', 'observe'].map((node) => ({ node })) },
   ...[92, 54].map((score) => ({
     name: `nested data routes the checked score ${score} and supplies the report`,
     model: 'subprocess-data',
@@ -135,7 +139,7 @@ async function* native(scenario) {
 
 async function* reference({ model, inputs, actions }) {
   const source = await readFile(join(fixtures, `${model}.bpmn`), 'utf8');
-  const engine = new Engine(['timer', 'boundary', 'boundary-receive', 'subprocess'].includes(model)
+  const engine = new Engine(['timer', 'boundary', 'boundary-receive', 'subprocess', 'terminate-process'].includes(model)
     ? { source } : { source, expressions });
   const listener = new EventEmitter();
   const events = [];
@@ -203,7 +207,7 @@ for (const scenario of scenarios) {
           (type !== 'activity.wait' || !timerNodes.has(element))).map(({ type, element }) => [type, element]).sort(),
         work: step.work.map(({ element, inputs }) => ({ element, inputs }))
           .sort((a, b) => a.element.localeCompare(b.element)),
-        completed: step.state === 'completed',
+        completed: step.state === 'completed' || step.state === 'terminated',
       }, expected[count], `marking ${count}`);
       ++count;
     }

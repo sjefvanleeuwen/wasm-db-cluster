@@ -214,12 +214,20 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     assert expired_quote['trigger'] == 'requestQuote' and quote_timeout['due'] == 1120
     request(quote_message(3, expired_quote, 'requestQuote', 130, 'quote-first-request'))
 
+    terminate_definition, _ = deploy('terminate-process.bpmn', 'terminateProcess', 'terminate-package')
+    terminate_pin, terminate_query, terminate_work = boundary_case('terminate-case', terminate_definition)
+    stage_termination = {'op': 'workflowTokenComplete', **terminate_pin, 'at': 200, 'ik': 'terminate-stage',
+                         'expected': 1, 'activation': terminate_work['stage']['activation'], 'values': {}}
+
     original_leader = until(leader)
     lagging = next(i for i in range(3) if i != original_leader)
     stop(lagging)
     partial_receipt = request(finish_first)
     embedded_receipt = request(finish_human)
     score_receipt = request(check_score)
+    staged_termination_receipt = request(stage_termination)
+    terminate_waiting = request(terminate_query)['state']
+    assert terminate_waiting['tokens'] == {'staged': 1} and len(terminate_waiting['scopes']) == 1
     scoped_waiting = request(data_query)['state']
     assert scoped_waiting['data'] == scoped_input
     assert [scope['data'] for scope in scoped_waiting['scopes']] == [{'draftScore': 84}, {'checkedScore': 92}]
@@ -260,6 +268,22 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     assert request(discard_query)['state'] == discard_waiting
     assert request(finish_first) == partial_receipt
     assert request(quote_query)['state'] == quote_waiting and request(second_request) == second_request_receipt
+    assert request(terminate_query)['state'] == terminate_waiting
+    assert request(stage_termination) == staged_termination_receipt
+    abort_process = {**stage_termination, 'at': 300, 'ik': 'terminate-process', 'expected': 2,
+                     'activation': terminate_work['abort']['activation']}
+    terminate_receipt = request(abort_process)
+    assert request(abort_process) == terminate_receipt
+    terminated = request(terminate_query)['state']
+    assert terminated['terminal'] and terminated['state'] == 'terminated' and terminated['instanceRevision'] == 3
+    assert not terminated['tokens'] and not terminated['work'] and not terminated.get('scopes')
+    termination_trace = {(event['type'], event['element']) for event in terminated['trace']}
+    assert {('scope.terminate', 'abortEnd'), ('activity.discard', 'deadline'),
+            ('activity.discard', 'release'), ('activity.discard', 'race')} <= termination_trace
+    stale_timer = {'op': 'workflowTokenFire', **terminate_pin, 'at': 5100, 'ik': 'terminate-withdrawn-deadline',
+                   'expected': 3, 'activation': terminate_work['deadline']['activation']}
+    assert request(stale_timer, 409)['outcome'] == 'workflow-finished'
+    assert request({**terminate_query, 'revision': staged_termination_receipt['revision']})['state'] == terminate_waiting
     late_reply = quote_message(6, expired_quote, 'returnQuote', 1140, 'quote-late-reply')
     assert request(late_reply, 409)['outcome'] == 'workflow-invalid'
     assert request(quote_query)['state'] == quote_waiting

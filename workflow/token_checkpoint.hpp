@@ -83,6 +83,7 @@ inline Json encode(const Checkpoint& saved) {
          {"next",saved.next_activation},{"tokens",saved.tokens},{"work",std::move(work)},
          {"data",values(saved.data)},{"resetting",saved.resetting},{"races",std::move(races)}};
  if (!saved.scopes.empty()) result["scopes"] = scopes(saved.scopes);
+ if (saved.terminated) result["terminated"] = true;
  return result;
 }
 
@@ -104,11 +105,16 @@ inline ScopeMarking marking(const Json& tokens, const Json& resetting) {
 }
 
 inline Checkpoint decode(const Json& json) {
- if (!json.is_object() || json.size() != 9u+json.contains("scopes") || unsigned_number(json.at("format")) != 1)
+ if (!json.is_object() || json.size() != 9u+json.contains("scopes")+json.contains("terminated") ||
+     unsigned_number(json.at("format")) != 1)
   throw std::invalid_argument("unsupported BPMN checkpoint encoding");
  Checkpoint saved;
  saved.program = json.at("program").get<std::string>();
  saved.started = json.at("started").get<bool>();
+ if (json.contains("terminated")) {
+  if (json.at("terminated") != true) throw std::invalid_argument("invalid BPMN termination state");
+  saved.terminated = true;
+ }
  saved.next_activation = unsigned_number(json.at("next"));
  const auto& work = json.at("work");
  const auto& races = json.at("races");
@@ -171,6 +177,7 @@ inline const char* status_name(Status status) {
  case Status::waiting: return "waiting";
  case Status::blocked: return "blocked";
  case Status::completed: return "completed";
+ case Status::terminated: return "terminated";
  }
  throw std::logic_error("unrecognized BPMN execution state");
 }

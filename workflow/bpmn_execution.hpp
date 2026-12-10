@@ -49,7 +49,7 @@ struct Work {
  std::uint64_t scope = 0;
 };
 
-enum class Status { ready, waiting, blocked, completed };
+enum class Status { ready, waiting, blocked, completed, terminated };
 
 struct ScopeMarking {
  std::map<std::string,std::size_t> tokens;
@@ -100,6 +100,7 @@ struct Checkpoint {
  std::map<std::string,std::vector<std::string>> resetting;
  std::map<std::uint64_t,CheckpointRace> races;
  std::map<std::uint64_t,SubprocessScope> scopes;
+ bool terminated = false;
 };
 
 // Actions advance a process to its next stable marking. An unsuccessful action

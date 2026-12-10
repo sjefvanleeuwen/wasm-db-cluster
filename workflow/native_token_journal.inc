@@ -54,7 +54,7 @@ static int execute_token(Host& host,const J& definition,const native_domain::Pol
  scope["programFingerprint"]=program.fingerprint();
  scope["state"]=codec::status_name(step.status);
  if(!policy.write("WorkflowCase",scope))return reject(host,"rejected: authorization denied");
- const bool terminal=step.status==bpmn::Status::completed;
+ const bool terminal=step.status==bpmn::Status::completed||step.status==bpmn::Status::terminated;
  const J row={{"instance",instance},{"definition",program.process()},{"version",program.version()},
               {"actor",body.at("actor")},{"command",std::to_string(host.request)},{"event",op},
               {"revision",next_revision},{"from",starting?J(""):prior.at("state")},{"to",scope.at("state")},

@@ -46,6 +46,7 @@ struct Node {
  std::optional<std::size_t> attached_to;
  std::vector<std::size_t> boundaries;
  bool interrupting = true;
+ bool terminate = false;
 };
 
 struct Flow {
@@ -110,6 +111,7 @@ struct ActiveScope {
 
 struct State {
  bool started = false;
+ bool terminated = false;
  // Scope zero is the process. Every other scope is keyed by its owning activity activation.
  std::map<std::uint64_t,ActiveScope> scopes{{0,{process_scope,0,{},{}}}};
  std::map<std::uint64_t,Pending> work;
@@ -455,6 +457,11 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
  bool has_ports = false;
  for (auto* child : elements(element)) {
   if (is(child,"incoming") || is(child,"outgoing")) continue;
+  if (node.kind == Kind::end && !node.terminate && is(child,"terminateEventDefinition") &&
+      elements(child).empty()) {
+   node.terminate = true;
+   continue;
+  }
   if (node.kind == Kind::complex && is(child,"activationCondition") && node.activation_condition.empty()) {
    node.activation_condition = expression(child,language);
    continue;
@@ -628,7 +635,7 @@ void load_scope(Process& model, xmlNode* element, std::size_t container, std::si
   node.container = container;
   if (kind == Kind::subprocess) load_scope(model,child,index,depth+1,nodes,flows,aliases,subscription);
  }
- if (starts != 1 || ends == 0) reject(element,"one None start and at least one None end event per scope are required");
+ if (starts != 1 || ends == 0) reject(element,"one None start and at least one end event per scope are required");
 }
 
 void choreography_exchange(xmlNode* element, Node& node, const std::map<std::string,std::string>& senders) {
@@ -720,6 +727,8 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
    continue;
   }
   node_details(nodes[i],result,node,language);
+  if (choreography && node.terminate)
+   reject(nodes[i],"Terminate End Events require a process scope");
   if (node.kind != Kind::boundary) continue;
   const auto owner = node_ids.find(local_reference(nodes[i],attr(nodes[i],"attachedToRef")));
   if (choreography && (!node.duration || !node.interrupting))
@@ -862,6 +871,7 @@ struct Execution::Impl {
   Checkpoint result;
   result.program = program->fingerprint;
   result.started = state.started;
+  result.terminated = state.terminated;
   result.next_activation = state.next;
   const auto& root = state.scopes.at(0);
   result.data = root.data;
@@ -930,7 +940,8 @@ struct Execution::Impl {
    throw std::invalid_argument("checkpoint belongs to a different BPMN program or format");
   if (!saved.started) {
    if (saved.next_activation != 1 || !saved.tokens.empty() || !saved.work.empty() ||
-       !saved.data.empty() || !saved.resetting.empty() || !saved.races.empty() || !saved.scopes.empty())
+       !saved.data.empty() || !saved.resetting.empty() || !saved.races.empty() || !saved.scopes.empty() ||
+       saved.terminated)
     throw std::invalid_argument("unstarted BPMN checkpoint contains execution state");
    return;
   }
@@ -938,8 +949,15 @@ struct Execution::Impl {
       saved.resetting.size() > model.nodes.size() || saved.races.size() > saved.work.size() ||
       saved.scopes.size() > saved.work.size() || saved.work.size() > max_live || saved.data.size() > 2*max_nodes)
    throw std::invalid_argument("BPMN checkpoint exceeds execution bounds");
+  if (saved.terminated && (!saved.tokens.empty() || !saved.work.empty() || !saved.resetting.empty() ||
+      !saved.races.empty() || !saved.scopes.empty() ||
+      std::none_of(model.nodes.begin(),model.nodes.end(),[](const Node& node) {
+       return node.container == process_scope && node.terminate;
+      })))
+   throw std::invalid_argument("invalid terminated BPMN checkpoint");
   State loaded;
   loaded.started = true;
+  loaded.terminated = saved.terminated;
   loaded.next = saved.next_activation;
   auto live = saved.work.size();
   auto& root = loaded.scopes.at(0);
@@ -1040,7 +1058,8 @@ struct Execution::Impl {
    result.work.push_back({activation,node.id,work.inputs,work.awaiting_reply ? node.reply : node.trigger,work.due,
                           model.message_keys.count(node.trigger)!=0,work.attached_to,work.scope});
   }
-  if (current.started) result.status = !result.work.empty() ? Status::waiting
+  if (current.terminated) result.status = Status::terminated;
+  else if (current.started) result.status = !result.work.empty() ? Status::waiting
      : result.tokens.empty() && result.scopes.empty() ? Status::completed : Status::blocked;
   return result;
  }
@@ -1180,13 +1199,13 @@ struct Execution::Impl {
   }
  }
 
- void withdraw_subprocess(State& current, std::vector<TraceEvent>& trace, std::uint64_t owner) const {
-  std::set<std::uint64_t> descendants{owner};
+ void withdraw_scope_contents(State& current, std::vector<TraceEvent>& trace, std::uint64_t scope_id) const {
+  std::set<std::uint64_t> withdrawn{scope_id};
   // Parents have smaller activation IDs, so each child is visited after its parent.
   for (const auto& [id,scope] : current.scopes)
-   if (descendants.count(scope.parent)) descendants.insert(id);
+   if (withdrawn.count(scope.parent)) withdrawn.insert(id);
   for (auto work = current.work.begin(); work != current.work.end();) {
-   if (!descendants.count(work->second.scope)) {
+   if (!withdrawn.count(work->second.scope)) {
     ++work;
     continue;
    }
@@ -1194,7 +1213,7 @@ struct Execution::Impl {
    work = current.work.erase(work);
   }
   for (auto race = current.races.begin(); race != current.races.end();) {
-   if (!descendants.count(race->second.scope)) {
+   if (!withdrawn.count(race->second.scope)) {
     ++race;
     continue;
    }
@@ -1203,7 +1222,9 @@ struct Execution::Impl {
    trace.push_back({"activity.leave",id,race->first});
    race = current.races.erase(race);
   }
-  for (auto id : descendants) current.scopes.erase(id);
+  withdrawn.erase(scope_id);
+  for (const auto id : withdrawn) current.scopes.erase(id);
+  current.scopes.at(scope_id).marking = {};
  }
 
  void enter(State& current, std::vector<TraceEvent>& trace, std::size_t index, Instant effective,
@@ -1247,6 +1268,13 @@ struct Execution::Impl {
   }
   trace.push_back({"activity.end",node.id,activation});
   leave(current,trace,node,activation,scope,resetting);
+  if (node.terminate) {
+   trace.push_back({"scope.terminate",node.id,activation});
+   withdraw_scope_contents(current,trace,scope);
+   if (scope) finish_subprocess(current,trace,scope);
+   else current.terminated = true;
+   return;
+  }
   if (node.kind == Kind::complex) {
    trace.push_back({resetting ? "gateway.reset" : "gateway.activate",node.id,activation});
    if (resetting) marking.resetting.erase(phase);
@@ -1324,7 +1352,10 @@ struct Execution::Impl {
   if (owner) {
    if (node.interrupting) {
     const auto activity = next.work.find(owner);
-    if (next.scopes.count(owner)) withdraw_subprocess(next,trace,owner);
+    if (next.scopes.count(owner)) {
+     withdraw_scope_contents(next,trace,owner);
+     next.scopes.erase(owner);
+    }
     discard(trace,owner,activity->second);
     next.work.erase(activity);
     withdraw_boundaries(next,trace,owner);

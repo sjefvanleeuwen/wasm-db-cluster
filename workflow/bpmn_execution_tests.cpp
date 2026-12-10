@@ -625,6 +625,68 @@ void scoped_data(const std::filesystem::path& fixture) {
  }
 }
 
+void terminate_process(const std::filesystem::path& fixture) {
+ const auto program = Program::load(fixture,"v1");
+ const Values input{{"reason",std::string("withdrawn")}};
+ Execution instance(program), other(program);
+ const auto started = instance.start(input,100);
+ const auto independent = other.start({},100);
+ const auto stage = pending(started,"stage"), abort = pending(started,"abort");
+ const auto deadline = pending(started,"deadline"), release = pending(started,"release");
+ const auto marked = instance.complete(stage.activation,{},200);
+ check(marked.tokens==std::map<std::string,std::size_t>{{"staged",1}} &&
+       marked.scopes.count(release.scope)==1 && instance.checkpoint().races.size()==1,
+       "root has a parked join and a live nested race before termination");
+ auto invalid = instance.checkpoint();
+ invalid.terminated = true;
+ rejects([&] { Execution::restore(program,invalid); });
+ instance = Execution::restore(program,instance.checkpoint());
+ const auto ended = instance.complete(abort.activation,{},300);
+ check(ended.status==Status::terminated && ended.tokens.empty() && ended.work.empty() &&
+       ended.scopes.empty() && ended.complex_waiting_for_reset.empty() && ended.data==input,
+       "root termination clears execution state and retains root variables");
+ check(event(ended,"scope.terminate","abortEnd") && event(ended,"activity.discard","review") &&
+       event(ended,"activity.discard","race") && event(ended,"activity.discard","deadline") &&
+       event(ended,"activity.discard","release") && !event(ended,"flow.take","joined"),
+       "root termination withdraws the descendants without joining or taking their routes");
+ const auto saved = instance.checkpoint();
+ check(saved.terminated && saved.races.empty(),"terminal checkpoint has no race");
+ auto restored = Execution::restore(program,saved);
+ check(restored.snapshot().status==Status::terminated,"root termination is restored explicitly");
+ rejects([&] { restored.fire_timer(deadline.activation,5100,5100); });
+ rejects([&] { restored.trigger(release.activation,"releaseSignal",400); });
+ check(pending(other.snapshot(),"release").activation==pending(independent,"release").activation &&
+       event(other.trigger(release.activation,"releaseSignal",400),"flow.take","reviewed"),
+       "root termination leaves other instances of the same model active");
+}
+
+void terminate_subprocess(const std::filesystem::path& fixture) {
+ const auto program = Program::load(fixture,"v1");
+ Execution instance(program);
+ const auto started = instance.start({},100);
+ const auto stage = pending(started,"stage"), observe = pending(started,"observe");
+ const auto abort = pending(started,"abortReview"), approve = pending(started,"approve");
+ instance.complete(stage.activation,{},200);
+ const auto marked = instance.complete(pending(started,"prepare").activation,{},300);
+ check(marked.tokens==std::map<std::string,std::size_t>{{"staged",1}} &&
+       marked.scopes.at(abort.scope).marking.tokens==std::map<std::string,std::size_t>{{"prepared",1}},
+       "both containing and embedded scopes have a parked join");
+ instance = Execution::restore(program,instance.checkpoint());
+ const auto after = instance.complete(abort.activation,{},400);
+ check(after.status==Status::waiting && after.scopes.empty() && after.work.size()==2 &&
+       pending(after,"observe").activation==observe.activation &&
+       pending(after,"report").scope==0 && !instance.checkpoint().terminated,
+       "embedded termination preserves the parent's sibling work and join contribution");
+ check(event(after,"activity.discard","approve") && event(after,"scope.terminate","abortEnd") &&
+       event(after,"flow.take","reviewed") && event(after,"flow.take","joined") &&
+       !event(after,"flow.take","reviewJoined"),"only the parent join runs after local termination");
+ rejects([&] { instance.complete(approve.activation,{},500); });
+ const auto report = pending(after,"report");
+ check(instance.complete(report.activation,{},500).status==Status::waiting &&
+       instance.complete(observe.activation,{},600).status==Status::completed,
+       "the remaining parent work completes the case normally");
+}
+
 void choreography_reply_retry(const std::filesystem::path& fixture) {
  const auto program = Program::load(fixture,"v1");
  auto execution = Execution(program);
@@ -678,6 +740,8 @@ int main(int argc, char** argv) {
   subprocesses(fixtures/"subprocess.bpmn");
   concurrent_subprocesses(fixtures/"subprocess-concurrent.bpmn");
   scoped_data(fixtures/"subprocess-data.bpmn");
+  terminate_process(fixtures/"terminate-process.bpmn");
+  terminate_subprocess(fixtures/"terminate-subprocess.bpmn");
   choreography_reply_retry(fixtures/"choreography-reply-retry.bpmn");
  } catch (const std::exception& failure) {
   std::cerr << failure.what() << '\n';
