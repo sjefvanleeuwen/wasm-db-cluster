@@ -1574,6 +1574,75 @@ test('exchange data associations with explicit activity input and output structu
   assert.equal(await page.locator('.data-association').count(), 1);
 });
 
+test('exchange multiple data object references to one declaration', async t => {
+  const page = await openEditor(t);
+  const fixture = `<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+  id="Definitions_SharedData" targetNamespace="urn:raftdb:w8:shared-data">
+  <bpmn:process id="Process_SharedData" isExecutable="false">
+    <bpmn:dataObject id="Data_Order" name="Order document" />
+    <bpmn:dataObjectReference id="Reference_Intake" name="Intake copy" dataObjectRef="Data_Order" />
+    <bpmn:dataObjectReference id="Reference_Archive" name="Archive copy" dataObjectRef="Data_Order" />
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="Diagram_SharedData">
+    <bpmndi:BPMNPlane id="Plane_SharedData" bpmnElement="Process_SharedData">
+      <bpmndi:BPMNShape id="DI_Intake" bpmnElement="Reference_Intake">
+        <dc:Bounds x="120" y="100" width="36" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="DI_Archive" bpmnElement="Reference_Archive">
+        <dc:Bounds x="240" y="100" width="36" height="50" />
+      </bpmndi:BPMNShape>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>`;
+  await page.locator('#open-file').setInputFiles({
+    name: 'shared-data-object.bpmn', mimeType: 'application/xml', buffer: Buffer.from(fixture)
+  });
+  await page.locator('.data-object').nth(1).waitFor();
+  assert.equal(await page.locator('.data-object').count(), 2);
+
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent`);
+  const inspect = async xml => independent.evaluate(async xml => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      const { warnings } = await viewer.importXML(xml);
+      const process = viewer.getDefinitions().rootElements.find(element => element.$type === 'bpmn:Process');
+      const declaration = process.flowElements.find(element => element.$type === 'bpmn:DataObject');
+      const references = process.flowElements
+        .filter(element => element.$type === 'bpmn:DataObjectReference')
+        .map(reference => [reference.id, reference.name, reference.dataObjectRef.id]);
+      const drawings = viewer.getDefinitions().diagrams[0].plane.planeElement
+        .filter(element => element.bpmnElement.$type === 'bpmn:DataObjectReference')
+        .map(element => [element.bpmnElement.id, element.bounds.x]);
+      return { warnings: warnings.map(warning => warning.message), declaration: [declaration.id, declaration.name], references, drawings,
+        exported: (await viewer.saveXML()).xml };
+    } finally { viewer.destroy(); }
+  }, xml);
+
+  const first = await inspect(await download(page));
+  assert.deepEqual(first.warnings, []);
+  assert.deepEqual(first.declaration, ['Data_Order', 'Order document']);
+  assert.deepEqual(first.references, [
+    ['Reference_Intake', 'Intake copy', 'Data_Order'],
+    ['Reference_Archive', 'Archive copy', 'Data_Order']
+  ]);
+  assert.deepEqual(first.drawings, [['Reference_Intake', 120], ['Reference_Archive', 240]]);
+
+  await page.locator('#open-file').setInputFiles({
+    name: 'shared-data-independent-export.bpmn', mimeType: 'application/xml', buffer: Buffer.from(first.exported)
+  });
+  await page.locator('.data-object').nth(1).waitFor();
+  assert.equal(await page.locator('.data-object').count(), 2);
+  const reopened = await inspect(await download(page));
+  assert.deepEqual(reopened.warnings, []);
+  assert.deepEqual(reopened.declaration, first.declaration);
+  assert.deepEqual(reopened.references, first.references);
+  assert.deepEqual(reopened.drawings, first.drawings);
+});
+
 test('exchange analytic flow conditions, loop markers and event-based gateway settings', async t => {
   const page = await openEditor(t);
   const apply = () => page.getByRole('button', { name: 'Apply changes' }).click();
