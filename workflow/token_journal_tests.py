@@ -56,6 +56,7 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     correlation_definition, _ = deploy('correlation.bpmn', 'correlatedOrder', 'correlation-package')
     boundary_definition, _ = deploy('boundary.bpmn', 'boundaryReview', 'boundary-package')
     boundary_correlation, _ = deploy('boundary-correlation.bpmn', 'correlatedBoundary', 'boundary-message-package')
+    receive_definition, _ = deploy('boundary-receive.bpmn', 'boundaryReceive', 'boundary-receive-package')
     graph = {'id': 'parallel', 'version': 'v1', 'initial': 'done', 'steps': {'done': {}}}
     collision = {'op': 'workflowPublish', 'tenant': 'A', 'ik': 'token-compact-collision', 'graph': graph}
     assert request(collision, 409)['outcome'] == 'workflow-conflict'
@@ -142,6 +143,9 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     correlated_armed = request(boundary_query)['state']
     assert boundary_work['cancel']['correlated']
     assert boundary_work['cancel']['attachedTo'] == boundary_work['review']['activation']
+    receive_pin, receive_query, receive_work = boundary_case('boundary-receive-case', receive_definition)
+    receive_armed = request(receive_query)['state']
+    assert receive_work['deadline']['attachedTo'] == receive_work['inbox']['activation']
 
     first, second = [task['activation'] for task in active['work']]
     finish_first = {'op': 'workflowTokenComplete', **pin, 'at': 200, 'ik': 'token-first',
@@ -169,6 +173,7 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     assert request(kept_query)['state'] == kept and request(remind) == reminded
     assert request(cancelled_query)['state'] == cancelled_armed
     assert request(boundary_query)['state'] == correlated_armed
+    assert request(receive_query)['state'] == receive_armed
     assert request(finish_first) == partial_receipt
     stale = {**finish_first, 'activation': second, 'ik': 'token-stale'}
     assert request(stale, 409)['outcome'] == 'workflow-conflict'
@@ -233,6 +238,14 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     cancellation = request(cancel)
     assert request(cancel) == cancellation
     assert request(boundary_query)['state']['terminal']
+
+    receive = {'op': 'workflowTokenTrigger', **receive_pin, 'at': 200, 'ik': 'boundary-receive-response',
+               'expected': 1, 'activation': receive_work['inbox']['activation'], 'ref': 'shipmentResponse'}
+    response = request(receive)
+    assert request(receive) == response
+    received = request(receive_query)['state']
+    assert received['terminal'] and not received['work']
+    assert ('activity.discard', 'deadline') in {(event['type'], event['element']) for event in received['trace']}
 
     finish_second = {**finish_first, 'at': 300, 'ik': 'token-second', 'expected': 2, 'activation': second}
     last = request(finish_second)

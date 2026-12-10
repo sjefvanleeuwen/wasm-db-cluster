@@ -45,6 +45,10 @@ const scenarios = [
   { name: 'interrupting message withdraws task and timers', model: 'boundary',
     actions: [{ node: 'cancel', trigger: 'cancellation' }] },
   { name: 'normal task completion withdraws all boundary waits', model: 'boundary', actions: [{ node: 'review' }] },
+  { name: 'receive task message withdraws its boundary timer', model: 'boundary-receive',
+    actions: [{ node: 'inbox', trigger: 'shipmentResponse' }] },
+  { name: 'interrupting timer withdraws a receive task', model: 'boundary-receive',
+    actions: [{ node: 'deadline', fire: 2000 }] },
 ];
 
 // bpmn-engine delegates formal expressions to callers. This resolver covers the four
@@ -112,7 +116,7 @@ async function* native(scenario) {
 
 async function* reference({ model, inputs, actions }) {
   const source = await readFile(join(fixtures, `${model}.bpmn`), 'utf8');
-  const engine = new Engine(model === 'timer' || model === 'boundary' ? { source } : { source, expressions });
+  const engine = new Engine(['timer', 'boundary', 'boundary-receive'].includes(model) ? { source } : { source, expressions });
   const listener = new EventEmitter();
   const events = [];
   const waits = new Set();

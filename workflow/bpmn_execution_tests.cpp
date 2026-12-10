@@ -405,6 +405,33 @@ void correlated_boundary(const std::filesystem::path& fixture) {
  check(done.status==Status::completed && event(done,"activity.discard","review") &&
        event(done,"flow.take","abort"),"matched boundary message cancels the scoped activity");
 }
+
+void receive_boundary(const std::filesystem::path& fixtures) {
+ const auto program = Program::load(fixtures/"boundary-receive.bpmn","v1");
+ auto execution = Execution(program);
+ const auto armed = execution.start({},1000);
+ const auto inbox = pending(armed,"inbox");
+ const auto deadline = pending(armed,"deadline");
+ check(inbox.trigger=="shipmentResponse" && deadline.attached_to==inbox.activation && deadline.due==3000,
+       "an ordinary receive task arms its boundary timer while awaiting a message");
+ auto received = Execution::restore(program,execution.checkpoint());
+ const auto normal = received.trigger(inbox.activation,"shipmentResponse",1200);
+ check(normal.status==Status::completed && event(normal,"flow.take","receive") &&
+       event(normal,"activity.discard","deadline"),"a normal receive withdraws its waiting boundary");
+ rejects([&] { received.fire_timer(deadline.activation,3000,3000); });
+ const auto expired = execution.fire_timer(deadline.activation,3000,3000);
+ check(expired.status==Status::completed && event(expired,"flow.take","expire") &&
+       event(expired,"activity.discard","inbox"),"a boundary timer withdraws its waiting receive task");
+ rejects([&] { execution.trigger(inbox.activation,"shipmentResponse",3100); });
+ try {
+  Program::load(fixtures/"boundary-event-gateway-invalid.bpmn","invalid");
+ } catch(const std::invalid_argument& failure) {
+  check(std::string(failure.what()).find("event-based alternatives cannot have boundary events")!=std::string::npos,
+        "event-based receive is rejected for its boundary attachment");
+  return;
+ }
+ throw std::runtime_error("event-based receive with a boundary must be rejected");
+}
 }
 
 int main(int argc, char** argv) {
@@ -423,6 +450,7 @@ int main(int argc, char** argv) {
   boundary(fixtures/"boundary.bpmn");
   parallel_boundaries(fixtures/"boundary-parallel.bpmn");
   correlated_boundary(fixtures/"boundary-correlation.bpmn");
+  receive_boundary(fixtures);
  } catch (const std::exception& failure) {
   std::cerr << failure.what() << '\n';
   return 1;
