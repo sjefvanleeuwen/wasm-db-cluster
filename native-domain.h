@@ -252,6 +252,7 @@ static i32 sql_execute(Host&,bool);static int sql_managed(Host&,const std::strin
 #include "native-ontology-memory.h"
 #include "native-ontology-read.h"
 #include "native-ontology-graph-write.h"
+#include "native-ontology-assertion-import.h"
 static Host parse_command(Db& db,I request,const std::string& raw,bool replicated){
  using namespace native_query;using namespace native_domain;
  require(raw.size()<(replicated?512u:65537u),"Command size invalid");auto j=parse(raw);auto op=j.at("op").get<std::string>();
@@ -267,6 +268,12 @@ static Host parse_command(Db& db,I request,const std::string& raw,bool replicate
   Host c{db,request,0,instant(j.at("ts")),0,raw,"applied",{}};
   c.body=native_ontology_graph_write::mutation_body(j);
   c.operation=0;c.securityOp=native_ontology_graph_write::security_operation;
+  return c;
+ }
+ if(native_ontology_assertion_import::mutation(op)||op==native_ontology_assertion_import::wire_part){
+  Host c{db,request,0,instant(j.at("ts")),0,raw,"applied",{}};
+  c.body=native_ontology_assertion_import::mutation_body(j);
+  c.operation=0;c.securityOp=native_ontology_assertion_import::security_operation;
   return c;
  }
  if(native_ontology_migration::mutation(op)||op==native_ontology_migration::wire_part){
@@ -328,6 +335,8 @@ static i32 domain_replay(Host& c){
   c.securityOp==native_ontology_migration::security_operation?native_ontology_migration::allowed(policy,c.body):
   c.securityOp==native_ontology_memory::security_operation?native_ontology_memory::allowed(policy,c.body,c.revision):
   c.securityOp==native_ontology_graph_write::security_operation?native_ontology_graph_write::allowed(policy,c.body):
+  c.securityOp==native_ontology_assertion_import::security_operation?
+   native_ontology_assertion_import::allowed(c.db,c.previous,policy,c.body):
   c.securityOp==native_ontology_assertions::security_operation?native_ontology_assertions::allowed(
    policy,native_ontology_assertions::values(c.body,c.revision)):
   c.securityOp==5?policy.present():policy.admin();
@@ -349,6 +358,7 @@ static i32 domain_execute(Host& c,i32 op){
  if(c.securityOp==native_ontology_migration::security_operation)return guard([&]{return native_ontology_migration::execute(c);});
  if(c.securityOp==native_ontology_memory::security_operation)return guard([&]{return native_ontology_memory::execute(c);});
  if(c.securityOp==native_ontology_graph_write::security_operation)return guard([&]{return native_ontology_graph_write::execute(c);});
+ if(c.securityOp==native_ontology_assertion_import::security_operation)return guard([&]{return native_ontology_assertion_import::execute(c);});
  SecContext context{c};if(sec)return -1;sec=&context;
  try{int rc=state_security(c.securityOp);sec=nullptr;return rc;}catch(...){sec=nullptr;throw;}
 }
@@ -391,6 +401,7 @@ extern "C" i32 host_cascade_delete(i32 i){
 }
 static i32 domain_integrity(Host& c){
  using namespace native_domain;
+ if(c.securityOp==native_ontology_assertion_import::security_operation)return c.outcome=="applied"?0:1;
  if(c.securityOp==native_ontology_graph_write::security_operation&&c.outcome!="applied")return 1;
  // Public temporal constraints cannot name private ontology relations.
  if(c.securityOp==native_ontology::security_operation||c.securityOp==native_ontology_schema::security_operation||

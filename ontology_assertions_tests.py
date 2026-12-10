@@ -1,5 +1,6 @@
 """Extend the HTTPS schema fixture with durable named relationship assertions."""
 
+import copy
 import json
 
 
@@ -216,3 +217,148 @@ def verify_assertions(request, write, token, order_relation, supplier_relation):
               "endpoint integrity, current policy masking and snapshot recovery")
 
     return verify_after_snapshot
+
+
+def verify_assertion_import(request, write, token, api, leader, until, call, start, stop):
+    scope = {"tenant": "A", "catalog": "trade", "version": "v3"}
+    lookup = {"op": "ontologyAssertions", **scope, "predicate": "supplier-link",
+              "entity": "order-1", "direction": "outgoing", "at": 15}
+    write("secPolicy", key="rdf-root-export", value={"effect": "allow", "action": "export",
+          "role": "security-admin", "table": "*", "columns": "*"})
+    write("secIdentity", subject="rdf-importer", value={"tenant": "A", "roles": ["ontology-importer"]})
+    for action, table in [("write", "OntologyAssertionImport"), ("write", "OntologyAssertions"),
+                          ("read", "*"), ("history", "*")]:
+        write("secPolicy", key=f"rdf-{action}-{table.replace('*', 'all')}", value={
+            "effect": "allow", "action": action, "role": "ontology-importer", "table": table, "columns": "*"})
+    actor = token("rdf-importer")
+
+    def stage(draft, document, syntax="jsonld-expanded-v1", *, base=None, actor=actor):
+        if base is None:
+            base = call(until(leader), "status")["commit"]
+        wire = document if isinstance(document, str) else json.dumps(document, separators=(",", ":"), ensure_ascii=False)
+        raw = wire.encode("utf-8")
+        chunks = [raw[offset:offset+96].hex() for offset in range(0, len(raw), 96)]
+        key = {"tenant": scope["tenant"], "draft": draft}
+        write("ontologyAssertionImportDraft", **{**scope, **key}, base=base, format=syntax, parts=len(chunks), actor=actor)
+        for index, value in enumerate(chunks):
+            write("ontologyAssertionImportPart", **key, index=index, hex=value, actor=actor)
+        return {"op": "ontologyAssertionImportApply", **key, "ik": f"rdf-apply-{draft}"}
+
+    original, = request(lookup)["rows"]
+    source_revision = original["values"]["recordingRevision"]
+    jsonld = request({**lookup, "revision": source_revision, "format": "jsonld-expanded-v1"})["document"]
+    nquads = request({**lookup, "revision": source_revision, "format": "nquads-v1"})["document"]
+    graph_name = "urn:raftdb:assertions:A:trade:v3"
+    apply = stage("rdf-round-trip", jsonld)
+    request(apply, token("outside"), 403)
+    write("secPolicy", key="rdf-write-OntologyAssertions", value=None)
+    blocked = request({**apply, "ik": "rdf-apply-blocked"}, actor, 403)
+    assert blocked["outcome"] == "rejected: authorization denied" and request(lookup)["rows"] == [original]
+    write("secPolicy", key="rdf-write-OntologyAssertions", value={
+          "effect": "allow", "action": "write", "role": "ontology-importer", "table": "OntologyAssertions", "columns": "*"})
+
+    elected = until(leader)
+    followers = [index for index in range(3) if index != elected]
+    for follower in followers:
+        stop(follower)
+    before = call(elected, "status")["commit"]
+    status, rejected = api(elected, apply, actor)
+    assert status == 503 and call(elected, "status")["commit"] == before, (status, rejected)
+    for follower in followers:
+        start(follower)
+    installed = request(apply, actor)
+    assert installed == request(apply, actor)
+    assert installed["sourceGraph"] == graph_name and installed["sourceRevision"] == source_revision
+    assert installed["slices"] == 1 and installed["importRevision"] == installed["revision"] > before
+    current, = request(lookup)["rows"]
+    expected = copy.deepcopy(original)
+    expected["values"].update({
+        "recordedBy": "rdf-importer", "recordingRevision": installed["importRevision"],
+        "importedProvenance": {"graph": graph_name, "sourceRevision": source_revision, "recordedBy": "root",
+                               "recordingRevision": source_revision}})
+    assert current == expected
+    assert request({**lookup, "revision": source_revision})["rows"] == [original]
+    write("secPolicy", key="rdf-hide-source", value={"effect": "deny", "action": "read",
+          "role": "ontology-importer", "table": "OntologyAssertions", "columns": ["source"]})
+    visible, = request(lookup, actor)["rows"]
+    assert "importedProvenance" not in visible["values"] and visible["values"]["object"] == "supplier-2"
+
+    applied_quads = request(stage("rdf-round-quads", nquads, "nquads-v1"), actor)
+    assert applied_quads["sourceGraph"] == graph_name and applied_quads["importRevision"] > installed["importRevision"]
+    present, = request(lookup)["rows"]
+    expected["values"]["recordingRevision"] = applied_quads["importRevision"]
+    assert present == expected
+
+    lagging = (until(leader) + 1) % 3
+    stop(lagging)
+    mistyped = copy.deepcopy(jsonld)
+    entry = next(node for node in mistyped[0]["@graph"] if node["@id"] != "_:export")
+    entry[VOCAB + "recordingRevision"][0]["@type"] = XSD + "decimal"
+    unsupported = copy.deepcopy(jsonld)
+    unsupported[0]["@context"] = "urn:unsupported:remote-context"
+    concealed = copy.deepcopy(jsonld)
+    next(node for node in concealed[0]["@graph"] if node["@id"] != "_:export").pop(VOCAB + "recordedBy")
+    wrong_graph = copy.deepcopy(jsonld)
+    wrong_graph[0]["@id"] = graph_name.replace(":A:", ":B:")
+    duplicate = json.dumps(jsonld, separators=(",", ":")).replace(
+        f'"@id":"{graph_name}"', f'"@id":"{graph_name}","@id":"{graph_name}"', 1)
+    for draft, document in [("rdf-mistyped", mistyped), ("rdf-unsupported", unsupported), ("rdf-concealed", concealed),
+                            ("rdf-wrong-graph", wrong_graph), ("rdf-duplicate-key", duplicate)]:
+        assert request(stage(draft, document), actor, 409)["outcome"] == "rejected: invalid RDF assertion dataset"
+    stale = stage("rdf-stale-basis", jsonld, base=source_revision)
+    assert request(stale, actor, 409)["outcome"] == "rejected: stale assertion import revision"
+
+    conflicting = copy.deepcopy(jsonld)
+    nodes = conflicting[0]["@graph"]
+    header = next(node for node in nodes if node["@id"] == "_:export")
+    first = next(node for node in nodes if node["@id"] != "_:export")
+    first[VOCAB + "assertion"][0]["@value"] = "aaa-first-import"
+    fail = copy.deepcopy(first)
+    fail["@id"] = "_:conflict"
+    fail[VOCAB + "assertion"][0]["@value"] = "zzz-second-import"
+    fail[VOCAB + "object"][0]["@value"] = "supplier-1"
+    header[VOCAB + "slice"].append({"@id": fail["@id"]})
+    nodes.append(fail)
+    rejected = request(stage("rdf-atomic-conflict", conflicting), actor, 409)
+    assert rejected["outcome"] == "rejected: temporal referential integrity"
+    assert request(lookup)["rows"] == [expected]
+
+    interval_lookup = {field: value for field, value in lookup.items() if field != "at"}
+    interval_lookup.update({"from": 10, "to": 20})
+    split = request({**interval_lookup, "revision": applied_quads["importRevision"], "format": "jsonld-expanded-v1"})
+    replayed = request(stage("rdf-disjoint-slices", split["document"]), actor)
+    segments = request(interval_lookup)["rows"]
+    assert replayed["slices"] == 3
+    assert [(row["validFrom"], row["validTo"], row["values"]["importedProvenance"]["recordingRevision"])
+            for row in segments] == [(10, 15, source_revision), (15, 16, applied_quads["importRevision"]),
+                                     (16, 20, source_revision)]
+    identity = {**scope, "subject": "order-1", "predicate": "supplier-link", "assertion": "next-version",
+                "object": "supplier-2", "source": "urn:test:retraction", "from": 15, "to": 16}
+    original_retraction = write("ontologyRetract", **identity)["revision"]
+    retraction = request({**lookup, "revision": original_retraction, "includeRetracted": True, "format": "nquads-v1"})
+    no_match = request(stage("rdf-retraction-without-match", retraction["document"], "nquads-v1"), actor, 409)
+    assert no_match["outcome"] == "rejected: temporal referential integrity"
+    write("ontologyAssert", **identity)
+    applied_retraction = request(stage("rdf-retraction", retraction["document"], "nquads-v1"), actor)
+    assert request(lookup)["rows"] == []
+    retracted, = request({**lookup, "includeRetracted": True})["rows"]
+    assert retracted["values"]["asserted"] is False
+    assert retracted["values"]["recordingRevision"] == applied_retraction["importRevision"]
+    assert retracted["values"]["importedProvenance"]["recordingRevision"] == original_retraction
+
+    maximum_time = 8_640_000_000_000_000
+    boundary = {**identity, "assertion": "maximum-valid-time", "object": "supplier-1", "from": maximum_time}
+    boundary.pop("to")
+    boundary_revision = write("ontologyAssert", **boundary)["revision"]
+    point = {**lookup, "at": maximum_time}
+    last_point = request({**point, "revision": boundary_revision, "format": "jsonld-expanded-v1"})
+    boundary_import = request(stage("rdf-maximum-time", last_point["document"]), actor)["importRevision"]
+    final_row, = request(point)["rows"]
+    assert (final_row["validFrom"], final_row["validTo"]) == (maximum_time, maximum_time+1)
+    assert final_row["values"]["recordingRevision"] == boundary_import
+    compacted = call(until(leader), "compact")["base"]
+    start(lagging)
+    until(lambda: True if call(lagging, "status")["base"] >= compacted else None)
+    assert compacted >= boundary_import
+    print("PASS: trusted JSON-LD and N-Quads assertion import, exact history and provenance, strict profile, "
+          "authorization, atomic rollback, idempotency and quorum retry")

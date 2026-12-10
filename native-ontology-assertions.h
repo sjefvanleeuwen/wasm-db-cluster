@@ -211,7 +211,7 @@ static bool within_cardinality(const J& value,const Assertions& rows,double from
  }
  return true;
 }
-static int execute(Host& host,const J& body,const Policy& policy,I data_revision){
+static int execute(Host& host,const J& body,const Policy& policy,I data_revision,const J* imported=nullptr){
  const auto value=values(body,host.revision);
  if(!allowed(policy,value))return native_ontology::reject(host,"rejected: authorization denied");
  const I from=body.value("from",host.at);
@@ -250,6 +250,7 @@ static int execute(Host& host,const J& body,const Policy& policy,I data_revision
  }
  if(new_binding)native_ontology::store(host,identities,id,binding);
  J stored={{"value",value},{"subjectRelation",rel.subject_relation},{"objectRelation",rel.object_relation}};
+ if(imported)stored["importedProvenance"]=*imported;
  host.change={assertions,id,stored.dump(),from,to,true};
  return state_replace(host.revision,from,to,1);
 }
@@ -302,7 +303,15 @@ static J read(Db& db,const J& body,const Policy& policy,I rev,double from,double
  for(const auto& row:data){
   const auto& value=row.stored.at("value");
   if(value.at("asserted")==false&&!include_retracted)continue;
-  auto visible=visible_assertion(policy,value,historical,exporting);
+  J visible;
+  const auto provenance=row.stored.find("importedProvenance");
+  if(!exporting&&provenance!=row.stored.end()){
+   auto projected=value;
+   projected["importedProvenance"]=*provenance;
+   visible=visible_assertion(policy,projected,historical);
+   if(!visible.is_null())for(const char* field:{"source","recordedBy","recordingRevision"})
+    if(!visible.contains(field))visible.erase("importedProvenance");
+  }else visible=visible_assertion(policy,value,historical,exporting);
   if(visible.is_null())continue;
   const double start=std::max(row.from,from),end=std::min(row.to,to);
   const auto endpoint_revision=value.at("asserted")==true?rev:value.at("recordingRevision").get<I>();
