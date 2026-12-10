@@ -208,7 +208,7 @@ class Translator {
     unsupported(node,"Unsupported BPMN definitions child");
    }
    const std::string_view kind=tag(node);
-   if(kind=="message"||kind=="itemDefinition"||kind=="interface"||kind=="correlationProperty")index(root_ids_,node);
+   if(kind=="message"||kind=="itemDefinition"||kind=="interface"||kind=="correlationProperty"||kind=="error")index(root_ids_,node);
    else if(kind!="documentation"&&kind!="process"&&kind!="collaboration"&&kind!="import")
     unsupported(node,"Unsupported BPMN definitions child");
    if(kind=="interface")for(auto* op:children(node,model,"operation"))index(root_ids_,op);
@@ -620,6 +620,26 @@ class Translator {
   add(wait,duration?"for":"until","'"+value+"'");
  }
 
+ void emit_error_end(xmlNode* node,xmlNode* definition,xmlNode* parent) {
+  element_kinds(node,model,{"documentation","incoming","errorEventDefinition"});
+  element_kinds(definition,model,{"documentation"});
+  const auto reference=attr(definition,"errorRef");
+  if(reference.empty())unsupported(definition,"Error End requires an explicit Error reference");
+  auto* error=referenced(definition,root_ids_,element_ref(definition,reference),"error");
+  element_kinds(error,model,{"documentation"});
+  if(!attr(error,"structureRef").empty())unsupported(definition,"Error End fault data is outside this BPEL profile");
+  const auto code=attr(error,"errorCode");
+  if(!name(code))unsupported(definition,"Error End requires an Error code that is an XML NCName");
+  const auto id=checked_id(node);
+  for(auto* flow:messages_){
+   if(element_ref(flow,attr(flow,"sourceRef"))==id||element_ref(flow,attr(flow,"targetRef"))==id)
+    unsupported(flow,"An Error End cannot send or receive a message");
+  }
+  auto* activity=add(parent,"throw");
+  prop(activity,"name",activity_name(node));
+  prop(activity,"faultName",prefix({target_,code}));
+ }
+
  void leaf(xmlNode* node,xmlNode* parent) {
   const auto compensation=attr(node,"isForCompensation");
   if(compensation=="true"||compensation=="1")unsupported(node,"Compensation activities are outside this profile");
@@ -633,6 +653,8 @@ class Translator {
    element_kinds(node,model,{"documentation","incoming","messageEventDefinition",
                               "dataInput","dataInputAssociation","inputSet"});
    emit_message(node,parent,one(node,model,"messageEventDefinition"),false);
+  }else if(auto* error=is(node,"endEvent")?one(node,model,"errorEventDefinition",false):nullptr){
+   emit_error_end(node,error,parent);
   }else if(is(node,"receiveTask")){
    const auto technology=attr(node,"implementation");
    if(!technology.empty()&&technology!="##WebService")unsupported(node,"Message tasks require the WSDL implementation");

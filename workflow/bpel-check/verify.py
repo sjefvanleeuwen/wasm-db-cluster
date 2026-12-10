@@ -26,6 +26,8 @@ SOAP = 'http://schemas.xmlsoap.org/soap/envelope/'
 CONTRACT = 'urn:raftdb:bpel:contract'
 WSDL = '{http://schemas.xmlsoap.org/wsdl/}'
 VARPROP = '{http://docs.oasis-open.org/wsbpel/2.0/varprop}'
+PROCESS = 'urn:raftdb:bpel:process'
+ERROR_END = 'OrderRejected'
 SAMPLE = 'north & west <A17>'
 ODE_SHA256 = '176683123da69da750e687fce539dd0b94a8f0f262ccaf07861be2272f123294'
 XSD_SHA256 = 'e28692b17c13bf1532224041b70d92cff13b0c98b3e0b1aa61dbd87dd33a2240'
@@ -317,6 +319,56 @@ def check_message_end(mapper, fixture, work):
     return source, artifact
 
 
+def expand_qname(document, value):
+    namespaces = dict(binding for _, binding in ET.iterparse(io.BytesIO(document), events=('start-ns',)))
+    prefix, _, name = value.rpartition(':')
+    return namespaces.get(prefix, ''), name
+
+
+def check_error_end(mapper, fixture, work):
+    model = (fixture / 'intake.bpmn').read_text(encoding='utf-8')
+    first = model.index('<bpmn:sendTask id="complete"')
+    close = '<bpmn:endEvent id="done" name="Done"/>'
+    last = model.index(close, first) + len(close)
+    error = f'<bpmn:error id="rejection" name="Rejected order" errorCode="{ERROR_END}"/>'
+    ending = '''<bpmn:endEvent id="done" name="Reject order">
+      <bpmn:errorEventDefinition id="terminalError" errorRef="tns:rejection"/>
+    </bpmn:endEvent>'''
+    variant = (model[:first] + ending + model[last:]).replace('<bpmn:message id="IntakeMessage"',
+                                                             f'{error}\n  <bpmn:message id="IntakeMessage"')
+    finish_flow = '<bpmn:messageFlow id="finishMessage" sourceRef="tns:complete" targetRef="tns:Audit" messageRef="tns:IntakeMessage"/>'
+    variant = variant.replace(finish_flow, '')
+    variant = variant.replace('<bpmn:sequenceFlow id="notify" sourceRef="finalize" targetRef="complete"/>',
+                              '<bpmn:sequenceFlow id="notify" sourceRef="finalize" targetRef="done"/>')
+    variant = variant.replace('<bpmn:sequenceFlow id="end" sourceRef="complete" targetRef="done"/>', '')
+    directory = work / 'error-end'
+    directory.mkdir()
+    shutil.copyfile(fixture / 'contract.wsdl', directory / 'contract.wsdl')
+    source = directory / 'intake.bpmn'
+    source.write_text(variant, encoding='utf-8')
+    process = convert(mapper, source)
+    activity = list(ET.fromstring(process).find(BPEL + 'sequence'))[-1]
+    assert activity.tag == BPEL + 'throw' and activity.get('name') == 'Rejectorder'
+    assert expand_qname(process, activity.get('faultName')) == (PROCESS, ERROR_END)
+    assert not list(activity) and 'faultVariable' not in activity.attrib
+    reject_models(mapper, directory, [
+        (variant.replace(' errorRef="tns:rejection"', ''), 'Error End requires an explicit Error reference'),
+        (variant.replace('errorRef="tns:rejection"', 'errorRef="tns:missing"'), 'Unresolved error'),
+        (variant.replace(f' errorCode="{ERROR_END}"', ''), 'Error End requires an Error code that is an XML NCName'),
+        (variant.replace(f'errorCode="{ERROR_END}"', 'errorCode="bad code"'), 'Error End requires an Error code that is an XML NCName'),
+        (variant.replace(error, error[:-2] + ' structureRef="tns:PayloadItem"/>'), 'Error End fault data is outside'),
+        (variant.replace('<bpmn:errorEventDefinition id="terminalError"', '<bpmn:dataInput id="details"/><bpmn:errorEventDefinition id="terminalError"'),
+         'Unsupported content in endEvent'),
+        (variant.replace('</bpmn:collaboration>', finish_flow.replace('tns:complete', 'tns:done') + '</bpmn:collaboration>'),
+         'An Error End cannot send or receive a message'),
+        (variant.replace('</bpmn:endEvent>', '<bpmn:signalEventDefinition/></bpmn:endEvent>'), 'Unsupported content in endEvent'),
+    ])
+    artifact = directory / 'intake.bpel'
+    artifact.write_bytes(process)
+    print('PASS: data-free Error End emits the exact qualified fault and refuses unsupported profiles')
+    return source, artifact
+
+
 def check_correlation(mapper, fixture, work):
     source = fixture / 'intake.bpmn'
     directory = work / 'correlation'
@@ -492,14 +544,52 @@ def activity_trace(log):
     return result
 
 
-def instance_states(management):
+def instance_listing(management):
     request = ('<m:listInstances xmlns:m="http://www.apache.org/ode/pmapi">'
                '<filter></filter><order></order><limit>10</limit></m:listInstances>')
     with soap(management, request, '') as response:
-        listing = ET.fromstring(response.read())
+        return response.read()
+
+
+def instance_states(management):
+    listing = ET.fromstring(instance_listing(management))
     states = [item.text for item in listing.iter() if item.tag.split('}')[-1] == 'status']
     assert not any(state in ('FAILED', 'TERMINATED', 'ERROR') for state in states), states
     return states
+
+
+def verify_error_case(endpoint, management, traffic, log):
+    body = f'<m:Order xmlns:m="{CONTRACT}">{escape(SAMPLE)}</m:Order>'
+    with soap(endpoint, body, 'urn:raftdb:bpel:submit') as accepted:
+        assert accepted.status in (200, 202)
+    trace = {traffic.get(timeout=15)[:4] for _ in range(2)}
+    assert trace == {('/audit', 'urn:raftdb:bpel:' + operation, f'{{{CONTRACT}}}Order', SAMPLE)
+                     for operation in ('sendWest', 'sendEast')}, trace
+
+    def failed():
+        response = instance_listing(management)
+        instances = ET.fromstring(response).findall('.//{*}instance-info')
+        assert len(instances) <= 1, response
+        if instances and instances[0].findtext('{*}status') == 'FAILED':
+            return response, instances[0]
+        assert not any(instance.findtext('{*}status') in ('COMPLETED', 'TERMINATED', 'ERROR') for instance in instances), response
+        return None
+
+    response, instance = wait_until(failed)
+    ident = instance.findtext('{*}iid')
+    fault_name = instance.findtext('{*}fault-info/{*}name')
+    if not fault_name:
+        request = f'<m:getInstanceInfo xmlns:m="http://www.apache.org/ode/pmapi"><iid>{int(ident)}</iid></m:getInstanceInfo>'
+        with soap(management, request, '') as info:
+            response = info.read()
+        fault_name = ET.fromstring(response).findtext('.//{*}fault-info/{*}name')
+    assert fault_name and expand_qname(response, fault_name) == (PROCESS, ERROR_END), response
+    events = activity_trace(log)
+    throw = events.index(('ActivityExecStartEvent', 'Rejectorder', ident))
+    for branch in ('west', 'east'):
+        assert events.index(('ActivityExecEndEvent', branch, ident)) < throw, events
+    assert traffic.empty()
+    print('PASS: Apache ODE recorded the qualified OrderRejected fault after both branches and no terminal SOAP message')
 
 
 def verify_correlated_cases(endpoint, management, traffic, log):
@@ -551,7 +641,7 @@ def verify_correlated_cases(endpoint, management, traffic, log):
     print('PASS: Apache ODE routed reverse-order follow-ups to all three composite-key instances and preserved both XML documents')
 
 
-def verify_ode(archive, catalina, fixture, artifact, work, cases, final_delay=0, service=False, bindings=None):
+def verify_ode(archive, catalina, fixture, artifact, work, cases, final_delay=0, service=False, bindings=None, fault=False):
     assert sha256(archive.read_bytes()).hexdigest() == ODE_SHA256
     base = work / 'tomcat'
     base.mkdir(parents=True)
@@ -630,6 +720,9 @@ def verify_ode(archive, catalina, fixture, artifact, work, cases, final_delay=0,
             if bindings:
                 verify_correlated_cases(endpoint, management, traffic, log_path)
                 return
+            if fault:
+                verify_error_case(endpoint, management, traffic, log_path)
+                return
 
             for count, (payload, operations, branches) in enumerate(cases, 1):
                 body = f'<m:Order xmlns:m="{CONTRACT}">{escape(payload)}</m:Order>'
@@ -695,6 +788,7 @@ def main():
         timer_source, timer_output = check_timers(args.mapper, args.fixture, work)
         service_source, service_output = check_service(args.mapper, args.fixture, work)
         message_end_source, message_end_output = check_message_end(args.mapper, args.fixture, work)
+        error_end_source, error_end_output = check_error_end(args.mapper, args.fixture, work)
         correlated_fixture = args.fixture / 'correlated'
         correlated_output, bindings = check_correlation(args.mapper, correlated_fixture, work)
         receive_source = check_receive_task(args.mapper, correlated_fixture, work, correlated_output, bindings)
@@ -704,6 +798,7 @@ def main():
             validate_schema(timer_source, args.bpmn_schema)
             validate_schema(service_source, args.bpmn_schema)
             validate_schema(message_end_source, args.bpmn_schema)
+            validate_schema(error_end_source, args.bpmn_schema)
             validate_schema(correlated_fixture / 'intake.bpmn', args.bpmn_schema)
             validate_schema(receive_source, args.bpmn_schema)
             print('PASS: all source fixtures conform to the BPMN XML schema')
@@ -715,6 +810,7 @@ def main():
             validate_schema(timer_output, local)
             validate_schema(service_output, local)
             validate_schema(message_end_output, local)
+            validate_schema(error_end_output, local)
             validate_schema(correlated_output, local)
             print('PASS: all generated artifacts conform to the OASIS WS-BPEL 2.0 executable schema')
         if args.varprop_schema:
@@ -724,6 +820,7 @@ def main():
             print('PASS: generated WSDL properties and aliases conform to the OASIS variable-properties schema')
         if args.ode:
             assert args.catalina_home
+            verify_ode(args.ode, args.catalina_home, args.fixture, error_end_output, work / 'terminal-error', [], fault=True)
             verify_ode(args.ode, args.catalina_home, args.fixture, output, work / 'parallel', [
                 (SAMPLE, ['sendWest', 'sendEast', 'finish'], ['west', 'east']),
             ])
