@@ -218,6 +218,7 @@ extern "C" i32 host_sql_mutate(){
  try{
   if(!context.secured&&c.body["op"]=="sqlSchema"){
    auto s=c.body["schema"];auto table=s["name"].get<std::string>();
+   require(native_ontology::record(c.db,native_ontology_schema::generated,table,c.previous).is_null(),"Ontology relation already exists");
    Statement exists(c.db.db,"SELECT 1 FROM temporal_versions WHERE lower(relation)=? OR (relation='SqlSchema' AND entity_key=?) LIMIT 1");exists.text(1,table);exists.text(2,table);require(!exists.row(),"Relation already exists");
    c.change={SCHEMAS,table,J{{"ddl",s["ddl"]}}.dump(),-TIME,INF,true};return state_replace(c.revision,-TIME,INF,1);
   }

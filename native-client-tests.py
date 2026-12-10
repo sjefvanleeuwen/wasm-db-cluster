@@ -78,6 +78,10 @@ with tempfile.TemporaryDirectory() as d:
             from ontology_catalog_tests import verify_catalog
             verify_catalog(api,token,leader,until,call,start,stop)
             sys.exit(0)
+        if '--ontology-schema' in sys.argv[2:]:
+            from ontology_schema_tests import verify_schema
+            verify_schema(api,token,leader,until,call,start,stop)
+            sys.exit(0)
         if '--profile-analytics' in sys.argv[2:]:
             from analytics_profile import profile, workload
             fixture=workload()

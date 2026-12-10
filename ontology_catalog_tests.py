@@ -3,6 +3,11 @@
 import json
 
 
+def encoded_parts(model):
+    data = json.dumps(model, ensure_ascii=False, separators=(",", ":")).encode()
+    return [data[i:i+96].hex() for i in range(0, len(data), 96)]
+
+
 def verify_catalog(api, token, leader, until, call, start, stop):
     root = token("root")
     sequence = 0
@@ -46,10 +51,6 @@ def verify_catalog(api, token, leader, until, call, start, stop):
 
     def draft_status(actor, draft, status=200, tenant="A"):
         return request({"op": "ontologyDraftStatus", "tenant": tenant, "draft": draft}, actor, status)
-
-    def encoded_parts(model):
-        data = json.dumps(model, ensure_ascii=False, separators=(",", ":")).encode()
-        return [data[i:i+96].hex() for i in range(0, len(data), 96)]
 
     def create(actor, draft, name, chunks, tenant="A"):
         return write("ontologyDraft", actor, tenant=tenant, draft=draft, catalog="purchasing",

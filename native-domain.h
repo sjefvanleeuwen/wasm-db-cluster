@@ -221,15 +221,17 @@ static std::string replay_key(J body){body.erase("ik");return key(body);}
 using native_domain::IntegrityReject;
 static Host parse_sql_command(Db&,I,const std::string&,bool,const native_query::J&);
 static i32 sql_execute(Host&,bool);static int sql_managed(Host&,const std::string&);static bool sql_is_managed(Db&,I,I,const std::string&);
+#include "native-ontology-schema.h"
 static Host parse_command(Db& db,I request,const std::string& raw,bool replicated){
  using namespace native_query;using namespace native_domain;
  require(raw.size()<(replicated?512u:65537u),"Command size invalid");auto j=parse(raw);auto op=j.at("op").get<std::string>();
  if(op=="temporal")return parse_temporal(db,request,raw,replicated);
  if(op=="sqlSchema"||op=="sqlPatch")return parse_sql_command(db,request,raw,replicated,j);
- if(native_ontology::mutation(op)){
+ if(native_ontology::mutation(op)||native_ontology_schema::mutation(op)){
   Host c{db,request,0,instant(j.at("ts")),0,raw,"applied",{}};
-  c.body=native_ontology::mutation_body(j);
-  c.operation=0;c.securityOp=native_ontology::security_operation;
+  const bool schema=native_ontology_schema::mutation(op);
+  c.body=schema?native_ontology_schema::mutation_body(j):native_ontology::mutation_body(j);
+  c.operation=0;c.securityOp=schema?native_ontology_schema::security_operation:native_ontology::security_operation;
   return c;
  }
  const std::vector<std::string> inventory={"put","delete","adjust","transfer"};
@@ -260,6 +262,7 @@ static i32 domain_replay(Host& c){
  Statement s(c.db.db,"SELECT command,outcome FROM local_receipts WHERE json_extract(command,'$.actor')=? AND json_extract(command,'$.ik')=? ORDER BY log_index LIMIT 1");s.text(1,actor);s.text(2,id);
  if(!s.row())return 0;Policy policy(c.db,c.previous,c.at,actor);
  const bool allowed=c.securityOp==native_ontology::security_operation?native_ontology::allowed(policy,c.body):
+  c.securityOp==native_ontology_schema::security_operation?native_ontology_schema::allowed(policy,c.body):
   c.securityOp==5?policy.present():policy.admin();
  if(!allowed){c.outcome="rejected: authorization denied";return 1;}
  auto old=parse_command(c.db,c.request,s.str(0),false);
@@ -269,6 +272,7 @@ static i32 domain_execute(Host& c,i32 op){
  using namespace native_domain;
  if(op==1)return sql_execute(c,false);if(op!=0)return -1;
  if(c.securityOp==native_ontology::security_operation)return guard([&]{return native_ontology::execute(c);});
+ if(c.securityOp==native_ontology_schema::security_operation)return guard([&]{return native_ontology_schema::execute(c);});
  SecContext context{c};if(sec)return -1;sec=&context;
  try{int rc=state_security(c.securityOp);sec=nullptr;return rc;}catch(...){sec=nullptr;throw;}
 }
@@ -312,9 +316,11 @@ extern "C" i32 host_cascade_delete(i32 i){
 static i32 domain_integrity(Host& c){
  using namespace native_domain;
  // Public temporal constraints cannot name private ontology relations.
- if(c.securityOp==native_ontology::security_operation)return 0;
+ if(c.securityOp==native_ontology::security_operation||c.securityOp==native_ontology_schema::security_operation)return 0;
  try{
   std::vector<Change> changes=c.changes;if(changes.empty()&&c.operation==2&&!c.change.relation.empty())changes.push_back(c.change);
+  try{native_ontology_schema::check_writes(c,changes);}
+  catch(const std::exception&){c.outcome="rejected: ontology schema constraint";return 1;}
   bool deleting=!changes.empty()&&(c.operation==2||c.securityOp==5)&&std::all_of(changes.begin(),changes.end(),[](const Change& x){return !x.set;});
   if(deleting){CascadeContext x{c};for(auto& r:constraints(c.db,c.previous))if(r.value("onDelete","")=="cascade")x.rules.push_back(r);
    if(!x.rules.empty()){for(auto& ch:changes)x.explicitChanges.insert({ch.relation,ch.key});if(c.securityOp==5)x.policy=std::make_unique<Policy>(c.db,c.previous,c.at,c.body["actor"].get<std::string>());

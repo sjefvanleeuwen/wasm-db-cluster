@@ -105,12 +105,12 @@ static void store(Host& host,const char* table,const std::string& id,const J& va
  require(state_replace(host.revision,-TIME,INF,1)==0,"Ontology record write failed");
 }
 
-static std::vector<std::string> definition_parts(Db& db,const std::string& draft,int expected,I revision){
+static std::vector<std::string> definition_parts(Db& db,const std::string& draft,int expected,I revision,const char* relation=parts){
  std::vector<std::string> result(expected);
  const auto prefix=draft+":";
  Statement query(db.db,"SELECT value_json FROM temporal_versions WHERE relation=? AND entity_key>=? AND entity_key<? "
   "AND tx_from<=? AND (tx_to IS NULL OR tx_to>?) ORDER BY entity_key");
- query.text(1,parts);query.text(2,prefix);query.text(3,draft+";");
+ query.text(1,relation);query.text(2,prefix);query.text(3,draft+";");
  query.integer(4,revision);query.integer(5,revision);
  while(query.row()){
   auto part=J::parse(query.str(0));
@@ -159,7 +159,9 @@ static Definition definition(const std::string& source){
  const std::set<std::string> property_types={"string","integer","boolean","number","bigint","decimal","bytes",
                                             "date","time","instant","zone"};
  for(const auto& term:contents.at("properties")){
-  require(term.is_object()&&term.size()==4,"Invalid property fields");
+  require(term.is_object()&&term.size()==4+term.contains("required")+term.contains("unique"),"Invalid property fields");
+  if(term.contains("required"))require(term.at("required").is_boolean(),"Invalid property constraint");
+  if(term.contains("unique"))require(term.at("unique").is_boolean(),"Invalid property constraint");
   auto owner=sec_name(term.at("class"));
   auto type=sec_name(term.at("type"));
   require(refers(owner,"class")&&property_types.count(type),"Invalid property class or type");

@@ -126,7 +126,7 @@ extern "C" i32 host_tx_execute(i32 op){
  return state_replace(c.revision,c.change.from,c.change.to,c.change.set?1:0);
 }
 extern "C" i32 host_tx_integrity(){return guard([]{return domain_integrity(h());});}
-extern "C" i32 host_tx_reject_integrity(){h().outcome="rejected: temporal referential integrity";return 0;}
+extern "C" i32 host_tx_reject_integrity(){if(h().outcome=="applied")h().outcome="rejected: temporal referential integrity";return 0;}
 extern "C" i32 host_tx_receipt(i32){return guard([]{auto& c=h();Statement s(c.db.db,"INSERT INTO local_receipts VALUES(?,?,?,?)");s.integer(1,c.request);s.integer(2,c.revision);s.text(3,c.canonical);s.text(4,c.outcome);s.done();return 0;});}
 // Inventory's current state is derived from its authoritative temporal
 // facts. Stage both affected rows, then persist history within the savepoint.
