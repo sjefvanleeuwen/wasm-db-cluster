@@ -34,6 +34,12 @@ try {
     assert.equal(state.version, 'v1');
     assert.equal(state.instanceRevision, 2);
     assert.ok(Number.isSafeInteger(asOfRevision) && asOfRevision >= state.dataRevision);
+    const task = await alice.callTool({ name: 'read_task', arguments: args });
+    assert.ok(task.structuredContent, JSON.stringify(task.content));
+    assert.equal(task.structuredContent.state.state, 'review');
+    assert.deepEqual(task.structuredContent.actions, [{ kind: 'signal', event: 'approve' }]);
+    assert.equal(task.structuredContent.checkpoint.freshness, 'current');
+    assert.ok(task.structuredContent.checkpoint.fenceRevision >= task.structuredContent.checkpoint.observedRevision);
 
     const startRevision = Number(process.env.RAFTDB_TEST_WORKFLOW_START_REVISION);
     assert.ok(Number.isSafeInteger(startRevision) && startRevision > 0);
@@ -45,12 +51,21 @@ try {
     assert.equal(historical.structuredContent.asOfRevision, startRevision);
     assert.equal(historical.structuredContent.state.state, 'draft');
     assert.equal(historical.structuredContent.state.instanceRevision, 1);
+    const historicalTask = await alice.callTool({
+      name: 'read_task', arguments: { ...args, at: 250, revision: startRevision },
+    });
+    assert.ok(historicalTask.structuredContent, JSON.stringify(historicalTask.content));
+    assert.deepEqual(historicalTask.structuredContent.actions, []);
+    assert.equal(historicalTask.structuredContent.checkpoint.freshness, 'historical');
 
     const bob = await connect(process.env.RAFTDB_TEST_FOREIGN_TOKEN);
     try {
       const foreign = await bob.callTool({ name: 'read_workflow_state', arguments: args });
       assert.equal(foreign.isError, true);
       assert.equal(foreign.structuredContent, undefined);
+      const foreignTask = await bob.callTool({ name: 'read_task', arguments: args });
+      assert.equal(foreignTask.isError, true);
+      assert.equal(foreignTask.structuredContent, undefined);
     } finally {
       await bob.close();
     }
@@ -62,6 +77,21 @@ try {
     });
     assert.equal(historical.isError, true);
     assert.equal(historical.structuredContent, undefined);
+  } else if (mode === 'write-denied') {
+    const task = await alice.callTool({ name: 'read_task', arguments: args });
+    assert.ok(task.structuredContent, JSON.stringify(task.content));
+    assert.equal(task.structuredContent.state.state, 'review');
+    assert.deepEqual(task.structuredContent.actions, []);
+  } else if (mode === 'definition-hidden') {
+    const task = await alice.callTool({ name: 'read_task', arguments: args });
+    assert.ok(task.structuredContent, JSON.stringify(task.content));
+    assert.equal(task.structuredContent.state.state, 'review');
+    assert.deepEqual(task.structuredContent.actions, []);
+  } else if (mode === 'terminal') {
+    const task = await alice.callTool({ name: 'read_task', arguments: args });
+    assert.ok(task.structuredContent, JSON.stringify(task.content));
+    assert.equal(task.structuredContent.state.terminal, true);
+    assert.deepEqual(task.structuredContent.actions, []);
   } else {
     throw new Error(`Unknown test mode: ${mode}`);
   }

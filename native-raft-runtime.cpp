@@ -1112,7 +1112,7 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
    b=membership_intent(b);reading=true;cmd["op"]="secFence";cmd["membershipIntent"]=b;
   }else
 #endif
-  if(op=="workflowState"||op=="workflowDefinition"){
+  if(op=="workflowState"||op=="workflowTask"||op=="workflowDefinition"){
    secured_workflow::validate_lookup(b);reading=true;cmd["op"]="secFence";
   }else if(reading){
    cmd["op"]="secFence";
@@ -1367,6 +1367,25 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
     {"freshness",{{"status",historical?"historical":"current"},
                    {"checkpointRevision",rev},{"dataRevision",dataRev}}},
     {"coverage",{{"complete",true},{"scope","authorized-single-instance"},{"issues",J::array()}}}});
+  }
+  if(b.at("op")=="workflowTask"){
+   if(!policy.tenant_is(b.at("tenant").get<std::string>()))return client_error(403,"Authorization denied");
+   auto state=secured_workflow::case_state(node->db,b,dataRev,b.contains("at")?native_query::instant(b.at("at")):at);
+   auto visible=state.is_null()?J(nullptr):policy.read("WorkflowCase",state,historical);
+   if(visible.is_null())return client_error(404,"Workflow task unavailable");
+   const auto freshness=historical?"historical":dataRev<rev?"stale":"current";
+   J result={{"tenant",b.at("tenant")},{"instance",b.at("instance")},{"state",visible},
+             {"checkpoint",{{"observedRevision",dataRev},{"fenceRevision",rev},{"freshness",freshness}}},
+             {"actions",J::array()}};
+   // Historical reads are for inspection only. Signal names come from the
+   // immutable, tenant-scoped graph, and are disclosed only when the caller
+   // can both read the definition and write this exact case.
+   if(!historical&&dataRev==rev&&visible.contains("state")&&visible.contains("definition")&&
+      visible.contains("version")&&visible.contains("instance")&&visible.contains("terminal")&&
+      !visible.at("terminal").get<bool>()){
+    result["actions"]=secured_workflow::task_action_options(node->db,state,visible,policy,dataRev);
+   }
+   return client_result(200,std::move(result));
   }
   bool snapshot=!b.contains("from");if(b.contains("to")&&snapshot)throw std::runtime_error("Invalid interval");
   double from=snapshot?(b.contains("at")?double(native_query::instant(b["at"])):double(at)):double(native_query::instant(b["from"]));

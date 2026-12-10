@@ -46,6 +46,7 @@ def exercise_cases(api, submit, token, leader, *, mcp=False, ca=None, first_gate
 
     request({**publish, 'ik': 'denied-publish'}, alice, 403)
     grant('wf-publish', 'WorkflowDefinition', 'write')
+    grant('wf-definition-read', 'WorkflowDefinition', 'read')
     published = request(publish, alice)
     assert request(publish, alice) == published
     alternate = {**graph, 'initial': 'review'}
@@ -91,7 +92,11 @@ def exercise_cases(api, submit, token, leader, *, mcp=False, ca=None, first_gate
     assert request({**query, 'at': 250}, reviewer)['state']['actor'] == 'reviewer'
     submit('secPolicy', actor='root', key='wf-case-write', value=None)
     request(signal, reviewer, 403)
+    verify_mcp_state(leader, 'write-denied')
     grant('wf-case-write', 'WorkflowCase', 'write')
+    submit('secPolicy', actor='root', key='wf-definition-read', value=None)
+    verify_mcp_state(leader, 'definition-hidden')
+    grant('wf-definition-read', 'WorkflowDefinition', 'read')
 
     def verify_after_failover(new_leader):
         assert request(signal, reviewer, node=new_leader) == submitted
@@ -101,6 +106,7 @@ def exercise_cases(api, submit, token, leader, *, mcp=False, ca=None, first_gate
         receipt = request(final, reviewer, node=new_leader)
         state = request(query, reviewer, node=new_leader)['state']
         assert state['state'] == 'done' and state['terminal'] and state['dataRevision'] == receipt['revision']
+        verify_mcp_state(new_leader, 'terminal')
         assert request({**query, 'tenant': 'B'}, bob, node=new_leader)['state']['instanceRevision'] == 1
         print('PASS: authenticated version-pinned workflow, tenant isolation, historical state, revocation and durable failover receipts')
 

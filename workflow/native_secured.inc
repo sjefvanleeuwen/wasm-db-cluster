@@ -162,6 +162,25 @@ static J publication(Db& db,const J& body,I revision){
  for(auto item=scope.begin();item!=scope.end();++item)value[item.key()]=item.value();
  return value;
 }
+static J task_action_options(Db& db,const J& state,const J& visible,const native_domain::Policy& policy,I revision){
+ J actions=J::array();
+ if(state.is_null()||!visible.contains("tenant")||!visible.contains("instance")||!visible.contains("definition")||
+    !visible.contains("version")||!visible.contains("state")||!visible.contains("terminal")||visible.at("terminal").get<bool>())
+  return actions;
+ auto scope=definition_scope(visible);scope["instance"]=visible.at("instance");
+ if(!policy.write("WorkflowCase",scope))return actions;
+ auto model=publication(db,visible,revision);
+ if(model.is_null())return actions;
+ auto definition=policy.read("WorkflowDefinition",model,false);
+ if(definition.is_null()||!definition.contains("graph")||!definition.at("graph").contains("steps")||
+    !definition.at("graph").at("steps").is_object())return actions;
+ const auto& steps=definition.at("graph").at("steps");
+ const auto step=visible.at("state").get<std::string>();
+ if(!steps.contains(step)||!steps.at(step).is_object())return actions;
+ for(auto edge=steps.at(step).begin();edge!=steps.at(step).end();++edge)
+  actions.push_back({{"kind","signal"},{"event",edge.key()}});
+ return actions;
+}
 
 struct BindingError {const char* category;};
 static void binding_require(bool valid,const char* category){if(!valid)throw BindingError{category};}
