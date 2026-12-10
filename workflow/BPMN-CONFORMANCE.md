@@ -4,7 +4,7 @@ The workflow branch targets **Complete BPMN Conformance** against OMG BPMN 2.0.2
 
 | OMG conformance class | Evidence on this branch today | Completion step |
 |---|---|---|
-| Process Modeling | The native document model can import, edit and export BPMN bundles and retain diagram XML. Visual interchange, the broader modeling palette, collaborations and conversations are open. | W8.6 |
+| Process Modeling | The native document model can import, edit and export BPMN bundles. The standalone editor edits labels, shape geometry and routes, with Chromium interchange evidence on the first diagram profile. The broader modeling palette, collaborations and conversations are open. | W8.6 |
 | Process Execution | The versioned kernel, timers, worker leases and replicated transitions support selected workflows. The BPMN activity lifecycle and token semantics still require coverage. | W8.8 |
 | BPEL Process Execution | The BPMN to WS-BPEL 2.0 mapping and execution comparison are open. This class also requires Process Execution. | W8.10 |
 | Choreography Modeling | Choreography tasks, participant interactions and their notation are open. | W8.9 |
@@ -43,9 +43,15 @@ workflow_model repaired-draft/draft.bpmn draft-v2
 
 `--export BPMN_FILE VERSION OUTPUT_DIR` copies the bundle without an edit. Each export writes to a new directory. Edit commands address elements by bundle-relative file and XML ID. `VERSION` is the caller's workflow version and becomes the compiled graph version. Assign a new version when opening a changed draft for deployment. BPMN files keep their standard XML and carry no added RaftDB version attribute.
 
-The bundle follows local BPMN imports within the entry directory and retains their relative locations. IDREFs resolve within their file. Supported QName fields resolve through their namespace bindings against the entry or explicitly imported document visible from the reference. Export preserves the XML tree, including diagram and extension payloads, and writes UTF-8. Optional extension payloads survive edits. A declaration requiring an unsupported extension leaves the draft editable and blocks deployment. W8.2 covers diagram editing and interchange with a separate tool. W8.5 covers references to XML Schema and WSDL.
+The bundle follows local BPMN imports within the entry directory and retains their relative locations. IDREFs resolve within their file. Supported QName fields resolve through their namespace bindings against the entry or explicitly imported document visible from the reference. Export preserves the XML tree, including diagram and extension payloads, and writes UTF-8. Optional extension payloads survive edits. A declaration requiring an unsupported extension leaves the draft editable and blocks deployment. W8.5 covers references to XML Schema and WSDL.
 
 The native `workflow_bpmn_documents` regression edits and reimports a two-file order review bundle, checks the call target and diagram links, preserves optional and required extension payloads, and repairs an incomplete draft into an executable graph. The original approval CLI regression still checks the exact graph. [Native regression](bpmn_document_tests.cpp) · [Document fixtures](fixtures/document)
+
+## W8.2 diagram editor and interchange
+
+The standalone browser editor loads the diagram's shapes and edges through their BPMN DI references. It supports label edits, shape and label bounds, and adding, removing or dragging intermediate edge waypoints. It exports standard BPMN XML and preserves the document structure, unsupported content, extensions and local import paths. [Editor usage and supported elements](editor/README.md)
+
+The local Chromium test opens the OMG BPMN MIWG A.1.0 reference diagram in both the editor and bpmn-js. It edits a start-event label and its bounds, moves the source shape, and reroutes its outgoing sequence flow. bpmn-js reads and renders the edited XML with the same semantic references and updated coordinates. The editor then reopens XML exported by bpmn-js. A second browser test exercises directory import and export with W8.1's multiple documents and opaque extensions. [Chromium regression](editor/editor.test.cjs) · [MIWG reference attribution](editor/fixtures/README.md)
 
 ## Evidence and integration
 

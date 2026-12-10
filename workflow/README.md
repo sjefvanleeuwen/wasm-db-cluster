@@ -11,7 +11,7 @@ This module is independent of database migration track M. The portable execution
 | W5 | BPMN/DMN import and validation, human tasks, authorization and AI activities | Strict XML subset, decision tables and task-policy/worker interfaces implemented; native tests passed 48235042276; authenticated task enforcement and broader standard support outstanding |
 | W6 | Browser WASM and WASI/Wasmer host integration | Portable kernel passed Wasmer CI 48235215911; native, browser and Wasmer all verified in CI 48235422978; full distributed DB adapters outstanding |
 | W7 | Temporal process mining, historical simulation, benchmarks | Native metrics and historical simulation verified 48235215911; benchmark passed native CI 48235422978 |
-| W8 | Complete OMG BPMN 2.0.2 conformance across modeling, execution, BPEL execution and choreography | W8.1 adds draft import, editing, export and deployment diagnostics. All four conformance classes are open. [Implementation steps and acceptance checks](BPMN-CONFORMANCE.md) |
+| W8 | Complete OMG BPMN 2.0.2 conformance across modeling, execution, BPEL execution and choreography | W8.1 adds versioned drafts. W8.2 adds a standalone diagram editor and first Chromium interchange evidence. All four conformance classes are open. [Implementation steps and acceptance checks](BPMN-CONFORMANCE.md) |
 
 ## Build
 
