@@ -73,6 +73,17 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
         'tasks': [{'element': 'approve', 'rule': 'supplier-rule',
                    'inputs': {'orderTotal': {'property': 'order-total', 'type': 'decimal'}},
                    'outputs': {}}]})
+    reach_definition, _ = deploy('impact-reachability.bpmn', 'impactReachability',
+                                'impact-reach-package', {
+        'ontology': {'catalog': 'impact-procurement', 'version': 'v1'},
+        'tasks': [{'element': 'approve', 'rule': 'supplier-rule',
+                   'inputs': {'orderTotal': {'property': 'order-total', 'type': 'decimal'}},
+                   'outputs': {}}]})
+    cycle_definition, _ = deploy('impact-cycle.bpmn', 'impactCycle', 'impact-cycle-package', {
+        'ontology': {'catalog': 'impact-procurement', 'version': 'v1'},
+        'tasks': [{'element': 'approve', 'rule': 'supplier-rule',
+                   'inputs': {'orderTotal': {'property': 'order-total', 'type': 'decimal'}},
+                   'outputs': {}}]})
     race_definition, _ = deploy('event-based.bpmn', 'eventRace', 'event-package')
     timer_definition, _ = deploy('timer.bpmn', 'timerRace', 'timer-package')
     correlation_definition, _ = deploy('correlation.bpmn', 'correlatedOrder', 'correlation-package')
@@ -125,6 +136,28 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     submit('secPolicy', actor='root', key='token-impact-hide-state', value=None)
     request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
              'node': ['property', 'v1', 'order-total']}, 403, outside)
+
+    reach_pin = {**reach_definition, 'instance': 'impact-reach-case'}
+    request({'op': 'workflowTokenStart', **reach_pin, 'at': 100, 'ik': 'impact-reach-start', 'values': {}})
+    reach_impact = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
+                            'node': ['property', 'v1', 'order-total']})
+    reach_case = next(item for item in reach_impact['cases'] if item['instance'] == reach_pin['instance'])
+    reachability = {item['element']: item['status'] for item in reach_case['activeStepReachability']}
+    assert reachability == {'review': 'can-reach-affected-step',
+                            'archive': 'cannot-reach-affected-step'}, reach_case
+    assert reach_case['position'] == 'can-reach-affected-step', reach_case
+    cycle_pin = {**cycle_definition, 'instance': 'impact-cycle-case'}
+    request({'op': 'workflowTokenStart', **cycle_pin, 'at': 100, 'ik': 'impact-cycle-start', 'values': {}})
+    conditional = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
+                            'node': ['property', 'v1', 'order-total'], 'caseDepth': 8})
+    conditional_case = next(item for item in conditional['cases'] if item['instance'] == cycle_pin['instance'])
+    assert conditional_case['activeStepReachability'] == [{'element': 'review', 'status': 'unknown'}], conditional_case
+    assert 'token-case-reachability-unknown' in conditional['coverage']['issues'], conditional['coverage']
+    bounded = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
+                       'node': ['property', 'v1', 'order-total'], 'caseDepth': 1})
+    cycle_case = next(item for item in bounded['cases'] if item['instance'] == cycle_pin['instance'])
+    assert cycle_case['activeStepReachability'] == [{'element': 'review', 'status': 'unknown'}], cycle_case
+    assert 'token-case-traversal-limit' in bounded['coverage']['issues'], bounded['coverage']
 
     race_pin = {**race_definition, 'instance': 'event-case'}
     race_query = {'op': 'workflowState', 'tenant': 'A', 'instance': race_pin['instance']}

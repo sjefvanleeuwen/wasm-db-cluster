@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  id="impactCycleDefinitions" targetNamespace="urn:raftdb:impact-cycle">
+  <bpmn:process id="impactCycle" isExecutable="true">
+    <bpmn:startEvent id="start"/>
+    <bpmn:userTask id="review"/>
+    <bpmn:exclusiveGateway id="route" default="toApprove"/>
+    <bpmn:userTask id="approve"/>
+    <bpmn:endEvent id="end"/>
+    <bpmn:sequenceFlow id="entry" sourceRef="start" targetRef="review"/>
+    <bpmn:sequenceFlow id="reviewToRoute" sourceRef="review" targetRef="route"/>
+    <bpmn:sequenceFlow id="retry" sourceRef="route" targetRef="review">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">true</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="toApprove" sourceRef="route" targetRef="approve"/>
+    <bpmn:sequenceFlow id="approveDone" sourceRef="approve" targetRef="end"/>
+  </bpmn:process>
+</bpmn:definitions>

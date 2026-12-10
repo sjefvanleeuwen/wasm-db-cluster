@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  id="impactReachabilityDefinitions" targetNamespace="urn:raftdb:impact-reachability">
+  <bpmn:process id="impactReachability" isExecutable="true">
+    <bpmn:startEvent id="start"/>
+    <bpmn:parallelGateway id="fork"/>
+    <bpmn:userTask id="review"/>
+    <bpmn:userTask id="approve"/>
+    <bpmn:userTask id="archive"/>
+    <bpmn:endEvent id="approvedEnd"/>
+    <bpmn:endEvent id="archivedEnd"/>
+    <bpmn:sequenceFlow id="entry" sourceRef="start" targetRef="fork"/>
+    <bpmn:sequenceFlow id="reviewPath" sourceRef="fork" targetRef="review"/>
+    <bpmn:sequenceFlow id="archivePath" sourceRef="fork" targetRef="archive"/>
+    <bpmn:sequenceFlow id="reviewToApprove" sourceRef="review" targetRef="approve"/>
+    <bpmn:sequenceFlow id="approveDone" sourceRef="approve" targetRef="approvedEnd"/>
+    <bpmn:sequenceFlow id="archiveDone" sourceRef="archive" targetRef="archivedEnd"/>
+  </bpmn:process>
+</bpmn:definitions>

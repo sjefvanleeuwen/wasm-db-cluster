@@ -6,6 +6,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <variant>
 #include <vector>
@@ -15,6 +16,12 @@ namespace raftdb::workflow::bpmn {
 using Scalar = std::variant<bool, double, std::string>;
 using Values = std::map<std::string, Scalar>;
 using Instant = std::int64_t;
+
+enum class Reachability { can_reach, cannot_reach, unknown };
+struct ReachabilityResult {
+ Reachability status = Reachability::unknown;
+ bool traversal_limit = false;
+};
 
 class Program {
  struct Data;
@@ -31,6 +38,8 @@ public:
  const std::string& source() const;
  const std::string& fingerprint() const;
  bool has_element(const std::string& id) const;
+ ReachabilityResult reachability_after(const std::string& element, const std::set<std::string>& targets,
+                                       std::size_t max_depth) const;
 };
 
 struct TraceEvent {

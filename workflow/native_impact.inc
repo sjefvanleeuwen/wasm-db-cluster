@@ -19,12 +19,13 @@ static J lookup_body(const J& input) {
  J body = {{"op", "workflowImpact"}, {"tenant", native_domain::sec_name(input.at("tenant"))},
            {"catalog", native_domain::sec_name(input.at("catalog"))}, {"node", root.json()},
            {"depth", native_query::count(input.value("depth", J(12)), 1, 16)},
+           {"caseDepth", native_query::count(input.value("caseDepth", J(64)), 1, 256)},
            {"limit", native_query::count(input.value("limit", J(64)), 1, 128)},
            {"revision", J(input.contains("revision") ? native_ontology_schema::revision(input.at("revision")) : I(0))},
            {"revisionPinned", input.contains("revision")}};
  if (input.contains("at")) body["at"] = native_query::instant(input.at("at"));
  require(input.size() == 4 + input.contains("revision") + input.contains("at") +
-                         input.contains("depth") + input.contains("limit"),
+                         input.contains("depth") + input.contains("limit") + input.contains("caseDepth"),
          "Invalid workflow impact fields");
  return body;
 }
@@ -170,6 +171,7 @@ static J impact_cases(Db& db, const J& body, const Policy& policy, I revision, I
   if (result.size() >= limit) { issues.insert("case-limit"); break; }
   const auto& definition = found->second;
   J active_steps = J::array();
+  J active_step_reachability = J::array();
   std::string case_position;
   std::string reachability = "resolved";
   if (!definition.token_program) {
@@ -197,17 +199,46 @@ static J impact_cases(Db& db, const J& body, const Policy& policy, I revision, I
              "Workflow impact checkpoint program mismatch");
      const auto execution = bpmn::Execution::restore(program, checkpoint);
      const auto snapshot = execution.snapshot();
-     bool affected_active = false;
+     std::set<std::string> affected;
+     for (const auto& [element, path] : definition.impacted_steps) affected.insert(element);
+     bool affected_active = false, can_reach = false, unknown = false;
+     J step_reachability = J::array();
      for (const auto& work : snapshot.work) {
       active_steps.push_back(work.element);
-      if (definition.impacted_steps.count(work.element)) affected_active = true;
+      std::string status;
+      if (affected.count(work.element)) {
+       affected_active = true;
+       status = "at-affected-step";
+      } else {
+       const auto path = program.reachability_after(work.element, affected,
+                                                     body.at("caseDepth").get<std::size_t>());
+       switch (path.status) {
+        case bpmn::Reachability::can_reach:
+         can_reach = true;
+         status = "can-reach-affected-step";
+         break;
+        case bpmn::Reachability::cannot_reach:
+         status = "cannot-reach-affected-step";
+         break;
+        case bpmn::Reachability::unknown:
+         unknown = true;
+         status = "unknown";
+         issues.insert("token-case-reachability-unknown");
+         if (path.traversal_limit) issues.insert("token-case-traversal-limit");
+         break;
+       }
+      }
+      step_reachability.push_back({{"element", work.element}, {"status", status}});
      }
+     if (unknown) reachability = "partial";
      if (affected_active) case_position = "at-affected-step";
-     else {
-      issues.insert("token-case-reachability-unresolved");
-      reachability = "unresolved";
+     else if (can_reach) case_position = "can-reach-affected-step";
+     else if (unknown || snapshot.work.empty()) {
+      if (snapshot.work.empty()) issues.insert("token-case-reachability-unknown");
+      reachability = "unknown";
       case_position = "unknown";
-     }
+     } else case_position = "cannot-reach-affected-step";
+     active_step_reachability = std::move(step_reachability);
     } catch (const std::exception&) {
      issues.insert("token-checkpoint-invalid");
      reachability = "unavailable"; case_position = "unknown";
@@ -223,6 +254,7 @@ static J impact_cases(Db& db, const J& body, const Policy& policy, I revision, I
             {"eventRevision", visible.at("dataRevision")}, {"position", case_position}};
   if (definition.token_program) {
    item["activeSteps"] = std::move(active_steps);
+   item["activeStepReachability"] = std::move(active_step_reachability);
    item["reachability"] = reachability;
   }
   result.push_back(std::move(item));
