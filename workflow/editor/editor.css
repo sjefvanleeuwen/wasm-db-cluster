@@ -40,7 +40,7 @@ aside { padding: 20px; background: #fff; border-left: 1px solid #d6deea; }
 #status, #empty { min-height: 24px; margin: 12px 0; color: #4c5c75; }
 .selectors label { min-width: 10rem; max-width: min(100%, 24rem); }
 
-button, .button, input, select {
+button, .button, input, select, textarea {
   font: inherit;
   border: 1px solid #aebacc;
   border-radius: 6px;
@@ -56,7 +56,7 @@ button, .button { display: inline-block; cursor: pointer; }
 button:disabled, select:disabled { opacity: .56; cursor: default; }
 .primary { color: #fff; background: #1b52ba; border-color: #1b52ba; }
 label, legend { font-weight: 600; }
-label input, label select { width: 100%; font-weight: 400; }
+label input, label select, label textarea { width: 100%; font-weight: 400; }
 fieldset { margin: 12px 0; padding: 8px; border: 1px solid #d6deea; border-radius: 7px; }
 .coordinates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .toggle { display: flex; align-items: center; gap: 8px; font-weight: 400; }
@@ -79,12 +79,17 @@ fieldset { margin: 12px 0; padding: 8px; border: 1px solid #d6deea; border-radiu
 #open-arrow path, #open-circle circle { stroke: #34425a; fill: #fff; }
 .shape { fill: #fff; stroke: #34425a; stroke-width: 1.7; cursor: move; }
 .pool { fill: #f7f9fc; }
+.subprocess { fill: #f7f9fc; }
+.annotation { fill: #fff; fill-opacity: .03; stroke-linecap: square; }
 .end-event { stroke-width: 4; }
 .call-activity { stroke-width: 3; }
 .symbol { fill: none; stroke: #34425a; stroke-width: 1.65; pointer-events: none; }
 .label { fill: #17233a; font-size: 13px; pointer-events: none; }
 .edge { fill: none; stroke: #34425a; stroke-width: 1.7; marker-end: url(#arrow); pointer-events: none; }
 .message-flow { stroke-dasharray: 6 4; marker-start: url(#open-circle); marker-end: url(#open-arrow); }
+.association { stroke-dasharray: 2 4; marker-end: none; }
+.association.one-way, .association.two-way { marker-end: url(#open-arrow); }
+.association.two-way { marker-start: url(#open-arrow); }
 .edge-hit { fill: none; stroke: transparent; stroke-width: 12; cursor: pointer; pointer-events: stroke; }
 .selected .shape, .selected .edge { stroke: #1b52ba; stroke-width: 3; }
 .waypoint-handle { fill: #fff; stroke: #1b52ba; stroke-width: 2; cursor: move; }
