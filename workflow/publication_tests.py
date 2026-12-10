@@ -106,7 +106,9 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         'tenant': 'A', 'roles': ['writer', 'ontology-author', 'ontology-reviewer', 'ontology-publisher']})
     ontology = {'classes': [{'id': 'order', 'name': 'Purchase Order'}],
                 'properties': [{'id': 'order-total', 'name': 'Order total', 'class': 'order', 'type': 'decimal'},
-                               {'id': 'delivery-date', 'name': 'Delivery date', 'class': 'order', 'type': 'date'}],
+                               {'id': 'delivery-date', 'name': 'Delivery date', 'class': 'order', 'type': 'date'},
+                               {'id': 'risk', 'name': 'Risk', 'class': 'order', 'type': 'string'},
+                               {'id': 'decision-result', 'name': 'Decision result', 'class': 'order', 'type': 'string'}],
                 'relationships': [],
                 'rules': [{'id': 'supplier-is-organization', 'kind': 'subclass',
                            'child': 'order', 'parent': 'order'}]}
@@ -215,6 +217,64 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     state = {'op': 'workflowState', 'tenant': 'A', 'instance': case['instance']}
     assert request(state)['state']['state'] == steps[1]
     assert request({**state, 'revision': started['revision']})['state']['state'] == steps[0]
+
+    # A registered deterministic DMN-style operation selects and journals a
+    # transition in the same committed workflow command.
+    decision_graph = {'id': 'RiskReview', 'version': 'v1', 'initial': 'Start', 'steps': {
+        'Start': {'enter': 'Eligibility'},
+        'Eligibility': {'approve': 'Approved', 'manual': 'ManualReview'},
+        'Approved': {}, 'ManualReview': {}}}
+    decision_xml = ('<?xml version="1.0"?><bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL">'
+                    '<bpmn:process id="RiskReview" isExecutable="true"><bpmn:startEvent id="Start"/>'
+                    '<bpmn:exclusiveGateway id="Eligibility"/><bpmn:endEvent id="Approved"/>'
+                    '<bpmn:endEvent id="ManualReview"/><bpmn:sequenceFlow id="enter" sourceRef="Start" targetRef="Eligibility"/>'
+                    '<bpmn:sequenceFlow id="approve" sourceRef="Eligibility" targetRef="Approved"/>'
+                    '<bpmn:sequenceFlow id="manual" sourceRef="Eligibility" targetRef="ManualReview"/>'
+                    '</bpmn:process></bpmn:definitions>').encode()
+    decision_package = {'format': 'raftdb-bpmn-bundle-v1', 'graph': decision_graph,
+        'source': {'entry': 'risk.bpmn', 'files': {'risk.bpmn': base64.b64encode(decision_xml).decode()}},
+        'bindings': {'ontology': {'catalog': 'procurement', 'version': 'v1'}, 'tasks': [{
+            'element': 'Eligibility',
+            'inputs': {'risk': {'property': 'risk', 'type': 'string'}},
+            'outputs': {'decisionResult': {'property': 'decision-result', 'type': 'string'}},
+            'operation': {'id': 'decision-table-exact-match-v1', 'hitPolicy': 'unique', 'result': 'decisionResult',
+                'rules': [{'when': {'risk': 'low'}, 'result': 'approve'},
+                          {'when': {'risk': 'high'}, 'result': 'manual'}]}}]}}
+    unregistered = json.loads(json.dumps(decision_package))
+    unregistered['bindings']['tasks'][0]['operation']['id'] = 'user-script-v1'
+    rejected_operation = candidate(unregistered, 'unregistered-operation')
+    assert rejected_operation.get('outcome') == 'workflow-invalid' and \
+           rejected_operation.get('diagnostic') == 'binding-manifest-invalid', rejected_operation
+    wrong_operation_type = json.loads(json.dumps(decision_package))
+    wrong_operation_type['bindings']['tasks'][0]['inputs']['risk'] = {
+        'property': 'order-total', 'type': 'decimal'}
+    rejected_operation = candidate(wrong_operation_type, 'operation-type-mismatch')
+    assert rejected_operation.get('outcome') == 'workflow-invalid' and \
+           rejected_operation.get('diagnostic') == 'binding-manifest-invalid', rejected_operation
+    decision_deploy = candidate(decision_package, 'risk-review-v1', deploy_status=200)
+    decision_scope = {'tenant': 'A', 'definition': 'RiskReview', 'version': 'v1', 'instance': 'risk-order-1'}
+    request({'op': 'workflowStart', **decision_scope, 'at': 200, 'ik': 'decision-start'})
+    request({'op': 'workflowSignal', **decision_scope, 'at': 201, 'event': 'enter',
+             'expected': 1, 'ik': 'decision-enter'})
+    decision_command = {'op': 'workflowDecision', **decision_scope, 'at': 202, 'expected': 2,
+                        'values': {'risk': 'high'}, 'ik': 'decision-high'}
+    denied = request(decision_command, colleague, 403)
+    assert denied.get('outcome') == 'rejected: authorization denied' and 'decision' not in denied
+    no_match = request({**decision_command, 'values': {'risk': 'medium'}, 'ik': 'decision-no-match'}, status=409)
+    assert no_match['outcome'] == 'workflow-invalid'
+    unchanged = request({'op': 'workflowState', 'tenant': 'A', 'instance': decision_scope['instance']})['state']
+    assert unchanged['state'] == 'Eligibility' and unchanged['instanceRevision'] == 2, unchanged
+    decided = request(decision_command)
+    assert decided['outcome'] == 'applied' and decided['decision']['event'] == 'manual'
+    assert decided['decision']['outputs'] == {'decisionResult': 'manual'}
+    assert decided['decision']['tableSource'] == 'workflow-definition'
+    assert decided['decision']['inputSource'] == 'caller'
+    assert decided['decision']['definition']['publicationRevision'] == decision_deploy['publicationRevision']
+    assert request(decision_command) == decided
+    decision_state = request({'op': 'workflowState', 'tenant': 'A', 'instance': decision_scope['instance']})['state']
+    assert decision_state['state'] == 'ManualReview' and decision_state['decision'] == decided['decision']
+    assert decision_deploy['publicationRevision'] > catalog_published['publicationRevision']
+
     if editor_gateway:
         editor_gateway(alice, {'tenant': 'A', 'catalog': 'procurement', 'version': 'v1'},
                        {'tenant': 'A', 'definition': graph['id'], 'version': graph['version']}, definition, outside)
