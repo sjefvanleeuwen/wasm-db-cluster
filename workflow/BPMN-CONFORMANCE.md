@@ -5,7 +5,7 @@ The workflow branch targets **Complete BPMN Conformance** against OMG BPMN 2.0.2
 | OMG conformance class | Evidence on this branch today | Completion step |
 |---|---|---|
 | Process Modeling | The native document model can import, edit and export BPMN bundles. The standalone editor edits labels, shape geometry and routes, with Chromium interchange evidence on the first diagram profile. The broader modeling palette, collaborations and conversations are open. | W8.6 |
-| Process Execution | The versioned kernel, timers, worker leases and replicated transitions support selected workflows. The standalone BPMN executor now has token traces for exclusive, parallel and inclusive routing, with scalar data mappings and a second engine comparison. | W8.8 |
+| Process Execution | The versioned kernel, timers, worker leases and replicated transitions support selected workflows. The standalone BPMN executor has scalar data mappings and native traces for all five gateway types within its current execution profile. | W8.8 |
 | BPEL Process Execution | The BPMN to WS-BPEL 2.0 mapping and execution comparison are open. This class also requires Process Execution. | W8.10 |
 | Choreography Modeling | Choreography tasks, participant interactions and their notation are open. | W8.9 |
 
@@ -65,14 +65,17 @@ build/workflow/workflow_bpmn_execute workflow/fixtures/execution/routing.bpmn ap
 
 In the example, use the activation number reported for `review` in the next input line, such as `complete 2 reviewScore=91`. Values accept booleans, finite numbers, and strings with the `s:` prefix. Quote an entire `NAME=s:TEXT` binding when it contains spaces. The routing example maps a process data object to an input port and a task output port to a second object. XPath 1.0 conditions can refer to scalar variables and data-object references by ID. The executor uses explicit scalar output values from the host.
 
+For an in-process message or signal catch, send `trigger ACTIVATION REF` using the expected reference from the pending work. An event-based gateway arms its alternatives together and withdraws the other activations after the first matching trigger. The complex gateway accepts an XPath activation condition and exposes incoming token counts as variables named after their sequence flow IDs. Its outgoing expressions can use `$waitingForStart`. `complexWaitingForReset` lists the incoming flows consumed during activation while the gateway waits to reset.
+
 | Requirement | Evidence |
 |---|---|
 | 13.4.1 parallel split and join | Both activities start. Completing either one leaves its token parked on the join's input until the other completes. |
 | 13.4.2 exclusive choice, document order and default | Output scores drive the branch. A score matching two conditions takes the first. A score below both thresholds takes the default. |
 | 13.4.3 inclusive split and join | All four combinations of branch conditions are checked. The join waits for the other branch if it has live work and proceeds if the other branch was skipped. |
-| 13.4.4 event-based and 13.4.5 complex gateways | Open. |
+| 13.4.4 in-process exclusive event choice | Signal and message catches both wait, either can win, and the losing activation is withdrawn. An unrelated or withdrawn trigger cannot route a token. |
+| 13.4.5 complex activation and reset | A two-of-three gateway holds its first token and activates on its second. The third arrival resets it, evaluating phase-specific routing. A second token on an already consumed input survives reset. |
 
-`workflow_bpmn_execution` checks internal token markings, activity lifecycle order, data mapping, and failed actions. The independent suite compares taken flows, wait states, I/O values and completion with bpmn-engine 26.0.6. A reference expression adapter evaluates the four fixture conditions, and the native test covers XPath. [Native tests](bpmn_execution_tests.cpp) · [Trace comparison](execution-check/trace.test.js) · [bpmn-engine API](https://github.com/paed01/bpmn-engine/blob/master/docs/API.md)
+`workflow_bpmn_execution` checks internal token markings, activity lifecycle order, data mapping, and failed actions. The independent suite compares 11 traces with bpmn-engine 26.0.6 through taken flows, external waits, I/O values and completion. A reference expression adapter evaluates the four fixture conditions. The native tests cover XPath and precise token markings. The execution fixtures also pass XML Schema validation with the BPMN schemas distributed by bpmn-moddle. [Native tests](bpmn_execution_tests.cpp) · [Trace comparison](execution-check/trace.test.js) · [bpmn-engine API](https://github.com/paed01/bpmn-engine/blob/master/docs/API.md) · [Schema source](https://github.com/bpmn-io/bpmn-moddle/tree/main/resources/bpmn/xsd)
 
 ```sh
 cd workflow/execution-check
@@ -80,7 +83,9 @@ npm ci --ignore-scripts
 WORKFLOW_EXECUTE_COMMAND='["../../build/workflow/workflow_bpmn_execute"]' npm test
 ```
 
-The execution profile reports an error for unsupported executable constructs such as typed mappings, transformations, and required extension semantics. Restart, subscriptions, host effects, and Raft replication for this token executor are part of the later W8.8 integration.
+The independent Complex Gateway check uses GoBPM commit `475a5553644bc0b87552b20dc4cb1cf015d35a9a` with Go 1.27.4. The comparison builds the two-of-three fixture through GoBPM's public API and observes its first parked token, its second-arrival route, and completion after the third arrival. The native XML trace covers reset-specific outputs and the repeated incoming token case. Run `go run -mod=readonly /path/to/raftdb/workflow/execution-check/complex-reference.go` from the pinned GoBPM checkout. [Independent threshold test](execution-check/complex-reference.go) · [GoBPM reference commit](https://github.com/dr-dobermann/gobpm/tree/475a5553644bc0b87552b20dc4cb1cf015d35a9a) · [BPMN tables 13.1–13.5](https://www.omg.org/spec/BPMN/2.0.2/PDF)
+
+The execution profile reports an error for unsupported executable constructs such as typed mappings, transformations, and required extension semantics. Message correlation, signal broadcast, event-based process instantiation, timer subscriptions, restart, and Raft replication for this token executor are part of W8.8.
 
 ## Evidence and integration
 

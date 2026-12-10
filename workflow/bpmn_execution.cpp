@@ -15,7 +15,8 @@ constexpr auto xsi_ns = "http://www.w3.org/2001/XMLSchema-instance";
 constexpr std::size_t max_nodes = 256, max_flows = 512, max_live = 1024;
 constexpr std::size_t max_dispatches = 4096;
 
-enum class Kind { start, end, task, work, exclusive, parallel, inclusive };
+enum class Kind { start, end, task, work, catch_event, receive, exclusive, parallel, inclusive, event_based, complex };
+enum class Trigger { message, signal };
 
 struct Node {
  std::string id;
@@ -23,6 +24,8 @@ struct Node {
  std::vector<std::size_t> incoming, outgoing;
  std::optional<std::size_t> fallback;
  std::map<std::string,std::string> input_map, output_map;
+ std::string activation_condition, trigger;
+ std::optional<Trigger> trigger_type;
 };
 
 struct Flow {
@@ -36,12 +39,14 @@ struct Process {
  std::vector<Node> nodes;
  std::vector<Flow> flows;
  std::map<std::string,std::string> aliases;
+ std::map<std::string,Trigger> triggers;
  std::size_t initial = 0;
 };
 
 struct Pending {
  std::size_t node;
  Values inputs;
+ std::uint64_t race;
 };
 
 struct State {
@@ -50,6 +55,8 @@ struct State {
  std::map<std::uint64_t,Pending> work;
  Values data;
  std::uint64_t next = 1;
+ std::map<std::size_t,std::set<std::size_t>> resetting;
+ std::map<std::uint64_t,std::size_t> races;
 };
 
 bool in_ns(xmlNode* node, const char* uri) {
@@ -146,11 +153,16 @@ xmlXPathObject* xpath_value(const Scalar& value) {
 struct XPathValues {
  const Process& process;
  const Values& data;
+ const Values* local;
 
  static xmlXPathObject* lookup(void* context, const xmlChar* name, const xmlChar* ns) {
   if (ns) return nullptr;
   const auto& variables = *static_cast<const XPathValues*>(context);
   const auto* key = reinterpret_cast<const char*>(name);
+  if (variables.local) {
+   const auto found = variables.local->find(key);
+   if (found != variables.local->end()) return xpath_value(found->second);
+  }
   const auto alias = variables.process.aliases.find(key);
   const auto found = alias == variables.process.aliases.end()
    ? variables.data.find(key) : variables.data.find(alias->second);
@@ -158,16 +170,17 @@ struct XPathValues {
  }
 };
 
-bool evaluate(const Process& process, const Values& data, const Flow& flow) {
- if (flow.condition.empty()) return true;
+bool evaluate(const Process& process, const Values& data, const std::string& expression,
+              const std::string& element, const Values* local = nullptr) {
+ if (expression.empty()) return true;
  const std::unique_ptr<xmlXPathContext, decltype(&xmlXPathFreeContext)> context(
   xmlXPathNewContext(nullptr), xmlXPathFreeContext);
  if (!context) throw std::bad_alloc();
- XPathValues values{process,data};
+ XPathValues values{process,data,local};
  xmlXPathRegisterVariableLookup(context.get(), XPathValues::lookup, &values);
  const std::unique_ptr<xmlXPathObject, decltype(&xmlXPathFreeObject)> result(
-  xmlXPathEvalExpression(BAD_CAST flow.condition.c_str(), context.get()), xmlXPathFreeObject);
- if (!result) throw std::invalid_argument("cannot evaluate XPath for " + flow.id);
+  xmlXPathEvalExpression(BAD_CAST expression.c_str(), context.get()), xmlXPathFreeObject);
+ if (!result) throw std::invalid_argument("cannot evaluate XPath for " + element);
  return xmlXPathCastToBoolean(result.get()) != 0;
 }
 
@@ -176,10 +189,40 @@ Kind node_kind(xmlNode* node) {
  if (is(node,"endEvent")) return Kind::end;
  if (is(node,"task")) return Kind::task;
  if (is(node,"userTask") || is(node,"manualTask") || is(node,"serviceTask")) return Kind::work;
+ if (is(node,"intermediateCatchEvent")) return Kind::catch_event;
+ if (is(node,"receiveTask")) return Kind::receive;
  if (is(node,"exclusiveGateway")) return Kind::exclusive;
  if (is(node,"parallelGateway")) return Kind::parallel;
  if (is(node,"inclusiveGateway")) return Kind::inclusive;
+ if (is(node,"eventBasedGateway")) return Kind::event_based;
+ if (is(node,"complexGateway")) return Kind::complex;
  reject(node,"unsupported executable element");
+}
+
+bool decision(Kind kind) {
+ return kind == Kind::exclusive || kind == Kind::inclusive || kind == Kind::complex;
+}
+
+bool external(Kind kind) {
+ return kind == Kind::work || kind == Kind::catch_event || kind == Kind::receive;
+}
+
+std::string trigger_reference(xmlNode* node, const Process& process, Trigger type) {
+ const auto value = attr(node,type == Trigger::message ? "messageRef" : "signalRef");
+ const auto separator = value.find(':');
+ auto id = value;
+ if (separator != std::string::npos) {
+  const auto prefix = value.substr(0,separator);
+  const auto* ns = xmlSearchNs(node->doc,node,BAD_CAST prefix.c_str());
+  const auto target = attr(xmlDocGetRootElement(node->doc),"targetNamespace");
+  if (!ns || !xmlStrEqual(ns->href,BAD_CAST target.c_str()))
+   reject(node,"event must reference a local trigger definition");
+  id = value.substr(separator+1);
+ }
+ const auto found = process.triggers.find(id);
+ if (found == process.triggers.end() || found->second != type)
+  reject(node,"event must reference a local trigger definition of the corresponding type");
+ return id;
 }
 
 void ports(xmlNode* definition, std::set<std::string>& inputs, std::set<std::string>& outputs) {
@@ -236,8 +279,8 @@ void map_port(xmlNode* association, const Process& process, Node& node,
  mapped.emplace(port,alias->second);
 }
 
-void node_details(xmlNode* element, const Process& process, Node& node) {
- for (const auto* flag : {"isForCompensation","instantiate"}) {
+void node_details(xmlNode* element, const Process& process, Node& node, const std::string& language) {
+ for (const auto* flag : {"isForCompensation","instantiate","parallelMultiple"}) {
   const auto value = attr(element,flag);
   if (!value.empty() && value != "false" && value != "0")
    reject(element,std::string("unsupported executable attribute ") + flag);
@@ -249,11 +292,30 @@ void node_details(xmlNode* element, const Process& process, Node& node) {
  }
  if (!attr(element,"operationRef").empty())
   reject(element,"bound services require an operation runtime");
+ if (node.kind == Kind::receive) {
+  node.trigger = trigger_reference(element,process,Trigger::message);
+  node.trigger_type = Trigger::message;
+ }
+ const auto gateway_type = attr(element,"eventGatewayType");
+ if (node.kind == Kind::event_based && !gateway_type.empty() && gateway_type != "Exclusive")
+  reject(element,"only in-process exclusive event-based gateways are supported");
  std::set<std::string> inputs, outputs;
  std::vector<xmlNode*> associations;
  bool has_ports = false;
  for (auto* child : elements(element)) {
   if (is(child,"incoming") || is(child,"outgoing")) continue;
+  if (node.kind == Kind::complex && is(child,"activationCondition") && node.activation_condition.empty()) {
+   node.activation_condition = expression(child,language);
+   continue;
+  }
+  if (node.kind == Kind::catch_event && node.trigger.empty() &&
+      (is(child,"messageEventDefinition") || is(child,"signalEventDefinition"))) {
+   if (!elements(child).empty() || !attr(child,"operationRef").empty())
+    reject(child,"only unbound message and signal events are supported");
+   node.trigger_type = is(child,"messageEventDefinition") ? Trigger::message : Trigger::signal;
+   node.trigger = trigger_reference(child,process,*node.trigger_type);
+   continue;
+  }
   if (node.kind == Kind::work && is(child,"ioSpecification") && !has_ports) {
    ports(child,inputs,outputs);
    has_ports = true;
@@ -264,6 +326,10 @@ void node_details(xmlNode* element, const Process& process, Node& node) {
  }
  for (auto* association : associations)
   map_port(association,process,node,is(association,"dataInputAssociation") ? inputs : outputs);
+ if (node.kind == Kind::catch_event && node.trigger.empty())
+  reject(element,"declare one in-process message or signal catch definition");
+ if (node.kind == Kind::complex && node.activation_condition.empty())
+  reject(element,"complex gateway needs an XPath activation condition");
 }
 
 Process load_process(const xml::BpmnBundle& bundle) {
@@ -276,22 +342,27 @@ Process load_process(const xml::BpmnBundle& bundle) {
  const auto doc = xml::parse(documents.at(bundle.entry()));
  auto* definitions = xmlDocGetRootElement(doc.get());
  xmlNode* process = nullptr;
+ Process result;
  for (auto* child : elements(definitions)) {
   if (is(child,"process") && !process) process = child;
   else if (is(child,"extension")) {
    const auto required = attr(child,"mustUnderstand");
    if (!required.empty() && required != "false" && required != "0")
     reject(child,"required extension has no BPMN execution implementation");
+  } else if (is(child,"message") || is(child,"signal")) {
+   if (!attr(child,"itemRef").empty() || !attr(child,"structureRef").empty() || !elements(child).empty())
+    reject(child,"only message and signal definitions without payload schemas are supported");
+   result.triggers.emplace(required_id(child),is(child,"message") ? Trigger::message : Trigger::signal);
   } else if (!in_ns(child,diagram_ns)) reject(child,"unsupported execution definition");
  }
  if (!process) reject(definitions,"one executable process is required");
  const auto executable = attr(process,"isExecutable");
  if (executable != "true" && executable != "1") reject(process,"declare isExecutable=true");
 
- Process result;
  result.id = required_id(process);
  result.version = bundle.version();
- const auto language = attr(definitions,"expressionLanguage");
+ auto language = attr(definitions,"expressionLanguage");
+ if (language.empty()) language = xpath_uri;
  std::vector<xmlNode*> nodes, flows;
  std::map<std::string,std::size_t> node_ids;
  std::map<std::string,std::size_t> flow_ids;
@@ -316,7 +387,7 @@ Process load_process(const xml::BpmnBundle& bundle) {
    if (kind == Kind::end) ++ends;
    node_ids.emplace(id,nodes.size());
    nodes.push_back(child);
-   result.nodes.push_back({id,kind,{},{},{},{},{}});
+   result.nodes.push_back({id,kind,{},{},{},{},{},{},{},{}});
   }
  }
  if (nodes.size() > max_nodes || flows.size() > max_flows || result.aliases.size()+aliases.size() > max_nodes)
@@ -330,7 +401,7 @@ Process load_process(const xml::BpmnBundle& bundle) {
    reject(alias,"data-object reference must address a scalar object in this process");
   result.aliases.emplace(required_id(alias),target);
  }
- for (std::size_t i = 0; i < nodes.size(); ++i) node_details(nodes[i],result,result.nodes[i]);
+ for (std::size_t i = 0; i < nodes.size(); ++i) node_details(nodes[i],result,result.nodes[i],language);
  for (auto* flow : flows) {
   const auto id = required_id(flow);
   const auto source = node_ids.find(attr(flow,"sourceRef"));
@@ -342,9 +413,9 @@ Process load_process(const xml::BpmnBundle& bundle) {
   std::string condition;
   for (auto* child : elements(flow)) {
    if (!is(child,"conditionExpression") || !condition.empty() ||
-       (from.kind != Kind::exclusive && from.kind != Kind::inclusive))
-    reject(flow,"only exclusive and inclusive gateways may have a condition");
-   condition = expression(child,language.empty() ? xpath_uri : language);
+       !decision(from.kind))
+    reject(flow,"only exclusive, inclusive and complex gateways may have a condition");
+   condition = expression(child,language);
   }
   const auto index = result.flows.size();
   flow_ids.emplace(id,index);
@@ -357,10 +428,28 @@ Process load_process(const xml::BpmnBundle& bundle) {
   if (node.incoming.empty() != (node.kind == Kind::start) ||
       node.outgoing.empty() != (node.kind == Kind::end))
    reject(nodes[i],"start has no incoming flow, end has no outgoing flow, and all other sides require a flow");
+  if (node.kind == Kind::event_based) {
+   bool receives = false, catches_messages = false;
+   if (node.outgoing.size() < 2) reject(nodes[i],"event-based gateway needs at least two alternatives");
+   for (auto flow : node.outgoing) {
+    const auto& target = result.nodes[result.flows[flow].target];
+    if ((target.kind != Kind::catch_event && target.kind != Kind::receive) || target.incoming.size() != 1)
+     reject(nodes[i],"each alternative must be an exclusively attached catch event or receive task");
+    receives = receives || target.kind == Kind::receive;
+    catches_messages = catches_messages || (target.kind == Kind::catch_event && target.trigger_type == Trigger::message);
+   }
+   if (receives && catches_messages)
+    reject(nodes[i],"an event-based gateway cannot mix receive tasks and message catch events");
+  }
+  if (node.kind == Kind::complex) {
+   for (auto flow : node.incoming)
+    if (result.flows[flow].id == "waitingForStart")
+     reject(nodes[i],"the incoming flow ID waitingForStart is reserved for gateway expressions");
+  }
   const auto fallback = attr(nodes[i],"default");
   if (fallback.empty()) continue;
   const auto found = flow_ids.find(fallback);
-  if ((node.kind != Kind::exclusive && node.kind != Kind::inclusive) ||
+  if (!decision(node.kind) ||
       found == flow_ids.end() || std::find(node.outgoing.begin(),node.outgoing.end(),found->second)==node.outgoing.end() ||
       !result.flows[found->second].condition.empty())
    reject(nodes[i],"default must be an unconditional outgoing flow of a decision gateway");
@@ -380,19 +469,24 @@ struct Execution::Impl {
  }
 
  ExecutionStep snapshot(const State& current, std::vector<TraceEvent> trace = {}) const {
-  ExecutionStep result{Status::ready, std::move(trace), {}, {}, current.data};
+  ExecutionStep result{Status::ready, std::move(trace), {}, {}, current.data, {}};
   for (std::size_t i = 0; i < current.tokens.size(); ++i)
    if (current.tokens[i]) result.tokens.emplace(model.flows[i].id,current.tokens[i]);
   for (const auto& [activation, work] : current.work)
-   result.work.push_back({activation,model.nodes[work.node].id,work.inputs});
+   result.work.push_back({activation,model.nodes[work.node].id,work.inputs,model.nodes[work.node].trigger});
+  for (const auto& [index,consumed] : current.resetting) {
+   auto& marked = result.complex_waiting_for_reset[model.nodes[index].id];
+   for (auto flow : consumed) marked.push_back(model.flows[flow].id);
+  }
   if (current.started) result.status = !result.work.empty() ? Status::waiting
      : result.tokens.empty() ? Status::completed : Status::blocked;
   return result;
  }
 
- // Table 13.3 checks directed paths that have yet to enter this join.
- // Pending work can emit a token along any outgoing flow when it completes.
- bool delays_join(const State& current, std::size_t join, std::vector<std::size_t> path) const {
+ // Tables 13.3 and 13.5 check paths that have yet to enter the join. Active
+ // work can emit a token along any outgoing flow when it completes.
+ bool delays_join(const State& current, std::size_t join, std::vector<std::size_t> path,
+                  const std::set<std::size_t>* consumed) const {
   bool reaches_empty = false;
   std::vector<bool> visited(model.flows.size());
   while (!path.empty()) {
@@ -402,7 +496,7 @@ struct Execution::Impl {
    visited[flow] = true;
    const auto target = model.flows[flow].target;
    if (target == join) {
-    if (current.tokens[flow]) return false;
+    if (current.tokens[flow] || (consumed && consumed->count(flow))) return false;
     reaches_empty = true;
    } else {
     const auto& edges = model.nodes[target].outgoing;
@@ -412,36 +506,57 @@ struct Execution::Impl {
   return reaches_empty;
  }
 
+ bool synchronized(const State& current, std::size_t index,
+                   const std::set<std::size_t>* consumed = nullptr) const {
+  for (std::size_t i = 0; i < model.flows.size(); ++i)
+   if (current.tokens[i] && delays_join(current,index,{i},consumed)) return false;
+  for (const auto& [activation,work] : current.work)
+   if (delays_join(current,index,model.nodes[work.node].outgoing,consumed)) return false;
+  return true;
+ }
+
+ Values gateway_values(const State& current, const Node& node, bool resetting) const {
+  Values values{{"waitingForStart",!resetting}};
+  for (auto flow : node.incoming)
+   values.emplace(model.flows[flow].id,static_cast<double>(current.tokens[flow]));
+  return values;
+ }
+
  bool enabled(const State& current, std::size_t index) const {
   const auto& node = model.nodes[index];
   if (node.kind == Kind::start) return false;
   const auto has_token = [&](std::size_t edge) { return current.tokens[edge] != 0; };
   if (node.kind == Kind::parallel)
    return std::all_of(node.incoming.begin(),node.incoming.end(),has_token);
+  if (node.kind == Kind::complex) {
+   const auto phase = current.resetting.find(index);
+   if (phase != current.resetting.end()) return synchronized(current,index,&phase->second);
+   if (std::none_of(node.incoming.begin(),node.incoming.end(),has_token)) return false;
+   const auto values = gateway_values(current,node,false);
+   return evaluate(model,current.data,node.activation_condition,node.id,&values);
+  }
   if (std::none_of(node.incoming.begin(),node.incoming.end(),has_token)) return false;
   if (node.kind != Kind::inclusive || std::all_of(node.incoming.begin(),node.incoming.end(),has_token))
    return true;
-  for (std::size_t i = 0; i < model.flows.size(); ++i)
-   if (has_token(i) && delays_join(current,index,{i})) return false;
-  for (const auto& [activation, work] : current.work)
-   if (delays_join(current,index,model.nodes[work.node].outgoing)) return false;
-  return true;
+  return synchronized(current,index);
  }
 
  void leave(State& current, std::vector<TraceEvent>& trace, const Node& node,
-            std::uint64_t activation) const {
+            std::uint64_t activation, bool resetting = false) const {
   trace.push_back({"activity.leave",node.id,activation});
-  const bool choice = node.kind == Kind::exclusive || node.kind == Kind::inclusive;
+  const bool choice = decision(node.kind);
+  const auto local = node.kind == Kind::complex ? gateway_values(current,node,resetting) : Values{};
   std::vector<std::size_t> outgoing;
   for (auto edge : node.outgoing) {
    if (edge == node.fallback) continue;
-   if (choice && !evaluate(model,current.data,model.flows[edge])) continue;
+   const auto& flow = model.flows[edge];
+   if (choice && !evaluate(model,current.data,flow.condition,flow.id,local.empty() ? nullptr : &local)) continue;
    outgoing.push_back(edge);
    if (node.kind == Kind::exclusive) break;
   }
   if (choice && outgoing.empty()) {
-   if (!node.fallback) throw std::invalid_argument("no outgoing condition matched at " + node.id);
-   outgoing.push_back(*node.fallback);
+   if (node.fallback) outgoing.push_back(*node.fallback);
+   else if (!resetting) throw std::invalid_argument("no outgoing condition matched at " + node.id);
   }
   for (auto edge : outgoing) {
    ++current.tokens[edge];
@@ -449,20 +564,37 @@ struct Execution::Impl {
   }
  }
 
- void enter(State& current, std::vector<TraceEvent>& trace, std::size_t index) const {
+ void enter(State& current, std::vector<TraceEvent>& trace, std::size_t index,
+            std::uint64_t race = 0) const {
   const auto& node = model.nodes[index];
+  const auto phase = current.resetting.find(index);
+  const bool resetting = phase != current.resetting.end();
+  std::set<std::size_t> consumed;
   for (const auto edge : node.incoming) {
-   if (!current.tokens[edge]) continue;
+   if (!current.tokens[edge] || (resetting && phase->second.count(edge))) continue;
    --current.tokens[edge];
-   if (node.kind != Kind::parallel && node.kind != Kind::inclusive) break;
+   if (node.kind == Kind::complex) {
+    if (!resetting) consumed.insert(edge);
+   } else if (node.kind != Kind::parallel && node.kind != Kind::inclusive) break;
   }
   if (current.next == std::numeric_limits<std::uint64_t>::max())
    throw std::overflow_error("BPMN activation counter exhausted");
   const auto activation = current.next++;
   trace.push_back({"activity.enter",node.id,activation});
   trace.push_back({"activity.start",node.id,activation});
-  if (node.kind == Kind::work) {
-   Pending work{index,{}};
+  if (node.kind == Kind::event_based) {
+   // Arm all alternatives together before the scheduler can advance another node.
+   current.races.emplace(activation,index);
+   for (auto edge : node.outgoing) {
+    const auto& flow = model.flows[edge];
+    ++current.tokens[edge];
+    trace.push_back({"flow.take",flow.id,activation});
+    enter(current,trace,flow.target,activation);
+   }
+   return;
+  }
+  if (external(node.kind)) {
+   Pending work{index,{},race};
    for (const auto& [port,key] : node.input_map) {
     const auto found = current.data.find(key);
     if (found == current.data.end()) throw std::invalid_argument("missing task input " + node.id + "/" + port);
@@ -473,7 +605,12 @@ struct Execution::Impl {
    return;
   }
   trace.push_back({"activity.end",node.id,activation});
-  leave(current,trace,node,activation);
+  leave(current,trace,node,activation,resetting);
+  if (node.kind == Kind::complex) {
+   trace.push_back({resetting ? "gateway.reset" : "gateway.activate",node.id,activation});
+   if (resetting) current.resetting.erase(phase);
+   else current.resetting.emplace(index,std::move(consumed));
+  }
  }
 
  ExecutionStep settle(State next, std::vector<TraceEvent> trace) {
@@ -530,6 +667,7 @@ ExecutionStep Execution::complete(std::uint64_t activation, const Values& output
  const auto work = next.work.find(activation);
  if (work == next.work.end()) throw std::invalid_argument("unknown or completed BPMN activation");
  const auto& node = impl_->model.nodes[work->second.node];
+ if (!node.trigger.empty()) throw std::invalid_argument("use the expected trigger for " + node.id);
  if (output.size() != node.output_map.size())
   throw std::invalid_argument("completion must supply all mapped outputs for " + node.id);
  for (const auto& [port,key] : node.output_map) {
@@ -540,6 +678,38 @@ ExecutionStep Execution::complete(std::uint64_t activation, const Values& output
  }
  next.work.erase(work);
  std::vector<TraceEvent> trace{{"activity.end",node.id,activation}};
+ impl_->leave(next,trace,node,activation);
+ return impl_->settle(std::move(next),std::move(trace));
+}
+
+ExecutionStep Execution::trigger(std::uint64_t activation, const std::string& reference) {
+ auto next = impl_->state;
+ const auto work = next.work.find(activation);
+ if (work == next.work.end()) throw std::invalid_argument("unknown or withdrawn BPMN activation");
+ const auto& node = impl_->model.nodes[work->second.node];
+ if (node.trigger.empty() || node.trigger != reference)
+  throw std::invalid_argument("unexpected trigger for " + node.id);
+ const auto race = work->second.race;
+ next.work.erase(work);
+ std::vector<TraceEvent> trace{{"activity.catch",node.id,activation}};
+ if (race) {
+  for (auto other = next.work.begin(); other != next.work.end();) {
+   if (other->second.race != race) {
+    ++other;
+    continue;
+   }
+   const auto& withdrawn = impl_->model.nodes[other->second.node].id;
+   trace.push_back({"activity.discard",withdrawn,other->first});
+   trace.push_back({"activity.leave",withdrawn,other->first});
+   other = next.work.erase(other);
+  }
+  const auto gateway = next.races.find(race);
+  const auto& id = impl_->model.nodes[gateway->second].id;
+  trace.push_back({"activity.end",id,race});
+  trace.push_back({"activity.leave",id,race});
+  next.races.erase(gateway);
+ }
+ trace.push_back({"activity.end",node.id,activation});
  impl_->leave(next,trace,node,activation);
  return impl_->settle(std::move(next),std::move(trace));
 }

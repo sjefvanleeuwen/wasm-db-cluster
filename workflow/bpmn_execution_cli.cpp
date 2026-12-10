@@ -67,9 +67,24 @@ void print(const Execution& engine, const ExecutionStep& step) {
   std::cout << "{\"activation\":" << task.activation << ",\"element\":" << json(task.element)
             << ",\"inputs\":";
   values(task.inputs);
+  if (!task.trigger.empty()) std::cout << ",\"trigger\":" << json(task.trigger);
   std::cout << '}';
  }
- std::cout << "],\"trace\":[";
+ std::cout << "],\"complexWaitingForReset\":{";
+ first = true;
+ for (const auto& [id,flows] : step.complex_waiting_for_reset) {
+  if (!first) std::cout << ',';
+  first = false;
+  std::cout << json(id) << ":[";
+  bool first_flow = true;
+  for (const auto& flow : flows) {
+   if (!first_flow) std::cout << ',';
+   first_flow = false;
+   std::cout << json(flow);
+  }
+  std::cout << ']';
+ }
+ std::cout << "},\"trace\":[";
  first = true;
  for (const auto& event : step.trace) {
   if (!first) std::cout << ',';
@@ -128,12 +143,21 @@ int main(int argc, char** argv) {
     std::istringstream command(line);
     std::string verb, argument;
     if (!(command >> verb)) continue;
-    if (!(verb == "complete" && command >> argument))
-     throw std::invalid_argument("expected complete ACTIVATION [NAME=VALUE ...]");
+    if ((verb != "complete" && verb != "trigger") || !(command >> argument))
+     throw std::invalid_argument("expected complete ACTIVATION [NAME=VALUE ...] or trigger ACTIVATION REF");
     const auto id = activation(argument);
+    if (verb == "trigger") {
+     std::string extra;
+     if (!(command >> argument) || command >> extra)
+      throw std::invalid_argument("expected trigger ACTIVATION REF");
+     print(engine,engine.trigger(id,argument));
+     continue;
+    }
     Values outputs;
-    while (command >> std::quoted(argument)) add(outputs,argument);
-    if (!command.eof()) throw std::invalid_argument("invalid completion argument");
+    while (command >> std::ws && !command.eof()) {
+     if (!(command >> std::quoted(argument))) throw std::invalid_argument("invalid completion argument");
+     add(outputs,argument);
+    }
     print(engine,engine.complete(id,outputs));
    } catch (const std::exception& failure) {
     std::cout << "{\"error\":" << json(failure.what()) << "}" << std::endl;

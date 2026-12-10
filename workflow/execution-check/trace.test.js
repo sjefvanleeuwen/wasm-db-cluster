@@ -31,6 +31,11 @@ const scenarios = [
     inputs: { needLegal, needFinance },
     actions: [needLegal && { node: 'legal' }, needFinance && { node: 'finance' }].filter(Boolean),
   })),
+  ...[['ready', 'readySignal'], ['cancel', 'cancelRequest']].map(([node, trigger]) => ({
+    name: `event-based gateway, ${trigger} wins`,
+    model: 'event-based',
+    actions: [{ node, trigger }],
+  })),
 ];
 
 // bpmn-engine delegates formal expressions to callers. This resolver covers the four
@@ -80,7 +85,9 @@ async function* native(scenario) {
     for (const action of actions) {
       const work = step.work.find(({ element }) => element === action.node);
       assert(work, `no native pending work for ${action.node}`);
-      child.stdin.write([`complete ${work.activation}`, ...variableArguments(action.output)].join(' ') + '\n');
+      const command = action.trigger ? `trigger ${work.activation} ${action.trigger}`
+        : [`complete ${work.activation}`, ...variableArguments(action.output)].join(' ');
+      child.stdin.write(command + '\n');
       step = await next();
       yield step;
     }
@@ -117,7 +124,8 @@ async function* reference({ model, inputs, actions }) {
       const pending = execution.getPostponed().find(({ id }) => id === action.node);
       assert(pending, `no reference pending work for ${action.node}`);
       const dataOutputs = Object.entries(action.output ?? {}).map(([id, value]) => ({ id, value }));
-      pending.signal(dataOutputs.length ? { ioSpecification: { dataOutputs } } : {});
+      if (action.trigger) pending.signal({ id: action.trigger });
+      else pending.signal(dataOutputs.length ? { ioSpecification: { dataOutputs } } : {});
       yield snapshot();
     }
   } finally {

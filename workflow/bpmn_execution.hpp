@@ -24,6 +24,7 @@ struct Work {
  std::uint64_t activation;
  std::string element;
  Values inputs;
+ std::string trigger;
 };
 
 enum class Status { ready, waiting, blocked, completed };
@@ -34,6 +35,7 @@ struct ExecutionStep {
  std::map<std::string, std::size_t> tokens;
  std::vector<Work> work;
  Values data;
+ std::map<std::string,std::vector<std::string>> complex_waiting_for_reset;
 };
 
 // Actions advance a process to its next stable marking. An unsuccessful action
@@ -54,6 +56,7 @@ public:
  ExecutionStep snapshot() const;
  ExecutionStep start(const Values& input = {});
  ExecutionStep complete(std::uint64_t activation, const Values& output = {});
+ ExecutionStep trigger(std::uint64_t activation, const std::string& reference);
 };
 
 }

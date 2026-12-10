@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  id="repeatDefinitions" targetNamespace="urn:raftdb:complex-repeat">
+  <bpmn:process id="complexRepeat" isExecutable="true">
+    <bpmn:startEvent id="start"/>
+    <bpmn:parallelGateway id="fork"/>
+    <bpmn:userTask id="first"/>
+    <bpmn:userTask id="duplicate"/>
+    <bpmn:userTask id="second"/>
+    <bpmn:userTask id="late"/>
+    <bpmn:task id="collect"/>
+    <bpmn:complexGateway id="quorum">
+      <bpmn:activationCondition xsi:type="bpmn:tFormalExpression">
+        $one + $two + $three &gt;= 2
+      </bpmn:activationCondition>
+    </bpmn:complexGateway>
+    <bpmn:endEvent id="reached"/>
+    <bpmn:sequenceFlow id="entry" sourceRef="start" targetRef="fork"/>
+    <bpmn:sequenceFlow id="toFirst" sourceRef="fork" targetRef="first"/>
+    <bpmn:sequenceFlow id="toDuplicate" sourceRef="fork" targetRef="duplicate"/>
+    <bpmn:sequenceFlow id="toSecond" sourceRef="fork" targetRef="second"/>
+    <bpmn:sequenceFlow id="toLate" sourceRef="fork" targetRef="late"/>
+    <bpmn:sequenceFlow id="firstDone" sourceRef="first" targetRef="collect"/>
+    <bpmn:sequenceFlow id="duplicateDone" sourceRef="duplicate" targetRef="collect"/>
+    <bpmn:sequenceFlow id="one" sourceRef="collect" targetRef="quorum"/>
+    <bpmn:sequenceFlow id="two" sourceRef="second" targetRef="quorum"/>
+    <bpmn:sequenceFlow id="three" sourceRef="late" targetRef="quorum"/>
+    <bpmn:sequenceFlow id="success" sourceRef="quorum" targetRef="reached">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">$waitingForStart</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+  </bpmn:process>
+</bpmn:definitions>

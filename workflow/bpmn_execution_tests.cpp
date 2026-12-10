@@ -103,6 +103,76 @@ void inclusive(const std::filesystem::path& fixture) {
   }
  }
 }
+
+void event_based(const std::filesystem::path& fixture) {
+ for (const auto first : {0,1}) {
+  auto process = Execution::load(fixture,"v1");
+  const auto armed = process.start();
+  check(armed.status==Status::waiting && armed.tokens.empty() && armed.work.size()==2 &&
+        armed.work[0].trigger=="readySignal" && armed.work[1].trigger=="cancelRequest" &&
+        !event(armed,"activity.end","choose"),"event gateway holds both alternatives until a trigger wins");
+  const auto& winner = armed.work[first];
+  const auto& withdrawn = armed.work[1-first];
+  rejects([&] { process.complete(winner.activation); });
+  rejects([&] { process.trigger(winner.activation,withdrawn.trigger); });
+  check(process.snapshot().work.size()==2,"an unrelated trigger does not resolve the race");
+  const auto done = process.trigger(winner.activation,winner.trigger);
+  check(done.status==Status::completed && done.tokens.empty() && done.work.empty() &&
+        event(done,"activity.catch",winner.element) && event(done,"activity.end",winner.element) &&
+        event(done,"activity.discard",withdrawn.element) && !event(done,"activity.end",withdrawn.element) &&
+        event(done,"flow.take",first==0 ? "fulfil" : "cancelWork") &&
+        !event(done,"flow.take",first==0 ? "cancelWork" : "fulfil"),"only the first event continues");
+  rejects([&] { process.trigger(withdrawn.activation,withdrawn.trigger); });
+ }
+}
+
+void complex(const std::filesystem::path& fixture) {
+ for (const bool report_remaining : {false,true}) {
+  for (const auto first : {0,1,2}) {
+   const auto second = (first+1)%3, third = (first+2)%3;
+   const std::string flows[] = {"one","two","three"};
+   auto process = Execution::load(fixture,"v1");
+   const auto started = process.start({{"reportRemaining",report_remaining}});
+   check(started.work.size()==3 && started.complex_waiting_for_reset.empty(),"three candidates start");
+   const auto one = process.complete(started.work[first].activation);
+   check(one.work.size()==2 && one.tokens==std::map<std::string,std::size_t>{{flows[first],1}} &&
+         one.complex_waiting_for_reset.empty() && !event(one,"gateway.activate","quorum"),
+         "one marked flow is below the complex activation threshold");
+   const auto two = process.complete(started.work[second].activation);
+   std::vector<std::string> consumed{flows[std::min(first,second)],flows[std::max(first,second)]};
+   check(two.status==Status::waiting && two.work.size()==1 && two.tokens.empty() &&
+         two.complex_waiting_for_reset.at("quorum")==consumed &&
+         event(two,"gateway.activate","quorum") && event(two,"flow.take","reached") &&
+         !event(two,"gateway.reset","quorum") && !event(two,"flow.take","reviewed"),
+         "two arrivals activate once and remember the consumed incoming flows");
+   const auto reset = process.complete(started.work[third].activation);
+   check(reset.status==Status::completed && reset.tokens.empty() && reset.work.empty() &&
+         reset.complex_waiting_for_reset.empty() && event(reset,"gateway.reset","quorum") &&
+         !event(reset,"flow.take","reached") && event(reset,"flow.take","reviewed")==report_remaining,
+         "last arrival resets the gateway with phase-specific output and may emit nothing");
+  }
+ }
+}
+
+void complex_repeat(const std::filesystem::path& fixture) {
+ auto process = Execution::load(fixture,"v1");
+ const auto started = process.start();
+ check(started.work.size()==4 && started.work[0].element=="first" &&
+       started.work[1].element=="duplicate" && started.work[2].element=="second" &&
+       started.work[3].element=="late","all four inputs are available");
+ process.complete(started.work[0].activation);
+ const auto activated = process.complete(started.work[2].activation);
+ check(event(activated,"gateway.activate","quorum") && event(activated,"flow.take","success"),
+       "two distinct flows start the gateway");
+ const auto repeated = process.complete(started.work[1].activation);
+ const auto one_token = std::map<std::string,std::size_t>{{"one",1}};
+ check(repeated.tokens==one_token && !event(repeated,"gateway.reset","quorum"),
+       "a repeated mark on an already consumed flow does not satisfy the missing third input");
+ const auto reset = process.complete(started.work[3].activation);
+ check(reset.status==Status::blocked && reset.work.empty() && reset.tokens==one_token &&
+       reset.complex_waiting_for_reset.empty() && event(reset,"gateway.reset","quorum") &&
+       !event(reset,"flow.take","success"),"reset consumes only previously unconsumed inputs");
+}
 }
 
 int main(int argc, char** argv) {
@@ -112,6 +182,9 @@ int main(int argc, char** argv) {
   routing(fixtures/"routing.bpmn");
   parallel(fixtures/"parallel.bpmn");
   inclusive(fixtures/"inclusive.bpmn");
+  event_based(fixtures/"event-based.bpmn");
+  complex(fixtures/"complex.bpmn");
+  complex_repeat(fixtures/"complex-repeat.bpmn");
  } catch (const std::exception& failure) {
   std::cerr << failure.what() << '\n';
   return 1;
