@@ -1362,7 +1362,11 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
    auto state=secured_workflow::case_state(node->db,b,dataRev,b.contains("at")?native_query::instant(b.at("at")):at);
    auto visible=state.is_null()?J(nullptr):policy.read("WorkflowCase",state,historical);
    if(visible.is_null())return client_error(404,"Workflow case unavailable");
-   return client_result(200,J{{"state",std::move(visible)},{"asOfRevision",dataRev}});
+   return client_result(200,J{{"state",std::move(visible)},{"asOfRevision",dataRev},
+    {"checkpoint",{{"kind","raft-journal"},{"revision",rev}}},
+    {"freshness",{{"status",historical?"historical":"current"},
+                   {"checkpointRevision",rev},{"dataRevision",dataRev}}},
+    {"coverage",{{"complete",true},{"scope","authorized-single-instance"},{"issues",J::array()}}}});
   }
   bool snapshot=!b.contains("from");if(b.contains("to")&&snapshot)throw std::runtime_error("Invalid interval");
   double from=snapshot?(b.contains("at")?double(native_query::instant(b["at"])):double(at)):double(native_query::instant(b["from"]));
