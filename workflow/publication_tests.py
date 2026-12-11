@@ -446,6 +446,16 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert candidate_preview['candidate']['candidateRules'] == candidate_rules
     assert candidate_preview['comparison'] == {'outcomeChanged': False, 'eventChanged': True}
     assert request(candidate_args) == candidate_preview
+    no_match_candidate = {**candidate_args, 'candidateRules': [
+        {'when': {'risk': 'low'}, 'result': 'approve'}]}
+    no_match_candidate_result = request(no_match_candidate)
+    assert no_match_candidate_result['baseline']['event'] == 'manual'
+    assert no_match_candidate_result['candidate']['outcome'] == 'no-match'
+    assert no_match_candidate_result['candidate']['event'] is None
+    assert no_match_candidate_result['comparison'] == {'outcomeChanged': True, 'eventChanged': True}
+    invalid_event = {**candidate_args, 'candidateRules': [
+        {'when': {'risk': 'high'}, 'result': 'unpublished-event'}]}
+    request(invalid_event, status=404)
     unknown_condition = {**candidate_args, 'candidateRules': [
         {'when': {'not-an-input': 'high'}, 'result': 'approve'}]}
     request(unknown_condition, status=404)
@@ -455,8 +465,11 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     request(candidate_args, outside, 403)
     current_state = request({'op': 'workflowState', 'tenant': 'A', 'instance': decision_scope['instance']})
     request({**preview_args, 'selectedRevision': current_state['asOfRevision'] + 1000000}, status=400)
+    request({**candidate_args, 'selectedRevision': current_state['asOfRevision'] + 1000000}, status=400)
     missing_preview = request({**preview_args, 'selectedRevision': 0}, status=404)
     assert 'preview' not in missing_preview
+    missing_candidate = request({**candidate_args, 'selectedRevision': 0}, status=404)
+    assert 'candidate' not in missing_candidate
     request(preview_args, outside, 403)
     if decision_mcp is not None:
         case_revision = decision_state['instanceRevision']
