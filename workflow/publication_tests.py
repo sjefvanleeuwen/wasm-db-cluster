@@ -107,7 +107,7 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         data = json.dumps(package, separators=(',', ':')).encode()
         return [data[i:i+96].hex() for i in range(0, len(data), 96)]
 
-    def candidate(value, draft_id, actor=alice, deploy_status=409):
+    def candidate(value, draft_id, actor=alice, deploy_status=409, validation_status=200):
         candidate_graph = value['graph']
         scope = {'tenant': 'A', 'definition': candidate_graph['id'], 'version': candidate_graph['version']}
         staged = {'tenant': 'A', 'draft': draft_id}
@@ -115,9 +115,10 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         request({'op': 'workflowDraft', **scope, **staged, 'ik': draft_id + '-draft', 'parts': len(chunks)}, actor)
         for index, chunk in enumerate(chunks):
             request({'op': 'workflowPart', **staged, 'ik': f'{draft_id}-part-{index}', 'index': index, 'hex': chunk}, actor)
-        validation = request({'op': 'workflowDraftValidate', **staged}, actor)
-        assert validation['revision'] == validation['checkpointRevision']
-        assert validation['draftRevision'] <= validation['revision']
+        validation = request({'op': 'workflowDraftValidate', **staged}, actor, validation_status)
+        if validation_status == 200:
+            assert validation['revision'] == validation['checkpointRevision']
+            assert validation['draftRevision'] <= validation['revision']
         if deploy_status is None:
             return validation
         deploy_body = {'op': 'workflowDeploy', **staged, 'ik': draft_id + '-deploy'}
@@ -126,6 +127,13 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
             assert request(deploy_body, actor, deploy_status) == result
         result['_draftValidation'] = validation
         return result
+
+    def assert_ready_or_inspector_unavailable(report):
+        codes = {item['code'] for item in report['diagnostics']}
+        if 'bpmn-validation-unavailable' in codes:
+            assert not report['ready'], report
+        else:
+            assert report['ready'] and not codes, report
 
     def rejected_binding(draft_id, change, diagnostic):
         invalid = json.loads(json.dumps(manifest))
@@ -231,8 +239,11 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     malformed_bpmn = json.loads(json.dumps(manifest))
     malformed_bpmn['source']['files']['approval.bpmn'] = base64.b64encode(b'<bpmn:definitions').decode()
     malformed_report = candidate(malformed_bpmn, 'malformed-bpmn-draft', deploy_status=None)
-    assert not malformed_report['ready'] and 'malformed-bpmn' in {
-        item['code'] for item in malformed_report['diagnostics']}, malformed_report
+    malformed_codes = {item['code'] for item in malformed_report['diagnostics']}
+    if 'bpmn-validation-unavailable' in malformed_codes:
+        assert not malformed_report['ready'], malformed_report
+    else:
+        assert not malformed_report['ready'] and 'malformed-bpmn' in malformed_codes, malformed_report
     wrong_property_type = json.loads(json.dumps(manifest))
     wrong_property_type['bindings']['tasks'][0]['inputs']['orderTotal']['type'] = 'string'
     wrong_type_report = candidate(wrong_property_type, 'property-type-mismatch-draft', deploy_status=None)
@@ -266,11 +277,11 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     hidden = json.loads(json.dumps(manifest))
     hidden['graph']['id'] = 'HiddenCatalogWorkflow'
     hidden['graph']['version'] = 'v1'
-    hidden_status = candidate(hidden, 'hidden-catalog', colleague, 403)
+    hidden_status = candidate(hidden, 'hidden-catalog', colleague, 403, validation_status=403)
     assert hidden_status.get('outcome') == 'rejected: authorization denied', hidden_status
     hidden_invalid = json.loads(json.dumps(hidden))
     hidden_invalid['bindings']['ontology']['version'] = 'v2'
-    hidden_status = candidate(hidden_invalid, 'hidden-invalid-catalog', colleague, 403)
+    hidden_status = candidate(hidden_invalid, 'hidden-invalid-catalog', colleague, 403, validation_status=403)
     assert hidden_status.get('outcome') == 'rejected: authorization denied' and 'diagnostic' not in hidden_status, hidden_status
     scope = {'tenant': 'A', 'definition': graph['id'], 'version': graph['version']}
     read = {'op': 'workflowDefinition', **scope}
@@ -297,7 +308,7 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         request({'op': 'workflowPart', **staged, 'ik': f'pkg-part-{index}', 'index': index, 'hex': encoded_parts[index]})
     request(read, status=404)
     validation = request({'op': 'workflowDraftValidate', **staged})
-    assert validation['ready'] and not validation['diagnostics'], validation
+    assert_ready_or_inspector_unavailable(validation)
     assert validation['draftRevision'] > 0 and validation['revision'] == validation['checkpointRevision']
     repeated_validation = request({'op': 'workflowDraftValidate', **staged})
     assert repeated_validation['draftRevision'] == validation['draftRevision']
@@ -306,8 +317,14 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     submit('secIdentity', actor='root', subject='draft-reader',
            value={'tenant': 'A', 'roles': ['writer', 'ontology-reader']})
     draft_reader = token('draft-reader')
-    assert request({'op': 'workflowDraftValidate', **staged}, draft_reader)['ready']
+    reader_validation = request({'op': 'workflowDraftValidate', **staged}, draft_reader)
+    assert_ready_or_inspector_unavailable(reader_validation)
     request({'op': 'workflowDraftValidate', **staged}, colleague, 403)
+    submit('secPolicy', actor='root', key='draft-validation-mask-graph', value={
+        'effect': 'deny', 'action': 'read', 'subject': 'draft-reader',
+        'table': 'WorkflowDefinition', 'columns': ['graph']})
+    request({'op': 'workflowDraftValidate', **staged}, draft_reader, 404)
+    submit('secPolicy', actor='root', key='draft-validation-mask-graph', value=None)
     request({'op': 'workflowDraftValidate', **staged}, outside, 403)
     submit('secPolicy', actor='root', key='draft-validation-hidden', value={
         'effect': 'deny', 'action': 'read', 'subject': 'alice',

@@ -845,6 +845,15 @@ static J assembled(Db& db,const J& draft,I revision,J* bindingLookup=nullptr,
  return package;
 }
 
+static bool draft_definition_visible(const native_domain::Policy& policy,const J& scope,bool historical){
+ J projection=scope;
+ for(const char* field:{"graph","bundle","bindings"})projection[field]=nullptr;
+ const auto visible=policy.read("WorkflowDefinition",projection,historical);
+ for(const char* field:{"tenant","definition","version","graph","bundle","bindings"})
+  if(!visible.is_object()||!visible.contains(field))return false;
+ return true;
+}
+
 static J draft_validation(Db& db,const J& query,const native_domain::Policy& policy,
                           I revision,I checkpoint,bool historical,bool* authorizationDenied=nullptr){
  if(authorizationDenied)*authorizationDenied=false;
@@ -856,7 +865,7 @@ static J draft_validation(Db& db,const J& query,const native_domain::Policy& pol
  const auto draft=record(db,drafts,draft_id(query),revision);
  if(draft.is_null())return nullptr;
  const auto scope=definition_scope(draft);
- if(policy.read("WorkflowDefinition",scope,historical).is_null())return nullptr;
+ if(!draft_definition_visible(policy,scope,historical))return nullptr;
  J bindingLookup;
  std::vector<J> diagnostics;
  auto add=[&](const std::string& code,const std::string& message){
@@ -882,6 +891,13 @@ static J draft_validation(Db& db,const J& query,const native_domain::Policy& pol
   if(authorizationDenied)*authorizationDenied=true;
   return nullptr;
  }
+ if(package.is_object()){
+  J inspected=scope;
+  inspected["graph"]=package.value("graph",J(nullptr));
+  inspected["bundle"]=package.value("source",J(nullptr));
+  inspected["bindings"]=package.value("bindings",J(nullptr));
+  if(!draft_definition_visible(policy,inspected,historical))return nullptr;
+ }
  I draftRevision=0;
  {
   Statement stored(db.db,"SELECT tx_from FROM temporal_versions WHERE relation=? AND entity_key=? "
@@ -898,10 +914,6 @@ static J draft_validation(Db& db,const J& query,const native_domain::Policy& pol
     sources.emplace(item.key(),bundle::decode_base64(item.value().get<std::string>()));
    const auto model=raftdb::workflow::xml::BpmnBundle::from_documents(
      source.at("entry").get<std::string>(),draft.at("version").get<std::string>(),sources);
-   const auto inspection=model.inspect();
-   for(const auto& item:inspection.diagnostics)
-    diagnostics.push_back({{"code",item.code},{"file",item.element.file},{"element",item.element.id},
-                           {"type",item.element.type},{"message",item.reason}});
    if(!package.contains("program")){
     const auto deployment=model.deployment();
     for(const auto& item:deployment.diagnostics)
@@ -911,6 +923,11 @@ static J draft_validation(Db& db,const J& query,const native_domain::Policy& pol
      add("bpmn-deployment-unavailable","The BPMN source cannot produce the package's event-graph profile");
     else if(native_query::parse(raftdb::workflow::xml::json(*deployment.definition))!=package.at("graph"))
      add("bpmn-graph-mismatch","The BPMN deployment graph does not match the staged graph");
+   }else{
+    const auto inspection=model.inspect();
+    for(const auto& item:inspection.diagnostics)
+     diagnostics.push_back({{"code",item.code},{"file",item.element.file},{"element",item.element.id},
+                            {"type",item.element.type},{"message",item.reason}});
    }
   }catch(const std::exception& error){
    add("malformed-bpmn",error.what());
