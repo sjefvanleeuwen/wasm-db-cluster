@@ -2202,7 +2202,7 @@ def verify_string_patterns(request, write, draft, publish):
 
     graph = {"tenant": "A", "catalog": catalog, "version": "v2", "schemaRevision": schema_revision,
              "dataRevision": valid, "from": 10, "to": 20}
-    for line_break in ("\\n", "\\r"):
+    for line_break in ("\n", "\r"):
         dot_rejected = write("ontologyGraphWrite", 409, **graph,
                              edits=[["correct", "order", "pattern-order-1",
                                      {"note": "prefixAB-12suffix", "symbol": line_break}]])
