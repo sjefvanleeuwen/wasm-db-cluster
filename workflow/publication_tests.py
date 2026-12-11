@@ -293,7 +293,7 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         'definition': graph['id'], 'fromVersion': 'v1', 'toVersion': 'v2',
         'expectedInstanceRevision': migration_state['state']['instanceRevision'],
         'expectedDataRevision': migration_state['asOfRevision'],
-        'at': migration_state['state']['validFrom'],
+        'at': 101,
         'steps': {step: step for step in steps[1:]}
     }
     migration_preview = request(migration_args)
