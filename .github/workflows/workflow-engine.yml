@@ -54,14 +54,13 @@ jobs:
       - name: Download pinned Apache ODE and Tomcat
         timeout-minutes: 15
         run: |
-          if [ ! -f "$RUNNER_TEMP/tomcat.tar.gz" ]; then
-            curl -C - --retry 2 --retry-all-errors --retry-delay 2 --retry-max-time 900 --max-time 300 --connect-timeout 30 -fsSL https://downloads.apache.org/tomcat/tomcat-9/v9.0.124/bin/apache-tomcat-9.0.124.tar.gz -o "$RUNNER_TEMP/tomcat.tar.gz"
+          if ! echo '925e4fefe25b2ecccd032acd0b4cb1b506455037ed0f8b0e51824bed839c5e92bf5e58982b990d2fdcbc790bcda1a533db7faffb325f8a7baee939fc8ae871c1  '"$RUNNER_TEMP/tomcat.tar.gz" | sha512sum --status -c -; then
+            curl -C - --retry 2 --retry-all-errors --retry-delay 2 --retry-max-time 900 --max-time 300 --connect-timeout 30 -fsSL https://downloads.apache.org/tomcat/tomcat-9/v9.0.124/bin/apache-tomcat-9.0.124.tar.gz -o "$RUNNER_TEMP/tomcat.tar.gz" || true
           fi
-          if [ ! -d "$RUNNER_TEMP/apache-tomcat-9.0.124" ] && [ -f "$RUNNER_TEMP/tomcat.tar.gz" ]; then
-            echo '925e4fefe25b2ecccd032acd0b4cb1b506455037ed0f8b0e51824bed839c5e92bf5e58982b990d2fdcbc790bcda1a533db7faffb325f8a7baee939fc8ae871c1  '"$RUNNER_TEMP/tomcat.tar.gz" | sha512sum -c - || true
-            tar xzf "$RUNNER_TEMP/tomcat.tar.gz" -C "$RUNNER_TEMP" || true
+          if [ ! -d "$RUNNER_TEMP/apache-tomcat-9.0.124" ] && echo '925e4fefe25b2ecccd032acd0b4cb1b506455037ed0f8b0e51824bed839c5e92bf5e58982b990d2fdcbc790bcda1a533db7faffb325f8a7baee939fc8ae871c1  '"$RUNNER_TEMP/tomcat.tar.gz" | sha512sum --status -c -; then
+            tar xzf "$RUNNER_TEMP/tomcat.tar.gz" -C "$RUNNER_TEMP"
           fi
-          if [ ! -f "$RUNNER_TEMP/ode-axis2-war-1.3.8.war" ]; then
+          if ! echo 'a8e81c459ba146cd5eba1356c8a64e79e85d1633e6f94d34c04db767544c94ec  '"$RUNNER_TEMP/ode-axis2-war-1.3.8.war" | sha256sum --status -c -; then
             curl -C - --retry 2 --retry-all-errors --retry-delay 2 --retry-max-time 900 --max-time 300 --connect-timeout 30 -fsSL https://repo.maven.apache.org/maven2/org/apache/ode/ode-axis2-war/1.3.8/ode-axis2-war-1.3.8.war -o "$RUNNER_TEMP/ode-axis2-war-1.3.8.war" || true
           fi
       - name: Save pinned Apache ODE and Tomcat cache
