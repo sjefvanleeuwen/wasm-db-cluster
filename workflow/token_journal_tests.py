@@ -293,6 +293,15 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     request(scope_mismatch, 403, engine_feed)
     request({**scope_mismatch, 'catalog': 'impact-procurement',
              'ik': 'impact-engine-checkpoint-wrong-subject'}, 403)
+    submit('secPolicy', actor='root', key='impact-hide-engine-registrations', value={
+        'effect': 'deny', 'action': 'read', 'role': 'writer',
+        'table': 'WorkflowEngineRegistration', 'columns': '*'})
+    hidden_engine_report = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
+                                    'node': ['property', 'v1', 'order-total'], 'at': 300})
+    assert hidden_engine_report['coverage']['externalEngines'] == 'none-visible', hidden_engine_report
+    assert hidden_engine_report['coverage']['externalCheckpoints'] == [], hidden_engine_report
+    assert not any('engine-visibility' in issue for issue in hidden_engine_report['coverage']['issues']), hidden_engine_report
+
 
     race_pin = {**race_definition, 'instance': 'event-case'}
     race_query = {'op': 'workflowState', 'tenant': 'A', 'instance': race_pin['instance']}
