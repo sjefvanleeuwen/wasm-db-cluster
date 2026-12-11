@@ -37,6 +37,8 @@ try {
     assert.equal(explanation.kind, 'recorded-decision');
     assert.equal(explanation.reproduction, 'matched');
     assert.equal(explanation.decision.recorded.caseRevision, caseRevision);
+    assert.equal(explanation.decision.recorded.activityId, 'Eligibility');
+    assert.equal(explanation.decision.recorded.activityOccurrenceId, `A/risk-order-1:${caseRevision}`);
     assert.equal(explanation.decision.recorded.recordingRevision, revision);
     assert.equal(explanation.decision.recorded.inputSource, 'ontology-property');
     assert.deepEqual(explanation.decision.recorded.inputs, { risk: 'high' });
