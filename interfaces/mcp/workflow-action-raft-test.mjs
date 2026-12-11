@@ -116,6 +116,15 @@ try {
   assert.deepEqual(literalTask.proposalActions, [{
     kind: 'advance', operation: 'decision-table-exact-match-v1', input: 'risk', literalAllowed: true,
   }]);
+  const overlongUtf8 = await proposer.callTool({ name: 'propose_workflow_action', arguments: {
+    tenant: 'A', instance: literalInstance, delegate: 'action-delegate',
+    expected: literalTask.state.instanceRevision, stepToken: literalTask.state.stepToken,
+    action: { ...literalTask.proposalActions[0], value: { literal: 'é'.repeat(129) } },
+    ik: 'mcp-literal-too-many-utf8-bytes',
+  } });
+  assert.equal(overlongUtf8.isError, true, 'literal input limit counts UTF-8 bytes');
+  assert.equal((await action(proposer, 'read_task', { instance: literalInstance })).state.instanceRevision,
+    literalTask.state.instanceRevision, 'oversized UTF-8 literal does not submit a proposal');
   const literalProposal = await action(proposer, 'propose_workflow_action', {
     instance: literalInstance, delegate: 'action-delegate',
     expected: literalTask.state.instanceRevision, stepToken: literalTask.state.stepToken,
