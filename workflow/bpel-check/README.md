@@ -29,3 +29,6 @@ The typed Error End fixture passes the received Order element to `throw` through
 
 
 The BPEL mapper also exercises a bounded parallel Multi-Instance profile: an explicitly parallel abstract Task or one-way Send Task with literal cardinality 1–1,000. Its OASIS-schema-validated BPEL runs in Apache ODE. The loopback SOAP receiver delays each repeated invoke and asserts overlapping requests, all instance completions, and the single path after the join. Parallel completion conditions and data-item iteration remain unsupported.
+
+
+The BPEL mapper includes a bounded inclusive-gateway profile. It emits a matched split/merge as a BPEL flow of conditional branches and evaluates the explicit default only when all other conditions are false. Branches may contain only abstract Tasks and one-way Send Tasks on single paths to the merge, so they cannot write data that would change another branch condition. Apache ODE verifies zero, one and multiple matching conditions, branch joins and single execution of the path after the merge. Other inclusive structures remain unsupported.

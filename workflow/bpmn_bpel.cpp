@@ -4,6 +4,7 @@
 #include <limits>
 #include <libxml/xmlschemastypes.h>
 #include <regex>
+#include <set>
 
 namespace raftdb::workflow::bpel {
 namespace {
@@ -26,7 +27,8 @@ struct Node {
 enum class PayloadPort { message_input, message_output, fault_input };
 
 bool gateway(xmlNode* node) {
- return is(node,"parallelGateway")||is(node,"exclusiveGateway")||is(node,"eventBasedGateway");
+ return is(node,"parallelGateway")||is(node,"exclusiveGateway")||
+        is(node,"inclusiveGateway")||is(node,"eventBasedGateway");
 }
 
 std::string checked_id(xmlNode* node) {
@@ -265,7 +267,7 @@ class Translator {
    if(!graph_.count(from)||!graph_.count(to))unsupported(flow,"Unknown sequence flow endpoint");
    auto& source=graph_.at(from);
    auto* condition=one(flow,model,"conditionExpression",false);
-   if(condition&&!is(source.xml,"exclusiveGateway"))unsupported(flow,"Conditions require an exclusive split");
+   if(condition&&!is(source.xml,"exclusiveGateway")&&!is(source.xml,"inclusiveGateway"))unsupported(flow,"Conditions require an exclusive or inclusive split");
    source.outgoing.push_back({to,flow,condition});
    graph_.at(to).incoming.push_back(from);
   }
@@ -831,6 +833,62 @@ class Translator {
   region(otherwise->target,join,add(decision,"else"));
  }
 
+ void validate_inclusive_path(std::string current,const std::string& join) {
+  std::set<std::string> visited;
+  while(current!=join){
+   if(!visited.insert(current).second)
+    unsupported(graph_.at(current).xml,"Loops inside an inclusive branch are outside this profile");
+   const auto& path_node=graph_.at(current);
+   if(!is(path_node.xml,"task")&&!is(path_node.xml,"sendTask"))
+    unsupported(path_node.xml,"Inclusive branches support only abstract Tasks and one-way Send Tasks");
+   if(one(path_node.xml,model,"standardLoopCharacteristics",false)||
+      one(path_node.xml,model,"multiInstanceLoopCharacteristics",false))
+    unsupported(path_node.xml,"Loops inside an inclusive branch are outside this profile");
+   if(path_node.outgoing.size()!=1)
+    unsupported(path_node.xml,"Inclusive branches must follow a single path to their matching merge");
+   current=path_node.outgoing.front().target;
+  }
+ }
+
+ void emit_inclusive(const Node& node,const std::string& join,xmlNode* parent) {
+  const auto default_id=attr(node.xml,"default");
+  if(default_id.empty())unsupported(node.xml,"The inclusive split requires an explicit default flow");
+  const Edge* otherwise=nullptr;
+  for(const auto& edge:node.outgoing)
+   if(attr(edge.xml,"id")==default_id){otherwise=&edge;break;}
+  if(!otherwise)unsupported(node.xml,"The inclusive default must reference an outgoing sequence flow");
+  if(otherwise->condition)unsupported(otherwise->xml,"The default flow cannot have a condition");
+  std::vector<std::pair<const Edge*,std::string>> branches;
+  for(const auto& edge:node.outgoing){
+   if(&edge==otherwise)continue;
+   if(!edge.condition)unsupported(edge.xml,"Expected an inclusive branch condition");
+   branches.emplace_back(&edge,condition(edge.condition));
+  }
+  if(branches.empty())unsupported(node.xml,"The inclusive split requires at least one conditional branch");
+  const auto before=ready_data_;
+  for(const auto& edge:node.outgoing)validate_inclusive_path(edge.target,join);
+  std::string fallback="not (";
+  for(std::size_t i=0;i<branches.size();++i){
+   if(i)fallback+=" or ";
+   fallback+=branches[i].second;
+  }
+  fallback+=")";
+  auto* flow=add(parent,"flow");
+  prop(flow,"name",activity_name(node.xml));
+  for(const auto& [edge,predicate]:branches){
+   auto* branch=add(flow,"if");
+   prop(branch,"name",variable_name("inclusive_"+checked_id(node.xml)+"_"+attr(edge->xml,"id"),"inclusiveBranch"));
+   add(branch,"condition",predicate);
+   region(edge->target,join,branch);
+   ready_data_=before;
+  }
+  auto* default_branch=add(flow,"if");
+  prop(default_branch,"name",variable_name("inclusive_"+checked_id(node.xml)+"_"+attr(otherwise->xml,"id"),"inclusiveDefault"));
+  add(default_branch,"condition",fallback);
+  region(otherwise->target,join,default_branch);
+  ready_data_=before;
+ }
+
  void emit_standard_loop(xmlNode* node,xmlNode* parent) {
   if(!is(node,"task")&&!is(node,"sendTask"))
    unsupported(node,"Standard loops currently support an abstract Task or one-way Send Task");
@@ -1049,6 +1107,7 @@ class Translator {
     }
     if(join==stop)unsupported(node.xml,"Nested split crosses the enclosing merge");
     if(is(node.xml,"exclusiveGateway"))emit_exclusive(node,join,sequence);
+    else if(is(node.xml,"inclusiveGateway"))emit_inclusive(node,join,sequence);
     else if(is(node.xml,"eventBasedGateway"))emit_event_race(node,join,sequence);
     else {
      auto* flow=add(sequence,"flow");
