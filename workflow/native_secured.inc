@@ -56,7 +56,7 @@ static bool token_mutation(const std::string& op){
 }
 
 static bool engine_feed_mutation(const std::string& op){
- return op=="workflowEngineRegister"||op=="workflowEngineCheckpoint"||op=="workflowEngineDetailPart";
+ return op=="workflowEngineRegister"||op=="workflowEngineCheckpoint"||op=="workflowEngineCheckpointFinalize"||op=="workflowEngineDetailPart";
 }
 
 static bool mutation(const std::string& op){
@@ -146,8 +146,8 @@ static J mutation_body(Db& db,J input){
   }
   const bool registration=op=="workflowEngineRegister";
   const bool has_details=input.contains("details");
-  const bool uploaded=input.value("detailsUploaded",false);
-  require(input.is_object()&&input.size()==(registration?9u:((has_details||uploaded)?18u:17u)),
+  const bool uploaded=op=="workflowEngineCheckpointFinalize";
+  require(input.is_object()&&input.size()==(registration?9u:(has_details?18u:17u)),
           "Invalid workflow engine feed fields");
   if(!registration&&!has_details&&!uploaded){
    input["details"]={{"dependencies",J::array()},{"definitions",J::array()},{"cases",J::array()}};
@@ -864,7 +864,7 @@ static int execute_engine_feed(Host& host,const native_domain::Policy& policy){
  const auto previous=record(host.db,engine_checkpoints,key,host.previous);
  const auto sequence=body.at("sequence").get<I>();
  bool sequence_gap=false;
- const J details=body.value("detailsUploaded",false)?
+ const J details=body.at("op")=="workflowEngineCheckpointFinalize"?
      assemble_engine_details(host.db,body,host.previous):body.at("details");
  if(!previous.is_null()){
   const auto last=previous.at("sequence").get<I>();
