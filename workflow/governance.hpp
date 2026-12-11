@@ -1,5 +1,6 @@
 #pragma once
 #include "engine.hpp"
+#include <algorithm>
 #include <set>
 #include <functional>
 namespace raftdb::workflow {
@@ -20,7 +21,7 @@ inline std::optional<std::string> decide(const std::vector<Rule>& rules,
 }
 struct FeelDecimal {bool negative=false;std::string whole="0",fraction;};
 inline std::string feel_trim(std::string value){
- auto space=[](char c){return c==' '||c=='\\t'||c=='\\r'||c=='\\n';};
+ auto space=[](char c){return c==' '||c=='\t'||c=='\r'||c=='\n';};
  while(!value.empty()&&space(value.front()))value.erase(value.begin());
  while(!value.empty()&&space(value.back()))value.pop_back();
  return value;
