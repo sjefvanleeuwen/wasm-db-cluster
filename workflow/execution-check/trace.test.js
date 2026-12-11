@@ -442,8 +442,11 @@ test('W8.8 shared Message Event Definition references survive interchange and ke
     try {
       const roundTripPath = join(directory, 'event-based.bpmn');
       await writeFile(roundTripPath, exported.xml, 'utf8');
-      const scenario = scenarios.find(({ model }) => model === 'event-based');
-      await compareScenario(scenario, { fixturePath: roundTripPath, referenceSource: exported.xml });
+      const scenariosAfterRoundTrip = scenarios.filter(({ model }) => model === 'event-based');
+      assert.equal(scenariosAfterRoundTrip.length, 2);
+      for (const scenario of scenariosAfterRoundTrip) {
+        await compareScenario(scenario, { fixturePath: roundTripPath, referenceSource: exported.xml });
+      }
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
