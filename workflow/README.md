@@ -165,3 +165,8 @@ workflow-metrics DEFINITION VERSION TX VALID_AT reads the committed bitemporal e
 ## Integration gate
 
 The workflow branch integrates the database host from `4059520`, including its authenticated client gateway, query kernel, membership and snapshot validation. The native workflow suites exercise the combined host over UDP and mTLS. Database and workflow tests build against the same kernel. The database cache tracks the workflow source files it compiles. The trusted workflow operator commands remain available. Phase 6.5 also requires authenticated, tenant-scoped start, signal and state lookup with durable receipts. [Database baseline](https://github.com/sjefvanleeuwen/wasm-db-cluster/commit/4059520281a378bf26042ad7c4ec91fa49ef8e46)
+
+
+## Live workflow migration
+
+The bounded, read-only linear-graph migration preflight and its compatibility/stale-checkpoint acceptance contract are described in [MIGRATION-PROPOSAL.md](MIGRATION-PROPOSAL.md). This slice only previews a mapping; it does not migrate running cases.
