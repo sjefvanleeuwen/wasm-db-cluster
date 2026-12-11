@@ -544,15 +544,15 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     }
     return client(c,{op:'ontologyInterchangePreview',...draftFields});
    };
-   const decimalDatatypeStatement=iri('has-value-score')+' <'+sh+'datatype> <'+xs+'decimal> '+hasValueShapes+' .';
+   const decimalDatatypeStatement='_:has-value-score <'+sh+'datatype> <'+xs+'decimal> '+hasValueShapes+' .';
    const mismatchedDatatypeRdf=hasValueRdf.replace(decimalDatatypeStatement,
-    iri('has-value-score')+' <'+sh+'datatype> <'+xs+'integer> '+hasValueShapes+' .');
+    '_:has-value-score <'+sh+'datatype> <'+xs+'integer> '+hasValueShapes+' .');
    const mismatchedDatatype=stageTypedShape('datatype-range-mismatch','typed-datatype-mismatch',mismatchedDatatypeRdf);
    if(mismatchedDatatype.supported||!mismatchedDatatype.diagnostic.includes('sh:datatype'))
     throw Error('Chromium SHACL datatype range mismatch was not rejected explicitly');
    const unsupportedDatatypeRdf=hasValueRdf.replace(
-    iri('has-value-label')+' <'+sh+'datatype> <'+xs+'string> '+hasValueShapes+' .',
-    iri('has-value-label')+' <'+sh+'datatype> <'+xs+'boolean> '+hasValueShapes+' .');
+    '_:has-value-label <'+sh+'datatype> <'+xs+'string> '+hasValueShapes+' .',
+    '_:has-value-label <'+sh+'datatype> <'+xs+'boolean> '+hasValueShapes+' .');
    const unsupportedDatatype=stageTypedShape('datatype-unsupported','typed-datatype-unsupported',unsupportedDatatypeRdf);
    if(unsupportedDatatype.supported||!unsupportedDatatype.diagnostic.includes('sh:datatype'))
     throw Error('Chromium unsupported SHACL datatype was not rejected explicitly');
