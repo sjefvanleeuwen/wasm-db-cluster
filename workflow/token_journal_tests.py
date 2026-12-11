@@ -302,7 +302,7 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
                              'partCount': len(detail_chunks), 'detailDigest': hashlib.sha256(
                                  encoded_details.encode()).hexdigest(),
                              'partData': 'z' + detail_chunks[0][1:], 'ik': 'wfdetail-conflict'},
-                            actor=engine_feed)
+                            409, actor=engine_feed)
     assert conflict_part['outcome'] == 'workflow-conflict', conflict_part
     current_feed = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
                             'node': ['property', 'v1', 'order-total'], 'at': 300})
