@@ -1286,18 +1286,6 @@ def verify_property_has_value(request, write, draft, publish):
             change["to"] = end
         return change
 
-    lexical_mismatch = write("secWrite", changes=[
-        set_record("lexical-order", 0, 10, "priority", "3.5", "9007199254740993"),
-    ])["revision"]
-    lexical_report = report(lexical_mismatch, 5)
-    lexical_issues = [issue for issue in lexical_report["results"]
-                      if issue["component"] == SH + "HasValueConstraintComponent"
-                      and issue.get("value") == scalar("decimal", "3.5")
-                      and issue.get("expected") == scalar("decimal", "3.500")]
-    assert not lexical_report["conforms"] and len(lexical_issues) == 1
-    assert lexical_issues[0]["value"] == scalar("decimal", "3.5")
-    assert lexical_issues[0]["expected"] == scalar("decimal", "3.500")
-
     constrained = draft("property-value-constrained", "v2", property_has_value_fixture(),
                         catalog=scope["catalog"])
     assert constrained["supported"] and len(constrained["shapes"]) == 3
@@ -1326,6 +1314,18 @@ def verify_property_has_value(request, write, draft, publish):
     def report(revision, at):
         return request({"op": "ontologyValidateSnapshot", "tenant": "A", "catalog": scope["catalog"],
                         "version": "v2", "revision": revision, "at": at, "facts": "asserted"})
+
+    lexical_mismatch = write("secWrite", changes=[
+        set_record("lexical-order", 0, 10, "priority", "3.5", "9007199254740993"),
+    ])["revision"]
+    lexical_report = report(lexical_mismatch, 5)
+    lexical_issues = [issue for issue in lexical_report["results"]
+                      if issue["component"] == SH + "HasValueConstraintComponent"
+                      and issue.get("value") == scalar("decimal", "3.5")
+                      and issue.get("expected") == scalar("decimal", "3.500")]
+    assert not lexical_report["conforms"] and len(lexical_issues) == 1
+    assert lexical_issues[0]["value"] == scalar("decimal", "3.5")
+    assert lexical_issues[0]["expected"] == scalar("decimal", "3.500")
 
     assert mismatched >= schema_v2_revision
     assert report(schema_v2_revision, 5)["conforms"]
