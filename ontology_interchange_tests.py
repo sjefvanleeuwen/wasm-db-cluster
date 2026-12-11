@@ -1083,7 +1083,7 @@ def verify_equals(request, write, draft, publish):
 
 
 def numeric_bounds_fixture(*, shapes=True, total_range=XSD + "decimal", total_min=None,
-                           total_min_type=None, total_lexical=None, unsupported_datatype=False):
+                           total_min_type=None, total_lexical=None, declared_datatype=False):
     total_min = total_min if total_min is not None else "0.10"
     total_min_type = total_min_type if total_min_type is not None else total_range
     model = {"@id": MODEL, "@graph": [
@@ -1100,7 +1100,7 @@ def numeric_bounds_fixture(*, shapes=True, total_range=XSD + "decimal", total_mi
                    SH + "minInclusive": [literal(total_lexical if total_lexical is not None else total_min,
                                                    total_min_type)],
                    SH + "maxInclusive": [literal("10.00", total_range)]}
-    if unsupported_datatype:
+    if declared_datatype:
         total_shape[SH + "datatype"] = [ref(total_range)]
     sequence_shape = {"@id": "_:sequence-bounds", "@type": [SH + "PropertyShape"],
                       SH + "path": [ref(BASE + "sequence")],
@@ -1358,7 +1358,7 @@ def verify_numeric_bounds(request, write, draft, publish):
                       numeric_bounds_fixture(total_lexical="1e-1"), catalog=scope["catalog"])
     assert not malformed["supported"] and "lexical form" in malformed["diagnostic"]
     declared_datatype = draft("numeric-matching-datatype-facet", "matching-datatype",
-                               numeric_bounds_fixture(unsupported_datatype=True), catalog=scope["catalog"])
+                               numeric_bounds_fixture(declared_datatype=True), catalog=scope["catalog"])
     assert declared_datatype["supported"]
     assert {shape["datatype"] for shape in declared_datatype["shapes"]} == {XSD + "decimal"}
 
