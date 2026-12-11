@@ -477,9 +477,6 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     submit('secPolicy', actor='root', key='preview-hide-property-history', value=None)
     assert decision_deploy['publicationRevision'] > catalog_published['publicationRevision']
 
-    from workflow.action_tests import verify_actions
-    governed_action = verify_actions(request, token, leader, until, call, start, stop, lagging,
-                                     decision_mcp, graph['id'], graph['version'])
 
     if editor_gateway:
         editor_gateway(alice, {'tenant': 'A', 'catalog': 'procurement', 'version': 'v1'},
@@ -489,6 +486,10 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert snapshot >= advanced['revision']
     start(lagging)
     until(lambda: True if call(lagging, 'status')['base'] >= snapshot else None)
+    from workflow.action_tests import verify_actions
+    governed_action = verify_actions(request, token, leader, until, call, start, stop, lagging,
+                                     decision_mcp, graph['id'], graph['version'], decision_graph['id'],
+                                     decision_graph['version'], order_binding['relation'], risk_field)
     assert b'<bpmn:extensionElements' not in decision_xml
     assert b'urn:raftdb:' not in decision_xml and b'sintri' not in decision_xml.lower()
     assert set(decision_package['bindings']) == {'ontology', 'tasks'}
@@ -569,6 +570,8 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert request(read) == definition and request(signal) == advanced
     assert request(governed_action['execute'], governed_action['actor']) == governed_action['receipt']
     assert request(governed_action['read'], governed_action['actor'])['state'] == 'committed'
+    assert request(governed_action['decision_execute'], governed_action['actor']) == governed_action['decision_receipt']
+    assert request(governed_action['decision_read'], governed_action['actor'])['state'] == 'committed'
 
     start(elected)
     # A bounded read-only migration preview uses its own simple linear definition.
