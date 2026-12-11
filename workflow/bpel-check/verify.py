@@ -964,7 +964,7 @@ def check_multiple_message_pick(mapper, fixture, work):
         '    <bpmn:correlationPropertyRetrievalExpression messageRef="tns:Withdraw"><bpmn:messagePath>service:customer</bpmn:messagePath></bpmn:correlationPropertyRetrievalExpression>\n', '')
     reject_models(mapper, directory, [
         (missing_ref, 'An event split Message Catch requires the mapped BPMN correlation conversation'),
-        (missing_path, 'Missing correlation path for a conversation message'),
+        (missing_path, 'Expected exactly one path for each conversation message'),
     ], '--bindings', directory / 'invalid.wsdl')
     print('PASS: two distinct correlated Message Catch alternatives map to two BPEL onMessage branches')
     return source, artifact, bindings
