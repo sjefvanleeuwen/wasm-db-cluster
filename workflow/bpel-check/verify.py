@@ -1332,7 +1332,7 @@ def verify_timer_only_pick(endpoint, management, traffic, log):
 
 def check_dated_event_pick(mapper, event_source, work, bpmn_schema=None, bpel_schema=None, xml_schema=None):
     model = event_source.read_text(encoding='utf-8')
-    deadline = datetime.now(timezone.utc) + timedelta(seconds=30)
+    deadline = (datetime.now(timezone.utc) + timedelta(seconds=30)).replace(microsecond=0)
     timestamp = deadline.isoformat(timespec='seconds').replace('+00:00', 'Z')
     model = model.replace('<bpmn:timeDuration>PT4S</bpmn:timeDuration>',
                           f'<bpmn:timeDate>{timestamp}</bpmn:timeDate>')
