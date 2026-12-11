@@ -1701,6 +1701,8 @@ int main(int argc,char** argv){
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
 #include "identity-offline-import.h"
 #endif
+#ifndef RAFTDB_SHACL_PATTERN_UNIT_TEST
+
 int main(int argc,char** argv){
  try{
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
@@ -1781,5 +1783,6 @@ int main(int argc,char** argv){
   }node=nullptr;return 0;
  }catch(const std::exception& e){std::cerr<<"raftdb-raft-local: "<<e.what()<<"\n";return 1;}
 }
+#endif // RAFTDB_SHACL_PATTERN_UNIT_TEST
 
 #endif
