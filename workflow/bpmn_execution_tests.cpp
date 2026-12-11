@@ -1102,6 +1102,44 @@ void terminate_process(const std::filesystem::path& fixture) {
        "root termination leaves other instances of the same model active");
 }
 
+void error_end(const std::filesystem::path& fixture) {
+ const auto program = Program::load(fixture,"v1");
+ Execution instance(program);
+ const Values input{{"reason",std::string("denied")}};
+ const auto started = instance.start(input,100);
+ const auto approve = pending(started,"approve"), observe = pending(started,"observe");
+ check(started.status==Status::waiting && approve.activation!=observe.activation,
+       "root Error End fixture begins with two independently active branches");
+ const auto failed = instance.complete(approve.activation,{},200);
+ check(failed.status==Status::failed && failed.error_code=="OrderRejected" &&
+       failed.tokens.empty() && failed.work.empty() && failed.scopes.empty() && failed.data==input,
+       "unhandled root Error End fails the process, clears active work, and retains root data");
+ check(event(failed,"activity.throw","reject") && event(failed,"process.error","OrderRejected") &&
+       event(failed,"activity.discard","observe") && !event(failed,"flow.take","joined"),
+       "root Error End exposes its error and withdraws active sibling work and the parked join");
+ const auto checkpoint = instance.checkpoint();
+ check(checkpoint.failed && checkpoint.error_code=="OrderRejected",
+       "failed terminal checkpoint stores the error code");
+ const auto durable = checkpoint_json::decode(checkpoint_json::encode(checkpoint));
+ auto restored = Execution::restore(program,durable);
+ check(restored.snapshot().status==Status::failed &&
+       restored.snapshot().error_code=="OrderRejected",
+       "encoded checkpoint restores failed terminal status and error code");
+ auto wrong = durable;
+ wrong.error_code="OtherError";
+ rejects([&] { Execution::restore(program,wrong); });
+ auto unmarked = durable;
+ unmarked.failed=false;
+ rejects([&] { Execution::restore(program,unmarked); });
+ auto malformed = program.source();
+ replace_fixture_text(malformed,"errorRef=\"OrderError\"","errorRef=\"MissingError\"");
+ rejects([&] { Program::compile(malformed,"missing-error-ref"); });
+ auto payload = program.source();
+ replace_fixture_text(payload,"<errorEventDefinition errorRef=\"OrderError\"/>",
+  "<errorEventDefinition errorRef=\"OrderError\"><dataOutput id=\"payload\"/></errorEventDefinition>");
+ rejects([&] { Program::compile(payload,"error-payload-unsupported"); });
+}
+
 void terminate_subprocess(const std::filesystem::path& fixture) {
  const auto program = Program::load(fixture,"v1");
  Execution instance(program);
@@ -1190,6 +1228,7 @@ int main(int argc, char** argv) {
   multiple_call_activities(fixtures/"call-activity-multiple.bpmn");
   scoped_data(fixtures/"subprocess-data.bpmn");
   terminate_process(fixtures/"terminate-process.bpmn");
+  error_end(fixtures/"error-end-root.bpmn");
   terminate_subprocess(fixtures/"terminate-subprocess.bpmn");
   choreography_reply_retry(fixtures/"choreography-reply-retry.bpmn");
  } catch (const std::exception& failure) {
