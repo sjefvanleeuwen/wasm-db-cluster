@@ -4,6 +4,7 @@ import argparse
 import ctypes
 import ctypes.util
 from hashlib import sha256
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import os
@@ -1329,6 +1330,65 @@ def verify_timer_only_pick(endpoint, management, traffic, log):
     print('PASS: Apache ODE completes a timer-only event pick on the earliest Timer Catch branch')
 
 
+def check_dated_event_pick(mapper, event_source, work, bpmn_schema=None, bpel_schema=None, xml_schema=None):
+    model = event_source.read_text(encoding='utf-8')
+    deadline = (datetime.now(timezone.utc) + timedelta(seconds=30)).replace(microsecond=0)
+    timestamp = deadline.isoformat(timespec='seconds').replace('+00:00', 'Z')
+    model = model.replace('<bpmn:timeDuration>PT4S</bpmn:timeDuration>',
+                          f'<bpmn:timeDate>{timestamp}</bpmn:timeDate>')
+    model = model.replace('<bpmn:timeDuration>PT8S</bpmn:timeDuration>',
+                          '<bpmn:timeDuration>PT45S</bpmn:timeDuration>')
+    directory = work / 'event-pick-absolute-date'
+    directory.mkdir()
+    shutil.copyfile(event_source.parent / 'contract.wsdl', directory / 'contract.wsdl')
+    source = directory / 'dated-intake.bpmn'
+    source.write_text(model, encoding='utf-8')
+    bindings = directory / 'dated-bindings.wsdl'
+    mapped = convert(mapper, source, '--bindings', bindings)
+    process = ET.fromstring(mapped)
+    pick = process.find(f'.//{BPEL}pick')
+    alarms = pick.findall(BPEL + 'onAlarm')
+    assert len(alarms) == 2
+    absolute, fallback = alarms
+    assert absolute.findtext(BPEL + 'until') == f"'{timestamp}'"
+    assert fallback.findtext(BPEL + 'for') == "'PT45S'"
+    artifact = directory / 'dated-intake.bpel'
+    artifact.write_bytes(mapped)
+    if bpmn_schema:
+        validate_schema(source, bpmn_schema)
+    if bpel_schema:
+        assert xml_schema
+        local = local_schema(bpel_schema, XSD_SHA256, xml_schema, work)
+        validate_schema(artifact, local)
+    return source, artifact, bindings, deadline
+
+
+def verify_dated_event_pick(endpoint, management, traffic, log, *, deadline):
+    inputs = [('account', 'north'), ('orderId', 'absolute-date'), ('intro', 'Absolute-date order')]
+    submitted_at = time.monotonic()
+    send_fields(endpoint, 'submit', 'Order', inputs)
+    wait_until(lambda: instance_states(management) == ['COMPLETED'])
+    observed = traffic.get(timeout=45)
+    expected = ('/audit', 'urn:raftdb:bpel:observeOriginal', f'{{{CONTRACT}}}Order', typed_fields(inputs))
+    assert observed[:4] == expected, observed
+    elapsed = observed[-1] - submitted_at
+    assert 20 <= elapsed < 44, observed
+    assert datetime.now(timezone.utc) >= deadline
+    events = activity_trace(log)
+    owners = [owner for event, name, owner in events
+              if (event, name) == ('ActivityExecStartEvent', 'waitForNotice')]
+    assert len(owners) == 1, events
+    owner = owners[0]
+    assert events.count(('ActivityExecStartEvent', 'expired', owner)) == 1, events
+    assert events.count(('ActivityExecEndEvent', 'expired', owner)) == 1, events
+    assert not any(event == 'ActivityExecStartEvent' and name in ('expiredLater', 'complete') and case == owner
+                   for event, name, case in events), events
+    assert len([1 for event, name, case in events
+                if (event, name, case) == ('ActivityExecStartEvent', 'observeOriginal', owner)]) == 1, events
+    assert traffic.empty()
+    print('PASS: Apache ODE honored the absolute BPMN timeDate, selected its timer branch before the later duration, and rejoined once')
+
+
 def verify_standard_loop_case(endpoint, management, traffic, log):
     inputs = [(SAMPLE, 3), ('no loop', 0)]
     for count, (payload, expected_loops) in enumerate(inputs, 1):
@@ -1654,6 +1714,11 @@ def main():
             verify_ode(args.ode, args.catalina_home, args.fixture, second_timer_output, work / 'event-pick-second-timer', [],
                        bindings=second_timer_bindings,
                        scenario=lambda *case: verify_event_pick(*case, timeout_activity='expiredLater', timeout_floor=3.9))
+            dated_source, dated_output, dated_bindings, deadline = check_dated_event_pick(
+                args.mapper, event_source, work, args.bpmn_schema, args.schema, args.xml_schema)
+            verify_ode(args.ode, args.catalina_home, args.fixture, dated_output, work / 'event-pick-absolute-date', [],
+                       bindings=dated_bindings,
+                       scenario=lambda *case: verify_dated_event_pick(*case, deadline=deadline))
             verify_ode(args.ode, args.catalina_home, args.fixture, timer_only_output, work / 'event-pick-timer-only', [],
                        scenario=verify_timer_only_pick, contract_local=True)
 
