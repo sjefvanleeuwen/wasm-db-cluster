@@ -425,6 +425,70 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert preview['preview']['inputEvidence']['risk']['entityKey'] == 'order-1'
     assert request(preview_args) == preview
 
+    request(preview_args, outside, 403)
+    if decision_mcp is not None:
+        case_revision = decision_state['instanceRevision']
+        recording_revision = decided['revision']
+        verify_decision_mcp('visible', case_revision, recording_revision)
+        verify_decision_mcp('missing', case_revision, recording_revision)
+        verify_decision_mcp('tenant-denied', case_revision, recording_revision, outside)
+        submit('secIdentity', actor='root', subject='alice', value={'tenant': 'A', 'roles': ['writer']})
+        verify_decision_mcp('ontology-denied', case_revision, recording_revision)
+        request(preview_args, status=404)
+
+        submit('secIdentity', actor='root', subject='alice', value={
+            'tenant': 'A', 'roles': ['writer', 'ontology-author', 'ontology-reviewer', 'ontology-publisher']})
+        submit('secPolicy', actor='root', key='decision-hide-recorded-evidence', value={
+            'effect': 'deny', 'action': 'read', 'subject': 'alice', 'table': 'WorkflowCase', 'columns': ['decision']})
+        verify_decision_mcp('evidence-hidden', case_revision, recording_revision)
+        submit('secPolicy', actor='root', key='decision-hide-recorded-evidence', value=None)
+        submit('secPolicy', actor='root', key='publication-WorkflowCase-history', value=None)
+        verify_decision_mcp('history-denied', case_revision, recording_revision)
+        request(preview_args, status=404)
+        submit('secPolicy', actor='root', key='publication-WorkflowCase-history', value={
+            'effect': 'allow', 'action': 'history', 'role': 'writer', 'table': 'WorkflowCase', 'columns': '*'})
+        submit('secPolicy', actor='root', key='publication-WorkflowDefinition-read', value=None)
+        verify_decision_mcp('definition-hidden', case_revision, recording_revision)
+        request(preview_args, status=404)
+        submit('secPolicy', actor='root', key='publication-WorkflowDefinition-read', value={
+            'effect': 'allow', 'action': 'read', 'role': 'writer', 'table': 'WorkflowDefinition', 'columns': '*'})
+    correction = request({'op': 'secWrite', 'ik': 'decision-source-correction',
+        'changes': [{'op': 'set', 'table': order_binding['relation'], 'key': 'order-1', 'from': 202,
+                     'value': {'tenant': 'A', risk_field: 'low'}}]})
+    corrected_preview = request({**preview_args, 'selectedRevision': correction['revision']})
+    assert corrected_preview['preview']['outcome'] == 'matched'
+    assert corrected_preview['preview']['inputs'] == {'risk': 'low'}
+    assert corrected_preview['preview']['event'] == 'approve'
+    assert corrected_preview['preview']['nextStep'] == 'Approved'
+    assert corrected_preview['preview']['inputEvidence']['risk']['selectedRevision'] == correction['revision']
+    assert request({'op': 'workflowState', 'tenant': 'A', 'instance': decision_scope['instance']})['state'] == decision_state
+    no_match_correction = request({'op': 'secWrite', 'ik': 'decision-source-no-match',
+        'changes': [{'op': 'set', 'table': order_binding['relation'], 'key': 'order-1', 'from': 202,
+                     'value': {'tenant': 'A', risk_field: 'medium'}}]})
+    no_match_preview = request({**preview_args, 'selectedRevision': no_match_correction['revision']})
+    assert no_match_preview['preview']['outcome'] == 'no-match'
+    assert no_match_preview['preview']['event'] is None
+    assert no_match_preview['preview']['nextStep'] is None
+    submit('secPolicy', actor='root', key='preview-hide-property-history', value={
+        'effect': 'deny', 'action': 'history', 'subject': 'alice',
+        'table': order_binding['relation'], 'columns': [risk_field]})
+    hidden_preview = request({**preview_args, 'selectedRevision': no_match_correction['revision']}, status=404)
+    assert 'preview' not in hidden_preview
+    submit('secPolicy', actor='root', key='preview-hide-property-history', value=None)
+    assert decision_deploy['publicationRevision'] > catalog_published['publicationRevision']
+
+    from workflow.action_tests import verify_actions
+    governed_action = verify_actions(request, token, leader, until, call, start, stop, lagging,
+                                     decision_mcp, graph['id'], graph['version'])
+
+    if editor_gateway:
+        editor_gateway(alice, {'tenant': 'A', 'catalog': 'procurement', 'version': 'v1'},
+                       {'tenant': 'A', 'definition': graph['id'], 'version': graph['version']}, definition, outside)
+    elected = until(leader)
+    snapshot = call(elected, 'compact')['base']
+    assert snapshot >= advanced['revision']
+    start(lagging)
+    until(lambda: True if call(lagging, 'status')['base'] >= snapshot else None)
     # Compare an uncommitted candidate table with the pinned table using the
     # same authorized event, ontology property, valid time and selected revision.
     candidate_rules = [
@@ -473,76 +537,29 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert 'preview' not in missing_preview
     missing_candidate = request({**candidate_args, 'selectedRevision': 0}, status=404)
     assert 'candidate' not in missing_candidate
-    request(preview_args, outside, 403)
-    if decision_mcp is not None:
-        case_revision = decision_state['instanceRevision']
-        recording_revision = decided['revision']
-        verify_decision_mcp('visible', case_revision, recording_revision)
-        verify_preview_mcp(case_revision, recording_revision, source_evidence['selectedRevision'])
-        verify_decision_mcp('missing', case_revision, recording_revision)
-        verify_decision_mcp('tenant-denied', case_revision, recording_revision, outside)
-        submit('secIdentity', actor='root', subject='alice', value={'tenant': 'A', 'roles': ['writer']})
-        verify_decision_mcp('ontology-denied', case_revision, recording_revision)
-        request(preview_args, status=404)
-        request(candidate_args, status=404)
 
-        submit('secIdentity', actor='root', subject='alice', value={
-            'tenant': 'A', 'roles': ['writer', 'ontology-author', 'ontology-reviewer', 'ontology-publisher']})
-        submit('secPolicy', actor='root', key='decision-hide-recorded-evidence', value={
-            'effect': 'deny', 'action': 'read', 'subject': 'alice', 'table': 'WorkflowCase', 'columns': ['decision']})
-        verify_decision_mcp('evidence-hidden', case_revision, recording_revision)
-        submit('secPolicy', actor='root', key='decision-hide-recorded-evidence', value=None)
-        submit('secPolicy', actor='root', key='publication-WorkflowCase-history', value=None)
-        verify_decision_mcp('history-denied', case_revision, recording_revision)
-        request(preview_args, status=404)
-        request(candidate_args, status=404)
-        submit('secPolicy', actor='root', key='publication-WorkflowCase-history', value={
-            'effect': 'allow', 'action': 'history', 'role': 'writer', 'table': 'WorkflowCase', 'columns': '*'})
-        submit('secPolicy', actor='root', key='publication-WorkflowDefinition-read', value=None)
-        verify_decision_mcp('definition-hidden', case_revision, recording_revision)
-        request(preview_args, status=404)
-        request(candidate_args, status=404)
-        submit('secPolicy', actor='root', key='publication-WorkflowDefinition-read', value={
-            'effect': 'allow', 'action': 'read', 'role': 'writer', 'table': 'WorkflowDefinition', 'columns': '*'})
-    correction = request({'op': 'secWrite', 'ik': 'decision-source-correction',
-        'changes': [{'op': 'set', 'table': order_binding['relation'], 'key': 'order-1', 'from': 202,
-                     'value': {'tenant': 'A', risk_field: 'low'}}]})
-    corrected_preview = request({**preview_args, 'selectedRevision': correction['revision']})
-    assert corrected_preview['preview']['outcome'] == 'matched'
-    assert corrected_preview['preview']['inputs'] == {'risk': 'low'}
-    assert corrected_preview['preview']['event'] == 'approve'
-    assert corrected_preview['preview']['nextStep'] == 'Approved'
-    assert corrected_preview['preview']['inputEvidence']['risk']['selectedRevision'] == correction['revision']
-    assert request({'op': 'workflowState', 'tenant': 'A', 'instance': decision_scope['instance']})['state'] == decision_state
-    no_match_correction = request({'op': 'secWrite', 'ik': 'decision-source-no-match',
-        'changes': [{'op': 'set', 'table': order_binding['relation'], 'key': 'order-1', 'from': 202,
-                     'value': {'tenant': 'A', risk_field: 'medium'}}]})
-    no_match_preview = request({**preview_args, 'selectedRevision': no_match_correction['revision']})
-    assert no_match_preview['preview']['outcome'] == 'no-match'
-    assert no_match_preview['preview']['event'] is None
-    assert no_match_preview['preview']['nextStep'] is None
+    # Run candidate-specific policy checks only after the lagging peer has
+    # satisfied the snapshot catch-up assertion above.
+    if decision_mcp is not None:
+        verify_preview_mcp(case_revision, recording_revision, source_evidence['selectedRevision'])
+    submit('secIdentity', actor='root', subject='alice', value={'tenant': 'A', 'roles': ['writer']})
+    request(candidate_args, status=404)
+    submit('secIdentity', actor='root', subject='alice', value={
+        'tenant': 'A', 'roles': ['writer', 'ontology-author', 'ontology-reviewer', 'ontology-publisher']})
+    submit('secPolicy', actor='root', key='publication-WorkflowCase-history', value=None)
+    request(candidate_args, status=404)
+    submit('secPolicy', actor='root', key='publication-WorkflowCase-history', value={
+        'effect': 'allow', 'action': 'history', 'role': 'writer', 'table': 'WorkflowCase', 'columns': '*'})
+    submit('secPolicy', actor='root', key='publication-WorkflowDefinition-read', value=None)
+    request(candidate_args, status=404)
+    submit('secPolicy', actor='root', key='publication-WorkflowDefinition-read', value={
+        'effect': 'allow', 'action': 'read', 'role': 'writer', 'table': 'WorkflowDefinition', 'columns': '*'})
     submit('secPolicy', actor='root', key='preview-hide-property-history', value={
         'effect': 'deny', 'action': 'history', 'subject': 'alice',
         'table': order_binding['relation'], 'columns': [risk_field]})
-    hidden_preview = request({**preview_args, 'selectedRevision': no_match_correction['revision']}, status=404)
-    assert 'preview' not in hidden_preview
     hidden_candidate = request({**candidate_args, 'selectedRevision': no_match_correction['revision']}, status=404)
     assert 'candidate' not in hidden_candidate and 'baseline' not in hidden_candidate
     submit('secPolicy', actor='root', key='preview-hide-property-history', value=None)
-    assert decision_deploy['publicationRevision'] > catalog_published['publicationRevision']
-
-    from workflow.action_tests import verify_actions
-    governed_action = verify_actions(request, token, leader, until, call, start, stop, lagging,
-                                     decision_mcp, graph['id'], graph['version'])
-
-    if editor_gateway:
-        editor_gateway(alice, {'tenant': 'A', 'catalog': 'procurement', 'version': 'v1'},
-                       {'tenant': 'A', 'definition': graph['id'], 'version': graph['version']}, definition, outside)
-    elected = until(leader)
-    snapshot = call(elected, 'compact')['base']
-    assert snapshot >= advanced['revision']
-    start(lagging)
-    until(lambda: True if call(lagging, 'status')['base'] >= snapshot else None)
     stop(elected)
     assert request(read) == definition and request(signal) == advanced
     assert request(governed_action['execute'], governed_action['actor']) == governed_action['receipt']
