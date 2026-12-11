@@ -1,7 +1,9 @@
 #include "bpmn_execution.hpp"
 #include "token_checkpoint.hpp"
 #include <algorithm>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
 
 namespace {
@@ -647,6 +649,9 @@ Work pending(const ExecutionStep& step,const std::string& element) {
  return *found;
 }
 void signal_throw_broadcast(const std::filesystem::path& fixture) {
+ std::ifstream input(fixture,std::ios::binary);
+ check(input.is_open(),"shared Signal fixture can be read as raw XML");
+ const std::string source((std::istreambuf_iterator<char>(input)),std::istreambuf_iterator<char>());
  const auto program = Program::load(fixture,"v1");
  auto execution = Execution(program);
  const auto armed = execution.start();
@@ -664,19 +669,19 @@ void signal_throw_broadcast(const std::filesystem::path& fixture) {
        event(done,"activity.end","join") && event(done,"activity.end","end"),
        "one restored Signal Throw Event broadcasts to all catches, cancels the race loser, and joins once");
 
- auto invalid=program.source();
+ auto invalid=source;
  const auto reference=invalid.find("<bpmn:eventDefinitionRef>SignalDefinition_Notice</bpmn:eventDefinitionRef>");
  check(reference!=std::string::npos,"shared Signal Event Definition reference is present");
  invalid.replace(reference,std::string("<bpmn:eventDefinitionRef>SignalDefinition_Notice</bpmn:eventDefinitionRef>").size(),
                  "<bpmn:eventDefinitionRef>MissingSignalDefinition</bpmn:eventDefinitionRef>");
  rejects([&] { Program::compile(invalid,"missing-shared-signal"); });
- invalid=program.source();
+ invalid=source;
  const auto declaration=invalid.find("<bpmn:signalEventDefinition id=\"SignalDefinition_Notice\" signalRef=\"notice\" />");
  check(declaration!=std::string::npos,"shared Signal Event Definition declaration is present");
  invalid.replace(declaration,std::string("<bpmn:signalEventDefinition id=\"SignalDefinition_Notice\" signalRef=\"notice\" />").size(),
                  "<bpmn:messageEventDefinition id=\"SignalDefinition_Notice\" messageRef=\"notice\" />");
  rejects([&] { Program::compile(invalid,"wrong-shared-definition-type"); });
- invalid=program.source();
+ invalid=source;
  const auto close=invalid.find("</bpmn:definitions>");
  check(close!=std::string::npos,"definitions close tag is present");
  invalid.insert(close,"  <bpmn:signalEventDefinition id=\"SignalDefinition_Notice\" signalRef=\"notice\" />\n");
