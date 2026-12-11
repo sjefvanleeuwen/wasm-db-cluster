@@ -127,7 +127,7 @@ A governed action is proposed against the exact active task. Read `workflowTask`
 | Action | Supported profile |
 |---|---|
 | `{kind: "signal", event}` | One named outgoing signal on an unbound task. |
-| `{kind: "advance", operation: "decision-table-exact-match-v1", input, value}` | One exact-match decision operation already pinned to the active task, with exactly one input. The value is a string or an authorized ontology entity reference. A bound decision task cannot be advanced by proposing a signal. No other registered operation, activity or external call is enabled by this action profile. |
+| `{kind: "advance", operation: "decision-table-exact-match-v1", input, value}` | One exact-match decision operation already pinned to the active task, with exactly one input bound to an authorized ontology property source; the value is an entity reference resolved under current policy. Literal string values are not accepted by this governed-action profile. A bound decision task cannot be advanced by proposing a signal. No other registered operation, activity or external call is enabled by this action profile. |
 
 | Operation | Fields and result |
 |---|---|
