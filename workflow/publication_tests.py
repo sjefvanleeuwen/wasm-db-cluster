@@ -282,6 +282,55 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert historical_state['freshness']['dataRevision'] == started['revision']
     assert historical_state['checkpoint']['revision'] >= historical_state['freshness']['dataRevision']
 
+    # A bounded, read-only migration preflight accepts a topology-preserving
+    # rename/version mapping and rejects stale checkpoint fences.
+    migration_target = json.loads(json.dumps(manifest))
+    migration_target['graph']['version'] = 'v2'
+    candidate(migration_target, 'migration-target-v2', deploy_status=200)
+    migration_state = request(state)
+    migration_args = {
+        'op': 'workflowMigrationPreview', 'tenant': 'A', 'instance': case['instance'],
+        'definition': graph['id'], 'fromVersion': 'v1', 'toVersion': 'v2',
+        'expectedInstanceRevision': migration_state['state']['instanceRevision'],
+        'expectedDataRevision': migration_state['asOfRevision'],
+        'at': migration_state['state']['validFrom'],
+        'steps': {step: step for step in steps[1:]}
+    }
+    migration_preview = request(migration_args)
+    assert migration_preview['ready'] is True, migration_preview
+    assert migration_preview['kind'] == 'workflow-migration-preview'
+    assert migration_preview['steps'] == migration_args['steps']
+    assert migration_preview['activeStep'] == steps[1]
+    assert migration_preview['targetActiveStep'] == steps[1]
+    assert migration_preview['checkpoint']['instanceRevision'] == migration_state['state']['instanceRevision']
+    assert migration_preview['checkpoint']['dataRevision'] == migration_state['asOfRevision']
+    stale_instance = request({**migration_args,
+        'expectedInstanceRevision': migration_args['expectedInstanceRevision'] + 1})
+    assert stale_instance == {'kind': 'workflow-migration-preview', 'ready': False,
+                              'code': 'stale-case-checkpoint'}, stale_instance
+    stale_data = request({**migration_args,
+        'expectedDataRevision': migration_args['expectedDataRevision'] - 1})
+    assert stale_data == {'kind': 'workflow-migration-preview', 'ready': False,
+                          'code': 'stale-case-checkpoint'}, stale_data
+    incomplete_mapping = dict(migration_args['steps'])
+    incomplete_mapping.pop(steps[-1])
+    incomplete = request({**migration_args, 'steps': incomplete_mapping})
+    assert incomplete['ready'] is False and incomplete['code'] == 'incomplete-step-mapping', incomplete
+    unreachable_mapping = dict(migration_args['steps'])
+    unreachable_mapping[steps[1]] = 'not-a-reachable-step'
+    unreachable = request({**migration_args, 'steps': unreachable_mapping})
+    assert unreachable['ready'] is False and unreachable['code'] == 'incompatible-workflow-mapping', unreachable
+    assert request(state)['state'] == migration_state['state']
+
+    # Masked definition shape must suppress the preview and mapping details.
+    submit('secPolicy', actor='root', key='migration-hide-definition-graph', value={
+        'effect': 'deny', 'action': 'read', 'subject': 'alice',
+        'table': 'WorkflowDefinition', 'columns': ['graph']})
+    hidden_migration = request(migration_args, status=404)
+    assert 'steps' not in hidden_migration and 'activeStep' not in hidden_migration
+    submit('secPolicy', actor='root', key='migration-hide-definition-graph', value=None)
+    request(migration_args, outside, 403)
+
     # Reverse ontology impact reaches the exact immutable task binding and the
     # active case that is waiting at that step, under one committed read fence.
     property_impact = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'procurement',
