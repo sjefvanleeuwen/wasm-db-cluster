@@ -1500,12 +1500,8 @@ def verify_datatype_in(request, write, draft, publish):
 
     rejected_batch = write("ontologyGraphWrite", 409, **{**graph, "dataRevision": valid, "from": 20, "to": 30},
         edits=[
-            ["create", "order", "in-batch-good", {
-                "label": "pending", "score": scalar("decimal", "0.20"), "sequence": scalar("bigint", "4")
-            }],
-            ["create", "order", "in-batch-invalid-string", {
-                "label": "blocked", "score": scalar("decimal", "0.20"), "sequence": scalar("bigint", "4")
-            }],
+            ["create", "order", "in-batch-good", {"label": "pending"}],
+            ["create", "order", "in-batch-invalid-string", {"label": "blocked"}],
         ])
     assert rejected_batch["outcome"] == "rejected: ontology graph constraint"
     for key in ("in-batch-good", "in-batch-invalid-string"):
