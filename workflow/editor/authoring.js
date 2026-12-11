@@ -608,6 +608,22 @@ const BpmnEditorAuthoring = (() => {
       { x: maxX + shift.x, y: maxY + shift.y }];
   }
 
+  function containExpandedAncestors(entry, plane) {
+    const childBox = bounds(child(entry.element, DC, 'Bounds'));
+    if (!childBox) throw new Error('Expanded subprocess needs valid diagram bounds.');
+    for (let ancestor = entry.model.parentElement; ancestor; ancestor = ancestor.parentElement) {
+      if (!isSubProcess(ancestor)) continue;
+      const shape = children(plane, BPMNDI, 'BPMNShape').find(element =>
+        readRef(entry.document, element, 'bpmnElement') === ancestor && ['true', '1'].includes(attribute(element, 'isExpanded')));
+      if (!shape) continue;
+      const parent = bounds(child(shape, DC, 'Bounds'));
+      if (!parent) throw new Error('Expanded subprocess ancestors need valid diagram bounds.');
+      setNumbers(child(shape, DC, 'Bounds'), { ...parent,
+        width: Math.max(parent.width, childBox.x + childBox.width + 14 - parent.x),
+        height: Math.max(parent.height, childBox.y + childBox.height + 14 - parent.y) });
+    }
+  }
+
   function setSubProcessExpanded(entry, expanded) {
     if (!entry || !isSubProcess(entry.model) || entry.kind !== 'shape')
       throw new Error('Select an embedded Sub-Process to change its diagram layout.');
@@ -623,6 +639,7 @@ const BpmnEditorAuthoring = (() => {
       const height = extent.length ? Math.max(184, extent[1].y - outer.y + 14) : 184;
       setNumbers(child(entry.element, DC, 'Bounds'), { ...outer, width, height });
       entry.element.setAttribute('isExpanded', 'true');
+      containExpandedAncestors(entry, rootPlane);
     } else {
       moveSubprocessContents(entry.model, rootPlane, nestedPlane,
         { document: entry.document, offset: { x: 42, y: 42 } });
