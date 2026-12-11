@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+ targetNamespace="urn:raftdb:workflow:compensation-inclusive">
+ <bpmn:process id="compensationInclusive" isExecutable="true">
+  <bpmn:startEvent id="start"/>
+  <bpmn:inclusiveGateway id="split"/>
+  <bpmn:userTask id="book"/>
+  <bpmn:boundaryEvent id="bookCompensation" attachedToRef="book">
+   <bpmn:compensateEventDefinition/>
+  </bpmn:boundaryEvent>
+  <bpmn:userTask id="undoBook" isForCompensation="true"/>
+  <bpmn:userTask id="longTask"/>
+  <bpmn:intermediateThrowEvent id="compensateAll">
+   <bpmn:compensateEventDefinition/>
+  </bpmn:intermediateThrowEvent>
+  <bpmn:inclusiveGateway id="join"/>
+  <bpmn:endEvent id="done"/>
+  <bpmn:sequenceFlow id="toSplit" sourceRef="start" targetRef="split"/>
+  <bpmn:sequenceFlow id="toBook" sourceRef="split" targetRef="book"/>
+  <bpmn:sequenceFlow id="toLongTask" sourceRef="split" targetRef="longTask"/>
+  <bpmn:sequenceFlow id="toCompensate" sourceRef="book" targetRef="compensateAll"/>
+  <bpmn:sequenceFlow id="compensatedJoin" sourceRef="compensateAll" targetRef="join"/>
+  <bpmn:sequenceFlow id="longJoin" sourceRef="longTask" targetRef="join"/>
+  <bpmn:sequenceFlow id="toDone" sourceRef="join" targetRef="done"/>
+  <bpmn:association id="bookAssociation" sourceRef="bookCompensation" targetRef="undoBook"/>
+ </bpmn:process>
+</bpmn:definitions>

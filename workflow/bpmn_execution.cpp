@@ -26,7 +26,7 @@ constexpr std::size_t process_scope = max_nodes, max_scope_depth = 16;
 constexpr std::size_t max_dispatches = 4096;
 constexpr std::size_t max_call_targets = 8;
 
-enum class Kind { start, end, task, work, subprocess, call, catch_event, boundary, receive, signal_throw, escalation_throw, choreography_task,
+enum class Kind { start, end, task, work, subprocess, call, catch_event, boundary, receive, signal_throw, escalation_throw, compensate_throw, choreography_task,
                   exclusive, parallel, inclusive, event_based, complex };
 enum class Trigger { message, signal, escalation };
 
@@ -61,6 +61,11 @@ struct Node {
  bool interrupting = true;
  bool terminate = false;
  bool loop_test_before = false;
+ bool compensation_handler = false;
+ bool compensation_boundary = false;
+ bool compensation_throw = false;
+ bool has_io_specification = false;
+ std::optional<std::size_t> compensation_target;
 };
 
 struct Flow {
@@ -135,6 +140,13 @@ struct State {
  std::map<std::uint64_t,Pending> work;
  std::uint64_t next = 1;
  std::map<std::uint64_t,Race> races;
+ struct CompletedActivity { std::size_t activity, handler; std::uint64_t scope, order; };
+ std::vector<CompletedActivity> completed_activities;
+ struct CompensationRun { std::size_t event; std::uint64_t scope, activation; std::vector<CompletedActivity> pending;
+  std::optional<CompletedActivity> active; };
+ std::map<std::uint64_t,CompensationRun> compensation_runs;
+ std::map<std::uint64_t,std::uint64_t> compensation_work;
+ std::uint64_t next_completion_order = 1;
 };
 
 bool visible(const Process& process, std::size_t container, std::size_t from) {
@@ -590,7 +602,10 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
  const bool catches = node.kind == Kind::catch_event || node.kind == Kind::boundary;
  for (const auto* flag : {"isForCompensation","instantiate","parallelMultiple"}) {
   const auto value = attr(element,flag);
-  if (!value.empty() && value != "false" && value != "0")
+  if (std::string(flag) == "isForCompensation" && (value == "true" || value == "1")) {
+   if (node.kind != Kind::work) reject(element,"only a User, Manual, or Service Task can be a compensation handler");
+   node.compensation_handler = true;
+  } else if (!value.empty() && value != "false" && value != "0")
    reject(element,std::string("unsupported executable attribute ") + flag);
  }
  for (const auto* quantity : {"startQuantity","completionQuantity"}) {
@@ -656,7 +671,24 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
    node.activation_condition = expression(child,language);
    continue;
   }
+  if (node.kind == Kind::boundary && is(child,"compensateEventDefinition")) {
+   if (node.compensation_boundary || !node.trigger.empty() || node.duration ||
+       xmlHasProp(child,BAD_CAST "activityRef"))
+    reject(child,"the bounded compensation profile supports one attached compensation boundary without activityRef");
+   node.compensation_boundary = true;
+   continue;
+  }
   if (node.kind == Kind::signal_throw) {
+   if (is(child,"compensateEventDefinition")) {
+    const auto wait=attr(child,"waitForCompletion").empty() ? attr(element,"waitForCompletion") : attr(child,"waitForCompletion");
+    if (!wait.empty() && wait!="true" && wait!="1")
+     reject(child,"asynchronous compensation (waitForCompletion=false) is outside the execution profile");
+    if (node.compensation_throw || node.trigger_type || xmlHasProp(child,BAD_CAST "activityRef"))
+     reject(child,"the bounded compensation profile supports one process-scope throw without activityRef");
+    node.kind = Kind::compensate_throw;
+    node.compensation_throw = true;
+    continue;
+   }
    const auto definition=event_definition(child,process);
    if (!node.trigger.empty() || !definition ||
        (definition->type!=Trigger::signal && definition->type!=Trigger::escalation))
@@ -668,12 +700,16 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
   }
   if (catches && node.trigger.empty() && !node.duration &&
       is(child,"timerEventDefinition")) {
+   if (node.compensation_boundary)
+    reject(child,"a compensation boundary cannot combine compensation with another trigger");
    node.duration = timer_duration(child);
    continue;
   }
   if (catches && node.trigger.empty() && !node.duration &&
       (is(child,"messageEventDefinition") || is(child,"signalEventDefinition") ||
        is(child,"escalationEventDefinition") || is(child,"eventDefinitionRef"))) {
+   if (node.compensation_boundary)
+    reject(child,"a compensation boundary cannot combine compensation with another trigger");
    const auto definition=event_definition(child,process);
    if (!definition) reject(child,"event definition reference is unsupported");
    if (definition->type==Trigger::escalation && node.kind!=Kind::boundary)
@@ -699,6 +735,7 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
   if (node.kind == Kind::work && is(child,"ioSpecification") && !has_ports) {
    ports(child,process,node,inputs,outputs);
    has_ports = true;
+   node.has_io_specification = true;
   } else if (node.kind == Kind::work &&
              (is(child,"dataInputAssociation") || is(child,"dataOutputAssociation"))) {
    associations.push_back(child);
@@ -706,10 +743,12 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
  }
  for (auto* association : associations)
   map_port(association,process,node,is(association,"dataInputAssociation") ? inputs : outputs);
- if (catches && node.trigger.empty() && !node.duration)
+ if (catches && node.trigger.empty() && !node.duration && !node.compensation_boundary)
   reject(element,"declare one supported in-process message, signal, escalation boundary or duration timer catch definition");
  if (node.kind == Kind::signal_throw && node.trigger.empty())
   reject(element,"intermediate throw event requires one supported Signal or Escalation Event Definition");
+ if (node.kind == Kind::compensate_throw && !node.compensation_throw)
+  reject(element,"compensation throw event requires one compensateEventDefinition");
  if (node.kind == Kind::complex && node.activation_condition.empty())
   reject(element,"complex gateway needs an XPath activation condition");
 }
@@ -821,6 +860,7 @@ void load_scope(Process& model, xmlNode* element, std::size_t container, std::si
    flows.emplace_back(child,container);
    continue;
   }
+  if (is(child,"association")) continue; // Resolved after scoped node IDs are loaded.
   if (!choreography && container == process_scope && is(child,"correlationSubscription") && !subscription) {
    subscription = child;
    continue;
@@ -1032,6 +1072,12 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
    continue;
   }
   node_details(nodes[i],result,node,language);
+  if ((node.compensation_handler || node.compensation_boundary || node.compensation_throw) &&
+      node.container != process_scope)
+   reject(nodes[i],"the executable compensation profile is process-scope only");
+  if (node.compensation_handler && (node.has_io_specification || !node.input_map.empty() || !node.output_map.empty() ||
+      node.multi_instance_cardinality || !node.loop_condition.empty()))
+   reject(nodes[i],"compensation handlers cannot have ports or loops in this profile");
   if (choreography && node.terminate)
    reject(nodes[i],"Terminate End Events require a process scope");
   if (node.kind != Kind::boundary) continue;
@@ -1044,6 +1090,58 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
   node.attached_to = owner->second;
   result.nodes[owner->second].boundaries.push_back(i);
  }
+ std::map<std::size_t,std::size_t> compensation_handlers;
+ std::function<void(xmlNode*)> resolve_associations = [&](xmlNode* parent) {
+  for (auto* child : elements(parent)) {
+   if (is(child,"association")) {
+    const auto source = node_ids.find(attr(child,"sourceRef"));
+    const auto target = node_ids.find(attr(child,"targetRef"));
+    const bool touches_compensation = (source!=node_ids.end() && result.nodes[source->second].compensation_boundary) ||
+      (target!=node_ids.end() && result.nodes[target->second].compensation_boundary);
+    if (!touches_compensation) continue;
+    if (source == node_ids.end() || target == node_ids.end() ||
+        !result.nodes[source->second].compensation_boundary ||
+        !result.nodes[target->second].compensation_handler ||
+        result.nodes[source->second].container != result.nodes[target->second].container ||
+        !elements(child).empty())
+     reject(child,"the execution profile accepts only a direct association from a compensation boundary to one marked handler in the same process scope");
+    if (!compensation_handlers.emplace(source->second,target->second).second)
+     reject(child,"each compensation boundary has exactly one associated handler");
+   } else resolve_associations(child);
+  }
+ };
+ resolve_associations(definitions);
+ for (std::size_t i = 0; i < result.nodes.size(); ++i)
+  if (result.nodes[i].compensation_handler && !result.nodes[i].boundaries.empty())
+   reject(nodes[i],"compensation handler activities cannot have attached boundary events in this profile");
+ for (std::size_t i = 0; i < result.nodes.size(); ++i) {
+  auto& node = result.nodes[i];
+  if (node.compensation_boundary) {
+   const auto handler = compensation_handlers.find(i);
+   if (handler == compensation_handlers.end()) reject(nodes[i],"compensation boundary requires one associated compensation handler");
+   auto& owner=result.nodes[*node.attached_to];
+   if (owner.kind != Kind::work || owner.container != process_scope || owner.compensation_target.has_value() ||
+       owner.has_io_specification ||
+       owner.multi_instance_cardinality || !owner.loop_condition.empty())
+    reject(nodes[i],"only a process-scope non-looping User, Manual, or Service Task without I/O mappings can register one compensation handler");
+   owner.compensation_target = handler->second;
+  }
+ }
+ for (const auto& [boundary,handler] : compensation_handlers) {
+  (void)handler;
+  if (!result.nodes[boundary].compensation_boundary)
+   reject(nodes[boundary],"compensation association must originate at a compensation boundary");
+ }
+ std::set<std::size_t> registered_handlers;
+ for (const auto& [boundary,handler] : compensation_handlers) {
+  (void)boundary;
+  if (!registered_handlers.insert(handler).second)
+   reject(nodes[handler],"a compensation handler is associated with one activity only in this profile");
+ }
+ for (const auto& node : result.nodes) if (node.compensation_target)
+  for (const auto boundary : node.boundaries)
+   if (!result.nodes[boundary].compensation_boundary)
+    reject(nodes[boundary],"compensation-enabled activities cannot combine compensation with other boundary triggers in this profile");
  load_correlation(result,subscription,collaboration,properties,language);
  for (const auto& [flow,container] : flows) {
   const auto id = required_id(flow);
@@ -1070,8 +1168,11 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
  for (std::size_t i = 0; i < nodes.size(); ++i) {
   auto& node = result.nodes[i];
   if (node.kind == Kind::boundary) {
-   if (!node.incoming.empty() || node.outgoing.empty())
+   if (!node.incoming.empty() || (node.compensation_boundary ? !node.outgoing.empty() : node.outgoing.empty()))
     reject(nodes[i],"boundary event requires outgoing sequence flow and forbids incoming flow");
+  } else if (node.compensation_handler) {
+   if (!node.incoming.empty() || !node.outgoing.empty())
+    reject(nodes[i],"compensation handlers stay outside normal sequence flow");
   } else if (node.incoming.empty() != (node.kind == Kind::start) ||
       node.outgoing.empty() != (node.kind == Kind::end))
    reject(nodes[i],"start has no incoming flow, end has no outgoing flow, and all other sides require a flow");
@@ -1278,6 +1379,19 @@ struct Execution::Impl {
   result.started = state.started;
   result.terminated = state.terminated;
   result.next_activation = state.next;
+  result.next_completion_order = state.next_completion_order;
+  for (const auto& completed : state.completed_activities)
+   result.completed_activities.push_back({model.nodes[completed.activity].id,
+      model.nodes[completed.handler].id,completed.scope,completed.order});
+  for (const auto& [id,run] : state.compensation_runs) {
+   CheckpointCompensationRun saved{model.nodes[run.event].id,run.scope,run.activation,{},std::nullopt};
+   for (const auto& item : run.pending)
+    saved.pending.push_back({model.nodes[item.activity].id,model.nodes[item.handler].id,item.scope,item.order});
+   if (run.active) saved.active=CheckpointCompletedActivity{model.nodes[run.active->activity].id,
+      model.nodes[run.active->handler].id,run.active->scope,run.active->order};
+   result.compensation_runs.emplace(id,std::move(saved));
+  }
+  result.compensation_work = state.compensation_work;
   const auto& root = state.scopes.at(0);
   result.data = root.data;
   auto marking = save_marking(root.marking);
@@ -1343,18 +1457,21 @@ struct Execution::Impl {
  }
 
  void restore(const Checkpoint& saved) {
-  if (saved.format != 1 || saved.program != program->fingerprint)
+  if ((saved.format != 1 && saved.format != 2 && saved.format != 3) || saved.program != program->fingerprint)
    throw std::invalid_argument("checkpoint belongs to a different BPMN program or format");
   if (!saved.started) {
    if (saved.next_activation != 1 || !saved.tokens.empty() || !saved.work.empty() ||
        !saved.data.empty() || !saved.resetting.empty() || !saved.races.empty() || !saved.scopes.empty() ||
+       !saved.completed_activities.empty() || !saved.compensation_runs.empty() || !saved.compensation_work.empty() ||
        saved.terminated)
     throw std::invalid_argument("unstarted BPMN checkpoint contains execution state");
    return;
   }
   if (saved.next_activation < 2 || saved.tokens.size() > model.flows.size() ||
       saved.resetting.size() > model.nodes.size() || saved.races.size() > saved.work.size() ||
-      saved.scopes.size() > saved.work.size() || saved.work.size() > max_live || saved.data.size() > 2*max_nodes)
+      saved.scopes.size() > saved.work.size() || saved.work.size() > max_live || saved.data.size() > 2*max_nodes ||
+      saved.completed_activities.size() > max_live || saved.compensation_runs.size() > max_live ||
+      saved.compensation_work.size() > max_live || !saved.next_completion_order)
    throw std::invalid_argument("BPMN checkpoint exceeds execution bounds");
   if (saved.terminated && (!saved.tokens.empty() || !saved.work.empty() || !saved.resetting.empty() ||
       !saved.races.empty() || !saved.scopes.empty() ||
@@ -1366,6 +1483,58 @@ struct Execution::Impl {
   loaded.started = true;
   loaded.terminated = saved.terminated;
   loaded.next = saved.next_activation;
+  loaded.next_completion_order = saved.next_completion_order;
+  auto restore_completed = [&](const CheckpointCompletedActivity& item) {
+   const auto activity=model.node_ids.find(item.activity), handler=model.node_ids.find(item.handler);
+   if (activity==model.node_ids.end() || handler==model.node_ids.end() || !item.order ||
+       item.order>=saved.next_completion_order || item.scope!=0 ||
+       model.nodes[activity->second].compensation_target!=std::optional<std::size_t>(handler->second))
+    throw std::invalid_argument("invalid completed activity in BPMN compensation checkpoint");
+   return State::CompletedActivity{activity->second,handler->second,item.scope,item.order};
+  };
+  std::set<std::uint64_t> completion_orders;
+  std::uint64_t previous_order=0;
+  for (const auto& item : saved.completed_activities) {
+   auto restored=restore_completed(item);
+   if (!completion_orders.insert(restored.order).second || restored.order<=previous_order)
+    throw std::invalid_argument("unordered or duplicate BPMN compensation completion order");
+   previous_order=restored.order;
+   loaded.completed_activities.push_back(restored);
+  }
+  for (const auto& [id,run] : saved.compensation_runs) {
+   const auto event=model.node_ids.find(run.event);
+   if (id!=run.activation || id<2 || id>=loaded.next || event==model.node_ids.end() ||
+       model.nodes[event->second].kind!=Kind::compensate_throw || run.scope!=0)
+    throw std::invalid_argument("invalid active BPMN compensation run");
+   State::CompensationRun restored{event->second,run.scope,run.activation,{},std::nullopt};
+   previous_order=0;
+   for (const auto& item : run.pending) {
+    auto completed=restore_completed(item);
+    if (!completion_orders.insert(completed.order).second || completed.order<=previous_order)
+     throw std::invalid_argument("unordered or duplicate pending BPMN compensation order");
+    previous_order=completed.order;
+    restored.pending.push_back(completed);
+   }
+   if (run.active) {
+    auto active=restore_completed(*run.active);
+    if (!completion_orders.insert(active.order).second || active.order<=previous_order)
+     throw std::invalid_argument("invalid active completed activity in BPMN compensation checkpoint");
+    restored.active=active;
+   }
+   loaded.compensation_runs.emplace(id,std::move(restored));
+  }
+  for (const auto& [activation,run] : saved.compensation_work) {
+   if (activation<2 || activation>=loaded.next || !loaded.compensation_runs.count(run) ||
+       !loaded.compensation_work.emplace(activation,run).second)
+    throw std::invalid_argument("invalid active compensation handler in BPMN checkpoint");
+  }
+  std::map<std::uint64_t,std::size_t> active_handlers;
+  for (const auto& [activation,run] : loaded.compensation_work) { (void)activation; ++active_handlers[run]; }
+  if (loaded.compensation_runs.size()!=loaded.compensation_work.size() ||
+      std::any_of(loaded.compensation_runs.begin(),loaded.compensation_runs.end(),[&](const auto& run) {
+       return active_handlers[run.first]!=1;
+      }))
+   throw std::invalid_argument("incomplete active BPMN compensation run in checkpoint");
   auto live = saved.work.size();
   auto& root = loaded.scopes.at(0);
   restore_marking(root,saved.tokens,saved.resetting,live);
@@ -1400,10 +1569,12 @@ struct Execution::Impl {
    if (activation < 2 || activation >= loaded.next || at == model.node_ids.end())
     throw std::invalid_argument("invalid work activation in BPMN checkpoint");
    const auto& node = model.nodes[at->second];
+   const bool compensation_pending=loaded.compensation_work.count(activation)!=0;
    if (!in_scope(loaded,work.scope,activation,node) ||
        (!external(node.kind) && node.kind != Kind::subprocess && node.kind != Kind::call) ||
        ((node.kind == Kind::subprocess || node.kind == Kind::call) && !saved.scopes.count(activation)) ||
        (work.awaiting_reply && node.kind != Kind::choreography_task) ||
+       (compensation_pending != node.compensation_handler) ||
        ((!node.loop_condition.empty() || node.multi_instance_cardinality.has_value()) != (work.loop_counter != 0)) ||
        work.loop_counter > max_loop_iterations ||
        (node.loop_maximum && work.loop_counter > *node.loop_maximum) ||
@@ -1439,13 +1610,19 @@ struct Execution::Impl {
         !listeners[work.attached_to].insert(at->second).second)
      throw std::invalid_argument("invalid BPMN boundary attachment in checkpoint");
    } else {
-    const auto origin = model.flows[node.incoming.front()].source;
-    const bool racing = model.nodes[origin].kind == Kind::event_based;
-    if (work.attached_to || racing != (work.race != 0) || (racing &&
-        (work.race >= activation || !loaded.races.count(work.race) || loaded.races.at(work.race).node != origin ||
-         loaded.races.at(work.race).scope != work.scope ||
-         !alternatives[work.race].insert(at->second).second)))
-     throw std::invalid_argument("invalid pending event alternative in BPMN checkpoint");
+    if (compensation_pending) {
+     if (work.attached_to || work.race || work.scope!=0 || !model.nodes[at->second].compensation_handler)
+      throw std::invalid_argument("invalid pending BPMN compensation handler");
+    } else {
+     if (node.incoming.empty()) throw std::invalid_argument("pending BPMN work has no incoming flow");
+     const auto origin = model.flows[node.incoming.front()].source;
+     const bool racing = model.nodes[origin].kind == Kind::event_based;
+     if (work.attached_to || racing != (work.race != 0) || (racing &&
+         (work.race >= activation || !loaded.races.count(work.race) || loaded.races.at(work.race).node != origin ||
+          loaded.races.at(work.race).scope != work.scope ||
+          !alternatives[work.race].insert(at->second).second)))
+      throw std::invalid_argument("invalid pending event alternative in BPMN checkpoint");
+    }
    }
    loaded.work.emplace(activation,std::move(pending));
   }
@@ -1455,8 +1632,26 @@ struct Execution::Impl {
   for (const auto& [activation,work] : loaded.work) {
    const auto found = listeners.find(activation);
    const auto armed = found == listeners.end() ? 0u : found->second.size();
-   if (armed+work.fired_boundary_timers.size() != model.nodes[work.node].boundaries.size())
+   const auto expected_listeners=std::count_if(model.nodes[work.node].boundaries.begin(),
+      model.nodes[work.node].boundaries.end(),[&](std::size_t boundary) {
+       return !model.nodes[boundary].compensation_boundary;
+      });
+   if (armed+work.fired_boundary_timers.size() != expected_listeners)
     throw std::invalid_argument("incomplete BPMN boundary activity in checkpoint");
+  }
+  for (const auto& [activation,run] : loaded.compensation_work) {
+   const auto active=loaded.work.find(activation);
+   const auto active_run=loaded.compensation_runs.find(run);
+   if (active==loaded.work.end() || active_run==loaded.compensation_runs.end() ||
+       !model.nodes[active->second.node].compensation_handler || !active_run->second.active ||
+       active_run->second.active->handler!=active->second.node)
+    throw std::invalid_argument("active compensation run has no matching handler work in checkpoint");
+  }
+  for (const auto& [id,run] : loaded.compensation_runs) {
+   (void)id;
+   if (run.active && std::none_of(loaded.compensation_work.begin(),loaded.compensation_work.end(),
+       [&](const auto& entry) { return entry.second==run.activation; }))
+    throw std::invalid_argument("active completed activity has no matching compensation handler work");
   }
   if (next_enabled(loaded) || completed_scope(loaded))
    throw std::invalid_argument("BPMN checkpoint has enabled internal work");
@@ -1512,6 +1707,10 @@ struct Execution::Impl {
    if (delays_join(marking,index,{token.first},consumed)) return false;
   for (const auto& [activation,work] : current.work)
    if (work.scope == scope && delays_join(marking,index,model.nodes[work.node].outgoing,consumed)) return false;
+  for (const auto& [activation,run] : current.compensation_runs) {
+   (void)activation;
+   if (run.scope == scope && delays_join(marking,index,model.nodes[run.event].outgoing,consumed)) return false;
+  }
   return true;
  }
 
@@ -1524,7 +1723,7 @@ struct Execution::Impl {
 
  bool enabled(const State& current, std::uint64_t scope, std::size_t index) const {
   const auto& node = model.nodes[index];
-  if (node.kind == Kind::start || node.kind == Kind::boundary) return false;
+  if (node.kind == Kind::start || node.kind == Kind::boundary || node.compensation_handler) return false;
   const auto& marking = current.scopes.at(scope).marking;
   const auto has_token = [&](std::size_t edge) { return marking.count(edge) != 0; };
   if (node.kind == Kind::parallel)
@@ -1618,8 +1817,47 @@ struct Execution::Impl {
 
  void arm_boundary(State& current, std::vector<TraceEvent>& trace, std::size_t index,
                    std::uint64_t owner, Instant effective) const {
+  if (model.nodes[index].compensation_boundary) return;
   const auto activation = begin(current,trace,model.nodes[index]);
   arm(current,trace,index,activation,current.work.at(owner).scope,effective,0,owner);
+ }
+
+ void start_compensation(State& current, std::vector<TraceEvent>& trace, std::uint64_t run_id) const {
+  auto& run=current.compensation_runs.at(run_id);
+  if (run.pending.empty()) {
+   if (run.active) throw std::logic_error("compensation run completed with an active handler");
+   const auto event=run.event;
+   const auto scope=run.scope;
+   current.compensation_runs.erase(run_id);
+   const auto& node=model.nodes[event];
+   trace.push_back({"compensation.complete",node.id,run_id});
+   leave(current,trace,node,run_id,scope);
+   return;
+  }
+  const auto item=run.pending.back();
+  run.pending.pop_back();
+  run.active=item;
+  const auto& handler=model.nodes[item.handler];
+  const auto activation=begin(current,trace,handler);
+  current.work.emplace(activation,Pending{item.handler,{},0,{},0,{},item.scope,false,0});
+  current.compensation_work.emplace(activation,run_id);
+  trace.push_back({"compensation.execute",model.nodes[item.activity].id,activation});
+  trace.push_back({"activity.wait",handler.id,activation});
+ }
+
+ void begin_compensation(State& current, std::vector<TraceEvent>& trace, std::size_t event,
+                        std::uint64_t activation, std::uint64_t scope) const {
+  State::CompensationRun run{event,scope,activation,{},std::nullopt};
+  std::sort(current.completed_activities.begin(),current.completed_activities.end(),
+            [](const auto& a,const auto& b) { return a.order < b.order; });
+  for (const auto& completed : current.completed_activities)
+   if (completed.scope == scope) run.pending.push_back(completed);
+  current.completed_activities.erase(std::remove_if(current.completed_activities.begin(),
+    current.completed_activities.end(),[&](const auto& completed) { return completed.scope == scope; }),
+    current.completed_activities.end());
+  current.compensation_runs.emplace(activation,std::move(run));
+  trace.push_back({"compensation.start",model.nodes[event].id,activation});
+  start_compensation(current,trace,activation);
  }
 
  void discard(std::vector<TraceEvent>& trace, std::uint64_t activation, const Pending& pending) const {
@@ -1703,6 +1941,10 @@ struct Execution::Impl {
     trace.push_back({"flow.take",flow.id,activation});
     enter(current,trace,flow.target,effective,scope,activation);
    }
+   return;
+  }
+  if (node.kind == Kind::compensate_throw) {
+   begin_compensation(current,trace,index,activation,scope);
    return;
   }
   if (node.kind == Kind::signal_throw || node.kind == Kind::escalation_throw) {
@@ -1959,6 +2201,17 @@ ExecutionStep Execution::complete(std::uint64_t activation, const Values& output
  if (work == next.work.end()) throw std::invalid_argument("unknown or completed BPMN activation");
  const auto node_index = work->second.node;
  const auto& node = impl_->model.nodes[node_index];
+ if (const auto compensation=next.compensation_work.find(activation); compensation!=next.compensation_work.end()) {
+  if (!output.empty()) throw std::invalid_argument("compensation handlers in this profile have no output ports");
+  const auto run=compensation->second;
+  next.compensation_runs.at(run).active.reset();
+  next.compensation_work.erase(compensation);
+  next.work.erase(activation);
+  std::vector<TraceEvent> trace{{"activity.end",node.id,activation},
+                                {"compensation.handler.complete",node.id,activation}};
+  impl_->start_compensation(next,trace,run);
+  return impl_->settle(std::move(next),std::move(trace),effective);
+ }
  if (!external(node.kind)) throw std::invalid_argument("BPMN subprocess completes through its internal flow");
  if (work->second.due) throw std::invalid_argument("timer activation requires fire");
  if (!node.trigger.empty()) throw std::invalid_argument("use the expected trigger for " + node.id);
@@ -2010,6 +2263,13 @@ ExecutionStep Execution::complete(std::uint64_t activation, const Values& output
  }
  if (!node.boundaries.empty()) impl_->withdraw_boundaries(next,trace,activation);
  next.work.erase(work);
+ if (node.compensation_target && !node.compensation_handler) {
+  if (next.completed_activities.size()>=max_live)
+   throw std::invalid_argument("BPMN compensation completion stack exceeded its limit");
+  if (next.next_completion_order == std::numeric_limits<std::uint64_t>::max())
+   throw std::overflow_error("BPMN compensation completion order exhausted");
+  next.completed_activities.push_back({node_index,*node.compensation_target,scope,next.next_completion_order++});
+ }
  trace.push_back({"activity.end",node.id,activation});
  impl_->leave(next,trace,node,activation,scope);
  return impl_->settle(std::move(next),std::move(trace),effective);

@@ -101,8 +101,20 @@ struct CheckpointRace {
  std::uint64_t scope = 0;
 };
 
+struct CheckpointCompletedActivity {
+ std::string activity, handler;
+ std::uint64_t scope = 0, order = 0;
+};
+
+struct CheckpointCompensationRun {
+ std::string event;
+ std::uint64_t scope = 0, activation = 0;
+ std::vector<CheckpointCompletedActivity> pending;
+ std::optional<CheckpointCompletedActivity> active;
+};
+
 struct Checkpoint {
- std::uint32_t format = 1;
+ std::uint32_t format = 3;
  std::string program;
  bool started = false;
  std::uint64_t next_activation = 1;
@@ -112,6 +124,10 @@ struct Checkpoint {
  std::map<std::string,std::vector<std::string>> resetting;
  std::map<std::uint64_t,CheckpointRace> races;
  std::map<std::uint64_t,SubprocessScope> scopes;
+ std::vector<CheckpointCompletedActivity> completed_activities;
+ std::map<std::uint64_t,CheckpointCompensationRun> compensation_runs;
+ std::map<std::uint64_t,std::uint64_t> compensation_work;
+ std::uint64_t next_completion_order = 1;
  bool terminated = false;
 };
 
