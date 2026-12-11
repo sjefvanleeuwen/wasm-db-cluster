@@ -1498,6 +1498,8 @@ def verify_datatype_in(request, write, draft, publish):
     ])["revision"]
     assert report(valid, 15)["conforms"] and not report(valid, 5)["conforms"]
 
+    # Keep one atomic command below the 512-byte Raft payload ceiling. The
+    # list violation needs only label; typed numeric write paths are checked below.
     rejected_batch = write("ontologyGraphWrite", 409, **{**graph, "dataRevision": valid, "from": 20, "to": 30},
         edits=[
             ["create", "order", "in-batch-good", {"label": "pending"}],
@@ -1507,6 +1509,16 @@ def verify_datatype_in(request, write, draft, publish):
     for key in ("in-batch-good", "in-batch-invalid-string"):
         assert request({"op": "query", "at": 25, "plan": {"op": "scan", "table": table, "key": key}})["rows"] == []
     assert report(valid, 25)["conforms"]
+
+    for key, field, kind, value in (
+        ("in-invalid-decimal-write", "score", "decimal", "0.30"),
+        ("in-invalid-integer-write", "sequence", "bigint", "5"),
+    ):
+        rejected_typed = write("ontologyGraphWrite", 409,
+            **{**graph, "dataRevision": valid, "from": 30, "to": 40},
+            edits=[["create", "order", key, {field: scalar(kind, value)}]])
+        assert rejected_typed["outcome"] == "rejected: ontology graph constraint"
+        assert request({"op": "query", "at": 35, "plan": {"op": "scan", "table": table, "key": key}})["rows"] == []
     print("PASS: typed datatype-property sh:in exact RDF terms, lexical preservation, RDF round trip, snapshots and atomic writes")
 
 def verify_numeric_bounds(request, write, draft, publish):
