@@ -1596,12 +1596,12 @@ test('author a collaboration, enforce flow constraints and exchange it with an i
   await page.locator('[name="label"]').fill('Send purchase order');
   await page.getByRole('button', { name: 'Apply changes' }).click();
   await addElement(page, 'endEvent', 'Process_1');
-  const authoredEndOutline = await page.locator('[data-bpmn-id="endEvent_1"] .shape').evaluate(shape => ({
-    type: shape.tagName.toLowerCase(), strokeWidth: getComputedStyle(shape).strokeWidth, fill: getComputedStyle(shape).fill
-  }));
   await addElement(page, 'serviceTask', 'Process_2');
   await page.locator('[name="label"]').fill('Accept order');
   await page.getByRole('button', { name: 'Apply changes' }).click();
+  const authoredEndOutline = await page.locator('[data-bpmn-id="endEvent_1"] .shape').evaluate(shape => ({
+    type: shape.tagName.toLowerCase(), strokeWidth: getComputedStyle(shape).strokeWidth, fill: getComputedStyle(shape).fill
+  }));
   await addElement(page, 'parallelGateway', 'Process_2');
   await addElement(page, 'task', 'Process_2');
   await page.getByText('Connect elements', { exact: true }).click();
