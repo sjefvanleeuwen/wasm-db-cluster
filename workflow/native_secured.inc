@@ -795,12 +795,6 @@ static J migration_preview(Db& db,const J& query,const native_domain::Policy& po
   if(state.is_null())return nullptr;
   const auto visible=policy.read("WorkflowCase",state,false);
   if(!migration_visible_case(visible))return nullptr;
-  if(visible.at("definition")!=query.at("definition")||visible.at("version")!=query.at("fromVersion")||
-     visible.at("instanceRevision")!=query.at("expectedInstanceRevision")||
-     visible.at("dataRevision")!=query.at("expectedDataRevision"))
-   return {{"kind","workflow-migration-preview"},{"ready",false},{"code","stale-case-checkpoint"}};
-  if(visible.at("terminal").get<bool>())
-   return {{"kind","workflow-migration-preview"},{"ready",false},{"code","case-terminal"}};
   const J from_scope={{"tenant",query.at("tenant")},{"definition",query.at("definition")},{"version",query.at("fromVersion")}};
   const J to_scope={{"tenant",query.at("tenant")},{"definition",query.at("definition")},{"version",query.at("toVersion")}};
   const auto source=publication(db,from_scope,data_revision),target=publication(db,to_scope,data_revision);
@@ -812,6 +806,12 @@ static J migration_preview(Db& db,const J& query,const native_domain::Policy& po
   if(old_model.at("tenant")!=tenant||new_model.at("tenant")!=tenant||
      old_model.at("definition")!=query.at("definition")||new_model.at("definition")!=query.at("definition")||
      old_model.at("version")!=query.at("fromVersion")||new_model.at("version")!=query.at("toVersion"))return nullptr;
+  if(visible.at("definition")!=query.at("definition")||visible.at("version")!=query.at("fromVersion")||
+     visible.at("instanceRevision")!=query.at("expectedInstanceRevision")||
+     visible.at("dataRevision")!=query.at("expectedDataRevision"))
+   return {{"kind","workflow-migration-preview"},{"ready",false},{"code","stale-case-checkpoint"}};
+  if(visible.at("terminal").get<bool>())
+   return {{"kind","workflow-migration-preview"},{"ready",false},{"code","case-terminal"}};
   auto supported=[](const J& model){return model.value("format",std::string())==bundle::format&&
    model.at("profile").is_object()&&model.at("profile").value("bpmn",std::string())=="linear-event-graph-v1"&&
    !model.contains("program");};
