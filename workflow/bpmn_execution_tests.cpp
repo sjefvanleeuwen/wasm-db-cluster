@@ -73,6 +73,11 @@ void compensation_lifo(const std::filesystem::path& fixture) {
  step=execution.snapshot();
  check(step.status==Status::waiting && step.work[0].element=="book",
        "checkpoint restore preserves forward work waiting before compensation is armed");
+ auto format2=checkpoint_json::encode(execution.checkpoint());
+ format2["format"]=2;
+ const auto decoded_format2=checkpoint_json::decode(format2);
+ check(decoded_format2.format==2 && Execution::restore(program,decoded_format2).snapshot().work[0].element=="book",
+       "format-2 checkpoint compensation fields remain readable after adding format 3");
  step=execution.complete(step.work[0].activation);
  check(step.work.size()==1 && step.work[0].element=="ship",
        "first completed activity is retained while process continues");

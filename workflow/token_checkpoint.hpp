@@ -193,7 +193,7 @@ inline Checkpoint decode(const Json& json) {
    throw std::invalid_argument("invalid BPMN checkpoint event race");
  }
  saved.data = values(json.at("data"));
- if (format==2) {
+ if (format>=2) {
   saved.next_completion_order=unsigned_number(json.at("nextCompletionOrder"));
   const auto& completed=json.at("completedActivities");
   const auto& runs=json.at("compensationRuns");
