@@ -462,6 +462,9 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     oversized_rules = {**candidate_args, 'candidateRules': [
         {'when': {'risk': str(index)}, 'result': 'approve'} for index in range(65)]}
     request(oversized_rules, status=400)
+    oversized_table = {**candidate_args, 'candidateRules': [
+        {'when': {'risk': 'x' * 240}, 'result': 'approve'} for _ in range(20)]}
+    request(oversized_table, status=400)
     request(candidate_args, outside, 403)
     current_state = request({'op': 'workflowState', 'tenant': 'A', 'instance': decision_scope['instance']})
     request({**preview_args, 'selectedRevision': current_state['asOfRevision'] + 1000000}, status=400)
