@@ -29,6 +29,11 @@ constexpr std::size_t max_call_targets = 8;
 enum class Kind { start, end, task, work, subprocess, call, catch_event, boundary, receive, signal_throw, escalation_throw, choreography_task,
                   exclusive, parallel, inclusive, event_based, complex };
 enum class Trigger { message, signal, escalation };
+
+struct SharedEventDefinition {
+ Trigger type;
+ std::string trigger;
+};
 enum class ScalarType { boolean, number, string, decimal, integer, date_time };
 
 struct Binding {
@@ -83,6 +88,7 @@ struct Process {
  std::map<std::string,DataReference> data_refs;
  std::map<std::string,ScalarType> item_definitions;
  std::map<std::string,Trigger> triggers;
+ std::map<std::string,SharedEventDefinition> event_definitions;
  std::map<std::string,std::vector<Binding>> message_keys;
  std::map<std::size_t,ScopeDefinition> scopes;
 };
@@ -442,6 +448,25 @@ std::string trigger_reference(xmlNode* node, const Process& process, Trigger typ
  return id;
 }
 
+std::optional<SharedEventDefinition> event_definition(xmlNode* node, const Process& process) {
+ if (is(node,"eventDefinitionRef")) {
+  if (!elements(node).empty()) reject(node,"eventDefinitionRef must contain one local reference");
+  const auto id=local_reference(node,trim(xml::content(node)));
+  const auto found=process.event_definitions.find(id);
+  if (found==process.event_definitions.end())
+   reject(node,"eventDefinitionRef must resolve to a supported local shared Signal Event Definition");
+  return found->second;
+ }
+ const bool message=is(node,"messageEventDefinition");
+ const bool signal=is(node,"signalEventDefinition");
+ const bool escalation=is(node,"escalationEventDefinition");
+ if (!message && !signal && !escalation) return std::nullopt;
+ if (!elements(node).empty() || !attr(node,"operationRef").empty())
+  reject(node,"trigger definitions cannot contain payload or nested metadata");
+ const auto type=message ? Trigger::message : signal ? Trigger::signal : Trigger::escalation;
+ return SharedEventDefinition{type,trigger_reference(node,process,type)};
+}
+
 std::optional<ScalarType> item_type(const Process& process, xmlNode* owner, const std::string& reference) {
  if (reference.empty()) return std::nullopt;
  const auto id = local_reference(owner,reference);
@@ -632,15 +657,13 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
    continue;
   }
   if (node.kind == Kind::signal_throw) {
-   const bool signal = is(child,"signalEventDefinition");
-   const bool escalation = is(child,"escalationEventDefinition");
-   if (!node.trigger.empty() || (!signal && !escalation))
+   const auto definition=event_definition(child,process);
+   if (!node.trigger.empty() || !definition ||
+       (definition->type!=Trigger::signal && definition->type!=Trigger::escalation))
     reject(child,"intermediate throw events support exactly one Signal or Escalation Event Definition");
-   if (!elements(child).empty() || !attr(child,"operationRef").empty())
-    reject(child,"Signal and Escalation Event Definitions cannot contain payload or nested metadata");
-   node.trigger_type = signal ? Trigger::signal : Trigger::escalation;
-   node.trigger = trigger_reference(child,process,*node.trigger_type);
-   if (escalation) node.kind = Kind::escalation_throw;
+   node.trigger_type=definition->type;
+   node.trigger=definition->trigger;
+   if (definition->type==Trigger::escalation) node.kind=Kind::escalation_throw;
    continue;
   }
   if (catches && node.trigger.empty() && !node.duration &&
@@ -650,14 +673,13 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
   }
   if (catches && node.trigger.empty() && !node.duration &&
       (is(child,"messageEventDefinition") || is(child,"signalEventDefinition") ||
-       is(child,"escalationEventDefinition"))) {
-   if (is(child,"escalationEventDefinition") && node.kind != Kind::boundary)
+       is(child,"escalationEventDefinition") || is(child,"eventDefinitionRef"))) {
+   const auto definition=event_definition(child,process);
+   if (!definition) reject(child,"event definition reference is unsupported");
+   if (definition->type==Trigger::escalation && node.kind!=Kind::boundary)
     reject(child,"Escalation Catch is supported only as a Boundary Event in this profile");
-   if (!elements(child).empty() || !attr(child,"operationRef").empty())
-    reject(child,"trigger definitions cannot contain payload or nested metadata");
-   node.trigger_type = is(child,"messageEventDefinition") ? Trigger::message :
-    is(child,"signalEventDefinition") ? Trigger::signal : Trigger::escalation;
-   node.trigger = trigger_reference(child,process,*node.trigger_type);
+   node.trigger_type=definition->type;
+   node.trigger=definition->trigger;
    continue;
   }
   if (is(child,"standardLoopCharacteristics")) {
@@ -886,6 +908,7 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
  auto* definitions = xmlDocGetRootElement(doc.get());
  xmlNode *process = nullptr, *collaboration = nullptr, *subscription = nullptr;
  std::map<std::string,xmlNode*> properties;
+ std::map<std::string,std::pair<xmlNode*,std::string>> shared_signal_nodes;
  std::map<std::string,xmlNode*> process_definitions;
  std::set<std::string> global_task_ids;
  Process result;
@@ -934,8 +957,22 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
        std::any_of(result.triggers.begin(),result.triggers.end(),[](const auto& entry) {
         return entry.second == Trigger::escalation;
        })) reject(child,"only one local Escalation definition is supported");
-   result.triggers.emplace(required_id(child),type);
+   if (!result.triggers.emplace(required_id(child),type).second)
+    reject(child,"duplicate local trigger definition ID");
+  } else if (is(child,"signalEventDefinition")) {
+   if (!elements(child).empty() || !attr(child,"operationRef").empty())
+    reject(child,"shared Signal Event Definition cannot contain payload or nested metadata");
+   const auto id=required_id(child);
+   if (!shared_signal_nodes.emplace(id,std::make_pair(child,attr(child,"signalRef"))).second)
+    reject(child,"duplicate shared event definition ID");
   } else if (!in_ns(child,diagram_ns)) reject(child,"unsupported execution definition");
+ }
+ for (const auto& [id,definition] : shared_signal_nodes) {
+  const auto signal=local_reference(definition.first,definition.second);
+  const auto found=result.triggers.find(signal);
+  if (found==result.triggers.end() || found->second!=Trigger::signal)
+   reject(definition.first,"shared Signal Event Definition must reference a local Signal");
+  result.event_definitions.emplace(id,SharedEventDefinition{Trigger::signal,signal});
  }
  if (!process) reject(definitions,"one executable process or choreography is required");
  const bool choreography = is(process,"choreography");
