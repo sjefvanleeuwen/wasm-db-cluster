@@ -424,6 +424,35 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert preview['preview']['selectedRevision'] == source_evidence['selectedRevision']
     assert preview['preview']['inputEvidence']['risk']['entityKey'] == 'order-1'
     assert request(preview_args) == preview
+
+    # Compare an uncommitted candidate table with the pinned table using the
+    # same authorized event, ontology property, valid time and selected revision.
+    candidate_rules = [
+        {'when': {'risk': 'low'}, 'result': 'approve'},
+        {'when': {'risk': 'high'}, 'result': 'approve'},
+    ]
+    candidate_args = {**preview_args, 'op': 'workflowDecisionCandidatePreview',
+                      'candidateRules': candidate_rules}
+    candidate_preview = request(candidate_args)
+    assert candidate_preview['kind'] == 'candidate-rule-preview'
+    assert candidate_preview['recorded'] == preview['recorded']
+    assert candidate_preview['selectedRevision'] == source_evidence['selectedRevision']
+    assert candidate_preview['baseline']['event'] == 'manual'
+    assert candidate_preview['baseline']['nextStep'] == 'ManualReview'
+    assert candidate_preview['candidate']['event'] == 'approve'
+    assert candidate_preview['candidate']['nextStep'] == 'Approved'
+    assert candidate_preview['candidate']['ruleSource'] == 'candidate'
+    assert candidate_preview['candidate']['hitPolicy'] == 'unique'
+    assert candidate_preview['candidate']['candidateRules'] == candidate_rules
+    assert candidate_preview['comparison'] == {'outcomeChanged': False, 'eventChanged': True}
+    assert request(candidate_args) == candidate_preview
+    unknown_condition = {**candidate_args, 'candidateRules': [
+        {'when': {'not-an-input': 'high'}, 'result': 'approve'}]}
+    request(unknown_condition, status=404)
+    oversized_rules = {**candidate_args, 'candidateRules': [
+        {'when': {'risk': str(index)}, 'result': 'approve'} for index in range(65)]}
+    request(oversized_rules, status=400)
+    request(candidate_args, outside, 403)
     current_state = request({'op': 'workflowState', 'tenant': 'A', 'instance': decision_scope['instance']})
     request({**preview_args, 'selectedRevision': current_state['asOfRevision'] + 1000000}, status=400)
     missing_preview = request({**preview_args, 'selectedRevision': 0}, status=404)
