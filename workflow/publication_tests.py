@@ -314,7 +314,7 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         'source': {'entry': 'risk.bpmn', 'files': {'risk.bpmn': base64.b64encode(decision_xml).decode()}},
         'bindings': {'ontology': {'catalog': 'procurement', 'version': 'v1'}, 'tasks': [{
             'element': 'Eligibility',
-            'inputs': {'risk': {'property': 'risk', 'type': 'string'}},
+            'inputs': {'risk': {'property': 'risk', 'type': 'string', 'sourceOperation': {'operation': 'risk-source', 'version': 'v1'}}},
             'outputs': {'decisionResult': {'property': 'decision-result', 'type': 'string'}},
             'operation': {'id': 'decision-table-exact-match-v1', 'hitPolicy': 'unique', 'result': 'decisionResult',
                 'rules': [{'when': {'risk': 'low'}, 'result': 'approve'},
@@ -331,23 +331,55 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert rejected_operation.get('outcome') == 'workflow-invalid' and \
            rejected_operation.get('diagnostic') == 'binding-manifest-invalid', rejected_operation
     decision_deploy = candidate(decision_package, 'risk-review-v1', deploy_status=200)
+    decision_definition = request({'op': 'workflowDefinition', 'tenant': 'A', 'definition': 'RiskReview', 'version': 'v1'})
+    risk_source_pin = decision_definition['bindings']['tasks'][0]['inputs']['risk']['sourceOperation']
+    assert risk_source_pin['operation'] == 'risk-source' and risk_source_pin['version'] == 'v1'
+    assert risk_source_pin['registryRevision'] == registered_operation['revision']
+    assert risk_source_pin['publicationRevision'] == catalog_published['publicationRevision']
+    assert risk_source_pin['schemaRevision'] == schema_applied['schemaRevision']
+    assert risk_source_pin['evaluator'] == 'raftdb-ontology-property-v1'
     decision_scope = {'tenant': 'A', 'definition': 'RiskReview', 'version': 'v1', 'instance': 'risk-order-1'}
     request({'op': 'workflowStart', **decision_scope, 'at': 200, 'ik': 'decision-start'})
+    for entity, risk, key in (('order-1', 'high', 'decision-source-high'), ('order-2', 'medium', 'decision-source-medium')):
+        request({'op': 'secWrite', 'ik': key, 'changes': [{
+            'op': 'set', 'table': order_binding['relation'], 'key': entity, 'from': 0,
+            'value': {'tenant': 'A', risk_field: risk},
+        }]})
     request({'op': 'workflowSignal', **decision_scope, 'at': 201, 'event': 'enter',
              'expected': 1, 'ik': 'decision-enter'})
     decision_command = {'op': 'workflowDecision', **decision_scope, 'at': 202, 'expected': 2,
-                        'values': {'risk': 'high'}, 'ik': 'decision-high'}
+                        'values': {'risk': {'entity': 'order-1'}}, 'ik': 'decision-high'}
     denied = request(decision_command, colleague, 403)
     assert denied.get('outcome') == 'rejected: authorization denied' and 'decision' not in denied
-    no_match = request({**decision_command, 'values': {'risk': 'medium'}, 'ik': 'decision-no-match'}, status=409)
+    no_match = request({**decision_command, 'values': {'risk': {'entity': 'order-2'}}, 'ik': 'decision-no-match'}, status=409)
     assert no_match['outcome'] == 'workflow-invalid'
+    missing_value = request({**decision_command, 'values': {'risk': {'entity': 'order-missing'}},
+                             'ik': 'decision-source-missing'}, status=409)
+    assert missing_value['outcome'] == 'workflow-invalid'
+    malformed_multi = request({**decision_command, 'values': {'risk': {'entity': ['order-1', 'order-2']}},
+                               'ik': 'decision-source-multiple'}, status=400)
+    assert 'outcome' not in malformed_multi
+    for action in ('read', 'history'):
+        submit('secPolicy', actor='root', key=f'workflow-property-mask-{action}', value={
+            'effect': 'deny', 'action': action, 'subject': 'alice',
+            'table': order_binding['relation'], 'columns': [risk_field]})
+    masked_value = request({**decision_command, 'ik': 'decision-source-masked'}, status=409)
+    assert masked_value['outcome'] == 'workflow-invalid'
+    for action in ('read', 'history'):
+        submit('secPolicy', actor='root', key=f'workflow-property-mask-{action}', value=None)
     unchanged = request({'op': 'workflowState', 'tenant': 'A', 'instance': decision_scope['instance']})['state']
     assert unchanged['state'] == 'Eligibility' and unchanged['instanceRevision'] == 2, unchanged
     decided = request(decision_command)
     assert decided['outcome'] == 'applied' and decided['decision']['event'] == 'manual'
     assert decided['decision']['outputs'] == {'decisionResult': 'manual'}
     assert decided['decision']['tableSource'] == 'workflow-definition'
-    assert decided['decision']['inputSource'] == 'caller'
+    assert decided['decision']['inputSource'] == 'ontology-property'
+    assert decided['decision']['inputs'] == {'risk': 'high'}
+    assert decided['decision']['evaluator'] == 'raftdb-ontology-property-v1'
+    source_evidence = decided['decision']['inputEvidence']['risk']
+    assert source_evidence['entityKey'] == 'order-1' and source_evidence['field'] == risk_field
+    assert source_evidence['recordingRevision'] < decided['revision']
+    assert source_evidence['operationRevision'] == registered_operation['revision']
     assert decided['decision']['definition']['publicationRevision'] == decision_deploy['publicationRevision']
     assert request(decision_command) == decided
     decision_state = request({'op': 'workflowState', 'tenant': 'A', 'instance': decision_scope['instance']})['state']
