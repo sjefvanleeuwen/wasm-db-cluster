@@ -7,6 +7,7 @@ This MCP server uses standard input and output and connects to the HTTPS RaftDB 
 | `read_workflow_state` | Read one workflow case through the authenticated gateway, with optional valid-time and recording-revision coordinates. Returns only the gateway-visible case state and observed database revision; it does not expose workflow actions or decision evidence. |
 | `read_task` | Read the visible active task, observed checkpoint freshness and signal options. Historical or stale observations and callers without case write or definition read access receive no actions. |
 | `explain_decision` | Reproduce one exact-match workflow decision from its recorded inputs and immutable pinned decision table, with current case, history, definition and ontology authorization. |
+| `preview_decision` | Preview a pinned exact-match decision using one ontology-property value at a selected recording revision and recorded valid time. Requires current case, history, workflow-definition, ontology-operation and source-property permissions; returns matched/no-match with source coordinates and performs no workflow transition. |
 | `read_fact` | Read one entity key under a published ontology and adopted schema. Fields use stable property IDs. |
 | `read_history` | Read the visible portions of a half-open validity interval at one recording revision. |
 | `traverse` | Follow a named relationship in either direction and return authorized assertion sources and recording revisions. |
