@@ -1353,7 +1353,7 @@ test('MIWG A.1.0 labels, bounds, and a route round-trip between two Chromium ren
   assert.equal(await route.locator('.edge').getAttribute('points'), `220,351 ${bend.join(',')} 258,351`);
 });
 
-test('author a Call Activity for a global user task in an imported BPMN document', async t => {
+test('author Call Activities for imported global task types', async t => {
   const page = await openEditor(t, true);
   const fixtures = path.resolve(__dirname, '../fixtures/call-target');
   await page.locator('#open-folder').setInputFiles(fixtures);
@@ -1367,9 +1367,22 @@ test('author a Call Activity for a global user task in an imported BPMN document
   await page.locator('[name="called-element"]').fill('review:reviewTask');
   await page.getByRole('button', { name: 'Apply changes' }).click();
 
+  const importedCalls = [
+    ['callActivity_2', 'review:manualTask'],
+    ['callActivity_3', 'review:businessRuleTask']
+  ];
+  for (const [id, target] of importedCalls) {
+    await addElement(page, 'callActivity', 'caller');
+    await page.locator('[name="called-element"]').fill(target);
+    await page.getByRole('button', { name: 'Apply changes' }).click();
+    assert.ok(await page.locator(`[data-bpmn-id="${id}"]`).count(), `missing call activity ${id}`);
+  }
+
   await page.getByText('Connect elements', { exact: true }).click();
   await connect(page, 'sequenceFlow', 'start', 'callActivity_1');
-  await connect(page, 'sequenceFlow', 'callActivity_1', 'end');
+  await connect(page, 'sequenceFlow', 'callActivity_1', 'callActivity_2');
+  await connect(page, 'sequenceFlow', 'callActivity_2', 'callActivity_3');
+  await connect(page, 'sequenceFlow', 'callActivity_3', 'end');
   await page.getByRole('button', { name: 'Export folder' }).click();
   await page.getByRole('status').filter({ hasText: 'Exported 2 BPMN documents.' }).waitFor();
 
@@ -1383,6 +1396,8 @@ test('author a Call Activity for a global user task in an imported BPMN document
     };
   });
   assert.match(exported.caller, /calledElement="review:reviewTask"/);
+  assert.match(exported.caller, /calledElement="review:manualTask"/);
+  assert.match(exported.caller, /calledElement="review:businessRuleTask"/);
   assert.match(exported.caller, /location="library\/tasks.bpmn"/);
   assert.equal(exported.library, await fs.readFile(path.join(fixtures, 'library', 'tasks.bpmn'), 'utf8'));
 
@@ -1393,14 +1408,21 @@ test('author a Call Activity for a global user task in an imported BPMN document
     try {
       const { warnings } = await viewer.importXML(xml);
       const process = viewer.getDefinitions().rootElements.find(element => element.$type === 'bpmn:Process');
-      const call = process.flowElements.find(element => element.id === 'callActivity_1');
+      const calls = process.flowElements.filter(element => element.$type === 'bpmn:CallActivity')
+        .map(element => [element.id, element.calledElement]);
       const reopened = await viewer.saveXML();
-      return { warnings: warnings.map(warning => warning.message), calledElement: call.calledElement, xml: reopened.xml };
+      return { warnings: warnings.map(warning => warning.message), calls, xml: reopened.xml };
     } finally { viewer.destroy(); }
   }, exported.caller);
-  assert.equal(evidence.calledElement, 'review:reviewTask');
+  assert.deepEqual(evidence.calls, [
+    ['callActivity_1', 'review:reviewTask'],
+    ['callActivity_2', 'review:manualTask'],
+    ['callActivity_3', 'review:businessRuleTask']
+  ]);
   assert.match(evidence.xml, /calledElement="review:reviewTask"/);
-  assert.equal(evidence.warnings.some(warning => /reviewTask/.test(warning)), false);
+  assert.match(evidence.xml, /calledElement="review:manualTask"/);
+  assert.match(evidence.xml, /calledElement="review:businessRuleTask"/);
+  assert.equal(evidence.warnings.some(warning => /reviewTask|manualTask|businessRuleTask/.test(warning)), false);
   await independent.close();
 });
 
