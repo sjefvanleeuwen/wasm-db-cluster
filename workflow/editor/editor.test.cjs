@@ -19,9 +19,15 @@ const routes = new Map([
   ['/editor.css', ['editor.css', 'text/css']],
   ['/workflow-bindings.js', ['workflow-bindings.js', 'text/javascript']],
   ['/viewer.js', [require.resolve('bpmn-js/dist/bpmn-viewer.development.js'), 'text/javascript']],
+  ['/modeler.js', [require.resolve('bpmn-js/dist/bpmn-modeler.development.js'), 'text/javascript']],
   ['/choreography-viewer.js', [require.resolve('chor-js/dist/chor-js-modeler.development.js'), 'text/javascript']]
 ]);
 const server = http.createServer(async (request, response) => {
+  if (request.url === '/independent-modeler') {
+    response.writeHead(200, { 'Content-Type': 'text/html' });
+    response.end('<!doctype html><title>Independent BPMN modeler</title><div id="viewer" style="height:600px"></div><script src="/modeler.js"></script>');
+    return;
+  }
   if (request.url === '/independent') {
     response.writeHead(200, { 'Content-Type': 'text/html' });
     response.end('<!doctype html><title>Independent BPMN viewer</title><div id="viewer" style="height:600px"></div><script src="/viewer.js"></script>');
@@ -146,12 +152,82 @@ async function independentCall(page, xml, taskId, relink) {
   }, { xml, taskId, relink });
 }
 
+async function inspectUnboundParallelModeler(page, xml) {
+  return page.evaluate(async xml => {
+    const modeler = new window.BpmnJS({ container: '#viewer' });
+    let warnings, saved, elements, flows;
+    try {
+      ({ warnings } = await modeler.importXML(xml));
+      modeler.get('canvas').zoom('fit-viewport');
+      const registry = modeler.get('elementRegistry');
+      const ids = ['start', 'fork', 'approve', 'check', 'join', 'end'];
+      elements = ids.map(id => {
+        const element = registry.get(id);
+        return { id, type: element?.businessObject?.$type,
+          bounds: element ? [element.x, element.y, element.width, element.height] : null };
+      });
+      flows = ['entry', 'approval', 'checking', 'approved', 'checked', 'finished'].map(id => {
+        const edge = registry.get(id);
+        return { id, source: edge?.source?.id, target: edge?.target?.id,
+          waypoints: edge?.waypoints?.map(({ x, y }) => [x, y]) };
+      });
+      modeler.get('modeling').updateLabel(registry.get('approve'), 'Approved');
+      ({ xml: saved } = await modeler.saveXML({ format: true }));
+    } finally {
+      modeler.destroy();
+    }
+
+    const reopenedModeler = new window.BpmnJS({ container: '#viewer' });
+    try {
+      const reopened = await reopenedModeler.importXML(saved);
+      const reopenedRegistry = reopenedModeler.get('elementRegistry');
+      return {
+        warnings: warnings.map(warning => warning.message),
+        reopenedWarnings: reopened.warnings.map(warning => warning.message),
+        elements,
+        flows,
+        approvedName: reopenedRegistry.get('approve').businessObject.name,
+        noProductBindings: !/<bpmn:extensionElements\b|urn:(?:raftdb|sintrilis|syntriq):/i.test(saved)
+      };
+    } finally {
+      reopenedModeler.destroy();
+    }
+  }, xml);
+}
+
 async function bpmnSchemaParticipantDescriptor() {
   const descriptor = JSON.parse(await fs.readFile(require.resolve('bpmn-moddle/resources/bpmn/json/bpmn.json')));
   // Semantic.xsd declares the two ParticipantAssociation references as child elements.
   for (const property of descriptor.types.find(type => type.name === 'ParticipantAssociation').properties) delete property.isAttr;
   return descriptor;
 }
+
+test('unbound BPMN parallel execution fixture round-trips through bpmn-js modeler', async t => {
+  const fixture = path.resolve(__dirname, '../fixtures/execution/parallel.bpmn');
+  const xml = await fs.readFile(fixture, 'utf8');
+  assert.doesNotMatch(xml, /<bpmn:extensionElements\b|urn:(?:raftdb|sintrilis|syntriq):/i);
+  const page = await openEditor(t);
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent-modeler`);
+  const result = await inspectUnboundParallelModeler(independent, xml);
+  assert.deepEqual(result.warnings, []);
+  assert.deepEqual(result.reopenedWarnings, []);
+  assert.deepEqual(result.elements, [
+    { id: 'start', type: 'bpmn:StartEvent', bounds: [100, 200, 36, 36] },
+    { id: 'fork', type: 'bpmn:ParallelGateway', bounds: [200, 188, 50, 50] },
+    { id: 'approve', type: 'bpmn:UserTask', bounds: [300, 100, 100, 80] },
+    { id: 'check', type: 'bpmn:UserTask', bounds: [300, 240, 100, 80] },
+    { id: 'join', type: 'bpmn:ParallelGateway', bounds: [450, 188, 50, 50] },
+    { id: 'end', type: 'bpmn:EndEvent', bounds: [550, 195, 36, 36] },
+  ]);
+  assert.deepEqual(result.flows.map(({ id, source, target }) => [id, source, target]), [
+    ['entry', 'start', 'fork'], ['approval', 'fork', 'approve'], ['checking', 'fork', 'check'],
+    ['approved', 'approve', 'join'], ['checked', 'check', 'join'], ['finished', 'join', 'end'],
+  ]);
+  assert.ok(result.flows.every(flow => flow.waypoints.length >= 2));
+  assert.equal(result.approvedName, 'Approved');
+  assert.equal(result.noProductBindings, true);
+});
 
 test('standard loop on embedded subprocess imports and round-trips through bpmn-moddle', async () => {
   const { BpmnModdle } = require('bpmn-moddle');
@@ -2715,3 +2791,4 @@ test('exchange edited and authored vertical lanes with independent modeling evid
   assert.deepEqual(shapes.map(drawing => [drawing.bpmnElement.id, drawing.isHorizontal]),
     [['participant_1', false], ['lane_1', false]]);
 });
+
