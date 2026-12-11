@@ -259,7 +259,9 @@ def check_standard_loop(mapper, fixture, work):
     assert limited_repeat.findtext(BPEL + 'condition') == (
         "not ($ReceivedPayload = 'north & west <A17>') or $finalizeLoopCounter >= 2")
     assert limited_repeat.find(f'{BPEL}sequence/{BPEL}invoke').get('name') == 'finalize'
-    assert limited_repeat.find(f'{BPEL}sequence/{BPEL}assign/{BPEL}copy/{BPEL}from').text == '$finalizeLoopCounter + 1'
+    increments = [node for node in limited_repeat.findall(f'.//{BPEL}assign/{BPEL}copy/{BPEL}from')
+                  if (node.text or '').strip() == '$finalizeLoopCounter + 1']
+    assert len(increments) == 1 and 'expression' not in increments[0].attrib
     outer_sequences = [sequence for sequence in limited_process.findall(f'.//{BPEL}sequence')
                        if sequence.find(BPEL + 'repeatUntil') is not None]
     assert len(outer_sequences) == 1
