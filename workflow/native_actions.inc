@@ -42,7 +42,7 @@ static J action_body(const J& input) {
  const auto& value=input.at("value");
  require(value.is_object()&&value.size()==1&&value.contains("entity"),
          "Invalid workflow decision input");
- native_ontology_assertions::endpoint_key(value.at("entity"));
+ sec_name(value.at("entity"));
  return {{"kind","advance"},{"operation",secured_workflow::decision_operation_id},
          {"input",input_name},{"value",value}};
 }
@@ -300,8 +300,15 @@ static const char* check_action(Host& host,const J& proposal,const J& current,co
     !proposal.at("value").contains("entity"))return "action-unavailable";
  const auto& pin=visible.at("bindings").at("ontology");
  J ontology=pin;ontology["tenant"]=proposal.at("tenant");
- if(secured_workflow::workflow_operation_registry::resolve(host.db,mapped.at("sourceOperation"),ontology,host.previous,&delegate).is_null())
-  return "authorization-denied";
+ const auto registered=secured_workflow::workflow_operation_registry::resolve(
+  host.db,mapped.at("sourceOperation"),ontology,host.previous,&delegate);
+ if(registered.is_null())return "authorization-denied";
+ // resolve() authorizes the operation registry entry. Also prove that the caller
+ // can read the mapped source property before accepting or reviewing this action.
+ const auto relation=registered.at("relation").get<std::string>();
+ const auto field=registered.at("field").get<std::string>();
+ const auto visible_source=delegate.read(relation,J{{"tenant",proposal.at("tenant")},{field,""}},true);
+ if(!visible_source.is_object()||!visible_source.contains(field))return "authorization-denied";
  return nullptr;
 }
 
@@ -373,7 +380,8 @@ static int execute(Host& host) {
    return secured_workflow::reject(host,conflict);
   if(decision=="approve"){
    const Policy delegate(host.db,host.previous,host.at,proposal.at("delegate").get<std::string>());
-   if(check_action(host,proposal,current,delegate))return secured_workflow::reject(host,conflict);
+   const char* problem=check_action(host,proposal,current,delegate);
+   if(problem)return secured_workflow::reject(host,std::string_view(problem)=="authorization-denied"?denied:conflict);
   }
   proposal.update({{"state",decision=="approve"?"approved":"rejected"},
                    {"reviewer",actor},{"approvalRevision",host.revision},{"reviewDecision",decision}});
