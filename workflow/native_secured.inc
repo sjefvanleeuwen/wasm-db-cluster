@@ -906,57 +906,6 @@ static int execute_engine_feed(Host& host,const native_domain::Policy& policy){
  return 0;
 }
 
-
- const auto& body=host.body;
- auto rejected=[&](const char* reason){host.outcome=reason;return 1;};
- const auto key=engine_id(body);
- if(body.at("op")=="workflowEngineRegister"){
-  if(!policy.admin())return rejected("rejected: authorization denied");
-  J registration={{"tenant",body.at("tenant")},{"engine",body.at("engine")},
-                  {"catalog",body.at("catalog")},{"subject",body.at("subject")},
-                  {"maxCheckpointAge",body.at("maxCheckpointAge")},
-                  {"registeredBy",body.at("actor")},{"revision",host.revision}};
-  store(host,engine_registrations,key,registration);
-  return 0;
- }
- const auto registration=record(host.db,engine_registrations,key,host.previous);
- if(registration.is_null())return rejected("workflow-missing");
- if(registration.value("tenant",std::string())!=body.at("tenant")||
-    registration.value("catalog",std::string())!=body.at("catalog")||
-    registration.value("subject",std::string())!=body.at("actor"))
-  return rejected("rejected: authorization denied");
- const auto previous=record(host.db,engine_checkpoints,key,host.previous);
- const auto sequence=body.at("sequence").get<I>();
- bool sequence_gap=false;
- if(!previous.is_null()){
-  const auto last=previous.at("sequence").get<I>();
-  if(sequence<last)return rejected("workflow-conflict");
-  if(sequence==last){
-   const bool identical=previous.at("checkpointTime")==body.at("checkpointTime")&&
-      previous.at("sourceRevision")==body.at("sourceRevision")&&
-      previous.at("dependenciesComplete")==body.at("dependenciesComplete")&&
-      previous.at("definitionsComplete")==body.at("definitionsComplete")&&
-      previous.at("casesComplete")==body.at("casesComplete")&&
-      previous.at("dependencyCount")==body.at("dependencyCount")&&
-      previous.at("definitionCount")==body.at("definitionCount")&&
-      previous.at("caseCount")==body.at("caseCount")&&
-      previous.at("detailDigest")==body.at("detailDigest");
-   return identical?0:rejected("workflow-conflict");
-  }
-  sequence_gap=sequence>last+1;
- }
- J checkpoint={{"tenant",body.at("tenant")},{"engine",body.at("engine")},
-               {"catalog",body.at("catalog")},{"sequence",sequence},
-               {"checkpointTime",body.at("checkpointTime")},{"sourceRevision",body.at("sourceRevision")},
-               {"dependenciesComplete",body.at("dependenciesComplete")},
-               {"definitionsComplete",body.at("definitionsComplete")},{"casesComplete",body.at("casesComplete")},
-               {"dependencyCount",body.at("dependencyCount")},{"definitionCount",body.at("definitionCount")},
-               {"caseCount",body.at("caseCount")},{"detailDigest",body.at("detailDigest")},
-               {"sequenceGap",sequence_gap},{"committedRevision",host.revision}};
- store(host,engine_checkpoints,key,checkpoint);
- return 0;
-}
-
 #if defined(RAFTDB_BPMN_EXECUTION)
 #include "native_token_journal.inc"
 #endif
