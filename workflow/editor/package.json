@@ -2,7 +2,7 @@
   "name": "raftdb-bpmn-editor",
   "private": true,
   "scripts": {
-    "test": "node --test editor.test.cjs workflow-bindings.test.cjs workflow-editor.test.cjs ../../interfaces/workflow-editor/server.test.mjs"
+    "test": "node --test editor.test.cjs workflow-bindings.test.cjs workflow-editor.test.cjs ../../interfaces/workflow-editor/server.test.mjs syntriq-adapter.test.mjs"
   },
   "devDependencies": {
     "bpmn-js": "18.13.2",
