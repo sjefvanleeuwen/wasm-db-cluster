@@ -407,6 +407,21 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     multi_input_definition = request({'op': 'workflowDefinition', 'tenant': 'A',
                                       'definition': 'RiskReview', 'version': 'v3'})
     assert set(multi_input_definition['bindings']['tasks'][0]['inputs']) == {'risk', 'reviewStatus'}
+    default_operation_package = json.loads(json.dumps(multi_input_package))
+    default_operation_package['graph']['version'] = 'v4'
+    default_operation_package['bindings']['tasks'][0]['operation']['id'] = 'decision-table-default-v1'
+    default_operation_package['bindings']['tasks'][0]['operation']['default'] = 'manual'
+    default_operation_deploy = candidate(default_operation_package, 'risk-review-default-v4', deploy_status=200)
+    assert default_operation_deploy['outcome'] == 'applied', default_operation_deploy
+    default_operation_definition = request({'op': 'workflowDefinition', 'tenant': 'A',
+                                            'definition': 'RiskReview', 'version': 'v4'})
+    assert default_operation_definition['bindings']['tasks'][0]['operation']['id'] == 'decision-table-default-v1'
+    assert default_operation_definition['bindings']['tasks'][0]['operation']['default'] == 'manual'
+    invalid_default_package = json.loads(json.dumps(default_operation_package))
+    invalid_default_package['graph']['version'] = 'v5'
+    invalid_default_package['bindings']['tasks'][0]['operation']['default'] = 'not-an-outgoing-event'
+    invalid_default_deploy = candidate(invalid_default_package, 'risk-review-invalid-default-v5')
+    assert invalid_default_deploy.get('outcome') == 'workflow-invalid', invalid_default_deploy
     malformed_literal_flag = json.loads(json.dumps(decision_package))
     malformed_literal_flag['graph']['id'] = 'RiskReviewBadLiteral'
     malformed_literal_flag['bindings']['tasks'][0]['inputs']['risk']['allowProposedLiteral'] = 'yes'
@@ -549,8 +564,8 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     governed_action = verify_actions(request, token, leader, until, call, start, stop, lagging,
                                      decision_mcp, graph['id'], graph['version'], decision_graph['id'],
                                      decision_graph['version'], literal_definition['version'],
-                                     multi_input_definition['version'], order_binding['relation'],
-                                     risk_field, review_status_field)
+                                     multi_input_definition['version'], default_operation_definition['version'],
+                                     order_binding['relation'], risk_field, review_status_field)
     assert b'<bpmn:extensionElements' not in decision_xml
     assert b'urn:raftdb:' not in decision_xml and b'sintri' not in decision_xml.lower()
     assert set(decision_package['bindings']) == {'ontology', 'tasks'}
