@@ -1453,7 +1453,7 @@ struct Execution::Impl {
    return;
   }
   if (node.kind == Kind::subprocess) {
-   current.work.emplace(activation,Pending{index,{},0,{},0,{},scope});
+   current.work.emplace(activation,Pending{index,{},0,{},0,{},scope,false,node.loop_condition.empty() ? 0 : 1});
    current.scopes.emplace(activation,ActiveScope{index,scope,{},{}});
    for (const auto boundary : node.boundaries) arm_boundary(current,trace,boundary,activation,effective);
    enter(current,trace,model.scopes.at(index).initial,effective,activation);
@@ -1464,7 +1464,7 @@ struct Execution::Impl {
   if (node.terminate) {
    trace.push_back({"scope.terminate",node.id,activation});
    withdraw_scope_contents(current,trace,scope);
-   if (scope) finish_subprocess(current,trace,scope);
+   if (scope) finish_subprocess(current,trace,scope,effective);
    else current.terminated = true;
    return;
   }
@@ -1493,10 +1493,34 @@ struct Execution::Impl {
   return 0;
  }
 
- void finish_subprocess(State& current, std::vector<TraceEvent>& trace, std::uint64_t id) const {
+ void finish_subprocess(State& current, std::vector<TraceEvent>& trace, std::uint64_t id,
+                       Instant effective) const {
   const auto owner = current.work.find(id);
-  const auto& node = model.nodes[owner->second.node];
+  const auto node_index = owner->second.node;
+  const auto& node = model.nodes[node_index];
   const auto scope = owner->second.scope;
+  const auto loop_counter = owner->second.loop_counter;
+  bool repeat_loop = false;
+  std::uint64_t next_loop_counter = 0;
+  if (!node.loop_condition.empty() &&
+      (!node.loop_maximum || loop_counter < *node.loop_maximum)) {
+   if (loop_counter == std::numeric_limits<std::uint64_t>::max() || loop_counter >= max_loop_iterations)
+    throw std::invalid_argument("BPMN subprocess loop exceeded the execution profile iteration limit");
+   next_loop_counter = loop_counter+1;
+   repeat_loop = loop_condition(current,scope,node,node.loop_test_before ? next_loop_counter : loop_counter);
+  }
+  if (repeat_loop) {
+   withdraw_boundaries(current,trace,id);
+   current.work.erase(id);
+   current.scopes.erase(id);
+   trace.push_back({"activity.end",node.id,id});
+   const auto next_activation = begin(current,trace,node);
+   current.work.emplace(next_activation,Pending{node_index,{},0,{},0,{},scope,false,next_loop_counter});
+   current.scopes.emplace(next_activation,ActiveScope{node_index,scope,{},{}});
+   for (const auto boundary : node.boundaries) arm_boundary(current,trace,boundary,next_activation,effective);
+   enter(current,trace,model.scopes.at(node_index).initial,effective,next_activation);
+   return;
+  }
   withdraw_boundaries(current,trace,id);
   current.work.erase(owner);
   current.scopes.erase(id);
@@ -1519,7 +1543,7 @@ struct Execution::Impl {
     continue;
    }
    if (const auto complete = completed_scope(next)) {
-    finish_subprocess(next,trace,complete);
+    finish_subprocess(next,trace,complete,effective);
     continue;
    }
    auto result = snapshot(next,std::move(trace));
