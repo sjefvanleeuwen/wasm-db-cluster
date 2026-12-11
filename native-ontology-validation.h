@@ -229,6 +229,17 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
       add_length_issue("MinLengthConstraintComponent","minLength");
      if(shape.contains("maxLength")&&length>shape.at("maxLength").get<std::size_t>())
       add_length_issue("MaxLengthConstraintComponent","maxLength");
+     if(shape.contains("pattern")&&!native_ontology_interchange::string_pattern_matches(
+          shape.at("pattern").get_ref<const std::string&>(),row.at(field).get_ref<const std::string&>())){
+      require(results.size()<4000,"Ontology validation result limit");
+      J issue={{"shape",shape.at("id")},{"shapeIri",shape.at("shapeIri")},{"focus",subject},
+               {"property",shape.at("property")},{"value",row.at(field)},
+               {"pattern",shape.at("pattern")},
+               {"component",native_ontology_interchange::iri(native_ontology_interchange::shacl,"PatternConstraintComponent")},
+               {"severity",shape.value("severity",native_ontology_interchange::iri(native_ontology_interchange::shacl,"Violation"))}};
+      if(shape.contains("messages"))issue["messages"]=shape.at("messages");
+      results.push_back(std::move(issue));
+     }
      continue;
     }
     const auto scalar=typed_values::scalar(row.at(field));

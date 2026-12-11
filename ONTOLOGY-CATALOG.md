@@ -185,3 +185,8 @@ Entity edits name the class, original entity key and a map from property IDs to 
 The active schema and the affected entities and assertion sets are checked against the supplied revisions. Unrelated commits can advance while a writer prepares a request. The state machine stages entities, then disconnections, then connections. It reuses the ordinary schema, reference and authorization checks and evaluates imported SHACL bounds on the affected asserted graph at every effective boundary in the staged interval. A failed edit or bound rolls back the full command. Repeating the same request and idempotency key returns its original receipt.
 
 
+
+
+### Bounded SHACL string pattern profile
+
+The adopted profile accepts `sh:pattern` only for an adopted `xsd:string` datatype property reached by a named path from a `sh:NodeShape` with a matching `sh:targetClass`. The pattern must be one language-free `xsd:string` literal. It supports printable-ASCII regular-expression syntax with optional `^` and `$`, `.`, ASCII character classes/ranges, and `?`, `*`, or `+` quantifiers; dot excludes LF and CR, otherwise matching is over Unicode code points, and unanchored patterns search for a substring. Patterns are limited to 128 UTF-8 bytes and values to 4096 code points. Matching uses bounded dynamic programming. Flags, non-ASCII syntax, groups, alternation, counted repeats, class escapes, relationships, and compound paths are rejected. Snapshot validation reports `sh:PatternConstraintComponent`; `ontologyGraphWrite` checks the resulting asserted graph atomically. This is a bounded interoperability profile, not full SHACL regular-expression support.

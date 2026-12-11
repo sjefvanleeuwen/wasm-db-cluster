@@ -576,6 +576,76 @@ static std::size_t string_codepoints(std::string_view text){
  }
  return count;
 }
+struct StringPatternToken{bool any=false,negated=false;char quantifier=' ';std::vector<std::pair<std::uint32_t,std::uint32_t>> ranges;};
+static std::vector<std::uint32_t> string_pattern_codepoints(std::string_view text){
+ std::vector<std::uint32_t> result;
+ for(std::size_t i=0;i<text.size();){
+  const auto lead=static_cast<unsigned char>(text[i]);std::size_t width=0;std::uint32_t cp=0;
+  if(lead<=0x7f){width=1;cp=lead;}else if(lead>=0xc2&&lead<=0xdf){width=2;cp=lead&0x1f;}
+  else if(lead>=0xe0&&lead<=0xef){width=3;cp=lead&0x0f;}else if(lead>=0xf0&&lead<=0xf4){width=4;cp=lead&0x07;}
+  else require(false,"Invalid UTF-8 string value");
+  require(i+width<=text.size(),"Invalid UTF-8 string value");
+  for(std::size_t j=1;j<width;++j){const auto b=static_cast<unsigned char>(text[i+j]);require((b&0xc0)==0x80,"Invalid UTF-8 string value");cp=(cp<<6)|(b&0x3f);}
+  if(width==3){const auto b=static_cast<unsigned char>(text[i+1]);require((lead!=0xe0||b>=0xa0)&&(lead!=0xed||b<=0x9f),"Invalid UTF-8 string value");}
+  if(width==4){const auto b=static_cast<unsigned char>(text[i+1]);require((lead!=0xf0||b>=0x90)&&(lead!=0xf4||b<=0x8f),"Invalid UTF-8 string value");}
+  result.push_back(cp);i+=width;
+ }
+ return result;
+}
+struct StringPattern{bool anchor_start=false,anchor_end=false;std::vector<StringPatternToken> tokens;};
+static StringPattern parse_string_pattern(std::string_view pattern){
+ require(pattern.size()<=128,"SHACL sh:pattern exceeds 128 UTF-8 bytes");
+ const auto cps=string_pattern_codepoints(pattern);
+ for(const auto cp:cps)require(cp>=0x20&&cp<=0x7e,"SHACL sh:pattern syntax must be printable ASCII");
+ StringPattern out;std::size_t i=0;if(i<cps.size()&&cps[i]=='^'){out.anchor_start=true;++i;}
+ std::size_t end=cps.size();
+ if(end>i&&cps[end-1]==36){
+  std::size_t escapes=0;
+  for(std::size_t p=end-1;p>i&&cps[p-1]=='\\';--p)++escapes;
+  if((escapes&1)==0){out.anchor_end=true;--end;}
+ }
+ while(i<end){
+  StringPatternToken t;auto cp=cps[i++];
+  if(cp=='.')t.any=true;
+  else if(cp=='['){
+   if(i<end&&cps[i]=='^'){t.negated=true;++i;}bool any=false;
+   while(i<end&&cps[i]!=']'){
+    auto lo=cps[i++];require(lo!='\\',"Escapes in SHACL sh:pattern character classes are unsupported");require(lo!='[',"Nested character classes in SHACL sh:pattern are unsupported");auto hi=lo;
+    if(i+1<end&&cps[i]=='-'&&cps[i+1]!=']'){++i;hi=cps[i++];if(hi=='[')require(false,"Nested character classes in SHACL sh:pattern are unsupported");require(hi!='\\'&&lo<=hi,"Invalid SHACL sh:pattern character range");}
+    t.ranges.emplace_back(lo,hi);any=true;
+   }
+   require(i<end&&cps[i]==']'&&any,"Invalid or empty SHACL sh:pattern character class");++i;
+  }else if(cp=='\\'){
+   require(i<end,"Trailing escape in SHACL sh:pattern");cp=cps[i++];
+   require(cp=='\\'||cp=='.'||cp=='^'||cp==36||cp=='*'||cp=='+'||cp=='?'||cp=='['||cp==']'||cp=='-'||cp=='('||cp==')'||cp=='|',"Unsupported SHACL sh:pattern escape");
+   t.ranges.emplace_back(cp,cp);
+  }else{
+   require(cp!='^'&&cp!=36&&cp!='*'&&cp!='+'&&cp!='?'&&cp!='{'&&cp!='}'&&cp!='('&&cp!=')'&&cp!='|',"SHACL sh:pattern groups, alternation and counted repetitions are unsupported");
+   t.ranges.emplace_back(cp,cp);
+  }
+  if(i<end&&(cps[i]=='*'||cps[i]=='+'||cps[i]=='?'))t.quantifier=static_cast<char>(cps[i++]);
+  out.tokens.push_back(std::move(t));
+ }
+ return out;
+}
+static bool string_pattern_token_matches(const StringPatternToken& t,std::uint32_t cp){
+ if(t.any)return cp!=0x0a&&cp!=0x0d;bool found=false;for(const auto& r:t.ranges)if(cp>=r.first&&cp<=r.second){found=true;break;}return t.negated?!found:found;
+}
+static bool string_pattern_matches(std::string_view pattern,std::string_view value){
+ const auto p=parse_string_pattern(pattern);const auto cps=string_pattern_codepoints(value);
+ if(cps.size()>4096)return false;
+ std::vector<unsigned char> state(cps.size()+1,0),next(cps.size()+1,0);
+ if(p.anchor_start)state[0]=1;else std::fill(state.begin(),state.end(),1);
+ for(const auto& t:p.tokens){
+  std::fill(next.begin(),next.end(),0);
+  if(t.quantifier=='*'){next=state;for(std::size_t j=1;j<=cps.size();++j)if(next[j-1]&&string_pattern_token_matches(t,cps[j-1]))next[j]=1;}
+  else if(t.quantifier=='+'){for(std::size_t j=1;j<=cps.size();++j)if(string_pattern_token_matches(t,cps[j-1])&&(state[j-1]||next[j-1]))next[j]=1;}
+  else{if(t.quantifier=='?')next=state;for(std::size_t j=1;j<=cps.size();++j)if(state[j-1]&&string_pattern_token_matches(t,cps[j-1]))next[j]=1;}
+  state.swap(next);
+ }
+ if(p.anchor_end)return state[cps.size()]!=0;
+ return std::find(state.begin(),state.end(),static_cast<unsigned char>(1))!=state.end();
+}
 static J messages(ModelGraph& graph,const std::string& shape,const std::string& shape_graph){
  const auto entries=graph.values(shape,iri(shacl,"message"));
  require(entries.size()<=8,"SHACL message limit exceeded");
@@ -762,6 +832,9 @@ static Model compile(const Dataset& data){
     const auto* maximum=shape_parameter(graph,property_shape,iri(shacl,"maxInclusive"),field->graph);
     const auto* min_length=shape_parameter(graph,property_shape,iri(shacl,"minLength"),field->graph);
     const auto* max_length=shape_parameter(graph,property_shape,iri(shacl,"maxLength"),field->graph);
+    const auto* pattern=shape_parameter(graph,property_shape,iri(shacl,"pattern"),field->graph);
+    const auto* flags=shape_parameter(graph,property_shape,iri(shacl,"flags"),field->graph);
+    require(!flags,"SHACL sh:flags are unsupported by the bounded string pattern profile");
     const auto* required=shape_parameter(graph,property_shape,iri(shacl,"hasValue"),field->graph);
     const auto* declared_datatype=shape_parameter(graph,property_shape,iri(shacl,"datatype"),field->graph);
     const auto* allowed_values=shape_parameter(graph,property_shape,iri(shacl,"in"),field->graph);
@@ -831,12 +904,20 @@ static Model compile(const Dataset& data){
              "SHACL datatype-property sh:lessThanOrEquals properties must have the same numeric XSD datatype");
      shape["lessThanOrEqualsProperty"]=other_id;
     }
+    if(pattern){
+     require(property_type=="string"&&!minimum&&!maximum,
+             "SHACL sh:pattern supports only adopted xsd:string properties");
+     require(pattern->literal&&pattern->graph==field->graph&&pattern->datatype==iri(xsd,"string")&&pattern->language.empty(),
+             "SHACL sh:pattern must be one xsd:string literal without a language tag");
+     (void)parse_string_pattern(pattern->object);
+     shape["pattern"]=pattern->object;
+    }
     if(min_length||max_length)
      require(property_type=="string"&&!minimum&&!maximum,
              "SHACL string length bounds require an xsd:string property and no numeric bounds");
     else if(property_type=="string")
-     require(!minimum&&!maximum&&(required||declared_datatype||allowed_values||equals_property),
-             "SHACL xsd:string property requires hasValue, datatype, sh:in, sh:equals or string length facets");
+     require(!minimum&&!maximum&&(required||declared_datatype||allowed_values||equals_property||pattern),
+             "SHACL xsd:string property requires hasValue, datatype, sh:in, sh:equals, sh:pattern or string length facets");
     else{
      require(numeric_type,"SHACL datatype supports only xsd:string, xsd:decimal or xsd:integer properties");
      require(minimum||maximum||required||declared_datatype||allowed_values||equals_property||less_than_property||less_than_or_equals_property,
@@ -849,7 +930,7 @@ static Model compile(const Dataset& data){
             graph.values(property_shape,iri(shacl,"qualifiedValueShape")).empty()&&
             graph.values(property_shape,iri(shacl,"qualifiedMinCount")).empty()&&
             graph.values(property_shape,iri(shacl,"qualifiedMaxCount")).empty(),
-            "SHACL datatype property profile supports exact datatype, hasValue, sh:in, same-range sh:equals/sh:lessThan/sh:lessThanOrEquals, inclusive numeric bounds or string length facets");
+            "SHACL datatype property profile supports exact datatype, hasValue, sh:in, same-range sh:equals/sh:lessThan/sh:lessThanOrEquals, inclusive numeric bounds, string pattern or string length facets");
     if(required){
      require(required->literal&&required->language.empty(),
              "SHACL datatype property hasValue must be a typed literal without a language tag");
@@ -881,6 +962,10 @@ static Model compile(const Dataset& data){
    }else{
     require(!shape_parameter(graph,property_shape,iri(shacl,"datatype"),field->graph),
             "SHACL sh:datatype is supported only on adopted datatype-property paths");
+    require(!shape_parameter(graph,property_shape,iri(shacl,"pattern"),field->graph),
+            "SHACL sh:pattern supports only adopted xsd:string properties");
+    require(!shape_parameter(graph,property_shape,iri(shacl,"flags"),field->graph),
+            "SHACL sh:flags are unsupported by the bounded string pattern profile");
     shape["predicate"]=relationships.at(path->object);
     if(const auto* values=shape_parameter(graph,property_shape,iri(shacl,"in"),field->graph)){
      require(!values->literal,"SHACL sh:in must point to an RDF list");
@@ -954,7 +1039,7 @@ static Model compile(const Dataset& data){
             shape.contains("allowedValues")||shape.contains("equalsProperty")||shape.contains("lessThanProperty")||
             shape.contains("lessThanOrEqualsProperty")||
             shape.contains("minInclusive")||shape.contains("maxInclusive")||
-            shape.contains("minLength")||shape.contains("maxLength")||shape.contains("datatype"))&&shape.value("minCount",0)<=shape.value("maxCount",64),
+            shape.contains("minLength")||shape.contains("maxLength")||shape.contains("datatype")||shape.contains("pattern"))&&shape.value("minCount",0)<=shape.value("maxCount",64),
            "Invalid SHACL relationship constraints");
    metadata(graph,property_shape);
    (void)display_label(graph,property_shape,"");
