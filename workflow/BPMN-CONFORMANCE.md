@@ -171,6 +171,10 @@ The correlation fixture checks a two-property set and four typed aliases against
 
 The event-decision fixture checks the correlated message against two timer alternatives and also runs a timer-only race with three alternatives in Apache ODE. The message winner sends the typed notice and reaches the common path. Separate timeout runs swap the timer durations to prove either timer branch can win; the timer-only run selects the earliest alarm. Each path reaches the common path once, and late follow-ups leave completed instances and SOAP traffic unchanged. The mapper rejects instantiating or parallel event gateways, too few timer-only alternatives, multiple Message Catch alternatives and reads of unavailable message data. [OMG §14.2.4](https://www.omg.org/spec/BPMN/2.0.2/PDF#page=492) · [OASIS WS-BPEL §11.5](https://docs.oasis-open.org/wsbpel/2.0/OS/wsbpel-v2.0-OS.html) · [Reference regression](bpel-check/verify.py)
 
+## W8.11 unbound interoperability evidence
+
+The W8.11 unbound interoperability slice takes the standard parallel-gateway execution fixture, removes its RaftDB-specific target namespace, round-trips the BPMN through bpmn-moddle 10.4.0, then compares per-marking work, lifecycle events and completion from RaftDB's standalone executor with bpmn-engine 26.0.6. This is evidence for one plain BPMN profile without ontology/product bindings; it does not complete Process Modeling, Process Execution, or W8.11. [Interoperability trace test](execution-check/trace.test.js).
+
 ## Evidence and integration
 
 The Process Modeling coverage matrix tracks the first Descriptive authoring release and its remaining requirements. It also tracks the Analytic, Common Executable and full class checkpoints. [Modeling coverage](editor/MODELING-COVERAGE.md)
