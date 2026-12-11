@@ -5,7 +5,6 @@
 #include "native-runtime.cpp"
 #undef main
 #include <sstream>
-#include <cstdio>
 #include <array>
 #include <deque>
 #if !defined(RAFTDB_WASI_PIPE)
@@ -1086,11 +1085,8 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
  if(!allow_tick())return client_error(503,"Local credential is not an active voter");
 #endif
- const char* diagnostic_stage="validate request";
- std::string diagnostic_op,diagnostic_catalog;
  try{
-  native_domain::sec_name(J(actor));auto op=b.at("op").get<std::string>();diagnostic_op=op;
-  diagnostic_catalog=b.value("catalog",std::string());
+  native_domain::sec_name(J(actor));auto op=b.at("op").get<std::string>();
   const bool vaultLookup=native_vault::lookup(op);
   const bool catalogLookup=native_ontology::lookup(op);
   const bool schemaLookup=native_ontology_schema::lookup(op);
@@ -1160,15 +1156,10 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
 #endif
   }
 
-  diagnostic_stage="serialize request";
-  auto raw=cmd.dump();int id=client_id();
-  diagnostic_stage="process request";
-  process_raft_command(node->db,id,raw);
+  auto raw=cmd.dump();int id=client_id();process_raft_command(node->db,id,raw);
   if(op=="ontologyGraphWrite"){
-   diagnostic_stage="parse graph-write candidate";
    const auto candidate=parse_command(node->db,id,raw,false);
    const auto& key=candidate.body.at("ik").get_ref<const std::string&>();
-   diagnostic_stage="look up graph-write idempotency key";
    Statement existing(node->db.db,"SELECT request_id,log_index,command,outcome FROM local_receipts "
     "WHERE json_extract(command,'$.actor')=? AND json_extract(command,'$.ik')=? ORDER BY log_index LIMIT 1");
    existing.text(1,actor);existing.text(2,key);
@@ -1204,19 +1195,10 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
    }
   }
 
-  diagnostic_stage="append command to Raft";
   std::memcpy(reinterpret_cast<void*>(command_ptr()),raw.data(),raw.size());
   int term=get(2,0);if(submit_command(id,int(raw.size()))!=id)return client_error(503,"Leader/quorum unavailable");
   pending.push_back({id,term,reading,actor,std::move(b)});return J{{"pending",id}};
- }catch(const std::exception& error){
-  std::fprintf(stderr,"client_begin diagnostic stage=%s exception=%s\\n",diagnostic_stage,error.what());
-  if(node->fatal)throw;
-  if(diagnostic_op=="ontologyGraphWrite"&&diagnostic_catalog=="datatype-property-in"){auto detail=std::string(diagnostic_stage)+": "+error.what();return client_error(400,detail.c_str());}
-  return client_error(400,"Invalid secured operation");
- }catch(...){
-  std::fprintf(stderr,"client_begin diagnostic stage=%s exception=unknown\\n",diagnostic_stage);
-  if(node->fatal)throw;return client_error(400,"Invalid secured operation");
- }
+ }catch(...){if(node->fatal)throw;return client_error(400,"Invalid secured operation");}
 }
 static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool cancel=false){
  using J=ClientJson;
