@@ -360,7 +360,7 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
                            'revision': fresh_registration['revision']})
     assert next(item for item in before_feed['coverage']['externalCheckpoints']
                 if item['engine'] == 'impact-fresh')['status'] == 'absent'
-    assert engine_checkpoint('impact-fresh', 1, 200,
+    assert engine_checkpoint('impact-fresh', 1, 200, details=external_details,
                              key='impact-engine-checkpoint-fresh-replay')['outcome'] == 'applied'
     altered_details = {**external_details, 'cases': [{**external_details['cases'][0], 'instance': 'altered'}]}
     assert engine_checkpoint('impact-fresh', 1, 200, details=altered_details,
