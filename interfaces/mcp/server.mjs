@@ -24,9 +24,14 @@ const argsTraverse = z.object({
 const argsRecall = z.object({ ...entityShape, ...pointShape, evidencePredicate: stableId });
 const argsWorkflowState = z.object({ tenant: stableId, instance: stableId, ...pointShape });
 const workflowSignal = z.strictObject({ kind: z.literal('signal'), event: stableId });
+const workflowAdvance = z.strictObject({
+  kind: z.literal('advance'), operation: z.literal('decision-table-exact-match-v1'),
+  input: stableId,
+  value: z.union([z.string().min(1).max(128), z.strictObject({ entity: entityKey })]),
+});
 const argsWorkflowActionProposal = z.strictObject({
   tenant: stableId, instance: stableId, delegate: stableId, expected: revisionType.positive(),
-  stepToken: revisionType.positive(), action: workflowSignal, ik: idempotencyKey,
+  stepToken: revisionType.positive(), action: z.union([workflowSignal, workflowAdvance]), ik: idempotencyKey,
 });
 const argsWorkflowActionReview = z.strictObject({
   tenant: stableId, proposal: idempotencyKey, expected: revisionType.positive(),
@@ -189,7 +194,7 @@ export function createMcpServer(createExecutor) {
     'Compare the pinned exact-match decision with a caller-supplied bounded candidate rule table using the same authorized case event and ontology evidence. This read-only preview never publishes rules or advances the workflow.',
     argsDecisionCandidatePreview, (args, run) => run({ op: 'workflowDecisionCandidatePreview', ...args }),
     { unavailable: 'Candidate decision preview or its authorized source evidence is unavailable' });
-  readTool('read_task', 'Read the active task, direct signals and governed proposal signals available to this caller. Historical reads never offer actions.',
+  readTool('read_task', 'Read the active task, direct signals and governed signal or registered decision actions available to this caller. Historical reads never offer actions.',
     argsWorkflowState, async (args, run) => run({
       op: 'workflowTask', tenant: args.tenant, instance: args.instance, ...coordinatesOf(args),
     }));
@@ -200,11 +205,11 @@ export function createMcpServer(createExecutor) {
     conflict: 'Conflicting workflow action',
     unavailable: 'Invalid or unavailable workflow action',
   };
-  writeTool('propose_workflow_action', 'Propose one named signal for a delegate against the exact task revision and token.',
+  writeTool('propose_workflow_action', 'Propose a named signal or one registered exact-match decision for a delegate against the exact task revision and token.',
     argsWorkflowActionProposal, 'workflowActionPropose', false, actionErrors);
   writeTool('review_workflow_action', 'Approve or reject a workflow action proposal as an independent reviewer.',
     argsWorkflowActionReview, 'workflowActionReview', false, actionErrors);
-  writeTool('execute_workflow_action', 'Execute an approved workflow signal as its delegate, subject to current grants and task token.',
+  writeTool('execute_workflow_action', 'Execute an approved signal or registered decision as its delegate, subject to current grants and task token.',
     argsWorkflowActionExecute, 'workflowActionExecute', true, actionErrors);
   readTool('read_fact', 'Read visible properties of one named record at a valid time and recording revision.',
     argsAt, async (args, run) => readFacts(args, run, await getSchema(args, run)));
