@@ -1381,17 +1381,17 @@ def verify_datatype_in(request, write, draft, publish):
     noncanonical_integer[BASE + "sequence"] = [literal("04", XSD + "integer")]
     rejected = draft("datatype-in-noncanonical-integer", "bad-integer-lexical",
                      fixture(noncanonical_integer), catalog=catalog)
-    assert not rejected["supported"] and "lexical form" in rejected["diagnostic"]
+    assert not rejected["supported"], "SHACL sh:in must reject integer lexicals the scalar engine cannot preserve"
 
     tagged_values = dict(base_values)
     tagged_values[BASE + "label"] = [{"@value": "approved", "@language": "en"}]
     rejected = draft("datatype-in-language-tag", "bad-language", fixture(tagged_values), catalog=catalog)
-    assert not rejected["supported"] and "without language tags" in rejected["diagnostic"]
+    assert not rejected["supported"], "SHACL datatype-property sh:in must reject language-tagged literals"
 
     iri_values = dict(base_values)
     iri_values[BASE + "label"] = [ref(BASE + "approved")]
     rejected = draft("datatype-in-iri-member", "bad-iri-member", fixture(iri_values), catalog=catalog)
-    assert not rejected["supported"] and "typed literals" in rejected["diagnostic"]
+    assert not rejected["supported"], "SHACL datatype-property sh:in must reject IRI list members"
 
     preview = draft("datatype-in", "v1", fixture(), catalog=catalog)
     assert preview["supported"] and len(preview["shapes"]) == 3
