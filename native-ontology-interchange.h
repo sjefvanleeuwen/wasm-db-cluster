@@ -730,12 +730,15 @@ static Model compile(const Dataset& data){
     const auto* max_length=shape_parameter(graph,property_shape,iri(shacl,"maxLength"),field->graph);
     const auto* required=shape_parameter(graph,property_shape,iri(shacl,"hasValue"),field->graph);
     const bool numeric_type=property_type=="decimal"||property_type=="bigint";
-    if(property_type=="string")
-     require(!minimum&&!maximum&&(min_length||max_length||required),
+    if(min_length||max_length)
+     require(property_type=="string"&&!minimum&&!maximum,
+             "SHACL string length bounds require an xsd:string property and only length facets");
+    else if(property_type=="string")
+     require(!minimum&&!maximum&&required,
              "SHACL xsd:string property requires hasValue or string length facets");
     else{
      require(numeric_type,"SHACL numeric bounds require an xsd:decimal or xsd:integer datatype property");
-     require(!min_length&&!max_length&&(minimum||maximum||required),
+     require(minimum||maximum||required,
              "SHACL numeric property requires hasValue or inclusive numeric bounds");
     }
     require(graph.values(property_shape,iri(shacl,"class")).empty()&&
