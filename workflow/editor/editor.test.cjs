@@ -1353,7 +1353,7 @@ test('MIWG A.1.0 labels, bounds, and a route round-trip between two Chromium ren
   assert.equal(await route.locator('.edge').getAttribute('points'), `220,351 ${bend.join(',')} 258,351`);
 });
 
-test('author Call Activities for imported global task and Process targets', async t => {
+test('author Call Activities for generic and specialized imported global tasks and Process targets', async t => {
   const page = await openEditor(t, true);
   const fixtures = path.resolve(__dirname, '../fixtures/call-target');
   await page.locator('#open-folder').setInputFiles(fixtures);
@@ -1371,7 +1371,8 @@ test('author Call Activities for imported global task and Process targets', asyn
     ['callActivity_2', 'review:manualTask'],
     ['callActivity_3', 'review:businessRuleTask'],
     ['callActivity_4', 'review:scriptTask'],
-    ['callActivity_5', 'review:reviewProcess']
+    ['callActivity_5', 'review:reviewProcess'],
+    ['callActivity_6', 'review:genericTask']
   ];
   for (const [id, target] of importedCalls) {
     await addElement(page, 'callActivity', 'caller');
@@ -1386,7 +1387,8 @@ test('author Call Activities for imported global task and Process targets', asyn
   await connect(page, 'sequenceFlow', 'callActivity_2', 'callActivity_3');
   await connect(page, 'sequenceFlow', 'callActivity_3', 'callActivity_4');
   await connect(page, 'sequenceFlow', 'callActivity_4', 'callActivity_5');
-  await connect(page, 'sequenceFlow', 'callActivity_5', 'end');
+  await connect(page, 'sequenceFlow', 'callActivity_5', 'callActivity_6');
+  await connect(page, 'sequenceFlow', 'callActivity_6', 'end');
   await page.getByRole('button', { name: 'Export folder' }).click();
   await page.getByRole('status').filter({ hasText: 'Exported 2 BPMN documents.' }).waitFor();
 
@@ -1404,6 +1406,7 @@ test('author Call Activities for imported global task and Process targets', asyn
   assert.match(exported.caller, /calledElement="review:businessRuleTask"/);
   assert.match(exported.caller, /calledElement="review:scriptTask"/);
   assert.match(exported.caller, /calledElement="review:reviewProcess"/);
+  assert.match(exported.caller, /calledElement="review:genericTask"/);
   assert.match(exported.caller, /location="library\/tasks.bpmn"/);
   assert.equal(exported.library, await fs.readFile(path.join(fixtures, 'library', 'tasks.bpmn'), 'utf8'));
 
@@ -1425,14 +1428,16 @@ test('author Call Activities for imported global task and Process targets', asyn
     ['callActivity_2', 'review:manualTask'],
     ['callActivity_3', 'review:businessRuleTask'],
     ['callActivity_4', 'review:scriptTask'],
-    ['callActivity_5', 'review:reviewProcess']
+    ['callActivity_5', 'review:reviewProcess'],
+    ['callActivity_6', 'review:genericTask']
   ]);
   assert.match(evidence.xml, /calledElement="review:reviewTask"/);
   assert.match(evidence.xml, /calledElement="review:manualTask"/);
   assert.match(evidence.xml, /calledElement="review:businessRuleTask"/);
   assert.match(evidence.xml, /calledElement="review:scriptTask"/);
   assert.match(evidence.xml, /calledElement="review:reviewProcess"/);
-  assert.equal(evidence.warnings.some(warning => /reviewTask|manualTask|businessRuleTask|scriptTask|reviewProcess/.test(warning)), false);
+  assert.match(evidence.xml, /calledElement="review:genericTask"/);
+  assert.equal(evidence.warnings.some(warning => /reviewTask|manualTask|businessRuleTask|scriptTask|reviewProcess|genericTask/.test(warning)), false);
   await independent.close();
 });
 
