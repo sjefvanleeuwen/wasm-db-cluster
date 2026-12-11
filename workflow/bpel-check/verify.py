@@ -299,6 +299,23 @@ def check_multi_instance(mapper, source, work):
     assert for_each.find(f'.//{BPEL}invoke').get('name') == 'finalize'
     assert process.find(f'{BPEL}variables/{BPEL}variable[@name="finalizeInstanceCounter"]') is None
 
+    early_loop = loop.replace(
+        '</bpmn:multiInstanceLoopCharacteristics>',
+        '<bpmn:completionCondition>$numberOfCompletedInstances &gt;= 2</bpmn:completionCondition>'
+        '</bpmn:multiInstanceLoopCharacteristics>')
+    early_source = directory / 'completion-condition.bpmn'
+    early_source.write_text(early_loop, encoding='utf-8')
+    early_mapped = convert(mapper, early_source)
+    early_process = ET.fromstring(early_mapped)
+    early_for_each = early_process.find(f'.//{BPEL}forEach')
+    assert early_for_each is not None and early_for_each.get('parallel') == 'no'
+    branches = early_for_each.find(f'{BPEL}completionCondition/{BPEL}branches')
+    assert branches is not None and (branches.text or '').strip() == '2'
+    assert branches.get('successfulBranchesOnly') == 'yes'
+    assert early_for_each.find(f'.//{BPEL}invoke').get('name') == 'finalize'
+    early_artifact = directory / 'completion-condition.bpel'
+    early_artifact.write_bytes(early_mapped)
+
     zero_model = loop.replace('>3</bpmn:loopCardinality>', '>0</bpmn:loopCardinality>')
     zero_source = directory / 'zero.bpmn'
     zero_source.write_text(zero_model, encoding='utf-8')
@@ -315,20 +332,33 @@ def check_multi_instance(mapper, source, work):
          'Expected a non-negative literal loopCardinality no greater than 1000'),
         (loop.replace('</bpmn:multiInstanceLoopCharacteristics>',
                       '<bpmn:completionCondition>true()</bpmn:completionCondition></bpmn:multiInstanceLoopCharacteristics>'),
-         'Unsupported content in multiInstanceLoopCharacteristics'),
-        (loop.replace(' loopMaximum="3"', ''),
-         'Standard Loop and Multi-Instance characteristics cannot be combined'),
+         'Expected a sequential completion threshold on $numberOfCompletedInstances'),
+        (loop.replace('</bpmn:multiInstanceLoopCharacteristics>',
+                      '<bpmn:completionCondition>$numberOfInstances &gt;= 2</bpmn:completionCondition></bpmn:multiInstanceLoopCharacteristics>'),
+         'Expected a sequential completion threshold on $numberOfCompletedInstances'),
+        (loop.replace('</bpmn:multiInstanceLoopCharacteristics>',
+                      '<bpmn:completionCondition>$numberOfCompletedInstances = 2</bpmn:completionCondition></bpmn:multiInstanceLoopCharacteristics>'),
+         'Expected a sequential completion threshold on $numberOfCompletedInstances'),
+        (loop.replace('</bpmn:multiInstanceLoopCharacteristics>',
+                      '<bpmn:completionCondition>$numberOfCompletedInstances &gt;= 0</bpmn:completionCondition></bpmn:multiInstanceLoopCharacteristics>'),
+         'Expected a completion threshold from 1 through loopCardinality'),
+        (loop.replace('</bpmn:multiInstanceLoopCharacteristics>',
+                      '<bpmn:completionCondition>$numberOfCompletedInstances &gt;= 4</bpmn:completionCondition></bpmn:multiInstanceLoopCharacteristics>'),
+         'Expected a completion threshold from 1 through loopCardinality'),
+        (loop.replace('</bpmn:multiInstanceLoopCharacteristics>',
+                      '<bpmn:completionCondition>$numberOfCompletedInstances = 4</bpmn:completionCondition></bpmn:multiInstanceLoopCharacteristics>'),
+         'Expected a sequential completion threshold on $numberOfCompletedInstances'),
     ]
     combined = loop.replace(
         '</bpmn:multiInstanceLoopCharacteristics>',
         '</bpmn:multiInstanceLoopCharacteristics><bpmn:standardLoopCharacteristics>'
         '<bpmn:loopCondition>true()</bpmn:loopCondition></bpmn:standardLoopCharacteristics>')
-    invalid[-1] = (combined, 'Standard Loop and Multi-Instance characteristics cannot be combined')
+    invalid.append((combined, 'Standard Loop and Multi-Instance characteristics cannot be combined'))
     reject_models(mapper, directory, invalid)
     artifact = directory / 'intake.bpel'
     artifact.write_bytes(mapped)
-    print('PASS: sequential BPMN Multi-Instance maps to schema-valid BPEL forEach with zero-cardinality skip and refusals')
-    return model_source, artifact
+    print('PASS: sequential BPMN Multi-Instance maps to BPEL forEach, early completion threshold, zero skip, and refusals')
+    return model_source, artifact, early_source, early_artifact
 
 
 def check_timers(mapper, fixture, work):
@@ -1830,6 +1860,37 @@ def verify_multi_instance_case(endpoint, management, traffic, log):
     print('PASS: Apache ODE executes sequential BPMN Multi-Instance three times in counter order')
 
 
+
+def verify_multi_instance_completion_case(endpoint, management, traffic, log):
+    payload = SAMPLE
+    body = f'<m:Order xmlns:m="{CONTRACT}">{escape(payload)}</m:Order>'
+    with soap(endpoint, body, 'urn:raftdb:bpel:submit') as accepted:
+        assert accepted.status in (200, 202)
+    expected = ['urn:raftdb:bpel:sendWest', 'urn:raftdb:bpel:sendEast']
+    expected.extend(['urn:raftdb:bpel:sendLoop'] * 2)
+    expected.append('urn:raftdb:bpel:finish')
+    received = [traffic.get(timeout=15) for _ in expected]
+    assert sorted(entry[1] for entry in received) == sorted(expected), received
+    assert all(entry[0] == '/audit' and entry[2] == f'{{{CONTRACT}}}Order' and entry[3] == payload
+               for entry in received), received
+    wait_until(lambda: instance_states(management) == ['COMPLETED'])
+    events = activity_trace(log)
+    complete_index, instance = next((index, owner) for index, (event, name, owner) in enumerate(events)
+                                    if (event, name) == ('ActivityExecStartEvent', 'complete'))
+    starts = [(index, name) for index, (event, name, owner) in enumerate(events)
+              if owner == instance and event == 'ActivityExecStartEvent' and name == 'finalize']
+    ends = [(index, name) for index, (event, name, owner) in enumerate(events)
+            if owner == instance and event == 'ActivityExecEndEvent' and name == 'finalize']
+    assert len(starts) == len(ends) == 2, events
+    branch_ends = [index for index, (event, name, owner) in enumerate(events)
+                   if owner == instance and event == 'ActivityExecEndEvent' and name in ('west', 'east')]
+    assert len(branch_ends) == 2 and max(branch_ends) < starts[0][0], events
+    assert starts[0][0] < ends[0][0] < starts[1][0] < ends[1][0] < complete_index, events
+    assert traffic.empty()
+    print('PASS: Apache ODE stops sequential BPMN Multi-Instance after two of three completed branches')
+
+
+
 def verify_post_test_loop_case(endpoint, management, traffic, log):
     inputs = [('no loop', 1), (SAMPLE, 2)]
     for completed_instances, (payload, expected_loops) in enumerate(inputs, 1):
@@ -2019,7 +2080,7 @@ def main():
         output = check_structure(args.mapper, args.fixture, work)
         exclusive_source, exclusive_output = check_exclusive(args.mapper, args.fixture, work)
         standard_loop_source, standard_loop_output, post_loop_source, post_loop_output = check_standard_loop(args.mapper, args.fixture, work)
-        multi_instance_source, multi_instance_output = check_multi_instance(args.mapper, standard_loop_source, work)
+        multi_instance_source, multi_instance_output, multi_completion_source, multi_completion_output = check_multi_instance(args.mapper, standard_loop_source, work)
         timer_source, timer_output = check_timers(args.mapper, args.fixture, work)
         cycle_source, cycle_output = check_timecycle(args.mapper, args.fixture, work)
         service_source, service_output = check_service(args.mapper, args.fixture, work)
@@ -2044,6 +2105,7 @@ def main():
             validate_schema(standard_loop_source, args.bpmn_schema)
             validate_schema(post_loop_source, args.bpmn_schema)
             validate_schema(multi_instance_source, args.bpmn_schema)
+            validate_schema(multi_completion_source, args.bpmn_schema)
             validate_schema(timer_source, args.bpmn_schema)
             validate_schema(cycle_source, args.bpmn_schema)
             validate_schema(service_source, args.bpmn_schema)
@@ -2070,6 +2132,7 @@ def main():
             validate_schema(standard_loop_output, local)
             validate_schema(post_loop_output, local)
             validate_schema(multi_instance_output, local)
+            validate_schema(multi_completion_output, local)
             validate_schema(timer_output, local)
             validate_schema(cycle_output, local)
             validate_schema(service_output, local)
@@ -2120,6 +2183,8 @@ def main():
                        scenario=verify_post_test_loop_case, contract_local=True)
             verify_ode(args.ode, args.catalina_home, args.fixture, multi_instance_output, work / 'sequential-multi-instance', [],
                        scenario=verify_multi_instance_case, contract_local=True)
+            verify_ode(args.ode, args.catalina_home, args.fixture, multi_completion_output, work / 'sequential-multi-instance-completion', [],
+                       scenario=verify_multi_instance_completion_case, contract_local=True)
             verify_ode(args.ode, args.catalina_home, args.fixture, output, work / 'parallel', [
                 (SAMPLE, ['sendWest', 'sendEast', 'finish'], ['west', 'east']),
             ])
