@@ -1571,6 +1571,12 @@ test('exchange nested subprocess diagrams, call targets and text associations', 
   await connect(page, 'sequenceFlow', 'serviceTask_1', 'endEvent_1');
   await connect(page, 'sequenceFlow', 'serviceTask_1', 'callActivity_1');
   await page.getByRole('status').filter({ hasText: 'within one process or subprocess' }).waitFor();
+  await connect(page, 'sequenceFlow', 'callActivity_1', 'serviceTask_1');
+  await page.getByRole('status').filter({ hasText: 'within one process or subprocess' }).waitFor();
+  await connect(page, 'sequenceFlow', 'serviceTask_1', 'startEvent_1');
+  await page.getByRole('status').filter({ hasText: 'cannot leave an end event or enter a start or boundary event' }).waitFor();
+  await connect(page, 'sequenceFlow', 'endEvent_1', 'serviceTask_1');
+  await page.getByRole('status').filter({ hasText: 'cannot leave an end event or enter a start or boundary event' }).waitFor();
   await connect(page, 'association', 'textAnnotation_1', 'callActivity_1');
   await page.locator('[name="association-direction"]').selectOption('Both');
   await page.getByRole('button', { name: 'Apply changes' }).click();
