@@ -1650,7 +1650,7 @@ def main():
                        bindings=second_timer_bindings,
                        scenario=lambda *case: verify_event_pick(*case, timeout_activity='expiredLater', timeout_floor=3.9))
             verify_ode(args.ode, args.catalina_home, args.fixture, timer_only_output, work / 'event-pick-timer-only', [],
-                       scenario=verify_timer_only_pick)
+                       scenario=verify_timer_only_pick, contract_local=True)
 
 
 if __name__ == '__main__':
