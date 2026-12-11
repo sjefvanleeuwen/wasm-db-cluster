@@ -1530,9 +1530,11 @@ struct Execution::Impl {
   const auto loop_counter = owner->second.loop_counter;
   bool repeat_loop = false;
   std::uint64_t next_loop_counter = 0;
+  const bool completion_met = !terminated &&
+   node.multi_instance_cardinality &&
+   multi_instance_complete(current,scope,node,loop_counter);
   if (!terminated && node.multi_instance_cardinality &&
-      loop_counter < *node.multi_instance_cardinality &&
-      !multi_instance_complete(current,scope,node,loop_counter)) {
+      loop_counter < *node.multi_instance_cardinality && !completion_met) {
    next_loop_counter = loop_counter+1;
    repeat_loop = true;
   } else if (!terminated && !node.loop_condition.empty() &&
@@ -1699,8 +1701,10 @@ ExecutionStep Execution::complete(std::uint64_t activation, const Values& output
  const auto loop_counter = work->second.loop_counter;
  bool repeat_loop = false;
  std::uint64_t next_loop_counter = 0;
+ const bool completion_met = node.multi_instance_cardinality &&
+  impl_->multi_instance_complete(next,scope,node,loop_counter);
  if (node.multi_instance_cardinality && loop_counter < *node.multi_instance_cardinality &&
-     !impl_->multi_instance_complete(next,scope,node,loop_counter)) {
+     !completion_met) {
   if (loop_counter == std::numeric_limits<std::uint64_t>::max())
    throw std::invalid_argument("BPMN sequential multi-instance counter overflowed");
   next_loop_counter = loop_counter+1;
