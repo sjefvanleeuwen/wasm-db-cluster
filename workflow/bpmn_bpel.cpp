@@ -904,16 +904,16 @@ class Translator {
     timers.push_back(&target);
    }
   }
-  if(!message||timers.empty())
-   unsupported(node.xml,"Expected one correlated Message Catch and at least one Timer Catch");
-  if(checked_id(message->xml)!=continuation_receive_)
+  if(timers.empty()||(!message&&timers.size()<2))
+   unsupported(node.xml,"Expected a correlated Message Catch or at least two Timer Catch alternatives");
+  if(message&&checked_id(message->xml)!=continuation_receive_)
    unsupported(message->xml,"An event split Message Catch requires the mapped BPMN correlation conversation");
   for(const auto* timer:timers){
    const auto parallel=attr(timer->xml,"parallelMultiple");
    if(!parallel.empty()&&parallel!="false"&&parallel!="0")
     unsupported(timer->xml,"Parallel multiple events are outside this profile");
   }
-  if(!emitted_.insert(checked_id(message->xml)).second)
+  if(message&&!emitted_.insert(checked_id(message->xml)).second)
    unsupported(message->xml,"Event split catch is shared across regions");
   for(const auto* timer:timers)
    if(!emitted_.insert(checked_id(timer->xml)).second)
@@ -922,9 +922,11 @@ class Translator {
   auto* pick=add(parent,"pick");
   prop(pick,"name",activity_name(node.xml));
   const auto before=ready_data_;
-  auto* on_message=emit_message(message->xml,pick,receive_event(message->xml),true,true);
-  region(message->outgoing.front().target,join,on_message);
-  ready_data_=before;
+  if(message){
+   auto* on_message=emit_message(message->xml,pick,receive_event(message->xml),true,true);
+   region(message->outgoing.front().target,join,on_message);
+   ready_data_=before;
+  }
   for(const auto* timer:timers){
    auto* on_alarm=add(pick,"onAlarm");
    emit_timer(timer->xml,on_alarm,true);
