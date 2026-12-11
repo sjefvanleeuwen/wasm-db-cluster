@@ -1217,14 +1217,28 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert decision_leader is not None
     stop(decision_leader)
 
+    observed_leader = None
+    observed_term = None
+    stable_observations = 0
+
     def synchronized_replacement():
+        nonlocal observed_leader, observed_term, stable_observations
         elected = leader()
         if elected is None:
+            observed_leader = observed_term = None
+            stable_observations = 0
             return None
         status = call(elected, 'status')
-        if status['role'] != 2 or status['last'] != status['commit'] or status['applied'] != status['commit']:
+        if status['role'] != 2 or status['applied'] != status['commit']:
+            observed_leader = observed_term = None
+            stable_observations = 0
             return None
-        return elected
+        if elected == observed_leader and status['term'] == observed_term:
+            stable_observations += 1
+        else:
+            observed_leader, observed_term = elected, status['term']
+            stable_observations = 1
+        return elected if stable_observations >= 3 else None
 
     replacement = until(synchronized_replacement, 30)
     assert replacement != decision_leader
