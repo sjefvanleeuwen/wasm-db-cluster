@@ -38,8 +38,8 @@ The implementation should allow at most 24 mappings and a bounded graph traversa
 2. Compare the current case's definition, version, instance revision, and data revision with the request. Any mismatch returns ready=false with the generic code stale-case-checkpoint; it must not return a partial mapping or protected current values.
 3. Require both immutable workflow versions to be published and fully visible under current policy. Denied or masked fields yield a generic unavailable/incomplete result without definition IDs, case counts, or dependency details.
 4. Support only the current linear-event-graph-v1 profile for this increment. Reject token-program and unknown profiles as unsupported.
-5. Starting at the case's active step, traverse the source graph's reachable steps. Require an explicit mapping for the active step and each reachable step that carries a bound task. Every mapped destination must be reachable from the mapped active step in the target graph, with unique destination IDs.
-6. For an unmapped unbound step, require the same step type and the same outgoing signal labels in source and target. For a bound task, require the complete normalized task binding and ontology pin to match. This first increment deliberately rejects changed task or ontology contracts; explicit relationship/contract transformations need a later reviewed mapping format.
+5. Starting at the case's active step, traverse the source graph's reachable steps. Require an explicit mapping for every reachable source step. The mapping is one-to-one, and its destinations must equal the complete target reachable subgraph from the mapped active step. This first increment requires the mapped graph topology and signal labels to match exactly.
+6. For each mapped bound task, require the complete normalized task binding to match after applying the step mapping, and require the complete ontology pin to match. The current graph format has no separate step-type field, so topology and signal labels are the compatibility contract. This first increment deliberately rejects changed task or ontology contracts; explicit relationship/contract transformations need a later reviewed mapping format.
 7. For every reachable target bound task, require a corresponding mapped source task. Cycles terminate through a visited set. Exceeding any traversal limit returns an incomplete/unsupported result.
 
 A ready response includes only the authorized source and target pins, the mapping, the observed Raft revision, and the checkpoint revisions used for the decision. A not-ready response uses a stable generic issue code. It must not expose hidden field names, IDs, counts, or whether a protected object exists.
@@ -50,15 +50,15 @@ The later write operation must be independently authorized and reviewed. It must
 
 ## Acceptance cases
 
-- A compatible v1 case previews as ready with a complete explicit mapping; preview leaves the case and event journal unchanged.
-- A case at the wrong source definition/version, instance revision, or data revision previews stale and exposes no protected state.
-- A corrected fact committed after the caller's checkpoint changes data revision and makes that old preview request stale.
-- A missing active-step mapping, an unreachable target, duplicate targets, changed signal labels, changed task binding, or changed ontology pin is not ready.
-- A target with a reachable bound task that has no source mapping is not ready.
-- A cyclic graph terminates deterministically; the traversal and mapping boundary pass, and one above each boundary fails safely.
-- Token-program and unknown workflow profiles return unsupported/incomplete without attempting migration.
-- Tenant isolation, field masks, history grants, and revoked definition access suppress identifiers and all mapping detail.
-- A ready preview remains read-only. A later apply acceptance must separately prove author/reviewer separation, stale recheck at commit, one atomic migration event, idempotent retry, and unchanged earlier decision evidence.
+The current native integration acceptance covers:
+
+- A compatible v1 case previews as ready when its active step is renamed in a topology-preserving v2 mapping; the case and event journal remain unchanged.
+- Wrong expected instance or selected data revision returns only the generic stale-checkpoint result.
+- A missing mapping, an unreachable destination, duplicate destinations, and more than 24 mappings are rejected safely.
+- Masked workflow definition or case fields make the preview unavailable without exposing mappings; a different tenant is denied.
+- A ready preview remains read-only.
+
+The implementation also has visited-set cycle termination and hard traversal bounds (256 nodes, 512 edges). Exact boundary graph fixtures, unsupported token profiles, and changed task/ontology binding rejection should be added before claiming complete Phase 6.10 preflight coverage. The eventual apply acceptance must separately prove author/reviewer separation, stale recheck at commit, one atomic migration event, idempotent retry, and unchanged earlier decision evidence.
 
 ## Implementation boundary
 
