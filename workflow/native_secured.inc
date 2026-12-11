@@ -16,6 +16,7 @@ static J mutation_body(J);
 static bool allowed(const Host&,const native_domain::Policy&);
 static int execute(Host&,const native_domain::Policy&);
 static J resolve(Db&,const J&,const J&,I,const native_domain::Policy*);
+static J reference(const J&);
 static J property_value(Db&,const native_domain::Policy&,const J&,const std::string&,I,I,J*);
 }
 constexpr int security_operation=32;
@@ -422,7 +423,7 @@ static Upload upload(Host& host){
  }
  return context;
 }
-static bool allowed_upload(const J& body,const Upload& context,const native_domain::Policy& policy){
+static bool allowed_upload(Host& host,const J& body,const Upload& context,const native_domain::Policy& policy){
  if(context.draft.is_null())return false;
  auto scope=definition_scope(context.draft);
  if(body.at("op")=="workflowDeploy"){
@@ -435,6 +436,12 @@ static bool allowed_upload(const J& body,const Upload& context,const native_doma
    const J lookup={{"op","ontologyGet"},{"tenant",body.at("tenant")},
                    {"catalog",pin.at("catalog")},{"version",pin.at("version")}};
    if(!native_ontology::allowed(policy,lookup))return false;
+   const auto& tasks=context.package.at("bindings").at("tasks");
+   for(const auto& task:tasks)for(const auto& direction:{"inputs","outputs"})
+    for(auto item=task.at(direction).begin();item!=task.at(direction).end();++item)
+     if(item.value().contains("sourceOperation")&&
+        workflow_operation_registry::resolve(host.db,item.value().at("sourceOperation"),
+          context.package.at("bindings").at("ontology"),host.previous,&policy).is_null())return false;
    scope["bindings"]=context.package.at("bindings");
   }
 #if defined(RAFTDB_BPMN_EXECUTION)
@@ -506,7 +513,7 @@ static bool allowed(Host& host,const native_domain::Policy& policy){
  if(!policy.tenant_is(body.at("tenant").get<std::string>()))return false;
  if(workflow_operation_registry::mutation(body.at("op").get<std::string>()))
   return workflow_operation_registry::allowed(host,policy);
- if(uploading(body.at("op").get<std::string>()))return allowed_upload(body,upload(host),policy);
+ if(uploading(body.at("op").get<std::string>()))return allowed_upload(host,body,upload(host),policy);
  auto scope=definition_scope(body);
  if(body.at("op")=="workflowPublish"){
   scope["graph"]=body.at("graph");
