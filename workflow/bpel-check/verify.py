@@ -1735,31 +1735,40 @@ def verify_standard_loop_case(endpoint, management, traffic, log):
 
 
 def verify_post_test_loop_case(endpoint, management, traffic, log):
-    payload = 'no loop'
-    body = f'<m:Order xmlns:m="{CONTRACT}">{escape(payload)}</m:Order>'
-    with soap(endpoint, body, 'urn:raftdb:bpel:submit') as accepted:
-        assert accepted.status in (200, 202)
-    expected = ['urn:raftdb:bpel:sendWest', 'urn:raftdb:bpel:sendEast',
-                'urn:raftdb:bpel:sendLoop', 'urn:raftdb:bpel:finish']
-    received = [traffic.get(timeout=15) for _ in expected]
-    assert sorted(entry[1] for entry in received) == sorted(expected), received
-    assert all(entry[0] == '/audit' and entry[2] == f'{{{CONTRACT}}}Order' and entry[3] == payload
-               for entry in received), received
-    wait_until(lambda: instance_states(management) == ['COMPLETED'])
-    events = activity_trace(log)
-    complete_index, instance = next((index, owner) for index, (event, name, owner) in enumerate(events)
-                                    if (event, name) == ('ActivityExecStartEvent', 'complete'))
-    starts = [(index, name) for index, (event, name, owner) in enumerate(events)
-              if owner == instance and event == 'ActivityExecStartEvent' and name == 'finalize']
-    ends = [(index, name) for index, (event, name, owner) in enumerate(events)
-            if owner == instance and event == 'ActivityExecEndEvent' and name == 'finalize']
-    assert len(starts) == len(ends) == 1, events
-    branch_ends = [index for index, (event, name, owner) in enumerate(events)
-                   if owner == instance and event == 'ActivityExecEndEvent' and name in ('west', 'east')]
-    assert len(branch_ends) == 2 and max(branch_ends) < starts[0][0] < ends[0][0] < complete_index, events
-    assert traffic.empty()
-    print('PASS: Apache ODE executes a BPMN post-test loop once when its condition is false after the body')
+    inputs = [('no loop', 1), (SAMPLE, 2)]
+    for completed_instances, (payload, expected_loops) in enumerate(inputs, 1):
+        body = f'<m:Order xmlns:m="{CONTRACT}">{escape(payload)}</m:Order>'
+        with soap(endpoint, body, 'urn:raftdb:bpel:submit') as accepted:
+            assert accepted.status in (200, 202)
+        expected = ['urn:raftdb:bpel:sendWest', 'urn:raftdb:bpel:sendEast']
+        expected.extend(['urn:raftdb:bpel:sendLoop'] * expected_loops)
+        expected.append('urn:raftdb:bpel:finish')
+        received = [traffic.get(timeout=15) for _ in expected]
+        assert sorted(entry[1] for entry in received) == sorted(expected), received
+        assert all(entry[0] == '/audit' and entry[2] == f'{{{CONTRACT}}}Order' and entry[3] == payload
+                   for entry in received), received
+        wait_until(lambda: instance_states(management).count('COMPLETED') == completed_instances)
+        assert traffic.empty()
 
+    events = activity_trace(log)
+    completed = [(index, owner) for index, (event, name, owner) in enumerate(events)
+                 if (event, name) == ('ActivityExecStartEvent', 'complete')]
+    assert len(completed) == 2, events
+    by_instance = {}
+    for index, (event, name, owner) in enumerate(events):
+        if name == 'finalize' and event in ('ActivityExecStartEvent', 'ActivityExecEndEvent'):
+            by_instance.setdefault(owner, {'starts': [], 'ends': []})[
+                'starts' if event == 'ActivityExecStartEvent' else 'ends'].append(index)
+    assert sorted(len(item['starts']) for item in by_instance.values()) == [1, 2], events
+    assert {owner for _, owner in completed} == set(by_instance), events
+    for completion_index, owner in completed:
+        item = by_instance[owner]
+        assert len(item['starts']) == len(item['ends'])
+        assert item['starts'][0] < item['ends'][-1] < completion_index, events
+        branch_ends = [index for index, (event, name, event_owner) in enumerate(events)
+                       if event_owner == owner and event == 'ActivityExecEndEvent' and name in ('west', 'east')]
+        assert len(branch_ends) == 2 and max(branch_ends) < item['starts'][0], events
+    print('PASS: Apache ODE executes post-test once for a false condition and stops a true condition at loopMaximum=2')
 
 def verify_ode(archive, catalina, fixture, artifact, work, cases, final_delay=0, service=False, bindings=None, scenario=None, contract_local=False):
     assert sha256(archive.read_bytes()).hexdigest() == ODE_SHA256
