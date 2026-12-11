@@ -34,6 +34,7 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
             policy(f'action-definition-{index}-{mode}', name, mode, 'WorkflowDefinition',
                    where=('definition', definition))
     policy('action-propose', proposer, 'write', 'WorkflowActionProposal', where=('definition', definition))
+    policy('action-case-start', proposer, 'write', 'WorkflowCase', where=('definition', definition))
     reviewer_policy = 'action-approve'
     policy(reviewer_policy, reviewer, 'write', 'WorkflowActionApproval', where=('definition', definition))
     policy('action-case-write', delegate, 'write', 'WorkflowActionCase', where=('definition', definition))
@@ -44,7 +45,7 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
         return request({'op': op, 'tenant': tenant, **details}, token(actor), status)
 
     def start_case(instance):
-        result = invoke('workflowStart', 'root', definition=definition, version=version,
+        result = invoke('workflowStart', proposer, definition=definition, version=version,
                         instance=instance, at=10, ik='start-' + instance)
         assert result['outcome'] == 'applied', result
 
