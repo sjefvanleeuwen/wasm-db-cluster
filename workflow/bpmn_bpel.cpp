@@ -919,8 +919,13 @@ class Translator {
   auto* loop=one(node,model,"multiInstanceLoopCharacteristics");
   element_kinds(loop,model,{"documentation","loopCardinality","completionCondition"});
   const auto sequential=attr(loop,"isSequential");
-  if(sequential!="true"&&sequential!="1")
-   unsupported(loop,"Only explicitly sequential multi-instance activities are supported");
+  const bool sequential_mode=sequential=="true"||sequential=="1";
+  const bool parallel_mode=sequential=="false"||sequential=="0";
+  if(!sequential_mode&&!parallel_mode)
+   unsupported(loop,"Expected an explicit isSequential true or false");
+  auto* completion_element=one(loop,model,"completionCondition",false);
+  if(completion_element&&!sequential_mode)
+   unsupported(completion_element,"Parallel multi-instance completionCondition is unsupported");
   auto* cardinality_element=one(loop,model,"loopCardinality");
   const auto literal=trim(xpath(cardinality_element));
   static const std::regex integer(R"([0-9]+)");
@@ -936,7 +941,7 @@ class Translator {
    unsupported(cardinality_element,"Expected a non-negative literal loopCardinality no greater than 1000");
 
   std::string completion_branches;
-  if(auto* completion=one(loop,model,"completionCondition",false)){
+  if(auto* completion=completion_element){
    const auto condition=trim(xpath(completion));
    static const std::regex threshold(R"(\$numberOfCompletedInstances\s*>=\s*([0-9]+))");
    std::smatch match;
@@ -958,7 +963,7 @@ class Translator {
   }
   auto* loop_activity=add(parent,"forEach");
   prop(loop_activity,"counterName",variable_name(checked_id(node)+"InstanceCounter","instanceCounter"));
-  prop(loop_activity,"parallel","no");
+  prop(loop_activity,"parallel",sequential_mode?"no":"yes");
   add(loop_activity,"startCounterValue","1");
   add(loop_activity,"finalCounterValue",std::to_string(cardinality));
   if(!completion_branches.empty()){
