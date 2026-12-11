@@ -1182,10 +1182,17 @@ static bool allowed(Host& host,const native_domain::Policy& policy,const char* c
   J operationOntology=pin;operationOntology["tenant"]=body.at("tenant");
   const auto& tasks=definition.at("bindings").at("tasks");
   for(const auto& task:tasks)if(task.contains("inputs"))
-   for(auto item=task.at("inputs").begin();item!=task.at("inputs").end();++item)
-    if(item.value().contains("sourceOperation")&&
-       workflow_operation_registry::resolve(host.db,item.value().at("sourceOperation"),
-         operationOntology,host.previous,&policy).is_null())return false;
+   for(auto item=task.at("inputs").begin();item!=task.at("inputs").end();++item){
+    if(!item.value().contains("sourceOperation"))continue;
+    bool suppliedLiteral=false;
+    if(host.governedWorkflowAction&&body.contains("values")&&body.at("values").is_object()&&
+       body.at("values").contains(item.key())){
+     const auto& supplied=body.at("values").at(item.key());
+     suppliedLiteral=supplied.is_string()&&item.value().value("allowProposedLiteral",false);
+    }
+    if(!suppliedLiteral&&workflow_operation_registry::resolve(host.db,item.value().at("sourceOperation"),
+       operationOntology,host.previous,&policy).is_null())return false;
+   }
  }
  return true;
 }
