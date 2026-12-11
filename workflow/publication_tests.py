@@ -303,9 +303,9 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         'definition': graph['id'], 'fromVersion': 'v1', 'toVersion': 'v2',
         'expectedInstanceRevision': migration_state['state']['instanceRevision'],
         'expectedDataRevision': migration_state['asOfRevision'],
-        'at': 101,
         'steps': {step: rename.get(step, step) for step in steps[1:]}
     }
+    request({**migration_args, 'toVersion': 'v1'}, status=400)
     migration_preview = request(migration_args)
     assert migration_preview['ready'] is True, migration_preview
     assert migration_preview['kind'] == 'workflow-migration-preview'
@@ -381,7 +381,7 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         'op': 'workflowMigrationPreview', 'tenant': 'A', 'instance': boundary_case['instance'],
         'definition': 'MigrationBoundary', 'fromVersion': 'v1', 'toVersion': 'v2',
         'expectedInstanceRevision': boundary_state['state']['instanceRevision'],
-        'expectedDataRevision': boundary_state['asOfRevision'], 'at': 300,
+        'expectedDataRevision': boundary_state['asOfRevision'],
         'steps': {step: step for step in boundary_steps}
     })
     assert boundary_preview['ready'] is True and len(boundary_preview['steps']) == 24, boundary_preview
