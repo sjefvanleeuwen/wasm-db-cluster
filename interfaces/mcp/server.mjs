@@ -29,7 +29,7 @@ const workflowAdvance = z.strictObject({
   input: stableId, literalAllowed: z.literal(true).optional(),
   value: z.union([
     z.strictObject({ entity: stableId }),
-    z.strictObject({ literal: z.string().min(1).refine(value => Buffer.byteLength(value) <= 256) }),
+    z.strictObject({ literal: z.string().min(1).refine(value => Buffer.byteLength(JSON.stringify(value)) <= 256) }),
   ]),
 });
 const argsWorkflowActionProposal = z.strictObject({
