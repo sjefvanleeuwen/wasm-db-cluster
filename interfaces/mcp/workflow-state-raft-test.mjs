@@ -23,7 +23,7 @@ try {
   const args = { tenant: 'A', instance: 'order42' };
   const current = await alice.callTool({ name: 'read_workflow_state', arguments: args });
   assert.ok(current.structuredContent, JSON.stringify(current.content));
-  assert.deepEqual(Object.keys(current.structuredContent).sort(), ['asOfRevision', 'instance', 'state', 'tenant']);
+  assert.deepEqual(Object.keys(current.structuredContent).sort(), ['actions', 'activeStep', 'asOfRevision', 'caseRevision', 'checkpoint', 'freshness', 'instance', 'processVersion', 'proposalActions', 'state', 'tenant']);
   assert.equal(current.structuredContent.tenant, 'A');
   assert.equal(current.structuredContent.instance, 'order42');
 
@@ -34,10 +34,17 @@ try {
     assert.equal(state.version, 'v1');
     assert.equal(state.instanceRevision, 2);
     assert.ok(Number.isSafeInteger(asOfRevision) && asOfRevision >= state.dataRevision);
+    assert.deepEqual(current.structuredContent.processVersion, { definition: 'OrderApproval', version: 'v1' });
+    assert.equal(current.structuredContent.activeStep, 'review');
+    assert.equal(current.structuredContent.caseRevision, state.instanceRevision);
+    assert.equal(current.structuredContent.freshness.status, 'current');
+    assert.equal(current.structuredContent.freshness.dataRevision, asOfRevision);
+    assert.ok(current.structuredContent.freshness.checkpointRevision >= asOfRevision);
     const task = await alice.callTool({ name: 'read_task', arguments: args });
     assert.ok(task.structuredContent, JSON.stringify(task.content));
     assert.equal(task.structuredContent.state.state, 'review');
     assert.deepEqual(task.structuredContent.actions, [{ kind: 'signal', event: 'approve' }]);
+    assert.deepEqual(current.structuredContent.actions, task.structuredContent.actions);
     assert.equal(task.structuredContent.checkpoint.freshness, 'current');
     assert.ok(task.structuredContent.checkpoint.fenceRevision >= task.structuredContent.checkpoint.observedRevision);
 
@@ -51,6 +58,11 @@ try {
     assert.equal(historical.structuredContent.asOfRevision, startRevision);
     assert.equal(historical.structuredContent.state.state, 'draft');
     assert.equal(historical.structuredContent.state.instanceRevision, 1);
+    assert.deepEqual(historical.structuredContent.processVersion, { definition: 'OrderApproval', version: 'v1' });
+    assert.equal(historical.structuredContent.activeStep, 'draft');
+    assert.equal(historical.structuredContent.freshness.status, 'historical');
+    assert.deepEqual(historical.structuredContent.actions, []);
+    assert.deepEqual(historical.structuredContent.proposalActions, []);
     const historicalTask = await alice.callTool({
       name: 'read_task', arguments: { ...args, at: 250, revision: startRevision },
     });
@@ -63,6 +75,9 @@ try {
       const foreign = await bob.callTool({ name: 'read_workflow_state', arguments: args });
       assert.equal(foreign.isError, true);
       assert.equal(foreign.structuredContent, undefined);
+      const foreignObservation = await bob.callTool({ name: 'read_workflow_state', arguments: args });
+      assert.equal(foreignObservation.isError, true);
+      assert.equal(foreignObservation.structuredContent, undefined);
       const foreignTask = await bob.callTool({ name: 'read_task', arguments: args });
       assert.equal(foreignTask.isError, true);
       assert.equal(foreignTask.structuredContent, undefined);
@@ -78,16 +93,33 @@ try {
     assert.equal(historical.isError, true);
     assert.equal(historical.structuredContent, undefined);
   } else if (mode === 'write-denied') {
+    const observation = await alice.callTool({ name: 'read_workflow_state', arguments: args });
+    assert.ok(observation.structuredContent, JSON.stringify(observation.content));
+    assert.deepEqual(observation.structuredContent.actions, []);
+    assert.deepEqual(observation.structuredContent.proposalActions, []);
     const task = await alice.callTool({ name: 'read_task', arguments: args });
     assert.ok(task.structuredContent, JSON.stringify(task.content));
     assert.equal(task.structuredContent.state.state, 'review');
     assert.deepEqual(task.structuredContent.actions, []);
   } else if (mode === 'definition-hidden') {
+    const observation = await alice.callTool({ name: 'read_workflow_state', arguments: args });
+    assert.ok(observation.structuredContent, JSON.stringify(observation.content));
+    // WorkflowCase pins are authorized, while the WorkflowDefinition body is not.
+    assert.deepEqual(observation.structuredContent.processVersion, { definition: 'OrderApproval', version: 'v1' });
+    assert.equal('graph' in observation.structuredContent.state, false);
+    assert.equal('bindings' in observation.structuredContent.state, false);
+    assert.deepEqual(observation.structuredContent.actions, []);
+    assert.deepEqual(observation.structuredContent.proposalActions, []);
     const task = await alice.callTool({ name: 'read_task', arguments: args });
     assert.ok(task.structuredContent, JSON.stringify(task.content));
     assert.equal(task.structuredContent.state.state, 'review');
     assert.deepEqual(task.structuredContent.actions, []);
   } else if (mode === 'terminal') {
+    const observation = await alice.callTool({ name: 'read_workflow_state', arguments: args });
+    assert.ok(observation.structuredContent, JSON.stringify(observation.content));
+    assert.equal(observation.structuredContent.state.terminal, true);
+    assert.deepEqual(observation.structuredContent.actions, []);
+    assert.deepEqual(observation.structuredContent.proposalActions, []);
     const task = await alice.callTool({ name: 'read_task', arguments: args });
     assert.ok(task.structuredContent, JSON.stringify(task.content));
     assert.equal(task.structuredContent.state.terminal, true);
