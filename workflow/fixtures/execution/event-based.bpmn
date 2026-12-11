@@ -4,6 +4,7 @@
                   id="eventRaceDefinitions" targetNamespace="urn:raftdb:event-race">
   <bpmn:signal id="readySignal"/>
   <bpmn:message id="cancelRequest"/>
+  <bpmn:messageEventDefinition id="MessageDefinition_Cancel" messageRef="event:cancelRequest" />
   <bpmn:process id="eventRace" isExecutable="true">
     <bpmn:startEvent id="start"/>
     <bpmn:eventBasedGateway id="choose" eventGatewayType="Exclusive"/>
@@ -11,7 +12,7 @@
       <bpmn:signalEventDefinition signalRef="event:readySignal"/>
     </bpmn:intermediateCatchEvent>
     <bpmn:intermediateCatchEvent id="cancel">
-      <bpmn:messageEventDefinition messageRef="event:cancelRequest"/>
+      <bpmn:eventDefinitionRef>MessageDefinition_Cancel</bpmn:eventDefinitionRef>
     </bpmn:intermediateCatchEvent>
     <bpmn:endEvent id="fulfilled"/>
     <bpmn:endEvent id="cancelled"/>
