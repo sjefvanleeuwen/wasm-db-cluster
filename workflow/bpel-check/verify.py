@@ -312,7 +312,7 @@ def check_multi_instance(mapper, source, work):
     assert early_for_each is not None and early_for_each.get('parallel') == 'no'
     branches = early_for_each.find(f'{BPEL}completionCondition/{BPEL}branches')
     assert branches is not None and (branches.text or '').strip() == '2'
-    assert branches.get('successfulBranchesOnly') == 'yes'
+    assert branches.get('successfulBranchesOnly') == 'no'
     assert early_for_each.find(f'.//{BPEL}invoke').get('name') == 'finalize'
     early_artifact = directory / 'completion-condition.bpel'
     early_artifact.write_bytes(early_mapped)
