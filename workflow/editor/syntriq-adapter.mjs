@@ -42,9 +42,11 @@ export function createSyntriqDesignerProps({ xml, fileName, onDraftChange, saveD
 }
 
 /** Only show registered property operations visible for this exact ontology pin. */
-export function listRegisteredOperationChoices(records, ontology) {
+export function listRegisteredOperationChoices(records, ontology, expected = {}) {
   if (!Array.isArray(records)) return [];
-  return records.filter(operation => exactPin(operation) && sameOntology(operation, ontology))
+  return records.filter(operation => exactPin(operation) && sameOntology(operation, ontology) &&
+    (expected.type === undefined || operation.type === expected.type) &&
+    (expected.inputClass === undefined || operation.inputClass === expected.inputClass))
     .map(operation => ({
       label: `${operation.operation}@${operation.version} · ${operation.inputClass}.${operation.property}`,
       value: reference(operation),
@@ -81,6 +83,12 @@ export function diagnoseOperationBindings(bindings, records, ontology) {
     if (!sameOntology(registered, ontology)) {
       diagnostics.push({ code: 'ontology-pin-mismatch', task: binding.task, input: binding.input,
         message: `Operation ${ref.operation}@${ref.version} is registered against a different ontology publication or adopted schema.` });
+      continue;
+    }
+    if ((binding.type !== undefined && binding.type !== registered.type) ||
+        (binding.inputClass !== undefined && binding.inputClass !== registered.inputClass)) {
+      diagnostics.push({ code: 'binding-type-mismatch', task: binding.task, input: binding.input,
+        message: `Operation ${ref.operation}@${ref.version} does not match the BPMN input's declared type or class.` });
       continue;
     }
     if (PIN_FIELDS.some(field => ref[field] !== reference(registered)[field])) {
