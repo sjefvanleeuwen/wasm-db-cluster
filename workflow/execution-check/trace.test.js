@@ -108,6 +108,7 @@ const expressions = {
       case '$needFinance': return data.needFinance;
       case '$checkedScore >= 90': return data.checkedScore >= 90;
       case 'PT5S': return expression;
+      case 'Process_Reviewer': return expression;
       default: throw new Error(`unrecognized fixture expression ${expression}`);
     }
   },
