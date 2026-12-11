@@ -417,6 +417,27 @@ public:
   }
   return result;
  }
+ std::vector<const Quad*> literal_list(const std::string& head,const std::string& expected_graph,
+                                       std::size_t maximum=64){
+  std::vector<const Quad*> result;
+  std::set<std::string> visited;
+  auto current=term_id(head,true);
+  const auto nil=iri(rdf,"nil"),first=iri(rdf,"first"),rest=iri(rdf,"rest");
+  while(current!=nil){
+   require(visited.emplace(current).second,"Cyclic SHACL RDF list");
+   require(result.size()<maximum,"SHACL sh:in list exceeds 64 values");
+   auto first_values=values(current,first),rest_values=values(current,rest);
+   require(first_values.size()==1&&rest_values.size()==1,"Malformed SHACL RDF list cell");
+   const auto* item=first_values.front();
+   const auto* tail=rest_values.front();
+   require(item->graph==expected_graph&&tail->graph==expected_graph,
+           "SHACL sh:in RDF list must stay in the property shape graph");
+   result.push_back(item);
+   require(!tail->literal,"SHACL RDF list rest must be a resource");
+   current=term_id(tail->object,true);
+  }
+  return result;
+ }
  void verify_complete()const{
   for(const auto& node:nodes)for(const auto* quad:node.second){
    if(consumed.count(quad))continue;
@@ -737,6 +758,7 @@ static Model compile(const Dataset& data){
     const auto* max_length=shape_parameter(graph,property_shape,iri(shacl,"maxLength"),field->graph);
     const auto* required=shape_parameter(graph,property_shape,iri(shacl,"hasValue"),field->graph);
     const auto* declared_datatype=shape_parameter(graph,property_shape,iri(shacl,"datatype"),field->graph);
+    const auto* allowed_values=shape_parameter(graph,property_shape,iri(shacl,"in"),field->graph);
     const bool numeric_type=property_type=="decimal"||property_type=="bigint";
     std::string expected_datatype=property_type=="string"?iri(xsd,"string"):
                                   property_type=="decimal"?iri(xsd,"decimal"):
@@ -747,16 +769,33 @@ static Model compile(const Dataset& data){
              "SHACL sh:datatype must be a named xsd:string, xsd:decimal or xsd:integer IRI matching the adopted property range");
      shape["datatype"]=expected_datatype;
     }
+    if(allowed_values){
+     require(!allowed_values->literal,"SHACL sh:in must point to an RDF list");
+     J allowed=J::array();
+     for(const auto* item:graph.literal_list(allowed_values->object,field->graph)){
+      require(item->literal&&item->language.empty(),
+              "SHACL datatype-property sh:in values must be typed literals without language tags");
+      if(property_type=="string"){
+       require(item->datatype==iri(xsd,"string"),
+               "SHACL datatype-property sh:in literal datatype must match the adopted xsd:string range");
+       require(item->object.size()<=4096,"SHACL string sh:in value exceeds supported length");
+       allowed.push_back(item->object);
+      }else{
+       allowed.push_back(numeric_bound(*item,property_type));
+      }
+     }
+     shape["allowedValues"]=std::move(allowed);
+    }
     if(min_length||max_length)
      require(property_type=="string"&&!minimum&&!maximum,
-             "SHACL string length bounds require an xsd:string property and only length facets");
+             "SHACL string length bounds require an xsd:string property and no numeric bounds");
     else if(property_type=="string")
-     require(!minimum&&!maximum&&(required||declared_datatype),
-             "SHACL xsd:string property requires hasValue, datatype or string length facets");
+     require(!minimum&&!maximum&&(required||declared_datatype||allowed_values),
+             "SHACL xsd:string property requires hasValue, datatype, sh:in or string length facets");
     else{
      require(numeric_type,"SHACL datatype supports only xsd:string, xsd:decimal or xsd:integer properties");
-     require(minimum||maximum||required||declared_datatype,
-             "SHACL numeric property requires datatype, hasValue or inclusive numeric bounds");
+     require(minimum||maximum||required||declared_datatype||allowed_values,
+             "SHACL numeric property requires datatype, hasValue, sh:in or inclusive numeric bounds");
     }
     require(graph.values(property_shape,iri(shacl,"class")).empty()&&
             graph.values(property_shape,iri(shacl,"minCount")).empty()&&
@@ -766,7 +805,7 @@ static Model compile(const Dataset& data){
             graph.values(property_shape,iri(shacl,"qualifiedValueShape")).empty()&&
             graph.values(property_shape,iri(shacl,"qualifiedMinCount")).empty()&&
             graph.values(property_shape,iri(shacl,"qualifiedMaxCount")).empty(),
-            "SHACL datatype property profile supports exact datatype, hasValue, inclusive numeric bounds or string length facets");
+            "SHACL datatype property profile supports exact datatype, hasValue, sh:in, inclusive numeric bounds or string length facets");
     if(required){
      require(required->literal&&required->language.empty(),
              "SHACL datatype property hasValue must be a typed literal without a language tag");
