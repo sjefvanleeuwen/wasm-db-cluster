@@ -18,7 +18,7 @@
       </bpmn:dataOutputAssociation>
       <bpmn:multiInstanceLoopCharacteristics isSequential="true">
         <bpmn:loopCardinality xsi:type="bpmn:tFormalExpression">3</bpmn:loopCardinality>
-        <bpmn:completionCondition xsi:type="bpmn:tFormalExpression">$numberOfInstances = 3 and $numberOfActiveInstances = 0 and $numberOfCompletedInstances &gt;= 2 and $numberOfTerminatedInstances = 0</bpmn:completionCondition>
+        <bpmn:completionCondition xsi:type="bpmn:tFormalExpression">$numberOfInstances = $numberOfCompletedInstances and $numberOfActiveInstances = 0 and $numberOfCompletedInstances &gt;= 2 and $numberOfTerminatedInstances = 0</bpmn:completionCondition>
       </bpmn:multiInstanceLoopCharacteristics>
     </bpmn:userTask>
     <bpmn:endEvent id="finished"/>
