@@ -6,7 +6,7 @@ Phase 6.10 has a bounded preview and a reviewed apply path for the current linea
 
 `workflowMigrationPreview` is read-only. It binds a live case, source and target workflow versions, expected instance and case-data checkpoint revisions, and a complete step mapping. It validates the case's reachable subgraph against the target at one current authorization/read fence.
 
-The published definition limit is 24 steps and 24 outgoing signals per step. Preview accepts at most 24 mappings, visits at most 24 steps and traverses at most 512 edges. The 512-edge preview ceiling is lower than the runtime's theoretical 576-edge maximum. The mapping is one-to-one; mapped topology, signal labels, task bindings and ontology pin must match. Cycles terminate using a visited set. Exceeding a bound or encountering unsupported profile details fails closed.
+The published definition limit is 24 steps and 24 outgoing signals per step. Preview accepts at most 24 mappings, visits at most 24 steps and traverses at most 512 edges. The 512-edge preview ceiling is lower than the runtime's theoretical 576-edge maximum. The mapping is one-to-one; every existing source edge, mapped signal label, task binding and ontology pin must remain unchanged. By default the target reachable subgraph must match exactly. A proposal may explicitly set `allowAdditiveFlows: true` to add new signals from mapped steps into a separate target-only branch. Every target-only step must be reachable through one of those added signals, and target-only branches may not join back into mapped steps. Added paths are listed in the preview and stored in the reviewed proposal/audit receipt. Missing opt-in, changed existing edges, or a target-only path that reconnects to mapped behavior fails closed. Cycles terminate using a visited set. Exceeding a bound or encountering unsupported profile details fails closed.
 
 `expectedDataRevision` is the case state's retained event `tx_from` checkpoint. It is not the selected Raft read-fence revision. A newer read fence alone does not stale the preview; a later workflow transition does. A ready response reports the selected revision separately as `observedRevision`. Masked or inaccessible details yield a generic unavailable/incomplete result without protected IDs, counts or field names.
 
@@ -44,7 +44,8 @@ The integration acceptance covers:
 - Reviewer and author grant revocation before apply; denied apply leaves the case unchanged.
 - Stale case transition after approval; apply conflicts and leaves the target version unapplied.
 - Atomic target-version transition and migration receipt; identical retry and second-key duplicate return the same receipt.
-- v1/v2 coexistence: prior v1 decision explanation is unchanged after migrating one case; subsequent decisions for it use v2, while another running case and new instances use their selected version.
+- v1/v2 coexistence: prior v1 decision evidence is unchanged in a pinned historical case-state read after migrating one case; subsequent decisions for it use v2, while another running case and new instances use their selected version.
+- A new v2 signal path is rejected without opt-in and accepted with `allowAdditiveFlows: true`; the preview and audit list the target-only branch, apply preserves all old mapped transitions, and the migrated instance can take the new v2 signal.
 - Read-fence movement without a case checkpoint change remains fresh; a committed case transition stales the older preview.
 
 Boundary, privacy, masking, cycle and traversal-limit cases for preview are specified above and covered by the preview acceptance in `workflow/publication_tests.py`. Exact-head CI is required to verify this implementation across the required targets.
