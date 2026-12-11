@@ -494,6 +494,8 @@ static int execute_upload(Host& host,const native_domain::Policy& policy){
 static bool allowed(Host& host,const native_domain::Policy& policy){
  const auto& body=host.body;
  if(!policy.tenant_is(body.at("tenant").get<std::string>()))return false;
+ if(workflow_operation_registry::mutation(body.at("op").get<std::string>()))
+  return workflow_operation_registry::allowed(host,policy);
  if(uploading(body.at("op").get<std::string>()))return allowed_upload(body,upload(host),policy);
  auto scope=definition_scope(body);
  if(body.at("op")=="workflowPublish"){
@@ -527,6 +529,8 @@ static int execute(Host& host){
  const auto& body=host.body;
  const auto actor=body.at("actor").get<std::string>();
  native_domain::Policy policy(host.db,host.previous,host.at,actor);
+ if(workflow_operation_registry::mutation(body.at("op").get<std::string>()))
+  return workflow_operation_registry::execute(host,policy);
  if(uploading(body.at("op").get<std::string>()))return execute_upload(host,policy);
  auto rejected=[&](const char* reason){host.outcome=reason;return 1;};
  if(!allowed(host,policy))return rejected("rejected: authorization denied");
