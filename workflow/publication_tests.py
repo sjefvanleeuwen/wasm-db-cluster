@@ -465,13 +465,30 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     # Inject a leader crash while this fixture is still small. Require the
     # surviving voters to be current already, so this test isolates decision
     # receipt replay and does not enter the large-history snapshot catch-up path.
-    decision_leader = leader()
-    assert decision_leader is not None
-    before_failover = {index: call(index, 'status') for index in range(3)}
-    leader_commit = before_failover[decision_leader]['commit']
-    assert before_failover[decision_leader]['role'] == 2
-    assert all(state['commit'] == leader_commit and state['applied'] == leader_commit
-               for state in before_failover.values()), before_failover
+    def current_small_cluster():
+        elected = leader()
+        if elected is None:
+            return None
+        states = {index: call(index, 'status') for index in range(3)}
+        leader_state = states[elected]
+        target = leader_state['commit']
+        if leader_state['role'] != 2 or any(state['term'] != leader_state['term'] for state in states.values()):
+            return None
+        if any(state['snapshotReceive']['total'] != 0 for state in states.values()):
+            return None
+        if any(state['base'] != leader_state['base'] or state['last'] < target for state in states.values()):
+            return None
+        if target - min(state['commit'] for state in states.values()) > 1:
+            return None
+        if all(state['commit'] == target and state['applied'] == target for state in states.values()):
+            return elected, states
+        return None
+
+    try:
+        decision_leader, before_failover = until(current_small_cluster, 5)
+    except AssertionError as error:
+        statuses = {index: call(index, 'status') for index in range(3)}
+        raise AssertionError(f'pre-failover voters did not apply the same small-log commit; statuses={statuses}') from error
     stop(decision_leader)
 
     observed_leader = None
