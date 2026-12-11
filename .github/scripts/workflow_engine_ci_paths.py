@@ -111,6 +111,7 @@ def self_test() -> None:
             ALL,
         ),
         ([".github/workflows/workflow-engine.yml"], "pull_request", ALL),
+        (["native-unexpected.h"], "pull_request", ALL),
         (["workflow/editor/editor.test.cjs"], "workflow_dispatch", ALL),
         ([], "pull_request", ALL),
     ]
