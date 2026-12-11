@@ -4,4 +4,11 @@
   <globalUserTask id="reviewTask" name="Imported review"/>
   <globalManualTask id="manualTask" name="Imported manual task"/>
   <globalBusinessRuleTask id="businessRuleTask" name="Imported business rule"/>
+  <globalScriptTask id="scriptTask" name="Imported script task">
+    <script>return true;</script>
+  </globalScriptTask>
+  <process id="reviewProcess" name="Imported process" isExecutable="true">
+    <startEvent id="reviewProcessStart"/>
+    <endEvent id="reviewProcessEnd"/>
+  </process>
 </definitions>
