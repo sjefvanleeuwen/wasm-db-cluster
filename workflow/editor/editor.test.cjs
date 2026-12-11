@@ -222,13 +222,13 @@ test('sequential multi-instance completion condition imports and round-trips thr
   assert.equal(task.loopCharacteristics.isSequential, true);
   assert.equal(task.loopCharacteristics.loopCardinality.body, '3');
   assert.equal(task.loopCharacteristics.completionCondition.body,
-    '$numberOfInstances = 3 and $numberOfActiveInstances = 0 and $numberOfCompletedInstances >= 2 and $numberOfTerminatedInstances = 0');
+    '$numberOfInstances = $numberOfCompletedInstances and $numberOfActiveInstances = 0 and $numberOfCompletedInstances >= 2 and $numberOfTerminatedInstances = 0');
   const exported = await moddle.toXML(imported.rootElement, { format: true });
   const reopened = await moddle.fromXML(exported.xml);
   const reopenedProcess = reopened.rootElement.rootElements.find(element => element.$type === 'bpmn:Process');
   const reopenedTask = reopenedProcess.flowElements.find(element => element.id === 'review');
   assert.equal(reopenedTask.loopCharacteristics.completionCondition.body,
-    '$numberOfInstances = 3 and $numberOfActiveInstances = 0 and $numberOfCompletedInstances >= 2 and $numberOfTerminatedInstances = 0');
+    '$numberOfInstances = $numberOfCompletedInstances and $numberOfActiveInstances = 0 and $numberOfCompletedInstances >= 2 and $numberOfTerminatedInstances = 0');
 });
 
 test('choreography task roles, messages and band bounds round-trip through chor-js', async t => {
