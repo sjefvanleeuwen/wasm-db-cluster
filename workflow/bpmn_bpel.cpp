@@ -964,7 +964,7 @@ class Translator {
   if(!completion_branches.empty()){
    auto* completion=add(loop_activity,"completionCondition");
    auto* branches=add(completion,"branches",completion_branches);
-   prop(branches,"successfulBranchesOnly","yes");
+   prop(branches,"successfulBranchesOnly","no");
   }
   auto* scope=add(loop_activity,"scope");
   auto* body=add(scope,"sequence");
