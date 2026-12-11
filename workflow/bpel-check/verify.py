@@ -276,7 +276,7 @@ def check_standard_loop(mapper, fixture, work):
 
 def check_multi_instance(mapper, source, work):
     model = source.read_text(encoding='utf-8')
-    pattern = r'<bpmn:standardLoopCharacteristics\\b[^>]*>.*?</bpmn:standardLoopCharacteristics>'
+    pattern = r'<bpmn:standardLoopCharacteristics\b[^>]*>.*?</bpmn:standardLoopCharacteristics>'
     loop, count = re.subn(pattern,
         '<bpmn:multiInstanceLoopCharacteristics isSequential="true">'
         '<bpmn:loopCardinality xsi:type="bpmn:tFormalExpression">3</bpmn:loopCardinality>'
