@@ -80,6 +80,22 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
             'RAFTDB_TEST_RECORDING_REVISION': str(recording_revision),
         })
 
+    def verify_preview_mcp(case_revision, recording_revision, selected_revision, actor=alice):
+        if decision_mcp is None:
+            return
+        ca, gateway_base = decision_mcp
+        node = until(leader)
+        fixture = Path(__file__).parent.parent / 'interfaces/mcp/workflow-decision-preview-raft-test.mjs'
+        subprocess.run(['node', fixture], check=True, timeout=30, env={
+            **os.environ,
+            'RAFTDB_HTTPS_ORIGIN': f'https://127.0.0.1:{gateway_base + node}',
+            'RAFTDB_HTTPS_CA': str(ca),
+            'RAFTDB_ACCESS_TOKEN': actor,
+            'RAFTDB_TEST_CASE_REVISION': str(case_revision),
+            'RAFTDB_TEST_RECORDING_REVISION': str(recording_revision),
+            'RAFTDB_TEST_SELECTED_REVISION': str(selected_revision),
+        })
+
     catalog_sequence = 0
 
     def catalog_request(body, actor=alice):
@@ -396,14 +412,34 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     request({**explain_args, 'caseRevision': decision_state['instanceRevision'] + 500}, status=404)
     request({**explain_args, 'revision': decided['revision'] - 1}, status=404)
     request(explain_args, outside, 403)
+    preview_args = {'op': 'workflowDecisionPreview', 'tenant': 'A', 'instance': decision_scope['instance'],
+                    'caseRevision': decision_state['instanceRevision'], 'revision': decided['revision'],
+                    'selectedRevision': source_evidence['selectedRevision']}
+    preview = request(preview_args)
+    assert preview['kind'] == 'counterfactual-preview'
+    assert preview['recorded']['recordingRevision'] == decided['revision']
+    assert preview['preview']['outcome'] == 'matched'
+    assert preview['preview']['event'] == 'manual' and preview['preview']['nextStep'] == 'ManualReview'
+    assert preview['preview']['inputs'] == {'risk': 'high'}
+    assert preview['preview']['selectedRevision'] == source_evidence['selectedRevision']
+    assert preview['preview']['inputEvidence']['risk']['entityKey'] == 'order-1'
+    assert request(preview_args) == preview
+    current_state = request({'op': 'workflowState', 'tenant': 'A', 'instance': decision_scope['instance']})
+    request({**preview_args, 'selectedRevision': current_state['asOfRevision'] + 1000000}, status=400)
+    missing_preview = request({**preview_args, 'selectedRevision': 0}, status=404)
+    assert 'preview' not in missing_preview
+    request(preview_args, outside, 403)
     if decision_mcp is not None:
         case_revision = decision_state['instanceRevision']
         recording_revision = decided['revision']
         verify_decision_mcp('visible', case_revision, recording_revision)
+        verify_preview_mcp(case_revision, recording_revision, source_evidence['selectedRevision'])
         verify_decision_mcp('missing', case_revision, recording_revision)
         verify_decision_mcp('tenant-denied', case_revision, recording_revision, outside)
         submit('secIdentity', actor='root', subject='alice', value={'tenant': 'A', 'roles': ['writer']})
         verify_decision_mcp('ontology-denied', case_revision, recording_revision)
+        request(preview_args, status=404)
+
         submit('secIdentity', actor='root', subject='alice', value={
             'tenant': 'A', 'roles': ['writer', 'ontology-author', 'ontology-reviewer', 'ontology-publisher']})
         submit('secPolicy', actor='root', key='decision-hide-recorded-evidence', value={
@@ -418,6 +454,29 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         verify_decision_mcp('definition-hidden', case_revision, recording_revision)
         submit('secPolicy', actor='root', key='publication-WorkflowDefinition-read', value={
             'effect': 'allow', 'action': 'read', 'role': 'writer', 'table': 'WorkflowDefinition', 'columns': '*'})
+    correction = request({'op': 'secWrite', 'ik': 'decision-source-correction',
+        'changes': [{'op': 'set', 'table': order_binding['relation'], 'key': 'order-1', 'from': 202,
+                     'value': {'tenant': 'A', risk_field: 'low'}}]})
+    corrected_preview = request({**preview_args, 'selectedRevision': correction['revision']})
+    assert corrected_preview['preview']['outcome'] == 'matched'
+    assert corrected_preview['preview']['inputs'] == {'risk': 'low'}
+    assert corrected_preview['preview']['event'] == 'approve'
+    assert corrected_preview['preview']['nextStep'] == 'Approved'
+    assert corrected_preview['preview']['inputEvidence']['risk']['selectedRevision'] == correction['revision']
+    assert request({'op': 'workflowState', 'tenant': 'A', 'instance': decision_scope['instance']})['state'] == decision_state
+    no_match_correction = request({'op': 'secWrite', 'ik': 'decision-source-no-match',
+        'changes': [{'op': 'set', 'table': order_binding['relation'], 'key': 'order-1', 'from': 202,
+                     'value': {'tenant': 'A', risk_field: 'medium'}}]})
+    no_match_preview = request({**preview_args, 'selectedRevision': no_match_correction['revision']})
+    assert no_match_preview['preview']['outcome'] == 'no-match'
+    assert no_match_preview['preview']['event'] is None
+    assert no_match_preview['preview']['nextStep'] is None
+    submit('secPolicy', actor='root', key='preview-hide-property-history', value={
+        'effect': 'deny', 'action': 'history', 'subject': 'alice',
+        'table': order_binding['relation'], 'columns': [risk_field]})
+    hidden_preview = request({**preview_args, 'selectedRevision': no_match_correction['revision']}, status=404)
+    assert 'preview' not in hidden_preview
+    submit('secPolicy', actor='root', key='preview-hide-property-history', value=None)
     assert decision_deploy['publicationRevision'] > catalog_published['publicationRevision']
 
     if editor_gateway:
