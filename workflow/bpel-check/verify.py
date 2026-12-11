@@ -1989,7 +1989,7 @@ def verify_ode(archive, catalina, fixture, artifact, work, cases, final_delay=0,
         def log_message(self, *_):
             pass
 
-    audit = ThreadingHTTPServer(('127.0.0.1', 8081), Audit)
+    audit = ThreadingHTTPServer(('127.0.0.1', 0), Audit)
     audit_port = audit.server_address[1]
     deployed_contract = process / contract.name
     deployed_contract.write_text(
