@@ -40,14 +40,9 @@ static J action_body(const J& input) {
          "Invalid workflow decision action");
  const auto input_name=sec_name(input.at("input"));
  const auto& value=input.at("value");
- if(value.is_string()){
-  require(!value.get_ref<const std::string&>().empty()&&value.get_ref<const std::string&>().size()<=128,
-          "Invalid workflow decision input");
- }else{
-  require(value.is_object()&&value.size()==1&&value.contains("entity"),
-          "Invalid workflow decision input");
-  native_ontology_assertions::endpoint_key(value.at("entity"));
- }
+ require(value.is_object()&&value.size()==1&&value.contains("entity"),
+         "Invalid workflow decision input");
+ native_ontology_assertions::endpoint_key(value.at("entity"));
  return {{"kind","advance"},{"operation",secured_workflow::decision_operation_id},
          {"input",input_name},{"value",value}};
 }
@@ -177,21 +172,26 @@ static J task_proposal_options(Db& db,const J& state,const Policy& policy,const 
     !definition.at("graph").at("steps").is_object())return actions;
  const auto step=state.at("state").get<std::string>();
  if(!definition.at("graph").at("steps").contains(step))return actions;
+ const J* raw_binding=nullptr;
  const J* binding=nullptr;
- if(definition.contains("bindings")&&definition.at("bindings").is_object()&&
-    definition.at("bindings").contains("tasks")&&definition.at("bindings").at("tasks").is_array()){
-  for(const auto& task:definition.at("bindings").at("tasks")){
-   if(task.is_object()&&task.value("element",J())==state.at("state")&&task.contains("operation")){
-    binding=&task;break;
-   }
+ auto find_binding=[&](const J& candidate)->const J* {
+  if(candidate.contains("bindings")&&candidate.at("bindings").is_object()&&
+     candidate.at("bindings").contains("tasks")&&candidate.at("bindings").at("tasks").is_array()){
+   for(const auto& task:candidate.at("bindings").at("tasks"))
+    if(task.is_object()&&task.value("element",J())==state.at("state")&&task.contains("operation"))return &task;
   }
- }
+  return nullptr;
+ };
+ raw_binding=find_binding(model);
+ binding=find_binding(definition);
+ if(raw_binding&&!binding)return actions;
  if(binding){
   if(!binding->at("operation").is_object()||
      binding->at("operation").value("id",std::string())!=secured_workflow::decision_operation_id||
      !binding->contains("inputs")||!binding->at("inputs").is_object()||binding->at("inputs").size()!=1)return actions;
   const auto input=binding->at("inputs").begin().key();
-  if(binding->at("inputs").at(input).value("type",std::string())!="string")return actions;
+  if(binding->at("inputs").at(input).value("type",std::string())!="string"||
+     !binding->at("inputs").at(input).contains("sourceOperation"))return actions;
   auto row=scope;
   row.update({{"proposal","@proposal-options"},{"delegate",actor},{"proposedBy",actor},
               {"step",state.at("state")},{"kind","advance"},
@@ -269,33 +269,39 @@ static const char* check_action(Host& host,const J& proposal,const J& current,co
  if(!visible.contains("graph")||!visible.at("graph").contains("steps")||
     !visible.at("graph").at("steps").contains(proposal.at("step").get_ref<const std::string&>()))
   return "authorization-denied";
+ // Determine whether the pinned task is bound from the raw publication. A policy
+ // that masks bindings must never turn a governed task into a signal task.
+ const J* raw_binding=nullptr;
  const J* binding=nullptr;
- if(visible.contains("bindings")&&visible.at("bindings").is_object()&&
-    visible.at("bindings").contains("tasks")&&visible.at("bindings").at("tasks").is_array()){
-  for(const auto& task:visible.at("bindings").at("tasks"))
-   if(task.is_object()&&task.value("element",J())==proposal.at("step")&&task.contains("operation")){
-    binding=&task;break;
-   }
- }
+ auto find_binding=[&](const J& definition)->const J* {
+  if(definition.contains("bindings")&&definition.at("bindings").is_object()&&
+     definition.at("bindings").contains("tasks")&&definition.at("bindings").at("tasks").is_array()){
+   for(const auto& task:definition.at("bindings").at("tasks"))
+    if(task.is_object()&&task.value("element",J())==proposal.at("step")&&task.contains("operation"))return &task;
+  }
+  return nullptr;
+ };
+ raw_binding=find_binding(model);
+ binding=find_binding(visible);
  if(proposal.at("kind")=="signal"){
-  if(binding||!visible.at("graph").at("steps").at(proposal.at("step").get_ref<const std::string&>())
+  if(raw_binding||!visible.at("graph").at("steps").at(proposal.at("step").get_ref<const std::string&>())
       .contains(proposal.at("event").get_ref<const std::string&>()))return "action-unavailable";
   return nullptr;
  }
+ if(raw_binding&&!binding)return "authorization-denied";
  if(!binding||!binding->at("operation").is_object()||
     binding->at("operation").value("id",std::string())!=secured_workflow::decision_operation_id||
     !binding->contains("inputs")||!binding->at("inputs").is_object()||
     binding->at("inputs").size()!=1||!binding->at("inputs").contains(proposal.at("input").get_ref<const std::string&>()))
   return "action-unavailable";
  const auto& mapped=binding->at("inputs").at(proposal.at("input").get_ref<const std::string&>());
- if(mapped.value("type",std::string())!="string")return "action-unavailable";
- if(mapped.contains("sourceOperation")){
-  const auto& pin=visible.at("bindings").at("ontology");
-  J ontology=pin;ontology["tenant"]=proposal.at("tenant");
-  if(secured_workflow::workflow_operation_registry::resolve(host.db,mapped.at("sourceOperation"),ontology,host.previous,&delegate).is_null())
-   return "authorization-denied";
-  if(!proposal.at("value").is_object()||!proposal.at("value").contains("entity"))return "action-unavailable";
- }else if(!proposal.at("value").is_string())return "action-unavailable";
+ if(mapped.value("type",std::string())!="string"||!mapped.contains("sourceOperation")||
+    !proposal.at("value").is_object()||proposal.at("value").size()!=1||
+    !proposal.at("value").contains("entity"))return "action-unavailable";
+ const auto& pin=visible.at("bindings").at("ontology");
+ J ontology=pin;ontology["tenant"]=proposal.at("tenant");
+ if(secured_workflow::workflow_operation_registry::resolve(host.db,mapped.at("sourceOperation"),ontology,host.previous,&delegate).is_null())
+  return "authorization-denied";
  return nullptr;
 }
 
