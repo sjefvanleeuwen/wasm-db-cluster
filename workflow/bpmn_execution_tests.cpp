@@ -295,7 +295,7 @@ void sequential_multi_instance(const std::filesystem::path& fixture) {
  const auto characteristics_end=condition_source.find("</bpmn:multiInstanceLoopCharacteristics>");
  check(characteristics_end!=std::string::npos,"fixture contains multi-instance characteristics");
  condition_source.insert(characteristics_end,
-   "<bpmn:completionCondition xsi:type=\"bpmn:tFormalExpression\">$numberOfInstances = 3 and $numberOfActiveInstances = 0 and $numberOfCompletedInstances >= 2 and $numberOfTerminatedInstances = 0</bpmn:completionCondition>");
+   "<bpmn:completionCondition xsi:type=\"bpmn:tFormalExpression\">$numberOfInstances = $numberOfCompletedInstances and $numberOfActiveInstances = 0 and $numberOfCompletedInstances >= 2 and $numberOfTerminatedInstances = 0</bpmn:completionCondition>");
  auto condition_program=Program::compile(condition_source,"sequential-mi-completion-condition-v1");
  auto conditional=Execution(condition_program);
  auto first_instance=conditional.start();
