@@ -22,6 +22,21 @@ const argsTraverse = z.object({
 });
 const argsRecall = z.object({ ...entityShape, ...pointShape, evidencePredicate: stableId });
 const argsWorkflowState = z.object({ tenant: stableId, instance: stableId, ...pointShape });
+const workflowSignal = z.strictObject({ kind: z.literal('signal'), event: stableId });
+const argsWorkflowActionProposal = z.strictObject({
+  tenant: stableId, instance: stableId, delegate: stableId, expected: revisionType.positive(),
+  stepToken: revisionType.positive(), action: workflowSignal, ik: idempotencyKey,
+});
+const argsWorkflowActionReview = z.strictObject({
+  tenant: stableId, proposal: idempotencyKey, expected: revisionType.positive(),
+  decision: z.enum(['approve', 'reject']), ik: idempotencyKey,
+});
+const argsWorkflowActionExecute = z.strictObject({
+  tenant: stableId, proposal: idempotencyKey, expected: revisionType.positive(), ik: idempotencyKey,
+});
+const argsWorkflowActionRead = z.strictObject({
+  tenant: stableId, proposal: idempotencyKey, revision: revisionType.optional(),
+});
 const argsDecisionExplain = z.strictObject({
   tenant: stableId, instance: stableId, caseRevision: revisionType.positive(), revision: revisionType.optional(),
 });
@@ -103,7 +118,8 @@ export function createMcpServer(createExecutor) {
       }
     });
   }
-  function writeTool(name, description, inputSchema, operation, destructiveHint = false) {
+  function writeTool(name, description, inputSchema, operation, destructiveHint = false,
+    { conflict = 'Conflicting memory operation', unavailable = 'Invalid or unavailable memory operation' } = {}) {
     server.registerTool(name, {
       description, inputSchema,
       annotations: { readOnlyHint: false, idempotentHint: true, destructiveHint, openWorldHint: false },
@@ -116,7 +132,7 @@ export function createMcpServer(createExecutor) {
           return toolResult({ state: 'unconfirmed', ik: args.ik, retryWithSameKey: true });
         }
         return toolResult({ state: 'rejected', ik: args.ik, reason: status === 403 ? 'Authorization denied' :
-          status === 409 ? 'Conflicting memory operation' : 'Invalid or unavailable memory operation' });
+          status === 409 ? conflict : unavailable });
       }
     });
   }
@@ -138,10 +154,23 @@ export function createMcpServer(createExecutor) {
     'Preview the pinned exact-match decision using one ontology property value at a selected recording revision; this is counterfactual and never advances the workflow.',
     argsDecisionPreview, (args, run) => run({ op: 'workflowDecisionPreview', ...args }),
     { unavailable: 'Decision preview or its authorized source evidence is unavailable' });
-  readTool('read_task', 'Read the active task and signal actions available to this caller at the current workflow checkpoint. Historical reads never offer actions.',
+  readTool('read_task', 'Read the active task, direct signals and governed proposal signals available to this caller. Historical reads never offer actions.',
     argsWorkflowState, async (args, run) => run({
       op: 'workflowTask', tenant: args.tenant, instance: args.instance, ...coordinatesOf(args),
     }));
+  readTool('read_workflow_action', 'Read an authorized action proposal and its review or execution outcome.',
+    argsWorkflowActionRead, (args, run) => run({ op: 'workflowActionGet', ...args }),
+    { unavailable: 'Workflow action proposal unavailable' });
+  const actionErrors = {
+    conflict: 'Conflicting workflow action',
+    unavailable: 'Invalid or unavailable workflow action',
+  };
+  writeTool('propose_workflow_action', 'Propose one named signal for a delegate against the exact task revision and token.',
+    argsWorkflowActionProposal, 'workflowActionPropose', false, actionErrors);
+  writeTool('review_workflow_action', 'Approve or reject a workflow action proposal as an independent reviewer.',
+    argsWorkflowActionReview, 'workflowActionReview', false, actionErrors);
+  writeTool('execute_workflow_action', 'Execute an approved workflow signal as its delegate, subject to current grants and task token.',
+    argsWorkflowActionExecute, 'workflowActionExecute', true, actionErrors);
   readTool('read_fact', 'Read visible properties of one named record at a valid time and recording revision.',
     argsAt, async (args, run) => readFacts(args, run, await getSchema(args, run)));
   readTool('read_history', 'Read visible effective intervals at one recording revision.',
