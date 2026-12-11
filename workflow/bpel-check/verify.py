@@ -833,6 +833,143 @@ def check_receive_task(mapper, fixture, work, process, bindings):
     return source
 
 
+def check_multiple_message_pick(mapper, fixture, work):
+    model = (fixture / 'intake.bpmn').read_text(encoding='utf-8')
+    contract = (fixture / 'contract.wsdl').read_text(encoding='utf-8')
+    model = model.replace(
+        '<bpmn:message id="Notice" itemRef="tns:NoticeItem"/>',
+        '<bpmn:message id="Notice" itemRef="tns:NoticeItem"/>\n'
+        '  <bpmn:message id="Withdraw" itemRef="tns:NoticeItem"/>')
+    model = model.replace(
+        '<bpmn:correlationPropertyRetrievalExpression messageRef="tns:Notice"><bpmn:messagePath>service:customer</bpmn:messagePath></bpmn:correlationPropertyRetrievalExpression>',
+        '<bpmn:correlationPropertyRetrievalExpression messageRef="tns:Notice"><bpmn:messagePath>service:customer</bpmn:messagePath></bpmn:correlationPropertyRetrievalExpression>\n'
+        '    <bpmn:correlationPropertyRetrievalExpression messageRef="tns:Withdraw"><bpmn:messagePath>service:customer</bpmn:messagePath></bpmn:correlationPropertyRetrievalExpression>')
+    model = model.replace(
+        '<bpmn:correlationPropertyRetrievalExpression messageRef="tns:Notice"><bpmn:messagePath>service:reference</bpmn:messagePath></bpmn:correlationPropertyRetrievalExpression>',
+        '<bpmn:correlationPropertyRetrievalExpression messageRef="tns:Notice"><bpmn:messagePath>service:reference</bpmn:messagePath></bpmn:correlationPropertyRetrievalExpression>\n'
+        '    <bpmn:correlationPropertyRetrievalExpression messageRef="tns:Withdraw"><bpmn:messagePath>service:reference</bpmn:messagePath></bpmn:correlationPropertyRetrievalExpression>')
+    model = model.replace(
+        '<bpmn:operation id="followUpOperation" name="followUp"><bpmn:inMessageRef>tns:Notice</bpmn:inMessageRef></bpmn:operation>',
+        '<bpmn:operation id="followUpOperation" name="followUp"><bpmn:inMessageRef>tns:Notice</bpmn:inMessageRef></bpmn:operation>\n'
+        '    <bpmn:operation id="withdrawOperation" name="withdraw"><bpmn:inMessageRef>tns:Withdraw</bpmn:inMessageRef></bpmn:operation>')
+    model = model.replace(
+        '<bpmn:messageFlow id="noticeFlow" sourceRef="tns:Customer" targetRef="tns:catchNotice" messageRef="tns:Notice"/>',
+        '<bpmn:messageFlow id="noticeFlow" sourceRef="tns:Customer" targetRef="tns:catchNotice" messageRef="tns:Notice"/>\n'
+        '    <bpmn:messageFlow id="withdrawFlow" sourceRef="tns:Customer" targetRef="tns:catchWithdraw" messageRef="tns:Withdraw"/>')
+    model = model.replace(
+        '<bpmn:messageFlow id="finishFlow" sourceRef="tns:complete" targetRef="tns:Audit" messageRef="tns:Notice"/>',
+        '<bpmn:messageFlow id="finishFlow" sourceRef="tns:complete" targetRef="tns:Audit" messageRef="tns:Notice"/>\\n'
+        '    <bpmn:messageFlow id="withdrawFinishFlow" sourceRef="tns:completeWithdraw" targetRef="tns:Audit" messageRef="tns:Notice"/>')
+    model = model.replace(
+        '<bpmn:messageFlowRef>tns:noticeFlow</bpmn:messageFlowRef>',
+        '<bpmn:messageFlowRef>tns:noticeFlow</bpmn:messageFlowRef>\n'
+        '      <bpmn:messageFlowRef>tns:withdrawFlow</bpmn:messageFlowRef>')
+    catch_end = '    </bpmn:intermediateCatchEvent>\n    <bpmn:sendTask id="observeOriginal"'
+    if model.count(catch_end) != 1:
+        raise AssertionError('Expected the correlated fixture catch followed by observeOriginal')
+    withdrawal_catch = '''    </bpmn:intermediateCatchEvent>
+    <bpmn:intermediateCatchEvent id="catchWithdraw">
+      <bpmn:dataOutput id="withdrawOut" itemSubjectRef="tns:NoticeItem"/>
+      <bpmn:dataOutputAssociation><bpmn:sourceRef>withdrawOut</bpmn:sourceRef><bpmn:targetRef>noticeData</bpmn:targetRef></bpmn:dataOutputAssociation>
+      <bpmn:outputSet><bpmn:dataOutputRefs>withdrawOut</bpmn:dataOutputRefs></bpmn:outputSet>
+      <bpmn:messageEventDefinition id="withdrawCatch" messageRef="tns:Withdraw"><bpmn:operationRef>tns:withdrawOperation</bpmn:operationRef></bpmn:messageEventDefinition>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:sendTask id="observeOriginal"'''
+    model = model.replace(catch_end, withdrawal_catch)
+    model = model.replace(
+        '<bpmn:process id="IntakeProcess" name="Mapped Intake" isExecutable="true">',
+        '<bpmn:process id="IntakeProcess" name="Mapped Intake" isExecutable="true">\n'
+        '    <bpmn:eventBasedGateway id="waitForEither" gatewayDirection="Diverging"/>\n'
+        '    <bpmn:exclusiveGateway id="mergeEither" gatewayDirection="Converging"/>')
+    model = model.replace(
+        '<bpmn:sendTask id="complete" operationRef="tns:finishOperation" messageRef="tns:Notice">',
+        '<bpmn:sendTask id="complete" operationRef="tns:finishOperation" messageRef="tns:Notice">')
+    finish_end = '    </bpmn:sendTask>\n    <bpmn:endEvent id="end"/>'
+    if model.count(finish_end) != 1:
+        raise AssertionError('Expected the Notice send task before the end event')
+    finish_withdraw = '''    </bpmn:sendTask>
+    <bpmn:sendTask id="completeWithdraw" operationRef="tns:finishOperation" messageRef="tns:Notice">
+      <bpmn:ioSpecification>
+        <bpmn:dataInput id="finishWithdrawIn" itemSubjectRef="tns:NoticeItem"/>
+        <bpmn:inputSet><bpmn:dataInputRefs>finishWithdrawIn</bpmn:dataInputRefs></bpmn:inputSet><bpmn:outputSet/>
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation><bpmn:sourceRef>noticeData</bpmn:sourceRef><bpmn:targetRef>finishWithdrawIn</bpmn:targetRef></bpmn:dataInputAssociation>
+    </bpmn:sendTask>
+    <bpmn:endEvent id="end"/>'''
+    model = model.replace(finish_end, finish_withdraw)
+    model = model.replace(
+        '<bpmn:sequenceFlow id="startToCatch" sourceRef="start" targetRef="catchNotice"/>',
+        '<bpmn:sequenceFlow id="startToWait" sourceRef="start" targetRef="waitForEither"/>')
+    model = model.replace(
+        '<bpmn:sequenceFlow id="catchToObserve" sourceRef="catchNotice" targetRef="observeOriginal"/>',
+        '<bpmn:sequenceFlow id="catchNoticeToFinish" sourceRef="catchNotice" targetRef="complete"/>')
+    model = model.replace(
+        '<bpmn:sequenceFlow id="observeToFinish" sourceRef="observeOriginal" targetRef="complete"/>',
+        '<bpmn:sequenceFlow id="observeToEnd" sourceRef="observeOriginal" targetRef="end"/>')
+    model = model.replace(
+        '<bpmn:sequenceFlow id="finishToEnd" sourceRef="complete" targetRef="end"/>',
+        '<bpmn:sequenceFlow id="finishToMerge" sourceRef="complete" targetRef="mergeEither"/>')
+    model = model.replace(
+        '  </bpmn:process>',
+        '    <bpmn:sequenceFlow id="waitNotice" sourceRef="waitForEither" targetRef="catchNotice"/>\n'
+        '    <bpmn:sequenceFlow id="waitWithdraw" sourceRef="waitForEither" targetRef="catchWithdraw"/>\n'
+        '    <bpmn:sequenceFlow id="withdrawToFinish" sourceRef="catchWithdraw" targetRef="completeWithdraw"/>\n'
+        '    <bpmn:sequenceFlow id="finishWithdrawToMerge" sourceRef="completeWithdraw" targetRef="mergeEither"/>\n'
+        '    <bpmn:sequenceFlow id="mergeToObserve" sourceRef="mergeEither" targetRef="observeOriginal"/>\n'
+        '  </bpmn:process>')
+    wsdl_message = '<wsdl:message name="NoticeMessage"><wsdl:part name="followup" element="tns:Notice"/></wsdl:message>'
+    if contract.count(wsdl_message) != 1:
+        raise AssertionError('Expected one Notice WSDL message')
+    contract = contract.replace(wsdl_message, wsdl_message + '\n'
+        '  <wsdl:message name="WithdrawMessage"><wsdl:part name="withdraw" element="tns:Notice"/></wsdl:message>')
+    intake_ops = '<wsdl:operation name="followUp"><wsdl:input message="tns:NoticeMessage"/></wsdl:operation>'
+    if contract.count(intake_ops) != 1:
+        raise AssertionError('Expected one followUp input operation')
+    contract = contract.replace(intake_ops, intake_ops + '\n'
+        '    <wsdl:operation name="withdraw"><wsdl:input message="tns:WithdrawMessage"/></wsdl:operation>')
+    binding_op = '<wsdl:operation name="followUp"><soap:operation soapAction="urn:raftdb:bpel:followUp"/><wsdl:input><soap:body use="literal"/></wsdl:input></wsdl:operation>'
+    if contract.count(binding_op) != 1:
+        raise AssertionError('Expected one followUp SOAP binding')
+    contract = contract.replace(binding_op, binding_op + '\n'
+        '    <wsdl:operation name="withdraw"><soap:operation soapAction="urn:raftdb:bpel:withdraw"/><wsdl:input><soap:body use="literal"/></wsdl:input></wsdl:operation>')
+    directory = work / 'multiple-message-pick'
+    directory.mkdir()
+    source = directory / 'intake.bpmn'
+    source.write_text(model, encoding='utf-8')
+    (directory / 'contract.wsdl').write_text(contract, encoding='utf-8')
+    bindings = directory / 'correlation.wsdl'
+    mapped = convert(mapper, source, '--bindings', bindings)
+    root = ET.fromstring(mapped)
+    pick = root.find(f'.//{BPEL}pick')
+    assert pick is not None and pick.get('name') == 'waitForEither'
+    message_branches = pick.findall(BPEL + 'onMessage')
+    assert len(message_branches) == 2 and not pick.findall(BPEL + 'onAlarm')
+    by_operation = {item.get('operation'): item for item in message_branches}
+    assert set(by_operation) == {'followUp', 'withdraw'}
+    assert by_operation['followUp'].find(f'{BPEL}correlations/{BPEL}correlation').attrib == {
+        'set': 'intakeKey', 'initiate': 'no'}
+    assert by_operation['withdraw'].find(f'{BPEL}correlations/{BPEL}correlation').attrib == {
+        'set': 'intakeKey', 'initiate': 'no'}
+    assert by_operation['followUp'].find(f'{BPEL}sequence/{BPEL}sequence/{BPEL}invoke').get('name') == 'complete'
+    assert by_operation['withdraw'].find(f'{BPEL}sequence/{BPEL}sequence/{BPEL}invoke').get('name') == 'completeWithdraw'
+    assert root.find(f'.//{BPEL}correlationSets/{BPEL}correlationSet').get('name') == 'intakeKey'
+    artifact = directory / 'intake.bpel'
+    artifact.write_bytes(mapped)
+    missing_ref = model.replace('      <bpmn:messageFlowRef>tns:withdrawFlow</bpmn:messageFlowRef>\n', '')
+    missing_ref = missing_ref.replace(
+        '<bpmn:correlationPropertyRetrievalExpression messageRef="tns:Withdraw"><bpmn:messagePath>service:customer</bpmn:messagePath></bpmn:correlationPropertyRetrievalExpression>', '')
+    missing_ref = missing_ref.replace(
+        '<bpmn:correlationPropertyRetrievalExpression messageRef="tns:Withdraw"><bpmn:messagePath>service:reference</bpmn:messagePath></bpmn:correlationPropertyRetrievalExpression>', '')
+    missing_path = model.replace(
+        '    <bpmn:correlationPropertyRetrievalExpression messageRef="tns:Withdraw"><bpmn:messagePath>service:customer</bpmn:messagePath></bpmn:correlationPropertyRetrievalExpression>\n', '')
+    reject_models(mapper, directory, [
+        (missing_ref, 'An event split Message Catch requires the mapped BPMN correlation conversation'),
+        (missing_path, 'Missing correlation path for a conversation message'),
+    ], '--bindings', directory / 'invalid.wsdl')
+    print('PASS: two distinct correlated Message Catch alternatives map to two BPEL onMessage branches')
+    return source, artifact, bindings
+
+
 def check_event_pick(mapper, fixture, work, existing_bindings):
     directory = work / 'event-pick'
     directory.mkdir()
@@ -1256,6 +1393,65 @@ def verify_correlated_cases(endpoint, management, traffic, log):
     print('PASS: Apache ODE routed reverse-order follow-ups to all three composite-key instances and preserved both XML documents')
 
 
+def verify_multiple_message_pick(endpoint, management, traffic, log):
+    inputs = {
+        'north': [('account', 'north'), ('orderId', '42'), ('intro', 'North order')],
+        'south': [('account', 'south'), ('orderId', '42'), ('intro', 'South order')],
+    }
+    starts = []
+
+    def started(activity):
+        return [owner for event, name, owner in activity_trace(log)
+                if event == 'ActivityExecStartEvent' and name == activity]
+
+    for account in ('north', 'south'):
+        fields = inputs[account]
+        send_fields(endpoint, 'submit', 'Order', fields)
+        wait_until(lambda: len(started('waitForEither')) == len(starts) + 1)
+        starts.append(started('waitForEither')[-1])
+    assert len(set(starts)) == 2, starts
+    wait_until(lambda: len(instance_states(management)) == 2)
+    assert 'COMPLETED' not in instance_states(management)
+
+    # Deliver the second BPMN message operation to the south case first. The
+    # shared orderId intentionally overlaps, so matching both correlation keys
+    # is required before either onMessage branch may win.
+    deliveries = [
+        ('south', 'withdraw', 'withdraw branch'),
+        ('north', 'followUp', 'follow-up branch'),
+    ]
+    completed = 0
+    for account, operation, label in deliveries:
+        fields = inputs[account]
+        notice = [('customer', account), ('reference', fields[1][1]), ('notes', label)]
+        send_fields(endpoint, operation, 'Notice', notice)
+        actual = {traffic.get(timeout=15)[:4] for _ in range(2)}
+        assert actual == {
+            ('/audit', 'urn:raftdb:bpel:observeOriginal', f'{{{CONTRACT}}}Order', typed_fields(fields)),
+            ('/audit', 'urn:raftdb:bpel:finish', f'{{{CONTRACT}}}Notice', typed_fields(notice)),
+        }, actual
+        completed += 1
+        wait_until(lambda: instance_states(management).count('COMPLETED') == completed)
+        assert traffic.empty()
+
+    events = activity_trace(log)
+    north, south = starts
+    expected_winners = {north: 'complete', south: 'completeWithdraw'}
+    for owner, winner in expected_winners.items():
+        loser = 'completeWithdraw' if winner == 'complete' else 'complete'
+        assert events.count(('ActivityExecStartEvent', winner, owner)) == 1, events
+        assert ('ActivityExecStartEvent', loser, owner) not in events, events
+        assert events.count(('ActivityExecStartEvent', 'observeOriginal', owner)) == 1, events
+    assert instance_states(management) == ['COMPLETED', 'COMPLETED']
+    try:
+        send_fields(endpoint, 'followUp', 'Notice', [('customer', 'north'), ('reference', '42'), ('notes', 'late')])
+    except HTTPError as error:
+        assert error.code in (400, 404, 500), error
+        error.close()
+    assert traffic.empty()
+    print('PASS: Apache ODE selected each correlated Message Catch operation, routed to its own branch and rejoined once')
+
+
 def verify_event_pick(endpoint, management, traffic, log, *, timeout_activity='expired', timeout_floor=3.9):
     def started(activity):
         return [owner for event, name, owner in activity_trace(log)
@@ -1615,6 +1811,8 @@ def main():
         correlated_fixture = args.fixture / 'correlated'
         correlated_output, bindings = check_correlation(args.mapper, correlated_fixture, work)
         receive_source = check_receive_task(args.mapper, correlated_fixture, work, correlated_output, bindings)
+        multiple_message_source, multiple_message_output, multiple_message_bindings = check_multiple_message_pick(
+            args.mapper, correlated_fixture, work)
         event_source, event_output, event_bindings, second_timer_source, second_timer_output, second_timer_bindings, timer_only_source, timer_only_output = check_event_pick(args.mapper, correlated_fixture, work, bindings)
         if args.bpmn_schema:
             validate_schema(args.fixture / 'intake.bpmn', args.bpmn_schema)
@@ -1633,6 +1831,7 @@ def main():
             validate_schema(sole_terminate_source, args.bpmn_schema)
             validate_schema(correlated_fixture / 'intake.bpmn', args.bpmn_schema)
             validate_schema(receive_source, args.bpmn_schema)
+            validate_schema(multiple_message_source, args.bpmn_schema)
             validate_schema(event_source, args.bpmn_schema)
             validate_schema(second_timer_source, args.bpmn_schema)
             validate_schema(timer_only_source, args.bpmn_schema)
@@ -1655,6 +1854,7 @@ def main():
             validate_schema(fault_observer_output, local)
             validate_schema(terminate_output, local)
             validate_schema(correlated_output, local)
+            validate_schema(multiple_message_output, local)
             validate_schema(event_output, local)
             validate_schema(second_timer_output, local)
             validate_schema(timer_only_output, local)
@@ -1663,13 +1863,16 @@ def main():
             assert args.xml_schema
             properties = local_schema(args.varprop_schema, VARPROP_SHA256, args.xml_schema, work)
             validate_varprops(bindings, properties, work)
+            validate_varprops(multiple_message_bindings, properties, work)
             validate_varprops(event_bindings, properties, work)
             validate_varprops(second_timer_bindings, properties, work)
             print('PASS: generated WSDL properties and aliases conform to the OASIS variable-properties schema')
         if args.wsdl_schema:
             assert sha256(args.wsdl_schema.read_bytes()).hexdigest() == WSDL_SCHEMA_SHA256
             validate_schema(typed_error_source.with_name('contract.wsdl'), args.wsdl_schema)
-            print('PASS: the typed fault fixture contract conforms to the WSDL 1.1 schema')
+            validate_schema(multiple_message_source.with_name('contract.wsdl'), args.wsdl_schema)
+            validate_schema(multiple_message_bindings, args.wsdl_schema)
+            print('PASS: typed fault and multiple-message fixtures conform to the WSDL 1.1 schema')
         if args.ode:
             assert args.catalina_home
             verify_ode(args.ode, args.catalina_home, args.fixture, terminate_output, work / 'terminal-exit', [], scenario=verify_terminate_case)
@@ -1709,6 +1912,8 @@ def main():
             ])
             verify_ode(args.ode, args.catalina_home, args.fixture, correlated_output, work / 'correlated-receive', [],
                        bindings=bindings, scenario=verify_correlated_cases)
+            verify_ode(args.ode, args.catalina_home, args.fixture, multiple_message_output, work / 'event-pick-multiple-message', [],
+                       bindings=multiple_message_bindings, scenario=verify_multiple_message_pick)
             verify_ode(args.ode, args.catalina_home, args.fixture, event_output, work / 'event-pick-first-timer', [],
                        bindings=event_bindings, scenario=verify_event_pick)
             verify_ode(args.ode, args.catalina_home, args.fixture, second_timer_output, work / 'event-pick-second-timer', [],

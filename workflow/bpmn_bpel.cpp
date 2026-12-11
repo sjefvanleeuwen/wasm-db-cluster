@@ -130,7 +130,8 @@ class Translator {
   std::string name;
   std::map<std::string,xmlNode*> paths;
  };
- std::string continuation_receive_,set_name_,binding_namespace_;
+ std::set<std::string> continuation_receives_;
+ std::string set_name_,binding_namespace_;
  std::vector<CorrelationProperty> properties_;
  std::set<std::string> correlation_messages_;
  std::set<QName> mapped_correlation_types_;
@@ -316,7 +317,8 @@ class Translator {
     unsupported(link,"Invalid correlation conversation link");
   }
   const auto message_refs=children(conversation,model,"messageFlowRef");
-  if(message_refs.size()!=2)unsupported(conversation,"Expected the start and one subsequent receive in the conversation");
+  if(message_refs.size()<2)unsupported(conversation,"Expected the start and one subsequent receive in the conversation");
+  if(message_refs.size()>9)unsupported(conversation,"Expected no more than eight subsequent receives in the conversation");
   NodeIndex flow_ids;
   for(auto* flow:messages_)index(flow_ids,flow);
   std::set<std::string> targets;
@@ -332,9 +334,8 @@ class Translator {
    if(target!=start_){
     auto* receiver=graph_.at(target).xml;
     const bool message_catch=is(receiver,"intermediateCatchEvent")&&one(receiver,model,"messageEventDefinition",false);
-    if(!continuation_receive_.empty()||(!message_catch&&!is(receiver,"receiveTask")))
-     unsupported(flow,"Expected a Message Catch or Receive Task after the Message Start");
-    continuation_receive_=target;
+    if((!message_catch&&!is(receiver,"receiveTask"))||!continuation_receives_.insert(target).second)
+     unsupported(flow,"Expected unique Message Catch or Receive Task targets after the Message Start");
    }
   }
   auto* key=one(conversation,model,"correlationKey");
@@ -613,7 +614,7 @@ class Translator {
 
  void correlate(xmlNode* activity,xmlNode* owner,const Message& message,const std::string& id,bool start) {
   if(start&&set_name_.empty())return;
-  if(set_name_.empty()||(!start&&checked_id(owner)!=continuation_receive_))
+  if(set_name_.empty()||(!start&&!continuation_receives_.count(checked_id(owner))))
    unsupported(owner,"A non-instantiating receive requires the mapped BPMN correlation conversation");
   if(!mapped_correlation_types_.insert(message.message).second)
    unsupported(owner,"The conversation requires separate WSDL message types");
@@ -887,8 +888,7 @@ class Translator {
  }
 
  void emit_event_race(const Node& node,const std::string& join,xmlNode* parent) {
-  const Node* message=nullptr;
-  std::vector<const Node*> timers;
+  std::vector<const Node*> messages,timers;
   for(const auto& edge:node.outgoing){
    const auto& target=graph_.at(edge.target);
    if(!is(target.xml,"intermediateCatchEvent")||target.incoming.size()!=1||target.outgoing.size()!=1)
@@ -898,23 +898,23 @@ class Translator {
    if(has_message==has_timer)
     unsupported(target.xml,"An event split target must have exactly one Message Catch or Timer Catch definition");
    if(has_message){
-    if(message)unsupported(target.xml,"Multiple Message Catch alternatives are outside this profile");
-    message=&target;
+    if(!continuation_receives_.count(checked_id(target.xml)))
+     unsupported(target.xml,"An event split Message Catch requires the mapped BPMN correlation conversation");
+    messages.push_back(&target);
    }else{
     timers.push_back(&target);
    }
   }
-  if(timers.empty()||(!message&&timers.size()<2))
-   unsupported(node.xml,"Expected a correlated Message Catch or at least two Timer Catch alternatives");
-  if(message&&checked_id(message->xml)!=continuation_receive_)
-   unsupported(message->xml,"An event split Message Catch requires the mapped BPMN correlation conversation");
+  if(messages.size()+timers.size()<2)
+   unsupported(node.xml,"Expected at least two branches with correlated Message Catch or Timer Catch alternatives");
   for(const auto* timer:timers){
    const auto parallel=attr(timer->xml,"parallelMultiple");
    if(!parallel.empty()&&parallel!="false"&&parallel!="0")
     unsupported(timer->xml,"Parallel multiple events are outside this profile");
   }
-  if(message&&!emitted_.insert(checked_id(message->xml)).second)
-   unsupported(message->xml,"Event split catch is shared across regions");
+  for(const auto* message:messages)
+   if(!emitted_.insert(checked_id(message->xml)).second)
+    unsupported(message->xml,"Event split catch is shared across regions");
   for(const auto* timer:timers)
    if(!emitted_.insert(checked_id(timer->xml)).second)
     unsupported(timer->xml,"Event split catch is shared across regions");
@@ -922,7 +922,7 @@ class Translator {
   auto* pick=add(parent,"pick");
   prop(pick,"name",activity_name(node.xml));
   const auto before=ready_data_;
-  if(message){
+  for(const auto* message:messages){
    auto* on_message=emit_message(message->xml,pick,receive_event(message->xml),true,true);
    region(message->outgoing.front().target,join,on_message);
    ready_data_=before;
@@ -972,7 +972,7 @@ class Translator {
     current=close.outgoing.front().target;
    }else{
     if(is(node.xml,"serviceTask")&&(!stop.empty()||terminal_branch))unsupported(node.xml,"Service Task response writes require a sequential path");
-    if(current==continuation_receive_&&(!stop.empty()||terminal_branch))unsupported(node.xml,"Correlated receives require a sequential path");
+    if(continuation_receives_.count(current)&&(!stop.empty()||terminal_branch))unsupported(node.xml,"Correlated receives require a sequential path");
     if(one(node.xml,model,"standardLoopCharacteristics",false))
      emit_standard_loop(node.xml,sequence);
     else leaf(node.xml,sequence);
