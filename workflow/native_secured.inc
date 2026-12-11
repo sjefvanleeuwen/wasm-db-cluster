@@ -491,6 +491,36 @@ static void validate_lookup(const J& input){
    require(targets.insert(sec_name(item.value())).second,"Workflow step mappings must be distinct");
   return;
  }
+ if(input.at("op")=="workflowDecisionCandidatePreview"){
+  require(input.size()==6+input.contains("revision"),"Invalid candidate decision preview");
+  sec_name(input.at("tenant"));sec_name(input.at("instance"));
+  const auto& case_revision=input.at("caseRevision");
+  require(case_revision.is_number_integer()&&case_revision.get<double>()>=1&&case_revision.get<double>()<=SAFE,
+          "Invalid workflow case revision");
+  const auto& selected=input.at("selectedRevision");
+  require(selected.is_number_integer()&&selected.get<double>()>=0&&selected.get<double>()<=SAFE,
+          "Invalid selected recording revision");
+  if(input.contains("revision")){
+   const auto& revision=input.at("revision");
+   require(revision.is_number_integer()&&revision.get<double>()>=0&&revision.get<double>()<=SAFE,
+           "Invalid workflow event revision");
+  }
+  const auto& rows=input.at("candidateRules");
+  require(rows.is_array()&&!rows.empty()&&rows.size()<=64&&rows.dump().size()<=4096,
+          "Invalid candidate rule table");
+  for(const auto& row:rows){
+   require(row.is_object()&&row.size()==2&&row.contains("when")&&row.at("when").is_object()&&
+           row.at("when").size()<=32&&row.contains("result")&&row.at("result").is_string(),
+           "Invalid candidate decision rule");
+   sec_name(row.at("result"));
+   for(auto item=row.at("when").begin();item!=row.at("when").end();++item){
+    sec_name(item.key());
+    require(item.value().is_string()&&item.value().get_ref<const std::string&>().size()<=256,
+            "Invalid candidate decision condition");
+   }
+  }
+  return;
+ }
  if(input.at("op")=="workflowDecisionPreview"){
   require(input.size()==5+input.contains("revision"),"Invalid workflow decision preview");
   sec_name(input.at("tenant"));sec_name(input.at("instance"));
@@ -1619,7 +1649,7 @@ static J decision_explanation(Db& db,const J& query,const native_domain::Policy&
 }
 
 
-static J decision_preview(Db& db,const J& query,const native_domain::Policy& policy,I revision,I fence){
+static J decision_preview(Db& db,const J& query,const native_domain::Policy& policy,I revision,I fence,const J* candidate_rows=nullptr){
  try{
  const I case_revision=query.at("caseRevision").get<I>();
  const I selected_revision=query.at("selectedRevision").get<I>();
@@ -1793,12 +1823,39 @@ static J decision_preview(Db& db,const J& query,const native_domain::Policy& pol
     !visible_model.at("graph").at("steps").contains(recorded_from)||
     !visible_model.at("graph").at("steps").at(recorded_from).contains(*recorded_result)||
     event.at("to")!=visible_model.at("graph").at("steps").at(recorded_from).at(*recorded_result))return nullptr;
+ std::vector<raftdb::workflow::Rule> preview_rules=rules;
+ const J& preview_rows=candidate_rows?*candidate_rows:operation.at("rules");
+ if(candidate_rows){
+  if(!candidate_rows->is_array()||candidate_rows->empty()||candidate_rows->size()>64||
+     candidate_rows->dump().size()>4096)return nullptr;
+  const auto& declared_inputs=binding->at("inputs");
+  const auto& transitions=visible_model.at("graph").at("steps").at(recorded_from);
+  preview_rules.clear();
+  for(const auto& row:*candidate_rows){
+   if(!row.is_object()||row.size()!=2||!row.contains("when")||!row.at("when").is_object()||
+      row.at("when").size()>32||!row.contains("result")||!row.at("result").is_string())return nullptr;
+   const auto event_name=sec_name(row.at("result"));
+   if(!transitions.contains(event_name))return nullptr;
+   raftdb::workflow::Rule rule;rule.result=event_name;
+   for(auto condition=row.at("when").begin();condition!=row.at("when").end();++condition){
+    if(!declared_inputs.contains(condition.key())||!condition.value().is_string()||
+       condition.value().get_ref<const std::string&>().size()>256)return nullptr;
+    rule.when.emplace(condition.key(),condition.value().get<std::string>());
+   }
+   preview_rules.push_back(std::move(rule));
+  }
+ }
  std::optional<std::string> result;
- try{result=raftdb::workflow::decide(rules,facts,operation.at("hitPolicy")=="first");}
+ try{result=raftdb::workflow::decide(preview_rules,facts,operation.at("hitPolicy")=="first");}
  catch(const std::invalid_argument&){return nullptr;}
  J preview={{"outcome",result?"matched":"no-match"},{"selectedRevision",selected_revision},
             {"validTime",valid_time},{"inputs",std::move(preview_inputs)},
             {"inputEvidence",std::move(preview_evidence)}};
+ if(candidate_rows){
+  preview["ruleSource"]="candidate";
+  preview["hitPolicy"]=operation.at("hitPolicy");
+  preview["candidateRules"]=*candidate_rows;
+ }
  if(result){
   const auto from=event.at("from").get<std::string>();
   if(!visible_model.at("graph").contains("steps")||
@@ -1806,7 +1863,7 @@ static J decision_preview(Db& db,const J& query,const native_domain::Policy& pol
      !visible_model.at("graph").at("steps").at(from).contains(*result))return nullptr;
   const auto next=visible_model.at("graph").at("steps").at(from).at(*result);
   std::size_t matched_index=0;const J* matched=nullptr;
-  for(const auto& row:operation.at("rules")){
+  for(const auto& row:preview_rows){
    bool match=true;
    for(auto condition=row.at("when").begin();condition!=row.at("when").end();++condition){
     const auto value=facts.find(condition.key());
@@ -1829,6 +1886,24 @@ static J decision_preview(Db& db,const J& query,const native_domain::Policy& pol
          {"definition",decision.at("definition")},{"operation",decision.at("operation")},
          {"event",decision.at("event")},{"inputs",decision.at("inputs")}}},
          {"preview",std::move(preview)}};
+ }catch(const std::exception&){return nullptr;}
+}
+
+static J decision_candidate_preview(Db& db,const J& query,const native_domain::Policy& policy,I revision,I fence){
+ try{
+  const auto baseline=decision_preview(db,query,policy,revision,fence);
+  const auto candidate=decision_preview(db,query,policy,revision,fence,&query.at("candidateRules"));
+  if(!baseline.is_object()||!baseline.contains("recorded")||!baseline.contains("preview")||
+     !candidate.is_object()||!candidate.contains("recorded")||!candidate.contains("preview")||
+     baseline.at("recorded")!=candidate.at("recorded"))return nullptr;
+  const auto& before=baseline.at("preview");const auto& after=candidate.at("preview");
+  if(!before.contains("outcome")||!before.contains("event")||!after.contains("outcome")||!after.contains("event"))
+   return nullptr;
+  return {{"kind","candidate-rule-preview"},{"recorded",baseline.at("recorded")},
+          {"selectedRevision",query.at("selectedRevision")},
+          {"baseline",before},{"candidate",after},
+          {"comparison",{{"outcomeChanged",before.at("outcome")!=after.at("outcome")},
+                         {"eventChanged",before.at("event")!=after.at("event")}}}};
  }catch(const std::exception&){return nullptr;}
 }
 
