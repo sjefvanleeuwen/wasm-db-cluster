@@ -34,6 +34,9 @@ constexpr char parts[]="@workflow/deployment-parts";
 constexpr char engine_registrations[]="@workflow/engine-registrations";
 constexpr char engine_checkpoints[]="@workflow/engine-checkpoints";
 constexpr char engine_uploads[]="@workflow/engine-detail-uploads";
+constexpr char migration_proposals[]="@workflow/migration-proposals";
+constexpr char migration_reviews[]="@workflow/migration-reviews";
+constexpr char migration_audit[]="@workflow/migration-audit";
 constexpr std::size_t engine_detail_part_bytes=96;
 constexpr std::size_t engine_detail_max_parts=128;
 constexpr std::size_t engine_detail_max_bytes=engine_detail_part_bytes*engine_detail_max_parts;
@@ -70,8 +73,11 @@ static bool engine_feed_mutation(const std::string& op){
  return op=="workflowEngineRegister"||op=="workflowEngineCheckpoint"||op=="workflowEngineCheckpointFinalize"||op=="workflowEngineDetailBegin"||op=="workflowEngineDetailPart";
 }
 
+static bool migration_mutation(const std::string& op){
+ return op=="workflowMigrationPropose"||op=="workflowMigrationReview"||op=="workflowMigrationApply";
+}
 static bool mutation(const std::string& op){
- return engine_feed_mutation(op)||op=="workflowPublish"||op=="workflowStart"||op=="workflowSignal"||op=="workflowDecision"||uploading(op)||token_mutation(op)||workflow_operation_registry::mutation(op);
+ return migration_mutation(op)||engine_feed_mutation(op)||op=="workflowPublish"||op=="workflowStart"||op=="workflowSignal"||op=="workflowDecision"||uploading(op)||token_mutation(op)||workflow_operation_registry::mutation(op);
 }
 static int digit(char c){return c>='0'&&c<='9'?c-'0':c>='a'&&c<='f'?c-'a'+10:-1;}
 static void check_part(const J& input){
@@ -132,6 +138,30 @@ static std::string engine_detail_digest(const J& details){
 static J mutation_body(Db& db,J input){
  const auto op=input.at("op").get<std::string>();
  if(workflow_operation_registry::mutation(op))return workflow_operation_registry::mutation_body(std::move(input));
+ if(migration_mutation(op)){
+  const bool proposing=op=="workflowMigrationPropose",reviewing=op=="workflowMigrationReview";
+  require(input.is_object()&&input.size()==(proposing?13u:reviewing?7u:6u),
+          "Invalid workflow migration command fields");
+  sec_name(input.at("actor"));sec_name(input.at("tenant"));sec_name(input.at("migrationId"));
+  native_domain::client_key(input.at("ik"));native_query::instant(input.at("ts"));
+  if(proposing){
+   for(const char* item:{"instance","definition","fromVersion","toVersion"})sec_name(input.at(item));
+   require(input.at("fromVersion")!=input.at("toVersion"),"Migration requires different workflow versions");
+   const auto& ir=input.at("expectedInstanceRevision");const auto& dr=input.at("expectedDataRevision");
+   require(ir.is_number_integer()&&ir.get<double>()>=1&&ir.get<double>()<=SAFE,"Invalid workflow case revision");
+   require(dr.is_number_integer()&&dr.get<double>()>=0&&dr.get<double>()<=SAFE,"Invalid workflow data revision");
+   const auto& steps=input.at("steps");
+   require(steps.is_object()&&!steps.empty()&&steps.size()<=24,"Invalid workflow step mapping");
+   std::set<std::string> targets;
+   for(auto item=steps.begin();item!=steps.end();++item)
+    require(targets.insert(sec_name(item.value())).second,"Workflow step mappings must be distinct");
+  }else if(reviewing){
+   require(input.at("decision").is_string()&&
+           (input.at("decision")=="approve"||input.at("decision")=="reject"),
+           "Invalid workflow migration review decision");
+  }
+  input.erase("ts");return input;
+ }
  if(engine_feed_mutation(op)){
   if(op=="workflowEngineDetailBegin"){
    require(input.is_object()&&input.size()==10,"Invalid workflow detail begin fields");
