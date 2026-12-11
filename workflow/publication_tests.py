@@ -346,6 +346,12 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     hidden_migration = request(migration_args, status=404)
     assert 'steps' not in hidden_migration and 'activeStep' not in hidden_migration
     submit('secPolicy', actor='root', key='migration-hide-definition-graph', value=None)
+    submit('secPolicy', actor='root', key='migration-hide-case-state', value={
+        'effect': 'deny', 'action': 'read', 'subject': 'alice',
+        'table': 'WorkflowCase', 'columns': ['state']})
+    hidden_case = request(migration_args, status=404)
+    assert 'steps' not in hidden_case and 'activeStep' not in hidden_case
+    submit('secPolicy', actor='root', key='migration-hide-case-state', value=None)
     request(migration_args, outside, 403)
 
     # Reverse ontology impact reaches the exact immutable task binding and the
