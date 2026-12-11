@@ -277,11 +277,11 @@ class Translator {
    }else if(is(node.xml,"eventBasedGateway")){
     const auto direction=attr(node.xml,"gatewayDirection"),type=attr(node.xml,"eventGatewayType");
     const auto instantiate=attr(node.xml,"instantiate");
-    if(node.incoming.size()!=1||node.outgoing.size()!=2||
+    if(node.incoming.size()!=1||node.outgoing.size()<2||
        (!direction.empty()&&direction!="Unspecified"&&direction!="Diverging")||
        (!type.empty()&&type!="Exclusive")||(!instantiate.empty()&&instantiate!="false"&&instantiate!="0")||
        !attr(node.xml,"default").empty())
-     unsupported(node.xml,"Expected a non-instantiating exclusive event split with two branches");
+     unsupported(node.xml,"Expected a non-instantiating exclusive event split with at least two branches");
    }else if(gateway(node.xml)){
     const auto& direction=attr(node.xml,"gatewayDirection");
     const bool fork=node.incoming.size()==1&&node.outgoing.size()>1;
@@ -888,22 +888,36 @@ class Translator {
 
  void emit_event_race(const Node& node,const std::string& join,xmlNode* parent) {
   const Node* message=nullptr;
-  const Node* timer=nullptr;
+  std::vector<const Node*> timers;
   for(const auto& edge:node.outgoing){
    const auto& target=graph_.at(edge.target);
-   if(!is(target.xml,"intermediateCatchEvent")||target.incoming.size()!=1)
-    unsupported(target.xml,"An event split target must be an exclusive intermediate catch");
-   if(one(target.xml,model,"messageEventDefinition",false)&&!message)message=&target;
-   else if(one(target.xml,model,"timerEventDefinition",false)&&!timer)timer=&target;
-   else unsupported(target.xml,"Expected one Message Catch and one Timer Catch");
+   if(!is(target.xml,"intermediateCatchEvent")||target.incoming.size()!=1||target.outgoing.size()!=1)
+    unsupported(target.xml,"An event split target must be an exclusive intermediate catch with one successor");
+   const bool has_message=one(target.xml,model,"messageEventDefinition",false)!=nullptr;
+   const bool has_timer=one(target.xml,model,"timerEventDefinition",false)!=nullptr;
+   if(has_message==has_timer)
+    unsupported(target.xml,"An event split target must have exactly one Message Catch or Timer Catch definition");
+   if(has_message){
+    if(message)unsupported(target.xml,"Multiple Message Catch alternatives are outside this profile");
+    message=&target;
+   }else{
+    timers.push_back(&target);
+   }
   }
-  if(!message||!timer)unsupported(node.xml,"Expected one Message Catch and one Timer Catch");
+  if(!message||timers.empty())
+   unsupported(node.xml,"Expected one correlated Message Catch and at least one Timer Catch");
   if(checked_id(message->xml)!=continuation_receive_)
    unsupported(message->xml,"An event split Message Catch requires the mapped BPMN correlation conversation");
-  const auto parallel=attr(timer->xml,"parallelMultiple");
-  if(!parallel.empty()&&parallel!="false"&&parallel!="0")unsupported(timer->xml,"Parallel multiple events are outside this profile");
-  for(auto* target:{message,timer})
-   if(!emitted_.insert(checked_id(target->xml)).second)unsupported(target->xml,"Event split catch is shared across regions");
+  for(const auto* timer:timers){
+   const auto parallel=attr(timer->xml,"parallelMultiple");
+   if(!parallel.empty()&&parallel!="false"&&parallel!="0")
+    unsupported(timer->xml,"Parallel multiple events are outside this profile");
+  }
+  if(!emitted_.insert(checked_id(message->xml)).second)
+   unsupported(message->xml,"Event split catch is shared across regions");
+  for(const auto* timer:timers)
+   if(!emitted_.insert(checked_id(timer->xml)).second)
+    unsupported(timer->xml,"Event split catch is shared across regions");
 
   auto* pick=add(parent,"pick");
   prop(pick,"name",activity_name(node.xml));
@@ -911,10 +925,12 @@ class Translator {
   auto* on_message=emit_message(message->xml,pick,receive_event(message->xml),true,true);
   region(message->outgoing.front().target,join,on_message);
   ready_data_=before;
-  auto* on_alarm=add(pick,"onAlarm");
-  emit_timer(timer->xml,on_alarm,true);
-  region(timer->outgoing.front().target,join,on_alarm);
-  ready_data_=before;
+  for(const auto* timer:timers){
+   auto* on_alarm=add(pick,"onAlarm");
+   emit_timer(timer->xml,on_alarm,true);
+   region(timer->outgoing.front().target,join,on_alarm);
+   ready_data_=before;
+  }
  }
 
  void region(std::string current,const std::string& stop,xmlNode* parent,bool terminal_branch=false) {
