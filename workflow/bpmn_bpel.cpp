@@ -678,29 +678,34 @@ class Translator {
   }
  }
 
- void emit_error_end(xmlNode* node,xmlNode* definition,xmlNode* parent) {
+ void emit_error_throw(xmlNode* node,xmlNode* definition,xmlNode* parent,bool end_event) {
   element_kinds(definition,model,{"documentation"});
   const auto reference=attr(definition,"errorRef");
-  if(reference.empty())unsupported(definition,"Error End requires an explicit Error reference");
+  if(reference.empty())unsupported(definition,end_event?"Error End requires an explicit Error reference":"Error Intermediate Throw requires an explicit Error reference");
   auto* error=referenced(definition,root_ids_,element_ref(definition,reference),"error");
   element_kinds(error,model,{"documentation"});
   std::string payload;
   if(attr(error,"structureRef").empty()){
-   element_kinds(node,model,{"documentation","incoming","errorEventDefinition"});
+   if(end_event)element_kinds(node,model,{"documentation","incoming","errorEventDefinition"});
+   else element_kinds(node,model,{"documentation","incoming","outgoing","errorEventDefinition"});
   }else{
-   element_kinds(node,model,{"documentation","incoming","dataInput","dataInputAssociation","inputSet","errorEventDefinition"});
+   if(end_event)element_kinds(node,model,{"documentation","incoming","dataInput","dataInputAssociation","inputSet","errorEventDefinition"});
+   else element_kinds(node,model,{"documentation","incoming","outgoing","dataInput","dataInputAssociation","inputSet","errorEventDefinition"});
    const auto type=item_element(error,"structureRef");
    payload=payload_port_binding(node,node,type,PayloadPort::fault_input);
   }
   const auto code=attr(error,"errorCode");
-  if(!name(code))unsupported(definition,"Error End requires an Error code that is an XML NCName");
-  forbid_end_message(node,"An Error End cannot send or receive a message");
+  if(!name(code))unsupported(definition,end_event?"Error End requires an Error code that is an XML NCName":"Error Intermediate Throw requires an Error code that is an XML NCName");
+  forbid_end_message(node,end_event?"An Error End cannot send or receive a message":"An Error Intermediate Throw cannot send or receive a message");
   auto* activity=add(parent,"throw");
   prop(activity,"name",activity_name(node));
   prop(activity,"faultName",prefix({target_,code}));
   if(!payload.empty())prop(activity,"faultVariable",payload);
  }
 
+ void emit_error_end(xmlNode* node,xmlNode* definition,xmlNode* parent) {
+  emit_error_throw(node,definition,parent,true);
+ }
  xmlNode* receive_event(xmlNode* node) {
   const auto parallel=attr(node,"parallelMultiple");
   if(!parallel.empty()&&parallel!="false"&&parallel!="0")unsupported(node,"Parallel multiple events are outside this profile");
@@ -722,6 +727,8 @@ class Translator {
    element_kinds(node,model,{"documentation","incoming","outgoing","messageEventDefinition",
                               "dataInput","dataInputAssociation","inputSet"});
    emit_message(node,parent,one(node,model,"messageEventDefinition"),false);
+  }else if(is(node,"intermediateThrowEvent")&&one(node,model,"errorEventDefinition",false)){
+   emit_error_throw(node,one(node,model,"errorEventDefinition"),parent,false);
   }else if(auto* error=is(node,"endEvent")?one(node,model,"errorEventDefinition",false):nullptr){
    emit_error_end(node,error,parent);
   }else if(auto* terminate=is(node,"endEvent")?one(node,model,"terminateEventDefinition",false):nullptr){
