@@ -81,7 +81,7 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
                      'governed-review-revoked', 'governed-reject', 'governed-mcp'):
         start_case(instance)
 
-    observed_for_bad = task('governed-allow')
+    observed_for_bad = proposer_task
     bad_action = observed_for_bad['proposalActions'][0]
     invoke('workflowActionPropose', proposer, status=409, instance='governed-allow', delegate=delegate,
            expected=observed_for_bad['state']['instanceRevision'],
