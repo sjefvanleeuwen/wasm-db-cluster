@@ -1628,6 +1628,8 @@
     event.preventDefault();
     const entry = entries[selection];
     try {
+      const storeRef = entry.model.localName === 'dataStoreReference'
+        ? authoring.verifyDataStore(current, documents, entry.model, field('store').value) : null;
       const subprocessExpanded = authoring.isSubProcess(entry.model) ? field('subprocess-expanded').checked : null;
       let label = useLabelBounds.checked ? readBounds('label') : null;
       const pool = entry.model.localName === 'participant' && entry.model.parentElement.localName !== 'globalConversation';
@@ -1715,7 +1717,7 @@
           object.setAttribute('name', field('object-name').value);
       }
       if (entry.model.localName === 'dataStoreReference') authoring.setDataStore(current, entry.model,
-        authoring.verifyDataStore(current, documents, entry.model, field('store').value), field('label').value);
+        storeRef, field('label').value);
       if (entry.model.localName === 'messageFlow') authoring.setMessage(current, entry.model,
         field('message').value, field('message-name').value);
       if (entry.model.localName === 'association') {
