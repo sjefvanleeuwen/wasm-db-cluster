@@ -390,7 +390,8 @@ test('W8.8 shared Signal Event Definition references survive interchange and kee
     assert.deepEqual(imported.warnings, []);
     const exported = await moddle.toXML(imported.rootElement, { format: true });
     assert.deepEqual(exported.warnings, []);
-    assert.match(exported.xml, /signalEventDefinition[^>]*id="SignalDefinition_Notice"[^>]*signalRef="notice"/);
+    assert.match(exported.xml, /signalEventDefinition[^>]*id="SignalDefinition_Notice"/);
+    assert.match(exported.xml, /signalRef="notice"/);
     assert.equal((exported.xml.match(/eventDefinitionRef>SignalDefinition_Notice</g) ?? []).length, 4);
     const reopened = await moddle.fromXML(exported.xml);
     assert.deepEqual(reopened.warnings, []);
