@@ -493,6 +493,10 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert explanation['recorded']['actor'] == 'alice'
     assert explanation['evidence']['matchedRule']['result'] == 'manual'
     assert explanation['reproduction'] == 'matched'
+    after_explanation = request({'op': 'workflowState', 'tenant': 'A',
+                                 'instance': decision_scope['instance']})['state']
+    assert after_explanation['instanceRevision'] == decision_state['instanceRevision']
+    assert after_explanation['decision'] == decided['decision']
     for action in ('read', 'history'):
         submit('secPolicy', actor='root', key=f'workflow-property-explain-mask-{action}', value={
             'effect': 'deny', 'action': action, 'subject': 'alice',
