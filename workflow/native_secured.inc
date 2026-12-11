@@ -105,8 +105,14 @@ static J mutation_body(Db& db,J input){
     require(values.is_object()&&!values.empty()&&values.size()<=32,"Invalid workflow operation inputs");
     for(auto item=values.begin();item!=values.end();++item){
      sec_name(item.key());
-     require(item.value().is_string()&&!item.value().get_ref<const std::string&>().empty()&&
-             item.value().get_ref<const std::string&>().size()<=256,"Invalid workflow operation input value");
+     if(item.value().is_string())
+      require(!item.value().get_ref<const std::string&>().empty()&&item.value().get_ref<const std::string&>().size()<=256,
+              "Invalid workflow operation input value");
+     else{
+      require(item.value().is_object()&&item.value().size()==1&&item.value().contains("entity"),
+              "Invalid ontology property input reference");
+      sec_name(item.value().at("entity"));
+     }
     }
    }else sec_name(input.at("event"));
   }
