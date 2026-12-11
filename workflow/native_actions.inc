@@ -137,11 +137,13 @@ static J task_proposal_options(Db& db,const J& state,const Policy& policy,const 
  if(!definition.at("graph").at("steps").contains(step))return actions;
  for(auto edge=definition.at("graph").at("steps").at(step).begin();
      edge!=definition.at("graph").at("steps").at(step).end();++edge){
+  // Read options for the proposing actor. The chosen delegate is checked again
+  // against WorkflowActionExecution when the proposal is submitted.
   auto row=scope;
-  row.update({{"delegate",actor},{"proposedBy",actor},{"step",state.at("state")},{"kind","signal"},
-              {"event",edge.key()},{"expected",state.at("instanceRevision")},
-              {"stepToken",state.at("instanceRevision")}});
-  if(policy.write(execution_policy,row))actions.push_back({{"kind","signal"},{"event",edge.key()}});
+  row.update({{"proposal","@proposal-options"},{"delegate",actor},{"proposedBy",actor},
+              {"step",state.at("state")},{"kind","signal"},{"event",edge.key()},
+              {"expected",state.at("instanceRevision")},{"stepToken",state.at("instanceRevision")}});
+  if(policy.write(proposal_policy,row))actions.push_back({{"kind","signal"},{"event",edge.key()}});
  }
  return actions;
 }
