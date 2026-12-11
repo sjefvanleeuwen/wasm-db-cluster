@@ -218,6 +218,10 @@ for (const scenario of scenarios) {
     let count = 0;
     for await (const step of native(scenario)) {
       const timerNodes = new Set(step.work.filter(({ due }) => due !== undefined).map(({ element }) => element));
+      // bpmn-engine exposes sequential MI as one enclosing activity wait/end; the
+      // native runtime exposes each sequential task instance. Compare the independently
+      // observed pending work after each action, and assert the native per-instance
+      // lifecycle below instead of comparing these engine-specific event boundaries.
       const eventTypes = scenario.model === 'standard-loop' ? new Set(['activity.wait','activity.end'])
         : scenario.model === 'multi-instance-sequential' ? new Set([...monitored].filter(type => type !== 'activity.wait' && type !== 'activity.end'))
         : monitored;
