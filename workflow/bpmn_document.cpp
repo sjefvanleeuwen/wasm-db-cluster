@@ -159,6 +159,14 @@ bool supported_node(xmlNode* node) {
         semantic(node,"userTask") || semantic(node,"serviceTask") || semantic(node,"exclusiveGateway");
 }
 
+bool global_task(xmlNode* node) {
+ static const std::set<std::string> types={
+  "globalTask","globalUserTask","globalManualTask","globalBusinessRuleTask","globalScriptTask"
+ };
+ return node && in_namespace(node,model_namespace) &&
+        types.count(reinterpret_cast<const char*>(node->name))!=0;
+}
+
 bool metadata(xmlNode* node) {
  return semantic(node,"documentation") || semantic(node,"extensionElements");
 }
@@ -824,7 +832,24 @@ BpmnDeployment BpmnBundle::deployment() const {
  for (auto* node=process->children; node; node=node->next) {
   if (node->type!=XML_ELEMENT_NODE || metadata(node) || semantic(node,"sequenceFlow")) continue;
   if (!supported_node(node)) {
-   reject(node,"unsupported-process-element","The execution graph cannot represent this BPMN element");
+   if (semantic(node,"callActivity")) {
+    const auto target=resolve(entry_,node,property(node,"calledElement"),true);
+    if (target) {
+     auto* called=element(target->file,target->id);
+     if (semantic(called,"process") && target->file!=entry_)
+      reject(node,"unsupported-imported-process-target",
+             "The compact deployment graph cannot inline imported process "+target->file+"#"+target->id);
+     else if (global_task(called))
+      reject(node,"unsupported-global-task-target",
+             "The compact deployment graph cannot execute global task target "+target->file+"#"+target->id);
+     else
+      reject(node,"unsupported-process-element","The execution graph cannot represent this BPMN element");
+    } else {
+     reject(node,"unsupported-process-element","The execution graph cannot represent this BPMN element");
+    }
+   } else {
+    reject(node,"unsupported-process-element","The execution graph cannot represent this BPMN element");
+   }
    continue;
   }
   auto id=property(node,"id");
