@@ -1357,9 +1357,10 @@ def verify_numeric_bounds(request, write, draft, publish):
     malformed = draft("numeric-malformed-decimal", "bad-lexical",
                       numeric_bounds_fixture(total_lexical="1e-1"), catalog=scope["catalog"])
     assert not malformed["supported"] and "lexical form" in malformed["diagnostic"]
-    unsupported_facet = draft("numeric-unsupported-datatype-facet", "bad-facet",
-                              numeric_bounds_fixture(unsupported_datatype=True), catalog=scope["catalog"])
-    assert not unsupported_facet["supported"] and SH + "datatype" in unsupported_facet["diagnostic"]
+    declared_datatype = draft("numeric-matching-datatype-facet", "matching-datatype",
+                               numeric_bounds_fixture(unsupported_datatype=True), catalog=scope["catalog"])
+    assert declared_datatype["supported"]
+    assert {shape["datatype"] for shape in declared_datatype["shapes"]} == {XSD + "decimal"}
 
     # Publish/adopt a typed model first so old records can be validated after
     # a later version introduces a shape.
