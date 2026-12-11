@@ -286,9 +286,8 @@ for (const scenario of scenarios) {
 test('W8.11 unbound BPMN survives independent round-trip and keeps its execution trace', { timeout: 20000 }, async () => {
   const fixture = join(fixtures, 'parallel.bpmn');
   const source = await readFile(fixture, 'utf8');
-  const portable = source.replace('targetNamespace="urn:raftdb:parallel"',
-    'targetNamespace="urn:example:plain-bpmn"');
-  assert.notEqual(portable, source, 'the fixture target namespace was made product-neutral');
+  const portable = source;
+  assert.match(portable, /targetNamespace="urn:example:plain-bpmn"/);
   assert.doesNotMatch(portable, /<bpmn:extensionElements\b|urn:(?:raftdb|sintrilis|syntriq):/i,
     'the release fixture has no product-specific extension or binding');
 
