@@ -361,7 +361,7 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     maximum_finalize = engine_checkpoint('max-engine-01234', 1, 200,
                                          details={'dependencies': [], 'definitions': [], 'cases': []},
                                          catalog=max_catalog,
-                                         source_revision='source-revision-012345678',
+                                         source_revision='source-revision-01234567',
                                          key='final-0123456789')
     assert maximum_finalize['outcome'] == 'applied', maximum_finalize
     stale_feed_report = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
