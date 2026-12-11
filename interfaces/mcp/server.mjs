@@ -136,13 +136,29 @@ export function createMcpServer(createExecutor) {
       }
     });
   }
-  readTool('read_workflow_state', 'Read the authenticated, tenant-scoped state of one workflow case at an optional valid time and recording revision.',
+  readTool('read_workflow_state', 'Read an authenticated workflow observation with process version, active step, checkpoint freshness and actions permitted to this caller.',
     argsWorkflowState, async (args, run) => {
       const result = await run({
-        op: 'workflowState', tenant: args.tenant, instance: args.instance, ...coordinatesOf(args),
+        op: 'workflowTask', tenant: args.tenant, instance: args.instance, ...coordinatesOf(args),
       });
-      return { tenant: args.tenant, instance: args.instance,
-        state: result.state, asOfRevision: result.asOfRevision };
+      const state = result.state ?? {};
+      const checkpoint = result.checkpoint ?? {};
+      const freshness = {
+        status: checkpoint.freshness ?? 'unknown',
+        checkpointRevision: checkpoint.fenceRevision,
+        dataRevision: checkpoint.observedRevision,
+      };
+      return {
+        tenant: args.tenant, instance: args.instance, state,
+        processVersion: typeof state.definition === 'string' && typeof state.version === 'string'
+          ? { definition: state.definition, version: state.version } : null,
+        activeStep: typeof state.state === 'string' ? state.state : null,
+        caseRevision: Number.isSafeInteger(state.instanceRevision) ? state.instanceRevision : null,
+        asOfRevision: Number.isSafeInteger(checkpoint.observedRevision) ? checkpoint.observedRevision : null,
+        checkpoint, freshness,
+        actions: Array.isArray(result.actions) ? result.actions : [],
+        proposalActions: Array.isArray(result.proposalActions) ? result.proposalActions : [],
+      };
     });
   readTool('explain_decision',
     'Reproduce one recorded exact-match workflow decision from its committed case event and immutable definition.',
