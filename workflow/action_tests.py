@@ -96,6 +96,13 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
         return invoke('workflowActionExecute', delegate,
                       proposal=approval['proposal'], expected=approval['approvalRevision'], ik=key)
 
+    # The earlier no-match fixture leaves order-1 at medium from valid time 202.
+    # Restore a matching current value before testing governed decisions.
+    reset_source = invoke('secWrite', 'root', ik='action-source-current-reset',
+                          changes=[{'op': 'set', 'table': order_table, 'key': 'order-1', 'from': 203,
+                                    'value': {'tenant': tenant, risk_field: 'high'}}])
+    assert reset_source['outcome'] == 'applied', reset_source
+
     for instance in ('governed-allow', 'governed-revoked', 'governed-stale',
                      'governed-review-revoked', 'governed-reject', 'governed-mcp'):
         start_case(instance)
@@ -213,6 +220,9 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
     decision_fields = {'instance': decision_instance, 'delegate': delegate,
                        'expected': decision_task['state']['instanceRevision'],
                        'stepToken': decision_task['state']['stepToken']}
+    invoke('workflowActionPropose', proposer, status=400, **decision_fields,
+           action={**decision_task['proposalActions'][0], 'value': {'entity': 'order:1'}},
+           ik='decision-action-invalid-entity-key')
     invoke('workflowActionPropose', proposer, status=409, **decision_fields,
            action={'kind': 'signal', 'event': 'manual'}, ik='decision-action-signal-bypass')
     invoke('workflowDecision', delegate, status=403, definition=decision_definition,
@@ -252,9 +262,26 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
     revoked_action = {**revoked_task['proposalActions'][0], 'value': {'entity': 'order-1'}}
     revoked_fields = {'instance': 'governed-decision-source-revoked', 'delegate': delegate,
                       'expected': revoked_task['state']['instanceRevision'],
-                      'stepToken': revoked_task['state']['stepToken'], 'action': revoked_action,
-                      'ik': 'decision-action-source-revoked'}
-    revoked_proposal = invoke('workflowActionPropose', proposer, **revoked_fields)
+                      'stepToken': revoked_task['state']['stepToken'], 'action': revoked_action}
+    for mode in ('read', 'history'):
+        policy(f'action-source-risk-{mode}', delegate, mode, order_table,
+               columns=[risk_field], effect='deny')
+    invoke('workflowActionPropose', proposer, status=403, **revoked_fields,
+           ik='decision-action-source-propose-denied')
+    for mode in ('read', 'history'):
+        policy(f'action-source-risk-{mode}', delegate, mode, order_table, columns=[risk_field])
+    revoked_proposal = invoke('workflowActionPropose', proposer, **revoked_fields,
+                              ik='decision-action-source-revoked')
+    review_fields = {'proposal': revoked_proposal['proposal'], 'expected': revoked_proposal['revision'],
+                     'decision': 'approve'}
+    for mode in ('read', 'history'):
+        policy(f'action-source-risk-{mode}', delegate, mode, order_table,
+               columns=[risk_field], effect='deny')
+    invoke('workflowActionReview', reviewer, status=403, **review_fields,
+           ik='decision-action-source-review-denied')
+    assert read_action(revoked_proposal['proposal'])['state'] == 'pending'
+    for mode in ('read', 'history'):
+        policy(f'action-source-risk-{mode}', delegate, mode, order_table, columns=[risk_field])
     revoked_approval = review(revoked_proposal)
     for mode in ('read', 'history'):
         policy(f'action-source-risk-{mode}', delegate, mode, order_table,
