@@ -31,6 +31,13 @@ constexpr char drafts[]="@workflow/deployment-drafts";
 constexpr char parts[]="@workflow/deployment-parts";
 constexpr char engine_registrations[]="@workflow/engine-registrations";
 constexpr char engine_checkpoints[]="@workflow/engine-checkpoints";
+constexpr char engine_uploads[]="@workflow/engine-detail-uploads";
+constexpr std::size_t engine_detail_part_bytes=96;
+constexpr std::size_t engine_detail_max_parts=128;
+constexpr std::size_t engine_detail_max_bytes=engine_detail_part_bytes*engine_detail_max_parts;
+static J record(Db&,const char*,const std::string&,I);
+static std::string engine_id(const J&);
+static J assemble_engine_details(Db&,const J&,I);
 constexpr const char* decision_operation_id="decision-table-exact-match-v1";
 namespace bundle=raftdb::workflow::publication;
 
@@ -49,7 +56,7 @@ static bool token_mutation(const std::string& op){
 }
 
 static bool engine_feed_mutation(const std::string& op){
- return op=="workflowEngineRegister"||op=="workflowEngineCheckpoint";
+ return op=="workflowEngineRegister"||op=="workflowEngineCheckpoint"||op=="workflowEngineDetailPart";
 }
 
 static bool mutation(const std::string& op){
@@ -116,11 +123,33 @@ static J mutation_body(Db& db,J input){
  if(workflow_operation_registry::mutation(op))return workflow_operation_registry::mutation_body(std::move(input));
  if(engine_feed_mutation(op)){
   try {
+  if(op=="workflowEngineDetailPart"){
+   require(input.is_object()&&input.size()==12,"Invalid workflow detail part fields");
+   for(const char* item:{"actor","tenant","engine","catalog"})sec_name(input.at(item));
+   native_domain::client_key(input.at("ik"));native_query::instant(input.at("ts"));
+   const auto sequence=input.at("sequence"),index=input.at("partIndex"),count=input.at("partCount");
+   require(sequence.is_number_integer()&&sequence.get<double>()>0&&sequence.get<double>()<SAFE,
+           "Invalid workflow detail sequence");
+   require(count.is_number_integer()&&count.get<double>()>0&&count.get<double>()<=engine_detail_max_parts&&
+           index.is_number_integer()&&index.get<double>()>=0&&index.get<double>()<count.get<double>(),
+           "Invalid workflow detail part index");
+   const auto digest=input.at("detailDigest");
+   require(digest.is_string()&&digest.get_ref<const std::string&>().size()==64&&
+           digest.get_ref<const std::string&>().find_first_not_of("0123456789abcdef")==std::string::npos,
+           "Invalid workflow detail digest");
+   const auto part=input.at("partData");
+   require(part.is_string()&&!part.get_ref<const std::string&>().empty()&&
+           part.get_ref<const std::string&>().size()<=engine_detail_part_bytes,
+           "Workflow detail part exceeds bound");
+   input.erase("ts");
+   return input;
+  }
   const bool registration=op=="workflowEngineRegister";
   const bool has_details=input.contains("details");
-  require(input.is_object()&&input.size()==(registration?9u:(has_details?18u:17u)),
+  const bool uploaded=input.value("detailsUploaded",false);
+  require(input.is_object()&&input.size()==(registration?9u:((has_details||uploaded)?18u:17u)),
           "Invalid workflow engine feed fields");
-  if(!registration&&!has_details){
+  if(!registration&&!has_details&&!uploaded){
    input["details"]={{"dependencies",J::array()},{"definitions",J::array()},{"cases",J::array()}};
    input["dependenciesComplete"]=false;
    input["definitionsComplete"]=false;
@@ -154,11 +183,13 @@ static J mutation_body(Db& db,J input){
    require(digest.is_string()&&digest.get_ref<const std::string&>().size()==64&&
            digest.get_ref<const std::string&>().find_first_not_of("0123456789abcdef")==std::string::npos,
            "Invalid workflow engine detail digest");
+   if(uploaded)input["details"]=assemble_engine_details(db,input,
+       db.scalar("SELECT COALESCE(MAX(tx),0) FROM temporal_transactions"));
    const auto& details=input.at("details");
    require(details.is_object()&&details.size()==3&&details.at("dependencies").is_array()&&
            details.at("definitions").is_array()&&details.at("cases").is_array()&&
            details.at("dependencies").size()<=256&&details.at("definitions").size()<=128&&
-           details.at("cases").size()<=256&&details.dump().size()<=262144,
+           details.at("cases").size()<=256&&details.dump().size()<=engine_detail_max_bytes,
            "Invalid workflow engine checkpoint details");
    auto node=[&](const J& value){
     require(value.is_array()&&value.size()==3,"Invalid external dependency node");
@@ -241,6 +272,7 @@ static J mutation_body(Db& db,J input){
    if(input.at("casesComplete").get<bool>())
     require(input.at("caseCount")==details.at("cases").size(),"Incomplete external case detail");
    require(digest==engine_detail_digest(details),"Workflow engine detail digest mismatch");
+   if(uploaded)input.erase("details");
   }
   input.erase("ts");
   return input;
@@ -757,6 +789,29 @@ static bool allowed(Host& host,const native_domain::Policy& policy){
  return true;
 }
 
+static J assemble_engine_details(Db& db,const J& body,I revision){
+ const auto manifest=record(db,engine_uploads,engine_id(body),revision);
+ require(!manifest.is_null()&&manifest.value("tenant",std::string())==body.at("tenant")&&
+         manifest.value("engine",std::string())==body.at("engine")&&
+         manifest.value("catalog",std::string())==body.at("catalog")&&
+         manifest.value("sequence",I(-1))==body.at("sequence").get<I>()&&
+         manifest.value("detailDigest",std::string())==body.at("detailDigest").get<std::string>(),
+         "Workflow detail upload absent or stale");
+ const auto count=manifest.at("partCount").get<std::size_t>();
+ const auto& chunks=manifest.at("chunks");
+ require(chunks.is_object()&&chunks.size()==count,"Workflow detail upload incomplete");
+ std::string encoded;
+ for(std::size_t i=0;i<count;++i){
+  const auto key=std::to_string(i);
+  require(chunks.contains(key)&&chunks.at(key).is_string(),"Workflow detail upload incomplete");
+  encoded+=chunks.at(key).get<std::string>();
+  require(encoded.size()<=engine_detail_max_bytes,"Workflow detail upload exceeds bound");
+ }
+ const auto details=J::parse(encoded);
+ require(engine_detail_digest(details)==body.at("detailDigest").get<std::string>(),
+         "Workflow engine detail digest mismatch");
+ return details;
+}
 static int execute_engine_feed(Host& host,const native_domain::Policy& policy){
  const auto& body=host.body;
  auto rejected=[&](const char* reason){host.outcome=reason;return 1;};
@@ -776,9 +831,41 @@ static int execute_engine_feed(Host& host,const native_domain::Policy& policy){
     registration.value("catalog",std::string())!=body.at("catalog")||
     registration.value("subject",std::string())!=body.at("actor"))
   return rejected("rejected: authorization denied");
+ if(body.at("op")=="workflowEngineDetailPart"){
+  const auto sequence=body.at("sequence").get<I>();
+  const auto prior_checkpoint=record(host.db,engine_checkpoints,key,host.previous);
+  if(!prior_checkpoint.is_null()&&sequence<prior_checkpoint.at("sequence").get<I>())
+   return rejected("workflow-conflict");
+  auto manifest=record(host.db,engine_uploads,key,host.previous);
+  if(!manifest.is_null()&&sequence<manifest.at("sequence").get<I>())
+   return rejected("workflow-conflict");
+  if(manifest.is_null()||sequence>manifest.at("sequence").get<I>()){
+   manifest={{"tenant",body.at("tenant")},{"engine",body.at("engine")},{"catalog",body.at("catalog")},
+             {"sequence",sequence},{"partCount",body.at("partCount")},{"detailDigest",body.at("detailDigest")},
+             {"chunks",J::object()}};
+  }else if(manifest.at("tenant")!=body.at("tenant")||manifest.at("engine")!=body.at("engine")||
+           manifest.at("catalog")!=body.at("catalog")||manifest.at("partCount")!=body.at("partCount")||
+           manifest.at("detailDigest")!=body.at("detailDigest")){
+   return rejected("workflow-conflict");
+  }
+  const auto index=std::to_string(body.at("partIndex").get<std::size_t>());
+  const auto& chunks=manifest["chunks"];
+  if(chunks.contains(index)){
+   if(chunks.at(index)!=body.at("partData"))return rejected("workflow-conflict");
+  }else{
+   std::size_t total=body.at("partData").get_ref<const std::string&>().size();
+   for(const auto& item:chunks)total+=item.get_ref<const std::string&>().size();
+   if(total>engine_detail_max_bytes)return rejected("workflow-detail-limit");
+   manifest["chunks"][index]=body.at("partData");
+  }
+  store(host,engine_uploads,key,manifest);
+  return 0;
+ }
  const auto previous=record(host.db,engine_checkpoints,key,host.previous);
  const auto sequence=body.at("sequence").get<I>();
  bool sequence_gap=false;
+ const J details=body.value("detailsUploaded",false)?
+     assemble_engine_details(host.db,body,host.previous):body.at("details");
  if(!previous.is_null()){
   const auto last=previous.at("sequence").get<I>();
   if(sequence<last)return rejected("workflow-conflict");
@@ -791,7 +878,7 @@ static int execute_engine_feed(Host& host,const native_domain::Policy& policy){
       previous.at("dependencyCount")==body.at("dependencyCount")&&
       previous.at("definitionCount")==body.at("definitionCount")&&
       previous.at("caseCount")==body.at("caseCount")&&
-      previous.at("detailDigest")==body.at("detailDigest")&&previous.at("details")==body.at("details");
+      previous.at("detailDigest")==body.at("detailDigest")&&previous.at("details")==details;
    return identical?0:rejected("workflow-conflict");
   }
   sequence_gap=sequence>last+1;
@@ -803,7 +890,7 @@ static int execute_engine_feed(Host& host,const native_domain::Policy& policy){
                {"definitionsComplete",body.at("definitionsComplete")},{"casesComplete",body.at("casesComplete")},
                {"dependencyCount",body.at("dependencyCount")},{"definitionCount",body.at("definitionCount")},
                {"caseCount",body.at("caseCount")},{"detailDigest",body.at("detailDigest")},
-               {"details",body.at("details")},{"sequenceGap",sequence_gap},{"committedRevision",host.revision}};
+               {"details",details},{"sequenceGap",sequence_gap},{"committedRevision",host.revision}};
  store(host,engine_checkpoints,key,checkpoint);
  return 0;
 }
