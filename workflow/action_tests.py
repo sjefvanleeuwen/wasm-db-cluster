@@ -6,7 +6,8 @@ import subprocess
 
 
 def verify_actions(request, token, leader, until, call, start, stop, stopped, mcp, definition, version,
-                   decision_definition, decision_version, literal_decision_version, order_table, risk_field):
+                   decision_definition, decision_version, literal_decision_version, multi_input_decision_version,
+                   order_table, risk_field, review_status_field):
     tenant = 'A'
     proposer, delegate, reviewer, starter, outsider = (
         'action-proposer', 'action-delegate', 'action-reviewer', 'action-starter', 'action-outsider')
@@ -54,6 +55,8 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
             policy(f'action-source-{table}-{mode}', delegate, mode, table)
     for mode in ('read', 'history'):
         policy(f'action-source-risk-{mode}', delegate, mode, order_table, columns=[risk_field])
+        policy(f'action-source-review-status-{mode}', delegate, mode, order_table,
+               columns=[review_status_field])
     policy('action-case-write', delegate, 'write', 'WorkflowActionCase', where=('definition', definition))
     policy('action-case-write-decision', delegate, 'write', 'WorkflowActionCase',
            where=('definition', decision_definition))
@@ -102,7 +105,7 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
     # Restore a matching current value before testing governed decisions.
     reset_source = request({'op': 'secWrite', 'ik': 'action-source-current-reset',
                             'changes': [{'op': 'set', 'table': order_table, 'key': 'order-1', 'from': 203,
-                                         'value': {'tenant': tenant, risk_field: 'high'}}]},
+                                         'value': {'tenant': tenant, risk_field: 'high', review_status_field: 'manual'}}]},
                            token('alice'))
     assert reset_source['outcome'] == 'applied', reset_source
 
@@ -125,6 +128,51 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
     start_decision_case('governed-decision-native-literal', literal_decision_version)
     start_decision_case('governed-decision-mcp-literal', literal_decision_version)
     start_decision_case('governed-decision-mcp-literal-no-operation', literal_decision_version)
+    start_decision_case('governed-decision-native-multi', multi_input_decision_version)
+    start_decision_case('governed-decision-mcp-multi', multi_input_decision_version)
+
+    # A two-input action checks each binding independently. A denied entity
+    # source blocks an all-entity action; replacing just that input with an
+    # explicitly allowed reviewed literal preserves the other entity read.
+    multi_instance = 'governed-decision-native-multi'
+    multi_task = task(multi_instance, proposer)
+    multi_template = multi_task['proposalActions'][0]
+    assert multi_template == {
+        'kind': 'advance', 'operation': 'decision-table-exact-match-v1',
+        'inputNames': ['reviewStatus', 'risk'], 'literalInputs': ['reviewStatus', 'risk']
+    }, multi_task
+    multi_fields = {'instance': multi_instance, 'delegate': delegate,
+                    'expected': multi_task['state']['instanceRevision'],
+                    'stepToken': multi_task['state']['stepToken']}
+    for mode in ('read', 'history'):
+        policy(f'action-source-review-status-operation-{mode}', delegate, mode,
+               'WorkflowOperation', where=('operation', 'review-status-source'), effect='deny')
+        policy(f'action-source-review-status-{mode}', delegate, mode, order_table,
+               columns=[review_status_field], effect='deny')
+    invoke('workflowActionPropose', proposer, status=403, **multi_fields,
+           action={**multi_template, 'values': {
+               'risk': {'entity': 'order-1'}, 'reviewStatus': {'entity': 'order-1'}}},
+           ik='multi-entity-review-status-denied')
+    mixed_action = {**multi_template, 'values': {
+        'risk': {'entity': 'order-1'}, 'reviewStatus': {'literal': 'manual'}}}
+    mixed_proposal = invoke('workflowActionPropose', proposer, **multi_fields,
+                            action=mixed_action, ik='multi-mixed-proposal')
+    assert mixed_proposal['state'] == 'pending', mixed_proposal
+    assert read_action(mixed_proposal['proposal'])['values'] == mixed_action['values']
+    mixed_approval = review(mixed_proposal)
+    mixed_execution = execute(mixed_approval, 'multi-mixed-execute')
+    assert mixed_execution['state'] == 'committed', mixed_execution
+    mixed_after = task(multi_instance)
+    assert mixed_after['state']['state'] == 'ManualReview', mixed_after
+    assert mixed_after['state']['decision']['inputs'] == {'risk': 'high', 'reviewStatus': 'manual'}
+    assert mixed_after['state']['decision']['inputSources'] == {
+        'risk': 'ontology-property', 'reviewStatus': 'caller'}
+    assert mixed_after['state']['decision']['inputSource'] == 'mixed'
+    for mode in ('read', 'history'):
+        admin('secPolicy', key=f'action-source-review-status-operation-{mode}', value=None)
+        policy(f'action-source-WorkflowOperation-{mode}', delegate, mode, 'WorkflowOperation')
+        policy(f'action-source-review-status-{mode}', delegate, mode, order_table,
+               columns=[review_status_field])
 
     # A delegate whose policy masks bindings must never see or submit a signal
     # fallback for a decision-bound task.
@@ -386,6 +434,26 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
         })
         for mode in ('read', 'history'):
             policy(f'action-source-WorkflowOperation-{mode}', delegate, mode, 'WorkflowOperation')
+        for mode in ('read', 'history'):
+            policy(f'action-source-review-status-operation-{mode}', delegate, mode,
+                   'WorkflowOperation', where=('operation', 'review-status-source'), effect='deny')
+            policy(f'action-source-review-status-{mode}', delegate, mode, order_table,
+                   columns=[review_status_field], effect='deny')
+        subprocess.run(['node', fixture], check=True, timeout=30, env={
+            **os.environ,
+            'RAFTDB_HTTPS_ORIGIN': f'https://127.0.0.1:{gateway_port + node}',
+            'RAFTDB_HTTPS_CA': str(ca),
+            'RAFTDB_ACTION_PROPOSER': token(proposer),
+            'RAFTDB_ACTION_REVIEWER': token(reviewer),
+            'RAFTDB_ACTION_DELEGATE': token(delegate),
+            'RAFTDB_ACTION_MULTI_ONLY': '1',
+            'RAFTDB_ACTION_DECISION_MULTI_INSTANCE': 'governed-decision-mcp-multi',
+        })
+        for mode in ('read', 'history'):
+            admin('secPolicy', key=f'action-source-review-status-operation-{mode}', value=None)
+            policy(f'action-source-WorkflowOperation-{mode}', delegate, mode, 'WorkflowOperation')
+            policy(f'action-source-review-status-{mode}', delegate, mode, order_table,
+                   columns=[review_status_field])
         subprocess.run(['node', fixture], check=True, timeout=30, env={
             **os.environ,
             'RAFTDB_HTTPS_ORIGIN': f'https://127.0.0.1:{gateway_port + node}',
