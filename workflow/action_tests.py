@@ -55,7 +55,7 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
         return invoke('workflowActionGet', actor, proposal=proposal, **coordinates)
 
     def propose(instance, proposal_id):
-        observed = task(instance)
+        observed = task(instance, proposer)
         assert observed['proposalActions'], observed
         action = observed['proposalActions'][0]
         fields = {'instance': instance, 'delegate': delegate, 'expected': observed['state']['instanceRevision'],
@@ -89,6 +89,14 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
            expected=observed_for_bad['state']['instanceRevision'],
            stepToken=observed_for_bad['state']['stepToken'], action={'kind': 'signal', 'event': 'not-outgoing'},
            ik='bad-task-event')
+    assert task('governed-allow', actor=delegate)['proposalActions'] == []
+    proposer_task = task('governed-allow', actor=proposer)
+    assert proposer_task['proposalActions'], proposer_task
+    admin('secPolicy', key=execution_policy, value=None)
+    invoke('workflowActionPropose', proposer, status=403, instance='governed-allow', delegate=delegate,
+           expected=proposer_task['state']['instanceRevision'], stepToken=proposer_task['state']['stepToken'],
+           action=proposer_task['proposalActions'][0], ik='propose-without-delegate-grant')
+    policy(execution_policy, delegate, 'write', 'WorkflowActionExecution', where=('definition', definition))
     proposed, observed, action = propose('governed-allow', 'propose-allow')
     assert read_action(proposed['proposal'])['state'] == 'pending'
     assert read_action(proposed['proposal'], outsider, status=403) is not None
