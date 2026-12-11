@@ -554,6 +554,74 @@ test('exchange multiple choreography starts with timer or signal alternatives', 
     .flowElements[0].eventDefinitions.map(node => node.signalRef.id), ['QuoteReady', 'OrderReady']);
 });
 
+test('edit externally referenced multiple choreography start definitions', async t => {
+  const page = await openEditor(t);
+  await page.locator('#new-type').selectOption('choreography');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await addElement(page, 'choreographyMultipleStart');
+  const { BpmnModdle } = await import('bpmn-moddle');
+  const moddle = new BpmnModdle();
+  const { rootElement, warnings } = await moddle.fromXML(await download(page));
+  assert.deepEqual(warnings, []);
+  const choreography = rootElement.rootElements.find(node => node.$type === 'bpmn:Choreography');
+  const start = choreography.flowElements.find(node => node.$type === 'bpmn:StartEvent');
+  const signalA = moddle.create('bpmn:Signal', { id: 'QuoteReady', name: 'Quote ready' });
+  const signalB = moddle.create('bpmn:Signal', { id: 'OrderReady', name: 'Order ready' });
+  const signalC = moddle.create('bpmn:Signal', { id: 'ContractReady', name: 'Contract ready' });
+  const definitionA = moddle.create('bpmn:SignalEventDefinition', { id: 'QuoteReadyDefinition', signalRef: signalA });
+  const definitionB = moddle.create('bpmn:SignalEventDefinition', { id: 'OrderReadyDefinition', signalRef: signalB });
+  const definitionC = moddle.create('bpmn:SignalEventDefinition', { id: 'ContractReadyDefinition', signalRef: signalC });
+  rootElement.rootElements.unshift(signalA, signalB, signalC, definitionA, definitionB, definitionC);
+  start.eventDefinitions = [];
+  start.eventDefinitionRef = [definitionA, definitionB, definitionC];
+  const { xml: externalXml, warnings: externalWarnings } = await moddle.toXML(rootElement, { format: true });
+  assert.deepEqual(externalWarnings, []);
+  await page.locator('#open-file').setInputFiles({
+    name: 'multiple-external-start.bpmn', mimeType: 'application/xml', buffer: Buffer.from(externalXml)
+  });
+  const shape = page.locator('[data-bpmn-id="startEvent_1"] .shape');
+  await shape.click();
+  const references = page.locator('#multiple-start-rows');
+  assert.equal(await references.locator('input').count(), 3);
+  assert.equal(await page.getByLabel('Signal event definition 1 reference').inputValue(), 'QuoteReadyDefinition');
+  assert.equal(await page.getByLabel('Signal event definition 2 reference').inputValue(), 'OrderReadyDefinition');
+  await page.getByLabel('Signal event definition 2 reference').fill('QuoteReady');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('status').filter({ hasText: 'Enter a signal event definition ID or QName from the bundle.' }).waitFor();
+  await page.getByLabel('Signal event definition 2 reference').fill('OrderReadyDefinition');
+  await page.getByRole('button', { name: 'Remove alternative' }).nth(1).click();
+  await page.getByRole('button', { name: 'Add alternative' }).click();
+  await page.getByLabel('Signal event definition 3 reference').fill('OrderReadyDefinition');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  const { rootElement: edited, warnings: editedWarnings } = await moddle.fromXML(await download(page));
+  assert.deepEqual(editedWarnings, []);
+  const editedChoreography = edited.rootElements.find(node => node.$type === 'bpmn:Choreography');
+  const editedStart = editedChoreography.flowElements.find(node => node.id === 'startEvent_1');
+  assert.deepEqual(editedStart.eventDefinitionRef.map(node => node.id),
+    ['QuoteReadyDefinition', 'ContractReadyDefinition', 'OrderReadyDefinition']);
+  assert.deepEqual(edited.rootElements.filter(node => node.$type === 'bpmn:SignalEventDefinition')
+    .map(node => [node.id, node.signalRef.id]), [['QuoteReadyDefinition', 'QuoteReady'], ['OrderReadyDefinition', 'OrderReady'],
+      ['ContractReadyDefinition', 'ContractReady']]);
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent`);
+  const checked = await independent.evaluate(async xml => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      await viewer.importXML(xml);
+      const event = viewer.get('elementRegistry').get('startEvent_1').businessObject;
+      const { xml: serialized } = await viewer.saveXML({ format: true });
+      return { refs: event.eventDefinitionRef.map(definition => definition.id), serialized };
+    } finally { viewer.destroy(); }
+  }, await download(page));
+  assert.deepEqual(checked.refs, ['QuoteReadyDefinition', 'ContractReadyDefinition', 'OrderReadyDefinition']);
+  assert.match(checked.serialized, /<bpmn:eventDefinitionRef>OrderReadyDefinition<\/bpmn:eventDefinitionRef>/);
+  await page.locator('#open-file').setInputFiles({
+    name: 'external-start-roundtrip.bpmn', mimeType: 'application/xml', buffer: Buffer.from(checked.serialized)
+  });
+  await page.locator('[data-bpmn-id="startEvent_1"] .shape').click();
+  assert.equal(await page.getByLabel('Signal event definition 3 reference').inputValue(), 'OrderReadyDefinition');
+});
+
 test('model choreography event-based gateway branches with shared roles', async t => {
   const page = await openEditor(t);
   await page.locator('#new-type').selectOption('choreography');
