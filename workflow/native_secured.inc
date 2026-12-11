@@ -34,6 +34,9 @@ constexpr char parts[]="@workflow/deployment-parts";
 constexpr char engine_registrations[]="@workflow/engine-registrations";
 constexpr char engine_checkpoints[]="@workflow/engine-checkpoints";
 constexpr char engine_uploads[]="@workflow/engine-detail-uploads";
+constexpr char migration_proposals[]="@workflow/migration-proposals";
+constexpr char migration_reviews[]="@workflow/migration-reviews";
+constexpr char migration_audit[]="@workflow/migration-audit";
 constexpr std::size_t engine_detail_part_bytes=96;
 constexpr std::size_t engine_detail_max_parts=128;
 constexpr std::size_t engine_detail_max_bytes=engine_detail_part_bytes*engine_detail_max_parts;
@@ -70,8 +73,11 @@ static bool engine_feed_mutation(const std::string& op){
  return op=="workflowEngineRegister"||op=="workflowEngineCheckpoint"||op=="workflowEngineCheckpointFinalize"||op=="workflowEngineDetailBegin"||op=="workflowEngineDetailPart";
 }
 
+static bool migration_mutation(const std::string& op){
+ return op=="workflowMigrationPropose"||op=="workflowMigrationReview"||op=="workflowMigrationApply";
+}
 static bool mutation(const std::string& op){
- return engine_feed_mutation(op)||op=="workflowPublish"||op=="workflowStart"||op=="workflowSignal"||op=="workflowDecision"||uploading(op)||token_mutation(op)||workflow_operation_registry::mutation(op);
+ return migration_mutation(op)||engine_feed_mutation(op)||op=="workflowPublish"||op=="workflowStart"||op=="workflowSignal"||op=="workflowDecision"||uploading(op)||token_mutation(op)||workflow_operation_registry::mutation(op);
 }
 static int digit(char c){return c>='0'&&c<='9'?c-'0':c>='a'&&c<='f'?c-'a'+10:-1;}
 static void check_part(const J& input){
@@ -132,6 +138,30 @@ static std::string engine_detail_digest(const J& details){
 static J mutation_body(Db& db,J input){
  const auto op=input.at("op").get<std::string>();
  if(workflow_operation_registry::mutation(op))return workflow_operation_registry::mutation_body(std::move(input));
+ if(migration_mutation(op)){
+  const bool proposing=op=="workflowMigrationPropose",reviewing=op=="workflowMigrationReview";
+  require(input.is_object()&&input.size()==(proposing?13u:reviewing?7u:6u),
+          "Invalid workflow migration command fields");
+  sec_name(input.at("actor"));sec_name(input.at("tenant"));sec_name(input.at("migrationId"));
+  native_domain::client_key(input.at("ik"));native_query::instant(input.at("ts"));
+  if(proposing){
+   for(const char* item:{"instance","definition","fromVersion","toVersion"})sec_name(input.at(item));
+   require(input.at("fromVersion")!=input.at("toVersion"),"Migration requires different workflow versions");
+   const auto& ir=input.at("expectedInstanceRevision");const auto& dr=input.at("expectedDataRevision");
+   require(ir.is_number_integer()&&ir.get<double>()>=1&&ir.get<double>()<=SAFE,"Invalid workflow case revision");
+   require(dr.is_number_integer()&&dr.get<double>()>=0&&dr.get<double>()<=SAFE,"Invalid workflow data revision");
+   const auto& steps=input.at("steps");
+   require(steps.is_object()&&!steps.empty()&&steps.size()<=24,"Invalid workflow step mapping");
+   std::set<std::string> targets;
+   for(auto item=steps.begin();item!=steps.end();++item)
+    require(targets.insert(sec_name(item.value())).second,"Workflow step mappings must be distinct");
+  }else if(reviewing){
+   require(input.at("decision").is_string()&&
+           (input.at("decision")=="approve"||input.at("decision")=="reject"),
+           "Invalid workflow migration review decision");
+  }
+  input.erase("ts");return input;
+ }
  if(engine_feed_mutation(op)){
   if(op=="workflowEngineDetailBegin"){
    require(input.is_object()&&input.size()==10,"Invalid workflow detail begin fields");
@@ -887,6 +917,50 @@ static J migration_preview(Db& db,const J& query,const native_domain::Policy& po
  }catch(const std::exception&){return nullptr;}
 }
 
+static std::string migration_key(const J& value){
+ return value.at("tenant").get<std::string>()+"/"+value.at("migrationId").get<std::string>();
+}
+static J migration_query(const J& proposal){
+ return {{"op","workflowMigrationPreview"},{"tenant",proposal.at("tenant")},
+         {"instance",proposal.at("instance")},{"definition",proposal.at("definition")},
+         {"fromVersion",proposal.at("fromVersion")},{"toVersion",proposal.at("toVersion")},
+         {"expectedInstanceRevision",proposal.at("expectedInstanceRevision")},
+         {"expectedDataRevision",proposal.at("expectedDataRevision")},{"steps",proposal.at("steps")}};
+}
+static J migration_case_scope(const J& proposal,const char* version){
+ return {{"tenant",proposal.at("tenant")},{"instance",proposal.at("instance")},
+         {"definition",proposal.at("definition")},{"version",proposal.at(version)}};
+}
+static J migration_review_scope(const J& proposal){
+ return {{"tenant",proposal.at("tenant")},{"instance",proposal.at("instance")},
+         {"migrationId",proposal.at("migrationId")},{"definition",proposal.at("definition")},
+         {"fromVersion",proposal.at("fromVersion")},{"toVersion",proposal.at("toVersion")}};
+}
+static bool migration_case_write_access(const native_domain::Policy& policy,const J& proposal){
+ return policy.write("WorkflowCase",migration_case_scope(proposal,"fromVersion"))&&
+        policy.write("WorkflowCase",migration_case_scope(proposal,"toVersion"));
+}
+static bool migration_preview_ready(Db& db,const J& proposal,const native_domain::Policy& policy,I revision,I fence){
+ const auto result=migration_preview(db,migration_query(proposal),policy,revision,fence,TIME);
+ return result.is_object()&&result.value("ready",false);
+}
+static J migration_proposal_record(const J& body,const std::string& actor,I revision){
+ return {{"tenant",body.at("tenant")},{"migrationId",body.at("migrationId")},
+         {"instance",body.at("instance")},{"definition",body.at("definition")},
+         {"fromVersion",body.at("fromVersion")},{"toVersion",body.at("toVersion")},
+         {"expectedInstanceRevision",body.at("expectedInstanceRevision")},
+         {"expectedDataRevision",body.at("expectedDataRevision")},{"steps",body.at("steps")},
+         {"author",actor},{"createdRevision",revision}};
+}
+static bool migration_write_access(const native_domain::Policy& policy,const J& proposal){
+ return migration_case_write_access(policy,proposal)&&
+        policy.write("WorkflowMigrationProposal",migration_review_scope(proposal));
+}
+static bool migration_review_access(const native_domain::Policy& policy,const J& proposal){
+ return migration_case_write_access(policy,proposal)&&
+        policy.write("WorkflowMigrationReview",migration_review_scope(proposal));
+}
+
 struct Upload {
  J draft,package,bindingLookup;
  std::string diagnostic;
@@ -1006,6 +1080,22 @@ static bool allowed(Host& host,const native_domain::Policy& policy,const char* c
   return !registration.is_null()&&registration.value("tenant",std::string())==body.at("tenant")&&
          (!body.contains("catalog")||registration.value("catalog",std::string())==body.at("catalog"))&&
          registration.value("subject",std::string())==body.at("actor");
+ }
+ const auto op=body.at("op").get<std::string>();
+ if(op=="workflowMigrationPropose"){
+  const auto proposal=migration_proposal_record(body,body.at("actor").get<std::string>(),host.revision);
+  return migration_write_access(policy,proposal);
+ }
+ if(op=="workflowMigrationReview"||op=="workflowMigrationApply"){
+  const auto proposal=record(host.db,migration_proposals,migration_key(body),host.previous);
+  if(proposal.is_null()||proposal.value("author",std::string())==body.at("actor"))return false;
+  if(!migration_review_access(policy,proposal))return false;
+  if(op=="workflowMigrationApply"){
+   const native_domain::Policy author_policy(host.db,host.previous,host.at,proposal.at("author").get<std::string>());
+   if(!author_policy.tenant_is(body.at("tenant").get<std::string>())||
+      !migration_write_access(author_policy,proposal))return false;
+  }
+  return true;
  }
  auto scope=definition_scope(body);
  if(body.at("op")=="workflowPublish"){
@@ -1195,6 +1285,98 @@ static int execute_engine_feed(Host& host,const native_domain::Policy& policy){
  return 0;
 }
 
+static int execute_migration(Host& host,const native_domain::Policy& policy){
+ const auto& body=host.body;const auto op=body.at("op").get<std::string>();
+ const auto actor=body.at("actor").get<std::string>();const auto key=migration_key(body);
+ if(op=="workflowMigrationPropose"){
+  const auto proposal=migration_proposal_record(body,actor,host.revision);
+  const auto previous=record(host.db,migration_proposals,key,host.previous);
+  if(!previous.is_null()){
+   J a=previous,b=proposal;a.erase("createdRevision");b.erase("createdRevision");
+   if(a==b){host.outcome="workflow-duplicate";return 1;}
+   return reject(host,"workflow-conflict");
+  }
+  const auto preview=migration_preview(host.db,migration_query(proposal),policy,host.previous,host.revision,TIME);
+  if(!preview.is_object()||!preview.value("ready",false)){
+   const auto stale=preview.is_object()&&preview.value("code",std::string())=="stale-case-checkpoint";
+   return reject(host,stale?"workflow-conflict":"workflow-invalid");
+  }
+  store(host,migration_proposals,key,proposal);return 0;
+ }
+ const auto proposal=record(host.db,migration_proposals,key,host.previous);
+ if(proposal.is_null())return reject(host,"workflow-missing");
+ if(proposal.value("author",std::string())==actor)return reject(host,"rejected: authorization denied");
+ const auto review=record(host.db,migration_reviews,key,host.previous);
+ if(op=="workflowMigrationReview"){
+  const auto decision=body.at("decision").get<std::string>();
+  if(!migration_preview_ready(host.db,proposal,policy,host.previous,host.revision))
+   return reject(host,"workflow-conflict");
+  if(!review.is_null()){
+   if(review.value("proposal",J())==proposal&&review.value("reviewer",std::string())==actor&&
+      review.value("decision",std::string())==decision){host.outcome="workflow-duplicate";return 1;}
+   return reject(host,"workflow-conflict");
+  }
+  const J receipt={{"tenant",proposal.at("tenant")},{"migrationId",proposal.at("migrationId")},
+                   {"proposal",proposal},{"reviewer",actor},{"decision",decision},
+                   {"reviewRevision",host.revision}};
+  store(host,migration_reviews,key,receipt);
+  if(decision=="reject")return reject(host,"workflow-migration-rejected");
+  return 0;
+ }
+ if(op!="workflowMigrationApply")return reject(host,"workflow-invalid");
+ if(review.is_null()||review.value("decision",std::string())!="approve")
+  return reject(host,"workflow-migration-unreviewed");
+ if(review.value("reviewer",std::string())!=actor||review.value("proposal",J())!=proposal)
+  return reject(host,"workflow-conflict");
+ const auto old_audit=record(host.db,migration_audit,key,host.previous);
+ if(!old_audit.is_null()){
+  if(old_audit.value("proposal",J())==proposal&&old_audit.value("reviewer",std::string())==actor){
+   host.outcome="workflow-duplicate";return 1;
+  }
+  return reject(host,"workflow-conflict");
+ }
+ const native_domain::Policy author_policy(host.db,host.previous,host.at,proposal.at("author").get<std::string>());
+ if(!author_policy.tenant_is(proposal.at("tenant").get<std::string>())||
+    !migration_write_access(author_policy,proposal))
+  return reject(host,"rejected: authorization denied");
+ const auto preview=migration_preview(host.db,migration_query(proposal),policy,host.previous,host.revision,TIME);
+ if(!preview.is_object()||!preview.value("ready",false))
+  return reject(host,preview.is_object()&&preview.value("code",std::string())=="stale-case-checkpoint"?
+                     "workflow-conflict":"workflow-invalid");
+ if(!migration_preview_ready(host.db,proposal,author_policy,host.previous,host.revision))
+  return reject(host,"rejected: authorization denied");
+ const auto state=case_state(host.db,migration_query(proposal),host.previous,TIME);
+ if(state.is_null())return reject(host,"workflow-conflict");
+ const auto visible=policy.read("WorkflowCase",state,false);
+ if(!migration_visible_case(visible))return reject(host,"rejected: authorization denied");
+ const auto instance=proposal.at("instance").get<std::string>();
+ const auto expected=proposal.at("expectedInstanceRevision").get<std::uint64_t>();
+ const auto targetVersion=proposal.at("toVersion").get<std::string>();
+ const auto targetQuery=J{{"tenant",proposal.at("tenant")},{"definition",proposal.at("definition")},
+                          {"version",proposal.at("toVersion")}};
+ const auto target=publication(host.db,targetQuery,host.previous);
+ if(!target.is_object()||!target.contains("graph")||!target.contains("revision"))
+  return reject(host,"workflow-invalid");
+ const I effective=visible.at("validFrom").get<I>();
+ workflow_replication::Command command{host.proposed,effective,static_cast<I>(expected),
+  case_key(proposal),"migration",target.at("graph").dump()};
+ workflow_replication::Journal journal(host.db,command,host.revision,events,actor);
+ workflow_replication::Record migrated{case_key(proposal),proposal.at("definition").get<std::string>(),
+  targetVersion,std::to_string(host.request),"migration",
+  visible.at("state").get<std::string>(),preview.at("targetActiveStep").get<std::string>(),
+  expected+1,false};
+ const auto status=journal.commit(migrated,expected);
+ if(status!=workflow_replication::Status::applied)
+  return reject(host,status==workflow_replication::Status::conflict?"workflow-conflict":"workflow-invalid");
+ const J audit={{"tenant",proposal.at("tenant")},{"migrationId",proposal.at("migrationId")},
+  {"instance",proposal.at("instance")},{"author",proposal.at("author")},{"reviewer",actor},{"applyActor",actor},
+  {"proposal",proposal},{"review",review},{"source",preview.at("source")},{"target",preview.at("target")},
+  {"mapping",proposal.at("steps")},{"sourceActiveStep",visible.at("state")},
+  {"targetActiveStep",preview.at("targetActiveStep")},{"caseRevision",expected+1},
+  {"dataRevision",host.revision},{"validTime",effective},{"migrationRevision",host.revision}};
+ store(host,migration_audit,key,audit);return 0;
+}
+
 #if defined(RAFTDB_BPMN_EXECUTION)
 #include "native_token_journal.inc"
 #endif
@@ -1208,6 +1390,7 @@ static int execute(Host& host,const char* case_policy="WorkflowCase"){
  auto rejected=[&](const char* reason){host.outcome=reason;return 1;};
  if(!allowed(host,policy,case_policy))return rejected("rejected: authorization denied");
  if(engine_feed_mutation(body.at("op").get<std::string>()))return execute_engine_feed(host,policy);
+ if(migration_mutation(body.at("op").get<std::string>()))return execute_migration(host,policy);
  const auto scope=definition_scope(body);
  const auto id=definition_id(scope);
  const auto prior=record(host.db,definitions,id,host.previous);
@@ -1667,6 +1850,12 @@ static J receipt(Db& db,const std::string& actor,const J& body){
   const auto state=case_state(db,body,s.number(1),native_query::instant(body.at("at")));
   if(state.contains("decision"))receipt["decision"]=state.at("decision");
  }
+ if(body.at("op")=="workflowMigrationReview"&&
+    (receipt.at("outcome")=="applied"||receipt.at("outcome")=="workflow-duplicate"))
+  receipt["review"]=record(db,migration_reviews,migration_key(body),s.number(1));
+ if(body.at("op")=="workflowMigrationApply"&&
+    (receipt.at("outcome")=="applied"||receipt.at("outcome")=="workflow-duplicate"))
+  receipt["migration"]=record(db,migration_audit,migration_key(body),s.number(1));
  return receipt;
 }
 }

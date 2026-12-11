@@ -565,6 +565,210 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     stale_migration = request(migration_args)
     assert stale_migration == {'kind': 'workflow-migration-preview', 'ready': False,
                                'code': 'stale-case-checkpoint'}, stale_migration
+
+    submit('secPolicy', actor='root', key='migration-proposal-write', value={
+        'effect': 'allow', 'action': 'write', 'subject': 'alice',
+        'table': 'WorkflowMigrationProposal', 'columns': '*'})
+    submit('secPolicy', actor='root', key='migration-review-write', value={
+        'effect': 'allow', 'action': 'write', 'subject': 'colleague',
+        'table': 'WorkflowMigrationReview', 'columns': '*'})
+
+    def migration_mapping():
+        return {migration_steps[0]: migration_steps[0],
+                migration_steps[1]: renamed_active_step,
+                migration_steps[2]: migration_steps[2]}
+
+    def migration_proposal(migration_id, instance):
+        state = request({'op': 'workflowState', 'tenant': 'A', 'instance': instance})['state']
+        return {'op': 'workflowMigrationPropose', 'tenant': 'A', 'migrationId': migration_id,
+                'instance': instance, 'definition': 'MigrationPreview',
+                'fromVersion': 'v1', 'toVersion': 'v2',
+                'expectedInstanceRevision': state['instanceRevision'],
+                'expectedDataRevision': state['dataRevision'], 'steps': migration_mapping()}
+
+    apply_case = {'tenant': 'A', 'definition': 'MigrationPreview', 'version': 'v1',
+                  'instance': 'migration-apply-case'}
+    request({'op': 'workflowStart', **apply_case, 'at': 160, 'ik': 'migration-apply-start'})
+    apply_proposal = migration_proposal('migration-approved-1', apply_case['instance'])
+    proposed = request({**apply_proposal, 'ik': 'migration-proposal-create'})
+    assert proposed['outcome'] == 'applied', proposed
+    altered_proposal = {**apply_proposal, 'steps': {migration_steps[0]: migration_steps[0]}}
+    altered = request({**altered_proposal, 'ik': 'migration-proposal-altered'}, status=409)
+    assert altered['outcome'] == 'workflow-conflict', altered
+    approve = {'op': 'workflowMigrationReview', 'tenant': 'A',
+               'migrationId': 'migration-approved-1', 'decision': 'approve'}
+    request({**approve, 'ik': 'migration-author-cannot-review'}, alice, 403)
+    request({**apply_proposal, 'migrationId': 'migration-reviewer-cannot-author',
+             'ik': 'migration-reviewer-cannot-author'}, colleague, 403)
+    approved = request({**approve, 'ik': 'migration-independent-approval'}, colleague)
+    assert approved['review']['reviewer'] == 'colleague', approved
+    apply = {'op': 'workflowMigrationApply', 'tenant': 'A', 'migrationId': 'migration-approved-1'}
+    request({**apply, 'ik': 'migration-author-cannot-apply'}, alice, 403)
+
+    submit('secPolicy', actor='root', key='migration-review-revoked', value={
+        'effect': 'deny', 'action': 'write', 'subject': 'colleague',
+        'table': 'WorkflowMigrationReview', 'columns': '*'})
+    request({**apply, 'ik': 'migration-review-access-revoked'}, colleague, 403)
+    submit('secPolicy', actor='root', key='migration-review-revoked', value=None)
+    submit('secPolicy', actor='root', key='migration-author-revoked', value={
+        'effect': 'deny', 'action': 'write', 'subject': 'alice',
+        'table': 'WorkflowMigrationProposal', 'columns': '*'})
+    request({**apply, 'ik': 'migration-author-access-revoked'}, colleague, 403)
+    submit('secPolicy', actor='root', key='migration-author-revoked', value=None)
+    before_apply = request({'op': 'workflowState', 'tenant': 'A', 'instance': apply_case['instance']})['state']
+    assert before_apply['version'] == 'v1' and before_apply['instanceRevision'] == 1, before_apply
+
+    applied_migration = request({**apply, 'ik': 'migration-apply-commit'}, colleague)
+    assert applied_migration['outcome'] == 'applied', applied_migration
+    migration_receipt = applied_migration['migration']
+    assert migration_receipt['author'] == 'alice' and migration_receipt['reviewer'] == 'colleague'
+    assert migration_receipt['applyActor'] == 'colleague'
+    assert migration_receipt['source']['version'] == 'v1'
+    assert migration_receipt['target']['version'] == 'v2'
+    assert migration_receipt['mapping'] == migration_mapping()
+    assert migration_receipt['caseRevision'] == before_apply['instanceRevision'] + 1
+    assert request({**apply, 'ik': 'migration-apply-commit'}, colleague) == applied_migration
+    duplicate_apply = request({**apply, 'ik': 'migration-apply-second-key'}, colleague, 409)
+    assert duplicate_apply['outcome'] == 'workflow-duplicate', duplicate_apply
+    assert duplicate_apply['migration'] == migration_receipt, duplicate_apply
+    migrated_state = request({'op': 'workflowState', 'tenant': 'A', 'instance': apply_case['instance']})['state']
+    assert migrated_state['version'] == 'v2' and migrated_state['state'] == migration_steps[0], migrated_state
+    assert migrated_state['instanceRevision'] == migration_receipt['caseRevision'], migrated_state
+    request({'op': 'workflowSignal', 'tenant': 'A', 'definition': 'MigrationPreview', 'version': 'v2',
+             'instance': apply_case['instance'], 'at': 161, 'event': 'submit',
+             'expected': migrated_state['instanceRevision'], 'ik': 'migration-v2-signal'})
+    migrated_state = request({'op': 'workflowState', 'tenant': 'A', 'instance': apply_case['instance']})['state']
+    assert migrated_state['version'] == 'v2' and migrated_state['state'] == renamed_active_step, migrated_state
+    assert migrated_state['instanceRevision'] == migration_receipt['caseRevision'] + 1, migrated_state
+
+    stale_apply_case = {'tenant': 'A', 'definition': 'MigrationPreview', 'version': 'v1',
+                        'instance': 'migration-stale-apply-case'}
+    request({'op': 'workflowStart', **stale_apply_case, 'at': 170, 'ik': 'migration-stale-start'})
+    stale_proposal = migration_proposal('migration-stale-1', stale_apply_case['instance'])
+    request({**stale_proposal, 'ik': 'migration-stale-proposal'})
+    stale_approve = {'op': 'workflowMigrationReview', 'tenant': 'A',
+                     'migrationId': 'migration-stale-1', 'decision': 'approve'}
+    request({**stale_approve, 'ik': 'migration-stale-review'}, colleague)
+    request({'op': 'workflowSignal', **stale_apply_case, 'at': 171, 'event': 'submit',
+             'expected': 1, 'ik': 'migration-stale-advance'})
+    stale_apply = request({'op': 'workflowMigrationApply', 'tenant': 'A',
+                           'migrationId': 'migration-stale-1', 'ik': 'migration-stale-commit'},
+                          colleague, 409)
+    assert stale_apply['outcome'] == 'workflow-conflict', stale_apply
+    stale_state = request({'op': 'workflowState', 'tenant': 'A',
+                           'instance': stale_apply_case['instance']})['state']
+    assert stale_state['version'] == 'v1' and stale_state['instanceRevision'] == 2, stale_state
+
+    migration_decision_steps = {
+        'Start': {'enter': 'Eligibility'},
+        'Eligibility': {'approve': 'Followup', 'manual': 'Rejected'},
+        'Followup': {'approve': 'Done', 'manual': 'Rejected'},
+        'Done': {}, 'Rejected': {},
+    }
+    migration_decision_steps_v2 = {
+        'Start': {'enter': 'Eligibility'},
+        'Eligibility': {'approve': 'FollowupV2', 'manual': 'Rejected'},
+        'FollowupV2': {'approve': 'Done', 'manual': 'Rejected'},
+        'Done': {}, 'Rejected': {},
+    }
+    def migration_decision_package(version):
+        renamed = version == 'v2'
+        graph_steps = migration_decision_steps_v2 if renamed else migration_decision_steps
+        graph = {'id': 'MigrationDecision', 'version': version,
+                 'initial': 'Start', 'steps': json.loads(json.dumps(graph_steps))}
+        template = decision_package['bindings']['tasks'][0]
+        task_steps = ['Eligibility', 'FollowupV2' if renamed else 'Followup']
+        tasks = []
+        for element in task_steps:
+            task = json.loads(json.dumps(template))
+            task['element'] = element
+            tasks.append(task)
+        return {'format': 'raftdb-bpmn-bundle-v1', 'graph': graph,
+                'source': migration_source,
+                'bindings': {'ontology': json.loads(json.dumps(decision_package['bindings']['ontology'])),
+                             'tasks': tasks}}
+    candidate(migration_decision_package('v1'), 'migration-decision-v1', deploy_status=200)
+    candidate(migration_decision_package('v2'), 'migration-decision-v2', deploy_status=200)
+    migration_order = {'op': 'secWrite', 'ik': 'migration-order-high',
+        'changes': [{'op': 'set', 'table': order_binding['relation'], 'key': 'migration-order',
+                     'from': 400, 'value': {'tenant': 'A', risk_field: 'high'}}]}
+    request(migration_order)
+    migration_cases = ('migration-facts-stay-v1', 'migration-facts-migrate-v2')
+    for instance in migration_cases:
+        scope = {'tenant': 'A', 'definition': 'MigrationDecision', 'version': 'v1', 'instance': instance}
+        request({'op': 'workflowStart', **scope, 'at': 401, 'ik': f'{instance}-start'})
+        request({'op': 'workflowSignal', **scope, 'at': 402, 'event': 'enter',
+                 'expected': 1, 'ik': f'{instance}-enter'})
+    corrected_fact = request({'op': 'secWrite', 'ik': 'migration-order-corrected',
+        'changes': [{'op': 'set', 'table': order_binding['relation'], 'key': 'migration-order',
+                     'from': 403, 'value': {'tenant': 'A', risk_field: 'low'}}]})
+    migration_first_decisions = {}
+    for instance in migration_cases:
+        scope = {'tenant': 'A', 'definition': 'MigrationDecision', 'version': 'v1', 'instance': instance}
+        result = request({'op': 'workflowDecision', **scope, 'at': 404, 'expected': 2,
+                          'values': {'risk': {'entity': 'migration-order'}},
+                          'ik': f'{instance}-decision-v1'})
+        assert result['decision']['inputs'] == {'risk': 'low'}, result
+        evidence = result['decision']['inputEvidence']['risk']
+        assert evidence['recordingRevision'] == corrected_fact['revision'], result
+        assert evidence['selectedRevision'] == result['revision'] - 1, result
+        migration_first_decisions[instance] = result
+    migrating_instance = migration_cases[1]
+    migrating_scope = {'tenant': 'A', 'instance': migrating_instance}
+    after_first_decision = request({'op': 'workflowState', **migrating_scope})['state']
+    assert after_first_decision['version'] == 'v1' and after_first_decision['state'] == 'Followup', after_first_decision
+    first_case_revision = after_first_decision['instanceRevision']
+    first_decision_receipt = migration_first_decisions[migrating_instance]
+    old_state_args = {'op': 'workflowState', 'tenant': 'A', 'instance': migrating_instance,
+                      'revision': first_decision_receipt['revision']}
+    old_state_before = request(old_state_args)['state']
+    assert old_state_before['version'] == 'v1', old_state_before
+    assert old_state_before['decision'] == first_decision_receipt['decision'], old_state_before
+
+    decision_migration = {'op': 'workflowMigrationPropose', 'tenant': 'A',
+        'migrationId': 'migration-decision-apply-1', 'instance': migrating_instance,
+        'definition': 'MigrationDecision', 'fromVersion': 'v1', 'toVersion': 'v2',
+        'expectedInstanceRevision': after_first_decision['instanceRevision'],
+        'expectedDataRevision': after_first_decision['dataRevision'],
+        'steps': {'Followup': 'FollowupV2', 'Done': 'Done', 'Rejected': 'Rejected'}}
+    request({**decision_migration, 'ik': 'migration-decision-propose'})
+    decision_review = {'op': 'workflowMigrationReview', 'tenant': 'A',
+                       'migrationId': 'migration-decision-apply-1', 'decision': 'approve'}
+    request({**decision_review, 'ik': 'migration-decision-review'}, colleague)
+    decision_apply = request({'op': 'workflowMigrationApply', 'tenant': 'A',
+                              'migrationId': 'migration-decision-apply-1',
+                              'ik': 'migration-decision-commit'}, colleague)
+    assert decision_apply['outcome'] == 'applied', decision_apply
+    migrated_decision_state = request({'op': 'workflowState', **migrating_scope})['state']
+    assert migrated_decision_state['version'] == 'v2' and migrated_decision_state['state'] == 'FollowupV2', migrated_decision_state
+    assert migrated_decision_state['instanceRevision'] == first_case_revision + 1, migrated_decision_state
+    old_state_after = request(old_state_args)['state']
+    assert old_state_after == old_state_before, old_state_after
+    v2_scope = {'tenant': 'A', 'definition': 'MigrationDecision', 'version': 'v2',
+                'instance': migrating_instance}
+    second_decision = request({'op': 'workflowDecision', **v2_scope, 'at': 405,
+        'expected': migrated_decision_state['instanceRevision'],
+        'values': {'risk': {'entity': 'migration-order'}}, 'ik': 'migration-decision-v2'})
+    assert second_decision['decision']['definition']['version'] == 'v2', second_decision
+    assert second_decision['decision']['inputs'] == {'risk': 'low'}, second_decision
+    second_state = request({'op': 'workflowState', 'tenant': 'A',
+                            'instance': migrating_instance})['state']
+    assert second_state['version'] == 'v2' and second_state['state'] == 'Done', second_state
+    staying_instance = migration_cases[0]
+    staying_state = request({'op': 'workflowState', 'tenant': 'A',
+                             'instance': staying_instance})['state']
+    assert staying_state['version'] == 'v1' and staying_state['state'] == 'Followup', staying_state
+    v1_scope = {'tenant': 'A', 'definition': 'MigrationDecision', 'version': 'v1',
+                'instance': staying_instance}
+    staying_decision = request({'op': 'workflowDecision', **v1_scope, 'at': 405,
+        'expected': staying_state['instanceRevision'],
+        'values': {'risk': {'entity': 'migration-order'}}, 'ik': 'migration-stays-v1'})
+    assert staying_decision['decision']['definition']['version'] == 'v1', staying_decision
+    new_v2_case = {'tenant': 'A', 'definition': 'MigrationDecision', 'version': 'v2',
+                   'instance': 'migration-new-v2-case'}
+    request({'op': 'workflowStart', **new_v2_case, 'at': 410, 'ik': 'migration-new-v2-start'})
+    assert request({'op': 'workflowState', 'tenant': 'A', 'instance': new_v2_case['instance']})['state']['version'] == 'v2'
+
     # The current graph engine caps each definition at 24 steps and 24
     # outgoing signals per step. Preview accepts the 24-node/512-edge boundary,
     # terminates across cycles, and fails closed at 513 edges.
