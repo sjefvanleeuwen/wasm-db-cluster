@@ -43,7 +43,7 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
         policy(f'action-propose-{process}', proposer, 'write', 'WorkflowActionProposal',
                where=('definition', process))
     policy('action-case-start', starter, 'write', 'WorkflowCase', where=('definition', definition))
-    policy('action-case-start-decision', 'root', 'write', 'WorkflowCase',
+    policy('action-case-start-decision', starter, 'write', 'WorkflowCase',
            where=('definition', decision_definition))
     reviewer_policy = 'action-approve'
     policy(reviewer_policy, reviewer, 'write', 'WorkflowActionApproval', where=('definition', definition))
@@ -111,10 +111,10 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
         start_case(instance)
 
     def start_decision_case(instance):
-        started = invoke('workflowStart', 'root', definition=decision_definition, version=decision_version,
+        started = invoke('workflowStart', starter, definition=decision_definition, version=decision_version,
                          instance=instance, at=10, ik='start-' + instance)
         assert started['outcome'] == 'applied', started
-        entered = invoke('workflowSignal', 'root', definition=decision_definition, version=decision_version,
+        entered = invoke('workflowSignal', starter, definition=decision_definition, version=decision_version,
                          instance=instance, event='enter', expected=1, at=11, ik='enter-' + instance)
         assert entered['outcome'] == 'applied', entered
 
