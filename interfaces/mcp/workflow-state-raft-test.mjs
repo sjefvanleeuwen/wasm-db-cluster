@@ -18,16 +18,49 @@ async function connect(accessToken) {
 }
 
 const mode = process.argv[2];
+const externalMode = mode.startsWith('external-');
+const instance = externalMode ? process.env.RAFTDB_TEST_EXTERNAL_INSTANCE : 'order42';
+assert.ok(instance);
 const alice = await connect(process.env.RAFTDB_ACCESS_TOKEN);
 try {
-  const args = { tenant: 'A', instance: 'order42' };
+  const args = { tenant: 'A', instance };
   const current = await alice.callTool({ name: 'read_workflow_state', arguments: args });
-  assert.ok(current.structuredContent, JSON.stringify(current.content));
-  assert.deepEqual(Object.keys(current.structuredContent).sort(), ['actions', 'activeStep', 'asOfRevision', 'caseRevision', 'checkpoint', 'freshness', 'instance', 'processVersion', 'proposalActions', 'state', 'tenant']);
-  assert.equal(current.structuredContent.tenant, 'A');
-  assert.equal(current.structuredContent.instance, 'order42');
+  if (mode === 'external-hidden') {
+    assert.equal(current.isError, true);
+    assert.equal(current.structuredContent, undefined);
+  } else {
+    assert.ok(current.structuredContent, JSON.stringify(current.content));
+    assert.deepEqual(Object.keys(current.structuredContent).sort(), ['actions', 'activeStep', 'asOfRevision', 'caseRevision', 'checkpoint', 'freshness', 'instance', 'processVersion', 'proposalActions', 'state', 'tenant']);
+    assert.equal(current.structuredContent.tenant, 'A');
+    assert.equal(current.structuredContent.instance, instance);
 
-  if (mode === 'readable') {
+  if (externalMode && mode !== 'external-hidden') {
+    const expected = mode.slice('external-'.length);
+    assert.ok(['current', 'stale', 'incomplete'].includes(expected));
+    const observation = current.structuredContent;
+    assert.equal(observation.state.state, 'review');
+    assert.equal(observation.state.definition, 'ExternalApproval');
+    assert.equal(observation.state.version, 'v1');
+    assert.equal(observation.activeStep, 'review');
+    assert.deepEqual(observation.processVersion, { definition: 'ExternalApproval', version: 'v1' });
+    assert.equal(observation.caseRevision, 1);
+    assert.equal(observation.checkpoint.kind, 'external-engine');
+    assert.equal(observation.checkpoint.sourceFreshness, expected);
+    assert.equal(observation.checkpoint.freshness, expected);
+    assert.equal(observation.freshness.status, expected);
+    assert.equal(observation.checkpoint.engine, 'approval-engine');
+    assert.equal(observation.checkpoint.sourceRevision, 'source-' + (expected === 'current' ? '1' : expected === 'stale' ? '2' : '3'));
+    assert.equal(observation.checkpoint.sourceDataRevision, 17);
+    assert.equal(observation.asOfRevision, observation.checkpoint.observedRevision);
+    assert.ok(observation.checkpoint.fenceRevision >= observation.checkpoint.observedRevision);
+    assert.deepEqual(observation.actions, []);
+    assert.deepEqual(observation.proposalActions, []);
+    const task = await alice.callTool({ name: 'read_task', arguments: args });
+    assert.ok(task.structuredContent, JSON.stringify(task.content));
+    assert.deepEqual(task.structuredContent.actions, []);
+    assert.deepEqual(task.structuredContent.proposalActions, []);
+    assert.equal(task.structuredContent.checkpoint.sourceFreshness, expected);
+  } else if (mode === 'readable') {
     const { state, asOfRevision } = current.structuredContent;
     assert.equal(state.state, 'review');
     assert.equal(state.definition, 'OrderApproval');
@@ -126,6 +159,7 @@ try {
     assert.deepEqual(task.structuredContent.actions, []);
   } else {
     throw new Error(`Unknown test mode: ${mode}`);
+  }
   }
 } finally {
   await alice.close();

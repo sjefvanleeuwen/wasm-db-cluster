@@ -1,7 +1,10 @@
 """Exercise the public workflow adapter against the running three-voter HTTPS cluster."""
 
+import hashlib
+import json
 import os
 import subprocess
+import time
 from pathlib import Path
 
 
@@ -20,10 +23,39 @@ def exercise_cases(api, submit, token, leader, *, mcp=False, ca=None, first_gate
             'RAFTDB_ACCESS_TOKEN': alice,
             'RAFTDB_TEST_FOREIGN_TOKEN': bob,
         }
+        env['RAFTDB_TEST_EXTERNAL_INSTANCE'] = 'external42'
         if start_revision is not None:
             env['RAFTDB_TEST_WORKFLOW_START_REVISION'] = str(start_revision)
         test = Path(__file__).parent.parent / 'interfaces/mcp/workflow-state-raft-test.mjs'
         subprocess.run(['node', test, mode], env=env, check=True, timeout=30)
+
+    def publish_external(sequence, checkpoint_time, completeness):
+        details = {
+            'dependencies': [],
+            'definitions': [{
+                'definition': 'ExternalApproval', 'version': 'v1', 'catalog': 'external-catalog',
+                'ontologyVersion': 'v1', 'revision': 1, 'publicationRevision': 1,
+                'schemaRevision': 1, 'steps': {'review': []},
+            }],
+            'cases': [{
+                'instance': 'external42', 'definition': 'ExternalApproval', 'version': 'v1',
+                'instanceRevision': 1, 'dataRevision': 17, 'activeSteps': ['review'],
+            }],
+        }
+        encoded = json.dumps(details, separators=(',', ':'), sort_keys=True)
+        digest = hashlib.sha256(encoded.encode()).hexdigest()
+        parts = [encoded[i:i + 96] for i in range(0, len(encoded), 96)]
+        upload_id = f'external{sequence}'
+        actor = 'engine-sync'
+        scope = {'actor': actor, 'tenant': 'A', 'engine': 'approval-engine'}
+        submit('workflowEngineDetailBegin', **scope, sequence=sequence, partCount=len(parts),
+               detailDigest=digest, uploadId=upload_id, ik=f'external-begin-{sequence}')
+        for index, part in enumerate(parts):
+            submit('workflowEngineDetailPart', **scope, uploadId=upload_id, partIndex=index,
+                   partData=part, ik=f'external-part-{sequence}-{index}')
+        submit('workflowEngineCheckpointFinalize', **scope, uploadId=upload_id,
+               checkpointTime=checkpoint_time, sourceRevision=f'source-{sequence}',
+               completeness=completeness, ik=f'external-final-{sequence}')
 
     submit('secIdentity', actor='root', subject='reviewer', value={'tenant': 'A', 'roles': ['writer']})
     graph = {'id': 'OrderApproval', 'version': 'v1', 'initial': 'draft',
@@ -73,6 +105,29 @@ def exercise_cases(api, submit, token, leader, *, mcp=False, ca=None, first_gate
         'review', 2, 'reviewer', False)
     assert current['dataRevision'] == submitted['revision']
     verify_mcp_state(leader, 'readable', started['revision'])
+
+    submit('secIdentity', actor='root', subject='engine-sync', value={'tenant': 'A', 'roles': ['writer']})
+    grant('wf-engine-registration-read', 'WorkflowEngineRegistration', 'read')
+    grant('wf-engine-checkpoint-read', 'WorkflowEngineCheckpoint', 'read')
+    submit('workflowEngineRegister', actor='root', tenant='A', engine='approval-engine',
+           catalog='external-catalog', subject='engine-sync', maxCheckpointAge=600000,
+           ik='external-register')
+    now = time.time_ns() // 1_000_000
+    publish_external(1, now, 7)
+    external = request({'op': 'workflowTask', 'tenant': 'A', 'instance': 'external42'}, alice)
+    assert external['state']['state'] == 'review'
+    assert external['checkpoint']['kind'] == 'external-engine'
+    assert external['checkpoint']['sourceFreshness'] == 'current'
+    assert external['checkpoint']['sourceRevision'] == 'source-1'
+    assert external['actions'] == [] and external['proposalActions'] == []
+    verify_mcp_state(leader, 'external-current')
+
+    publish_external(2, now - 600001, 7)
+    verify_mcp_state(leader, 'external-stale')
+    publish_external(3, time.time_ns() // 1_000_000, 3)
+    verify_mcp_state(leader, 'external-incomplete')
+    submit('secPolicy', actor='root', key='wf-engine-checkpoint-read', value=None)
+    verify_mcp_state(leader, 'external-hidden')
     assert request({**query, 'revision': started['revision'], 'at': 250}, alice)['state']['actor'] == 'alice'
     assert request({**query, 'revision': submitted['revision'], 'at': 199}, alice)['state']['state'] == 'draft'
     assert request({**query, 'revision': submitted['revision'], 'at': 200}, alice)['state']['state'] == 'review'

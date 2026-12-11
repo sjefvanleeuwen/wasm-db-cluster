@@ -1419,7 +1419,12 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
   if(b.at("op")=="workflowTask"){
    if(!policy.tenant_is(b.at("tenant").get<std::string>()))return client_error(403,"Authorization denied");
    auto state=secured_workflow::case_state(node->db,b,dataRev,b.contains("at")?native_query::instant(b.at("at")):at);
-   auto visible=state.is_null()?J(nullptr):policy.read("WorkflowCase",state,historical);
+   if(state.is_null()){
+    auto external=workflow_impact::external_task_observation(node->db,b.at("tenant").get<std::string>(),
+      b.at("instance").get<std::string>(),policy,dataRev,rev,b.contains("at")?native_query::instant(b.at("at")):at,historical);
+    return external.is_null()?client_error(404,"Workflow task unavailable"):client_result(200,std::move(external));
+   }
+   auto visible=policy.read("WorkflowCase",state,historical);
    if(visible.is_null())return client_error(404,"Workflow task unavailable");
    const auto freshness=historical?"historical":dataRev<rev?"stale":"current";
    if(visible.contains("instanceRevision"))visible["stepToken"]=visible.at("instanceRevision");

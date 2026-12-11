@@ -480,6 +480,77 @@ static J external_checkpoints(Db& db,const J& body,const Policy& policy,I revisi
  return feeds;
 }
 
+static J external_task_observation(Db& db,const std::string& tenant,const std::string& instance,
+ const Policy& policy,I revision,I fence,I at,bool historical) {
+ Statement rows(db.db,"SELECT entity_key,value_json FROM temporal_versions WHERE relation=? AND entity_key>=? AND entity_key<? "
+                       "AND tx_from<=? AND (tx_to IS NULL OR tx_to>?) AND valid_from<=? "
+                       "AND (valid_to IS NULL OR valid_to>?) ORDER BY entity_key LIMIT ?");
+ rows.text(1,secured_workflow::engine_registrations);rows.text(2,tenant+"/");rows.text(3,tenant+"0");
+ rows.integer(4,revision);rows.integer(5,revision);rows.integer(6,at);rows.integer(7,at);
+ rows.integer(8,max_scan+1);
+ std::vector<J> observations;
+ int scanned=0;
+ while(rows.row()){
+  if(++scanned>max_scan)return nullptr;
+  const auto key=rows.str(0);
+  auto registration=J::parse(rows.str(1));
+  if(registration.value("tenant",std::string())!=tenant)continue;
+  registration["tenant"]=tenant;
+  const auto visible_registration=policy.read("WorkflowEngineRegistration",registration,historical);
+  if(!has_fields(visible_registration,{"engine","catalog","maxCheckpointAge"}))continue;
+  const auto stored=secured_workflow::record(db,secured_workflow::engine_checkpoints,key,revision);
+  if(stored.is_null())continue;
+  auto checkpoint_row=stored;
+  checkpoint_row["tenant"]=tenant;
+  const auto visible=policy.read("WorkflowEngineCheckpoint",checkpoint_row,historical);
+  if(!has_fields(visible,{"sequence","checkpointTime","sourceRevision","dependenciesComplete",
+                          "definitionsComplete","casesComplete","sequenceGap","details","committedRevision"}))
+   continue;
+  const auto pending=secured_workflow::record(db,secured_workflow::engine_uploads,key,revision);
+  const bool newer_upload=!pending.is_null()&&pending.value("sequence",I(0))>visible.at("sequence").get<I>();
+  const I checkpoint_time=visible.at("checkpointTime").get<I>();
+  const I age=at-checkpoint_time;
+  std::string source_status;
+  if(age<0)source_status="incomplete";
+  else if(age>visible_registration.at("maxCheckpointAge").get<I>())source_status="stale";
+  else if(!visible.at("dependenciesComplete").get<bool>()||
+          !visible.at("definitionsComplete").get<bool>()||
+          !visible.at("casesComplete").get<bool>()||
+          visible.at("sequenceGap").get<bool>()||newer_upload)source_status="incomplete";
+  else source_status="current";
+  const auto& details=visible.at("details");
+  if(!details.is_object()||!details.contains("cases")||!details.at("cases").is_array())continue;
+  for(const auto& item:details.at("cases")){
+   if(item.value("instance",std::string())!=instance)continue;
+   const auto state_name=item.at("activeSteps").at(0);
+   J state={{"tenant",tenant},{"instance",instance},{"definition",item.at("definition")},
+            {"version",item.at("version")},{"state",state_name},{"activeSteps",item.at("activeSteps")},
+            {"instanceRevision",item.at("instanceRevision")},{"dataRevision",item.at("dataRevision")},
+            {"terminal",false},{"source","external-engine"}};
+   const auto visible_state=policy.read(case_policy,state,historical);
+   if(!has_fields(visible_state,{"instance","definition","version","state","activeSteps","instanceRevision","dataRevision","terminal"})||
+      visible_state.at("activeSteps")!=item.at("activeSteps"))continue;
+   const I committed=visible.at("committedRevision").get<I>();
+   observations.push_back({
+    {"state",visible_state},
+    {"checkpoint",{{"kind","external-engine"},{"observedRevision",committed},{"fenceRevision",fence},
+                   {"freshness",historical?"historical":source_status},{"sourceFreshness",source_status},
+                   {"engine",visible_registration.at("engine")},{"catalog",visible_registration.at("catalog")},
+                   {"sequence",visible.at("sequence")},{"checkpointTime",checkpoint_time},
+                   {"sourceRevision",visible.at("sourceRevision")},{"sourceDataRevision",item.at("dataRevision")},
+                   {"maxCheckpointAge",visible_registration.at("maxCheckpointAge")},
+                   {"dependenciesComplete",visible.at("dependenciesComplete")},
+                   {"definitionsComplete",visible.at("definitionsComplete")},
+                   {"casesComplete",visible.at("casesComplete")},{"sequenceGap",visible.at("sequenceGap")}}},
+    {"actions",J::array()},{"proposalActions",J::array()}});
+  }
+ }
+ if(observations.size()!=1)return nullptr;
+ J result={{"tenant",tenant},{"instance",instance}};
+ result.update(observations.front());
+ return result;
+}
+
 static J read(Db& db, const J& body, const std::string& actor, const Policy& policy, I fence, I now) {
  const bool revision_pinned = body.value("revisionPinned", false);
  const auto revision = revision_pinned ? body.at("revision").get<I>() : fence;
