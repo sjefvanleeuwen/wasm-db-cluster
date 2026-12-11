@@ -807,6 +807,8 @@ static J migration_preview(Db& db,const J& query,const native_domain::Policy& po
   if(source.is_null()||target.is_null())return nullptr;
   const auto old_model=policy.read("WorkflowDefinition",source,false),new_model=policy.read("WorkflowDefinition",target,false);
   if(!migration_visible_model(old_model)||!migration_visible_model(new_model))return nullptr;
+  if((source.contains("bindings")&&!old_model.contains("bindings"))||
+     (target.contains("bindings")&&!new_model.contains("bindings")))return nullptr;
   if(old_model.at("tenant")!=tenant||new_model.at("tenant")!=tenant||
      old_model.at("definition")!=query.at("definition")||new_model.at("definition")!=query.at("definition")||
      old_model.at("version")!=query.at("fromVersion")||new_model.at("version")!=query.at("toVersion"))return nullptr;
