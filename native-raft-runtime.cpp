@@ -1388,7 +1388,7 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
   }
   if(b.at("op")=="workflowMigrationPreview"){
     if(!policy.tenant_is(b.at("tenant").get<std::string>()))return client_error(403,"Authorization denied");
-    auto preview=secured_workflow::migration_preview(node->db,b,policy,dataRev,rev);
+    auto preview=secured_workflow::migration_preview(node->db,b,policy,dataRev,rev,at);
     return preview.is_null()?client_error(404,"Workflow migration preview unavailable"):
                              client_result(200,std::move(preview));
    }
