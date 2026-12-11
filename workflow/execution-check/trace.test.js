@@ -213,6 +213,15 @@ async function* reference({ model, inputs, actions }, sourceOverride) {
         '<bpmn:signalEventDefinition signalRef="notice" />')
       .replace(/<bpmn:signalEventDefinition(?=[^>]*\bid="SignalDefinition_Notice")[^>]*\/>/, '');
   }
+  if (model === 'event-based') {
+    // bpmn-engine 26.0.6 ignores BPMN eventDefinitionRef. Differential execution
+    // uses the equivalent inline Message Event Definition; native tests execute
+    // the shared-reference source and bpmn-moddle verifies interchange.
+    source = source
+      .replace('<bpmn:eventDefinitionRef>MessageDefinition_Cancel</bpmn:eventDefinitionRef>',
+        '<bpmn:messageEventDefinition messageRef="event:cancelRequest" />')
+      .replace(/<bpmn:messageEventDefinition(?=[^>]*\bid="MessageDefinition_Cancel")[^>]*\/>/, '');
+  }
   const engine = new Engine(['timer', 'boundary', 'boundary-receive', 'subprocess', 'terminate-process', 'standard-loop-subprocess', 'multi-instance-subprocess'].includes(model)
     ? { source } : { source, expressions });
   const listener = new EventEmitter();
@@ -409,6 +418,31 @@ test('W8.8 shared Signal Event Definition references survive interchange and kee
       const roundTripPath = join(directory, 'signal-throw.bpmn');
       await writeFile(roundTripPath, exported.xml, 'utf8');
       const scenario = scenarios.find(({ model }) => model === 'signal-throw');
+      await compareScenario(scenario, { fixturePath: roundTripPath, referenceSource: exported.xml });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+test('W8.8 shared Message Event Definition references survive interchange and keep the independent trace',
+  { timeout: 20000 }, async () => {
+    const fixture = join(fixtures, 'event-based.bpmn');
+    const source = await readFile(fixture, 'utf8');
+    const moddle = new BpmnModdle();
+    const imported = await moddle.fromXML(source);
+    assert.deepEqual(imported.warnings, []);
+    const exported = await moddle.toXML(imported.rootElement, { format: true });
+    assert.deepEqual(exported.warnings, []);
+    assert.match(exported.xml, /messageEventDefinition[^>]*id="MessageDefinition_Cancel"/);
+    assert.match(exported.xml, /messageRef="event:cancelRequest"/);
+    assert.equal((exported.xml.match(/eventDefinitionRef>MessageDefinition_Cancel</g) ?? []).length, 1);
+    const reopened = await moddle.fromXML(exported.xml);
+    assert.deepEqual(reopened.warnings, []);
+    const directory = await mkdtemp(join(tmpdir(), 'raftdb-w8-shared-message-'));
+    try {
+      const roundTripPath = join(directory, 'event-based.bpmn');
+      await writeFile(roundTripPath, exported.xml, 'utf8');
+      const scenario = scenarios.find(({ model }) => model === 'event-based');
       await compareScenario(scenario, { fixturePath: roundTripPath, referenceSource: exported.xml });
     } finally {
       await rm(directory, { recursive: true, force: true });
