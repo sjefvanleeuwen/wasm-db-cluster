@@ -577,7 +577,7 @@ static int execute_upload(Host& host,const native_domain::Policy& policy){
  return 0;
 }
 
-static bool allowed(Host& host,const native_domain::Policy& policy){
+static bool allowed(Host& host,const native_domain::Policy& policy,const char* case_policy="WorkflowCase"){
  const auto& body=host.body;
  if(!policy.tenant_is(body.at("tenant").get<std::string>()))return false;
  if(workflow_operation_registry::mutation(body.at("op").get<std::string>()))return workflow_operation_registry::allowed(host,policy);
@@ -597,11 +597,11 @@ static bool allowed(Host& host,const native_domain::Policy& policy){
  // Check the actual pin of an existing case as well as the requested pin.
  // This keeps an unrelated definition from granting access to the case.
  scope["instance"]=body.at("instance");
- if(!policy.write("WorkflowCase",scope))return false;
+ if(!policy.write(case_policy,scope))return false;
  auto prior=case_state(host.db,body,host.previous,TIME);
  if(prior.is_null())return true;
  scope["definition"]=prior.at("definition");scope["version"]=prior.at("version");
- if(!policy.write("WorkflowCase",scope))return false;
+ if(!policy.write(case_policy,scope))return false;
  if(body.at("op")=="workflowDecision"){
   const auto definition=publication(host.db,body,host.previous);
   if(definition.is_null()||!definition.contains("bindings"))return false;
@@ -675,14 +675,14 @@ static int execute_engine_feed(Host& host,const native_domain::Policy& policy){
 #include "native_token_journal.inc"
 #endif
 
-static int execute(Host& host){
+static int execute(Host& host,const char* case_policy="WorkflowCase"){
  const auto& body=host.body;
  const auto actor=body.at("actor").get<std::string>();
  native_domain::Policy policy(host.db,host.previous,host.at,actor);
  if(workflow_operation_registry::mutation(body.at("op").get<std::string>()))return workflow_operation_registry::execute(host,policy);
  if(uploading(body.at("op").get<std::string>()))return execute_upload(host,policy);
  auto rejected=[&](const char* reason){host.outcome=reason;return 1;};
- if(!allowed(host,policy))return rejected("rejected: authorization denied");
+ if(!allowed(host,policy,case_policy))return rejected("rejected: authorization denied");
  if(engine_feed_mutation(body.at("op").get<std::string>()))return execute_engine_feed(host,policy);
  const auto scope=definition_scope(body);
  const auto id=definition_id(scope);

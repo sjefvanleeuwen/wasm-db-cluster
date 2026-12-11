@@ -1112,7 +1112,9 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
    b=membership_intent(b);reading=true;cmd["op"]="secFence";cmd["membershipIntent"]=b;
   }else
 #endif
-  if(op=="workflowState"||op=="workflowTask"||op=="workflowDefinition"||op=="workflowDecisionExplain"||op=="workflowDecisionPreview"){
+  if(op=="workflowActionGet"){
+   b=workflow_actions::lookup_body(b);reading=true;cmd["op"]="secFence";
+  }else if(op=="workflowState"||op=="workflowTask"||op=="workflowDefinition"||op=="workflowDecisionExplain"||op=="workflowDecisionPreview"){
    secured_workflow::validate_lookup(b);reading=true;cmd["op"]="secFence";
   }else if(reading){
    cmd["op"]="secFence";
@@ -1142,13 +1144,16 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
       native_ontology_dependencies::mutation(op)||native_ontology_migration::mutation(op)||native_ontology_memory::mutation(op)||
       native_ontology_graph_write::mutation(op)||native_ontology_assertion_import::mutation(op)||native_vault::mutation(op);
 #if defined(RAFTDB_NATIVE_CLUSTER)
-   supported=supported||secured_workflow::mutation(op);
+   supported=supported||secured_workflow::mutation(op)||workflow_actions::mutation(op);
 #endif
    if(!supported)throw std::runtime_error("Unsupported operation");
    cmd=b;cmd["actor"]=actor;cmd["ts"]=ts;if(!cmd.contains("ik"))throw std::runtime_error("Idempotency key required");
    if(native_ontology_dependencies::mutation(op))cmd=native_ontology_dependencies::wire_command(cmd);
    else if(op=="ontologyMigrationPart")cmd["op"]=native_ontology_migration::wire_part;
    else if(op==native_ontology_assertion_import::part_op)cmd["op"]=native_ontology_assertion_import::wire_part;
+#if defined(RAFTDB_NATIVE_CLUSTER)
+   else if(workflow_actions::mutation(op))cmd=workflow_actions::wire_command(cmd);
+#endif
   }
 
   auto raw=cmd.dump();int id=client_id();process_raft_command(node->db,id,raw);
@@ -1264,6 +1269,13 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
  if(secured_workflow::mutation(p.body.at("op").get<std::string>())&&
     (outcome=="applied"||outcome.compare(0,9,"workflow-")==0))
   return client_result(outcome=="applied"?200:409,secured_workflow::receipt(node->db,p.actor,p.body));
+#if defined(RAFTDB_NATIVE_CLUSTER)
+ if(workflow_actions::mutation(p.body.at("op").get<std::string>())){
+  if(outcome!="applied")return client_result(outcome=="rejected: authorization denied"?403:409,
+    J{{"requestId",id},{"revision",rev},{"outcome",outcome}});
+  return client_result(200,workflow_actions::receipt(node->db,p.body,p.actor));
+ }
+#endif
 
  if(native_ontology_assertion_import::mutation(p.body.at("op").get<std::string>())){
   const int status=outcome=="applied"?200:outcome=="rejected: authorization denied"?403:409;
@@ -1382,15 +1394,24 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
    return preview.is_null()?client_error(404,"Workflow decision preview unavailable"):
                             client_result(200,std::move(preview));
   }
+#if defined(RAFTDB_NATIVE_CLUSTER)
+  if(workflow_actions::lookup(b.at("op").get<std::string>())){
+   if(!policy.tenant_is(b.at("tenant").get<std::string>()))return client_error(403,"Authorization denied");
+   auto result=workflow_actions::view(node->db,b,policy,dataRev,rev,at);
+   return result.is_null()?client_error(404,"Workflow action proposal unavailable"):
+                           client_result(200,std::move(result));
+  }
+#endif
   if(b.at("op")=="workflowTask"){
    if(!policy.tenant_is(b.at("tenant").get<std::string>()))return client_error(403,"Authorization denied");
    auto state=secured_workflow::case_state(node->db,b,dataRev,b.contains("at")?native_query::instant(b.at("at")):at);
    auto visible=state.is_null()?J(nullptr):policy.read("WorkflowCase",state,historical);
    if(visible.is_null())return client_error(404,"Workflow task unavailable");
    const auto freshness=historical?"historical":dataRev<rev?"stale":"current";
+   if(visible.contains("instanceRevision"))visible["stepToken"]=visible.at("instanceRevision");
    J result={{"tenant",b.at("tenant")},{"instance",b.at("instance")},{"state",visible},
              {"checkpoint",{{"observedRevision",dataRev},{"fenceRevision",rev},{"freshness",freshness}}},
-             {"actions",J::array()}};
+             {"actions",J::array()},{"proposalActions",J::array()}};
    // Historical reads are for inspection only. Signal names come from the
    // immutable, tenant-scoped graph, and are disclosed only when the caller
    // can both read the definition and write this exact case.
@@ -1398,6 +1419,9 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
       visible.contains("version")&&visible.contains("instance")&&visible.contains("terminal")&&
       !visible.at("terminal").get<bool>()){
     result["actions"]=secured_workflow::task_action_options(node->db,state,visible,policy,dataRev);
+#if defined(RAFTDB_NATIVE_CLUSTER)
+    result["proposalActions"]=workflow_actions::task_proposal_options(node->db,visible,policy,p.actor,dataRev);
+#endif
    }
    return client_result(200,std::move(result));
   }

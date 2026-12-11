@@ -1,0 +1,75 @@
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+
+async function connect(accessToken) {
+  const client = new Client({ name: 'raftdb-mcp-action-integration', version: '0.1.0' });
+  await client.connect(new StdioClientTransport({
+    command: process.execPath,
+    args: [fileURLToPath(new URL('./server.mjs', import.meta.url))],
+    env: { RAFTDB_HTTPS_ORIGIN: process.env.RAFTDB_HTTPS_ORIGIN,
+      RAFTDB_HTTPS_CA: process.env.RAFTDB_HTTPS_CA, RAFTDB_ACCESS_TOKEN: accessToken },
+  }));
+  return client;
+}
+
+async function action(client, name, args) {
+  const result = await client.callTool({ name, arguments: { tenant: 'A', ...args } });
+  assert.ok(result.structuredContent, JSON.stringify(result.content));
+  return result.structuredContent;
+}
+
+const clients = [];
+try {
+  for (const role of ['PROPOSER', 'REVIEWER', 'DELEGATE'])
+    clients.push(await connect(process.env['RAFTDB_ACTION_' + role]));
+  const [proposer, reviewer, delegate] = clients;
+  const { tools } = await delegate.listTools();
+  for (const name of ['read_workflow_action', 'propose_workflow_action',
+    'review_workflow_action', 'execute_workflow_action']) {
+    const tool = tools.find(candidate => candidate.name === name);
+    assert.ok(tool, name);
+    assert.equal(tool.annotations.readOnlyHint, name === 'read_workflow_action');
+  }
+
+  const instance = 'governed-mcp';
+  const task = await action(proposer, 'read_task', { instance });
+  assert.deepEqual(task.actions, []);
+  assert.deepEqual(task.proposalActions, [{ kind: 'signal', event: process.env.RAFTDB_ACTION_EVENT }]);
+  const delegateTask = await action(delegate, 'read_task', { instance });
+  assert.deepEqual(delegateTask.actions, []);
+  assert.deepEqual(delegateTask.proposalActions, []);
+  const proposal = 'mcp-governed-proposal';
+  const pending = await action(proposer, 'propose_workflow_action', {
+    instance, delegate: 'action-delegate', expected: task.state.instanceRevision,
+    stepToken: task.state.stepToken, action: task.proposalActions[0], ik: proposal,
+  });
+  assert.equal(pending.state, 'pending');
+  assert.equal(pending.proposal, proposal);
+  assert.equal((await action(reviewer, 'read_workflow_action', { proposal })).state, 'pending');
+
+  const self = await action(proposer, 'review_workflow_action', {
+    proposal, expected: pending.revision, decision: 'approve', ik: 'mcp-self-approval-denied',
+  });
+  assert.equal(self.state, 'rejected');
+  assert.equal((await action(delegate, 'read_task', { instance })).state.stepToken, task.state.stepToken);
+
+  const approval = await action(reviewer, 'review_workflow_action', {
+    proposal, expected: pending.revision, decision: 'approve', ik: 'mcp-independent-approval',
+  });
+  assert.equal(approval.state, 'approved');
+  const execution = { proposal, expected: approval.approvalRevision, ik: 'mcp-governed-execute' };
+  const committed = await action(delegate, 'execute_workflow_action', execution);
+  assert.equal(committed.state, 'committed');
+  assert.deepEqual(await action(delegate, 'execute_workflow_action', execution), committed);
+  const observed = await action(delegate, 'read_workflow_action', { proposal });
+  assert.equal(observed.state, 'committed');
+  assert.equal(observed.executionRevision, committed.revision);
+  const after = await action(delegate, 'read_task', { instance });
+  assert.equal(after.state.state, 'procurement-review-required-phase-0');
+  assert.equal(committed.caseRevision, after.state.instanceRevision, { task: after, receipt: committed });
+  console.log('PASS: real MCP client uses HTTPS for scoped proposal, independent review, execution and status');
+} finally {
+  for (const client of clients.reverse()) await client.close();
+}
