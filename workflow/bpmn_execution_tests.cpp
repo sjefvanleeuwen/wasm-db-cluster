@@ -491,15 +491,15 @@ void event_based(const std::filesystem::path& fixture) {
                  "<bpmn:eventDefinitionRef>MissingMessageDefinition</bpmn:eventDefinitionRef>");
  rejects([&] { Program::compile(invalid,"missing-shared-message"); });
  invalid=source;
- const auto declaration=invalid.find("<bpmn:messageEventDefinition id=\"MessageDefinition_Cancel\" messageRef=\"event:cancelRequest\" />");
+ const auto declaration=invalid.find("<bpmn:messageEventDefinition id=\"MessageDefinition_Cancel\" messageRef=\"cancelRequest\" />");
  check(declaration!=std::string::npos,"shared Message Event Definition declaration is present");
- invalid.replace(declaration,std::string("<bpmn:messageEventDefinition id=\"MessageDefinition_Cancel\" messageRef=\"event:cancelRequest\" />").size(),
-                 "<bpmn:signalEventDefinition id=\"MessageDefinition_Cancel\" signalRef=\"event:cancelRequest\" />");
+ invalid.replace(declaration,std::string("<bpmn:messageEventDefinition id=\"MessageDefinition_Cancel\" messageRef=\"cancelRequest\" />").size(),
+                 "<bpmn:signalEventDefinition id=\"MessageDefinition_Cancel\" signalRef=\"cancelRequest\" />");
  rejects([&] { Program::compile(invalid,"wrong-shared-message-type"); });
  invalid=source;
  const auto close=invalid.find("</bpmn:definitions>");
  check(close!=std::string::npos,"definitions close tag is present");
- invalid.insert(close,"  <bpmn:messageEventDefinition id=\"MessageDefinition_Cancel\" messageRef=\"event:cancelRequest\" />\n");
+ invalid.insert(close,"  <bpmn:messageEventDefinition id=\"MessageDefinition_Cancel\" messageRef=\"cancelRequest\" />\n");
  rejects([&] { Program::compile(invalid,"duplicate-shared-message"); });
 }
 
