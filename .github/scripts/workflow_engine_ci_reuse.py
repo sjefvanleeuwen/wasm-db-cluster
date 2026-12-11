@@ -98,16 +98,15 @@ def assess(
     run = matching_runs[0]
     if run.get("status") != "completed" or run.get("conclusion") != "success":
         return empty
-    # List-runs responses can omit pull_requests even when the detail endpoint
-    # contains it. Fetch the exact selected run's detail and require both objects
-    # to agree on immutable identity/status before trusting its PR association.
+    # List-runs responses can omit pull_requests even when run details contain it.
+    # Fetch the exact selected run and bind its identity to the squash-associated PR.
     run_id = run.get("id")
     if not isinstance(run_id, int):
         return empty
     detail = run_details_by_id.get(run_id)
     if not isinstance(detail, dict):
         return empty
-    identity_fields = ("id", "event", "workflow_id", "head_sha", "status", "conclusion")
+    identity_fields = ("id", "event", "workflow_id", "head_sha", "head_branch", "status", "conclusion")
     if any(detail.get(field) != run.get(field) for field in identity_fields):
         return empty
     if detail.get("status") != "completed" or detail.get("conclusion") != "success":
@@ -115,15 +114,28 @@ def assess(
     tested_tree = (detail.get("head_commit") or {}).get("tree_id")
     if not tested_tree or tested_tree != pr_head_tree:
         return empty
+    # Some GitHub Actions run and check-suite responses omit pull_requests
+    # altogether. The push commit's own PR association above is authoritative;
+    # when run metadata is present, require it to agree. When absent, bind this
+    # run to the same PR head branch and SHA, and still require each selected job
+    # to have actually succeeded below.
     run_prs = detail.get("pull_requests")
-    if not isinstance(run_prs, list) or len(run_prs) != 1:
-        return empty
-    run_pr = run_prs[0]
+    if run_prs is not None:
+        if not isinstance(run_prs, list):
+            return empty
+        if run_prs:
+            if len(run_prs) != 1:
+                return empty
+            run_pr = run_prs[0]
+            if (
+                run_pr.get("number") != pr.get("number")
+                or (run_pr.get("base") or {}).get("sha") != pr_base
+                or (run_pr.get("head") or {}).get("sha") != pr_head_sha
+            ):
+                return empty
     if (
-        run_pr.get("number") != pr.get("number")
-        or (run_pr.get("base") or {}).get("sha") != pr_base
-        or (run_pr.get("head") or {}).get("sha") != pr_head_sha
-        or detail.get("head_sha") != pr_head_sha
+        detail.get("head_sha") != pr_head_sha
+        or detail.get("head_branch") != (pr.get("head") or {}).get("ref")
     ):
         return empty
     jobs = jobs_by_run.get(run_id)
@@ -283,28 +295,28 @@ def self_test() -> None:
         "merged_at": "2026-01-01T00:00:00Z",
         "merge_commit_sha": sha,
         "base": {"sha": base},
-        "head": {"sha": head},
+        "head": {"sha": head, "ref": "feature"},
     }
     pr_head = {"commit": {"tree": {"sha": tree}}}
-    # The list endpoint's matching entry intentionally has no pull_requests.
-    # The exact detail endpoint supplies the association and tested tree.
+    # The run summary intentionally has no PR association; the squash commit's
+    # merged-PR association below supplies exact base/head provenance.
     run = {
         "id": 7,
         "event": "pull_request",
         "workflow_id": 9,
         "head_sha": head,
+        "head_branch": "feature",
         "status": "completed",
         "conclusion": "success",
         "created_at": "2026-01-01T00:00:00Z",
     }
+    # This fixture mirrors the repository's actual API response: run and
+    # check-suite PR associations are empty, but the merge commit identifies the
+    # exact merged PR and the selected run's branch/SHA/tree match its head.
     run_detail = {
         **run,
         "head_commit": {"tree_id": tree},
-        "pull_requests": [{
-            "number": 123,
-            "base": {"sha": base},
-            "head": {"sha": head},
-        }],
+        "pull_requests": [],
     }
     pr = {**pr, "number": 123}
     good_jobs = fixture_jobs()
@@ -324,7 +336,15 @@ def self_test() -> None:
         ("missing exact check", {"runs": []}),
         ("missing run detail", {"run_details_by_id": {}}),
         ("detail identity mismatch", {"run_details_by_id": {7: {**run_detail, "head_sha": "e" * 40}}}),
+        ("detail branch mismatch", {"run_details_by_id": {7: {**run_detail, "head_branch": "other-branch"}}}),
         ("detail tree mismatch", {"run_details_by_id": {7: {**run_detail, "head_commit": {"tree_id": "f" * 40}}}}),
+        ("empty push PR response", {"associated_prs": []}),
+        ("multiple merged PR associations", {"associated_prs": [pr, {**pr, "number": 124}]}),
+        ("push PR merge SHA mismatch", {"associated_prs": [{**pr, "merge_commit_sha": "e" * 40}]}),
+        (
+            "run association head mismatch",
+            {"run_details_by_id": {7: {**run_detail, "pull_requests": [{"number": 123, "base": {"sha": base}, "head": {"sha": "e" * 40}}]}}},
+        ),
         (
             "tested base mismatch",
             {"run_details_by_id": {7: {**run_detail, "pull_requests": [{"number": 123, "base": {"sha": "e" * 40}, "head": {"sha": head}}]}}},
