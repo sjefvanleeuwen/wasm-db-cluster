@@ -21,7 +21,7 @@ void register_hidden_edge(Db& db,const std::string& context,const Node& root,std
 }
 }
 
-int main(){
+void verify_private_index_bound(){
  using namespace native_ontology_dependencies;
  Db db(":memory:");
  db.init();
@@ -38,8 +38,35 @@ int main(){
  assert(within.paths.empty());
 
  register_hidden_edge(db,context,root,max_neighbor_scan);
- auto over=walk(graph,root,true,16,256);
+ Graph over_graph(db,1,scope,"reader",false);
+ auto over=walk(over_graph,root,true,16,256);
  assert(!over.complete);
  assert(over.paths.empty());
- assert(!graph.can_verify());
+ assert(!over_graph.can_verify());
+}
+
+void verify_legacy_fallback_bound(int property_count,bool expected_scan_limit){
+ using namespace native_ontology_dependencies;
+ Db db(":memory:");
+ db.init();
+ const J scope={{"tenant","A"},{"catalog","purchasing"}};
+ const auto context=series(scope);
+ J properties=J::array();
+ for(int index=0;index<property_count;++index)
+  properties.push_back({{"id","property-"+std::to_string(index)},{"class","part"},{"name","Property"}});
+ const J publication={{"version","legacy"},{"catalog","purchasing"},
+                      {"definition",{{"classes",J::array({J{{"id","part"},{"name","Part"}}})},
+                                     {"properties",properties},{"relationships",J::array()},{"rules",J::array()}}}};
+ put(db,native_ontology::versions,context+":legacy",publication);
+ Graph graph(db,1,scope,"reader",false);
+ bool scan_limit=false;
+ auto neighbors=graph.neighbors(Node{"class","legacy","part"},true,scan_limit);
+ assert(scan_limit==expected_scan_limit);
+ assert(neighbors.size()==512);
+}
+
+int main(){
+ verify_private_index_bound();
+ verify_legacy_fallback_bound(511,false); // One class edge plus 511 property edges.
+ verify_legacy_fallback_bound(512,true);
 }
