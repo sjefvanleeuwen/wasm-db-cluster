@@ -1740,7 +1740,8 @@ static J decision_preview(Db& db,const J& query,const native_domain::Policy& pol
     !decision.at("event").is_string()||!decision.at("inputs").is_object()||
     !decision.at("outputs").is_object()||!decision.at("inputEvidence").is_object()||
     !decision.at("evaluator").is_string()||
-    decision.at("tableSource")!="workflow-definition"||decision.at("inputSource")!="ontology-property"||
+    decision.at("tableSource")!="workflow-definition"||
+    (decision.at("inputSource")!="ontology-property"&&decision.at("inputSource")!="mixed")||
     decision.at("validTime")!=valid_time||decision.at("event")!=event.at("event")||
     decision.at("evaluator")!=RAFTDB_WORKFLOW_PROPERTY_EVALUATOR)return nullptr;
  const auto& decision_definition=decision.at("definition");
@@ -1797,13 +1798,32 @@ static J decision_preview(Db& db,const J& query,const native_domain::Policy& pol
     !operation.contains("rules")||!operation.at("rules").is_array())return nullptr;
  std::map<std::string,std::string> facts,original_facts;
  J preview_inputs=J::object(),preview_evidence=J::object();
- bool property_source=false;
+ bool property_source=false,caller_source=false;
+ const bool explicit_input_sources=decision.contains("inputSources");
+ if(explicit_input_sources&&(!decision.at("inputSources").is_object()||
+    decision.at("inputSources").size()!=binding->at("inputs").size()))return nullptr;
  for(auto input=binding->at("inputs").begin();input!=binding->at("inputs").end();++input){
   const auto name=input.key();
   if(!decision.at("inputs").contains(name)||!decision.at("inputs").at(name).is_string())return nullptr;
-  if(!input.value().is_object()||!input.value().contains("sourceOperation")){
+  const bool has_source_operation=input.value().is_object()&&input.value().contains("sourceOperation");
+  bool input_is_property=false;
+  if(explicit_input_sources){
+   if(!decision.at("inputSources").contains(name)||!decision.at("inputSources").at(name).is_string())return nullptr;
+   const auto& source=decision.at("inputSources").at(name);
+   if(source=="ontology-property")input_is_property=true;
+   else if(source!="caller")return nullptr;
+  }else if(has_source_operation&&decision.at("inputEvidence").contains(name)){
+   input_is_property=true;
+  }else if(has_source_operation&&decision.at("inputSource")=="caller"&&
+           input.value().value("allowProposedLiteral",false)){
+   input_is_property=false;
+  }
+  if(!has_source_operation||!input_is_property){
+   if(has_source_operation&&(!input.value().value("allowProposedLiteral",false)||
+      (explicit_input_sources&&decision.at("inputEvidence").contains(name))))return nullptr;
    const auto value=decision.at("inputs").at(name).get<std::string>();
-   facts.emplace(name,value);original_facts.emplace(name,value);preview_inputs[name]=value;continue;
+   facts.emplace(name,value);original_facts.emplace(name,value);preview_inputs[name]=value;
+   caller_source=true;continue;
   }
   if(!decision.at("inputEvidence").contains(name)||!decision.at("inputEvidence").at(name).is_object())return nullptr;
   const auto& original=decision.at("inputEvidence").at(name);
@@ -1846,6 +1866,10 @@ static J decision_preview(Db& db,const J& query,const native_domain::Policy& pol
   preview_evidence[name]=std::move(selected_evidence);property_source=true;
  }
  if(!property_source)return nullptr;
+ if(explicit_input_sources){
+  const auto expected_source=caller_source?"mixed":"ontology-property";
+  if(decision.at("inputSource")!=expected_source)return nullptr;
+ }else if(decision.at("inputSource")!="ontology-property")return nullptr;
  std::vector<raftdb::workflow::Rule> rules;
  for(const auto& row:operation.at("rules")){
   if(!row.is_object()||!row.contains("when")||!row.at("when").is_object()||
