@@ -343,8 +343,11 @@ def check_multi_instance(mapper, source, work):
                       '<bpmn:completionCondition>$numberOfCompletedInstances &gt;= 0</bpmn:completionCondition></bpmn:multiInstanceLoopCharacteristics>'),
          'Expected a completion threshold from 1 through loopCardinality'),
         (loop.replace('</bpmn:multiInstanceLoopCharacteristics>',
-                      '<bpmn:completionCondition>$numberOfCompletedInstances = 4</bpmn:completionCondition></bpmn:multiInstanceLoopCharacteristics>'),
+                      '<bpmn:completionCondition>$numberOfCompletedInstances &gt;= 4</bpmn:completionCondition></bpmn:multiInstanceLoopCharacteristics>'),
          'Expected a completion threshold from 1 through loopCardinality'),
+        (loop.replace('</bpmn:multiInstanceLoopCharacteristics>',
+                      '<bpmn:completionCondition>$numberOfCompletedInstances = 4</bpmn:completionCondition></bpmn:multiInstanceLoopCharacteristics>'),
+         'Expected a sequential completion threshold on $numberOfCompletedInstances'),
     ]
     combined = loop.replace(
         '</bpmn:multiInstanceLoopCharacteristics>',
