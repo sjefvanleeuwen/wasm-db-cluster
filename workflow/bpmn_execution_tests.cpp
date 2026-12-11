@@ -647,20 +647,40 @@ Work pending(const ExecutionStep& step,const std::string& element) {
  return *found;
 }
 void signal_throw_broadcast(const std::filesystem::path& fixture) {
- auto execution = Execution::load(fixture,"v1");
+ const auto program = Program::load(fixture,"v1");
+ auto execution = Execution(program);
  const auto armed = execution.start();
  check(armed.status==Status::waiting && armed.work.size()==5 &&
        pending(armed,"north").trigger=="notice" && pending(armed,"south").trigger=="notice" &&
        pending(armed,"raceCatch").trigger=="notice" && pending(armed,"deadline").due.has_value(),
-       "signal catches and an event-gateway competitor are active before the throw");
+       "shared Signal Event Definition arms each catch and the event-gateway competitor");
  const auto emitter = pending(armed,"emit").activation;
- const auto done = execution.complete(emitter);
+ auto restored = Execution::restore(program,execution.checkpoint());
+ const auto done = restored.complete(emitter);
  check(done.status==Status::completed && done.work.empty() && done.scopes.empty() &&
        event(done,"activity.catch","north") && event(done,"activity.catch","south") &&
        event(done,"activity.catch","raceCatch") && event(done,"activity.discard","deadline") &&
        !event(done,"activity.end","deadline") && event(done,"activity.end","signalThrow") &&
        event(done,"activity.end","join") && event(done,"activity.end","end"),
-       "one Signal Throw Event broadcasts to all active catches, cancels the race loser, and joins once");
+       "one restored Signal Throw Event broadcasts to all catches, cancels the race loser, and joins once");
+
+ auto invalid=program.source();
+ const auto reference=invalid.find("<bpmn:eventDefinitionRef>SignalDefinition_Notice</bpmn:eventDefinitionRef>");
+ check(reference!=std::string::npos,"shared Signal Event Definition reference is present");
+ invalid.replace(reference,std::string("<bpmn:eventDefinitionRef>SignalDefinition_Notice</bpmn:eventDefinitionRef>").size(),
+                 "<bpmn:eventDefinitionRef>MissingSignalDefinition</bpmn:eventDefinitionRef>");
+ rejects([&] { Program::compile(invalid,"missing-shared-signal"); });
+ invalid=program.source();
+ const auto declaration=invalid.find("<bpmn:signalEventDefinition id=\\"SignalDefinition_Notice\\" signalRef=\\"notice\\" />");
+ check(declaration!=std::string::npos,"shared Signal Event Definition declaration is present");
+ invalid.replace(declaration,std::string("<bpmn:signalEventDefinition id=\\"SignalDefinition_Notice\\" signalRef=\\"notice\\" />").size(),
+                 "<bpmn:messageEventDefinition id=\\"SignalDefinition_Notice\\" messageRef=\\"notice\\" />");
+ rejects([&] { Program::compile(invalid,"wrong-shared-definition-type"); });
+ invalid=program.source();
+ const auto close=invalid.find("</bpmn:definitions>");
+ check(close!=std::string::npos,"definitions close tag is present");
+ invalid.insert(close,"  <bpmn:signalEventDefinition id=\\"SignalDefinition_Notice\\" signalRef=\\"notice\\" />\\n");
+ rejects([&] { Program::compile(invalid,"duplicate-shared-signal"); });
 }
 
 
