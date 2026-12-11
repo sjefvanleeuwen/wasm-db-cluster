@@ -14,9 +14,6 @@ on:
       - 'state-machine.cpp'
       - '.github/workflows/workflow-engine.yml'
       - '.github/scripts/workflow_engine_ci_paths.py'
-      - '!native-ontology-graph-write.h'
-      - '!native-ontology-interchange.h'
-      - '!native-ontology-validation.h'
   pull_request:
     paths:
       - 'workflow/**'
@@ -30,9 +27,6 @@ on:
       - 'state-machine.cpp'
       - '.github/workflows/workflow-engine.yml'
       - '.github/scripts/workflow_engine_ci_paths.py'
-      - '!native-ontology-graph-write.h'
-      - '!native-ontology-interchange.h'
-      - '!native-ontology-validation.h'
   workflow_dispatch:
 permissions:
   contents: read
