@@ -35,14 +35,22 @@ static J action_body(const J& input) {
   require(input.size()==2,"Invalid workflow signal proposal");
   return {{"kind","signal"},{"event",sec_name(input.at("event"))}};
  }
- require(kind=="advance"&&input.size()==4&&
+ require(kind=="advance"&&
          input.value("operation",std::string())==secured_workflow::decision_operation_id,
          "Invalid workflow decision action");
+ require(input.size()==(input.contains("literalAllowed")?5u:4u),
+         "Invalid workflow decision action");
+ if(input.contains("literalAllowed"))
+  require(input.at("literalAllowed")==true,"Invalid workflow literal option");
  const auto input_name=sec_name(input.at("input"));
  const auto& value=input.at("value");
- require(value.is_object()&&value.size()==1&&value.contains("entity"),
+ require(value.is_object()&&value.size()==1&&(value.contains("entity")||value.contains("literal")),
          "Invalid workflow decision input");
- sec_name(value.at("entity"));
+ if(value.contains("entity"))sec_name(value.at("entity"));
+ else {
+  require(value.at("literal").is_string()&&!value.at("literal").get_ref<const std::string&>().empty()&&
+          J(value.at("literal")).dump().size()<=256,"Invalid workflow literal input");
+ }
  return {{"kind","advance"},{"operation",secured_workflow::decision_operation_id},
          {"input",input_name},{"value",value}};
 }
@@ -190,15 +198,20 @@ static J task_proposal_options(Db& db,const J& state,const Policy& policy,const 
      binding->at("operation").value("id",std::string())!=secured_workflow::decision_operation_id||
      !binding->contains("inputs")||!binding->at("inputs").is_object()||binding->at("inputs").size()!=1)return actions;
   const auto input=binding->at("inputs").begin().key();
-  if(binding->at("inputs").at(input).value("type",std::string())!="string"||
-     !binding->at("inputs").at(input).contains("sourceOperation"))return actions;
+  const auto& mapped=binding->at("inputs").at(input);
+  const bool literal=mapped.value("allowProposedLiteral",false);
+  if(mapped.value("type",std::string())!="string"||
+     (!mapped.contains("sourceOperation")&&!literal))return actions;
   auto row=scope;
   row.update({{"proposal","@proposal-options"},{"delegate",actor},{"proposedBy",actor},
               {"step",state.at("state")},{"kind","advance"},
               {"operation",secured_workflow::decision_operation_id},{"input",input},
               {"expected",state.at("instanceRevision")},{"stepToken",state.at("instanceRevision")}});
-  if(policy.write(proposal_policy,row))
-   actions.push_back({{"kind","advance"},{"operation",secured_workflow::decision_operation_id},{"input",input}});
+  if(policy.write(proposal_policy,row)){
+   J action={{"kind","advance"},{"operation",secured_workflow::decision_operation_id},{"input",input}};
+   if(literal)action["literalAllowed"]=true;
+   actions.push_back(std::move(action));
+  }
   return actions;
  }
  for(auto edge=definition.at("graph").at("steps").at(step).begin();
@@ -237,8 +250,10 @@ static J action_command(const J& proposal,I at,const std::string& ik) {
   command.update({{"op","workflowSignal"},{"stepToken",proposal.at("stepToken")},
                   {"event",proposal.at("event")}});
  }else{
+  const auto& value=proposal.at("value");
+  const auto input=value.contains("literal")?value.at("literal"):value;
   command.update({{"op","workflowDecision"},
-                  {"values",J{{proposal.at("input").get<std::string>(),proposal.at("value")}}}});
+                  {"values",J{{proposal.at("input").get<std::string>(),input}}}});
  }
  return command;
 }
@@ -295,16 +310,24 @@ static const char* check_action(Host& host,const J& proposal,const J& current,co
     binding->at("inputs").size()!=1||!binding->at("inputs").contains(proposal.at("input").get_ref<const std::string&>()))
   return "action-unavailable";
  const auto& mapped=binding->at("inputs").at(proposal.at("input").get_ref<const std::string&>());
- if(mapped.value("type",std::string())!="string"||!mapped.contains("sourceOperation")||
-    !proposal.at("value").is_object()||proposal.at("value").size()!=1||
-    !proposal.at("value").contains("entity"))return "action-unavailable";
+ if(mapped.value("type",std::string())!="string"||
+    !proposal.at("value").is_object()||proposal.at("value").size()!=1)return "action-unavailable";
+ const auto& value=proposal.at("value");
+ if(value.contains("literal")){
+  const auto& literal=value.at("literal");
+  if(!mapped.value("allowProposedLiteral",false)||!literal.is_string()||
+     literal.get_ref<const std::string&>().empty()||literal.get_ref<const std::string&>().size()>256)
+   return "action-unavailable";
+  return nullptr;
+ }
+ if(!value.contains("entity")||!mapped.contains("sourceOperation"))return "action-unavailable";
+ sec_name(value.at("entity"));
  const auto& pin=visible.at("bindings").at("ontology");
  J ontology=pin;ontology["tenant"]=proposal.at("tenant");
  const auto registered=secured_workflow::workflow_operation_registry::resolve(
   host.db,mapped.at("sourceOperation"),ontology,host.previous,&delegate);
  if(registered.is_null())return "authorization-denied";
- // resolve() authorizes the operation registry entry. Also prove that the caller
- // can read the mapped source property before accepting or reviewing this action.
+ // Entity inputs continue to resolve their pinned property under the delegate's current policy.
  const auto relation=registered.at("relation").get<std::string>();
  const auto field=registered.at("field").get<std::string>();
  const auto visible_source=delegate.read(relation,J{{"tenant",proposal.at("tenant")},{field,""}},true);
@@ -319,9 +342,17 @@ static void record(Host& host,const J& proposal) {
 class CommandScope {
  Host& host;
  J original;
+ bool previousGovernedAction;
 public:
- CommandScope(Host& target,J command) : host(target),original(std::move(target.body)) { host.body=std::move(command); }
- ~CommandScope() { host.body=std::move(original); }
+ CommandScope(Host& target,J command)
+  : host(target),original(std::move(target.body)),previousGovernedAction(target.governedWorkflowAction) {
+  host.body=std::move(command);
+  host.governedWorkflowAction=true;
+ }
+ ~CommandScope() {
+  host.body=std::move(original);
+  host.governedWorkflowAction=previousGovernedAction;
+ }
 };
 
 static int transition(Host& host,const J& proposal) {
