@@ -891,6 +891,19 @@ def check_event_pick(mapper, fixture, work, existing_bindings):
     assert common_send.get('operation') == 'observeOriginal'
     assert list(sequence).index(pick) < list(sequence).index(common_send) and sequence[-1].tag == BPEL + 'empty'
 
+    reordered_model = model.replace(
+        '    <bpmn:sequenceFlow id="waitMessage" sourceRef="waitForNotice" targetRef="catchNotice"/>\n'
+        '    <bpmn:sequenceFlow id="waitAlarm" sourceRef="waitForNotice" targetRef="noticeDeadline"/>',
+        '    <bpmn:sequenceFlow id="waitAlarm" sourceRef="waitForNotice" targetRef="noticeDeadline"/>\n'
+        '    <bpmn:sequenceFlow id="waitMessage" sourceRef="waitForNotice" targetRef="catchNotice"/>')
+    reordered_source = directory / 'reordered-intake.bpmn'
+    reordered_source.write_text(reordered_model, encoding='utf-8')
+    reordered_pick = ET.fromstring(convert(mapper, reordered_source, '--bindings', directory / 'reordered.wsdl')).find(f'.//{BPEL}pick')
+    reordered_message, reordered_alarm, reordered_later_alarm = list(reordered_pick)
+    assert reordered_message.find(f'{BPEL}sequence/{BPEL}sequence/{BPEL}invoke').get('operation') == 'finish'
+    assert reordered_alarm.find(f'{BPEL}sequence/{BPEL}empty').get('name') == 'expired'
+    assert reordered_later_alarm.find(f'{BPEL}sequence/{BPEL}empty').get('name') == 'expiredLater'
+
     dated = directory / 'dated-intake.bpmn'
     dated.write_text(model.replace('<bpmn:timeDuration>PT4S</bpmn:timeDuration>',
                                    '<bpmn:timeDate>2000-01-01T00:00:00Z</bpmn:timeDate>'), encoding='utf-8')
@@ -900,9 +913,25 @@ def check_event_pick(mapper, fixture, work, existing_bindings):
     conversation_start = model.index('    <bpmn:conversation id="intakeConversation">')
     collaboration_end = model.index('  </bpmn:collaboration>')
     timer_only = model[:conversation_start] + model[collaboration_end:]
+    fast_timer = '''<bpmn:intermediateCatchEvent id="noticeDeadlineFast">
+      <bpmn:timerEventDefinition><bpmn:timeDuration>PT2S</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>'''
     first_catch = timer_only.index(marker)
     last_catch = timer_only.index('</bpmn:intermediateCatchEvent>', first_catch) + len('</bpmn:intermediateCatchEvent>')
-    timer_only = timer_only[:first_catch] + timer.replace('id="noticeDeadline"', 'id="catchNotice"') + timer_only[last_catch:]
+    timer_only = timer_only[:first_catch] + fast_timer + timer_only[last_catch:]
+    timer_only = timer_only.replace('sourceRef="waitForNotice" targetRef="catchNotice"',
+                                    'sourceRef="waitForNotice" targetRef="noticeDeadlineFast"')
+    timer_only = timer_only.replace('sourceRef="catchNotice" targetRef="complete"',
+                                    'sourceRef="noticeDeadlineFast" targetRef="expiredFast"')
+    timer_only = timer_only.replace('<bpmn:task id="expired"/>',
+                                    '<bpmn:task id="expiredFast"/>\n    <bpmn:task id="expired"/>')
+    timer_only = timer_only.replace('    <bpmn:sequenceFlow id="finishToEnd" sourceRef="complete" targetRef="mergeNotice"/>\n', '')
+    timer_only = timer_only.replace('  </bpmn:process>', '''    <bpmn:sequenceFlow id="fastExpired" sourceRef="noticeDeadlineFast" targetRef="expiredFast"/>
+    <bpmn:sequenceFlow id="expireFastMerge" sourceRef="expiredFast" targetRef="mergeNotice"/>
+  </bpmn:process>''')
+    complete_start = timer_only.index('    <bpmn:sendTask id="complete"')
+    complete_end = timer_only.index('    </bpmn:sendTask>', complete_start) + len('    </bpmn:sendTask>')
+    timer_only = timer_only[:complete_start] + timer_only[complete_end:]
     one_branch = model
     for fragment in (
         '    <bpmn:sequenceFlow id="waitAlarm" sourceRef="waitForNotice" targetRef="noticeDeadline"/>\n',
@@ -933,7 +962,6 @@ def check_event_pick(mapper, fixture, work, existing_bindings):
          'a matching exclusive merge'),
         (model.replace(timer, '<bpmn:task id="noticeDeadline"/>'),
          'An event split target must be an exclusive intermediate catch'),
-        (timer_only, 'Expected one correlated Message Catch and at least one Timer Catch'),
         (model.replace('<bpmn:timerEventDefinition><bpmn:timeDuration>PT4S</bpmn:timeDuration></bpmn:timerEventDefinition>',
                        '<bpmn:timerEventDefinition><bpmn:timeCycle>R/PT4S</bpmn:timeCycle></bpmn:timerEventDefinition>'),
          'one literal ISO 8601 cycle'),
@@ -958,8 +986,20 @@ def check_event_pick(mapper, fixture, work, existing_bindings):
     swapped_artifact = directory / 'second-timer-intake.bpel'
     swapped_artifact.write_bytes(swapped_mapped)
 
-    print('PASS: one correlated Message Catch and multiple Timer Catch alternatives map to one BPEL pick')
-    return source, artifact, bindings, swapped_source, swapped_artifact, swapped_bindings
+    timer_only_source = directory / 'timer-only-intake.bpmn'
+    timer_only_source.write_text(timer_only, encoding='utf-8')
+    timer_only_output = convert(mapper, timer_only_source)
+    timer_only_pick = ET.fromstring(timer_only_output).find(f'.//{BPEL}pick')
+    alarms = list(timer_only_pick)
+    assert timer_only_pick.get('name') == 'waitForNotice'
+    assert len(alarms) == 3 and all(alarm.tag == BPEL + 'onAlarm' for alarm in alarms)
+    assert [alarm.findtext(BPEL + 'for') for alarm in alarms] == ["'PT2S'", "'PT4S'", "'PT8S'"]
+    timer_only_artifact = directory / 'timer-only-intake.bpel'
+    timer_only_artifact.write_bytes(timer_only_output)
+
+    print('PASS: correlated message/timer alternatives and timer-only multi-alarm picks map to BPEL')
+    return (source, artifact, bindings, swapped_source, swapped_artifact, swapped_bindings,
+            timer_only_source, timer_only_output)
 
 
 def validate_schema(document, schema_path):
@@ -1266,6 +1306,26 @@ def verify_event_pick(endpoint, management, traffic, log, *, timeout_activity='e
     print(f'PASS: Apache ODE selected the correlated message or {timeout_activity}, rejoined once, and ignored a late reply')
 
 
+def verify_timer_only_pick(endpoint, management, traffic, log):
+    inputs = [('account', 'north'), ('orderId', 'timer-only'), ('intro', 'Timer-only order')]
+    submitted_at = time.monotonic()
+    send_fields(endpoint, 'submit', 'Order', inputs)
+    wait_until(lambda: instance_states(management) == ['COMPLETED'])
+    observed = traffic.get(timeout=15)
+    expected = ('/audit', 'urn:raftdb:bpel:observeOriginal', f'{{{CONTRACT}}}Order', typed_fields(inputs))
+    assert observed[:4] == expected, observed
+    assert observed[-1] - submitted_at >= 1.9, observed
+    events = activity_trace(log)
+    fast = [owner for event, name, owner in events
+            if (event, name) == ('ActivityExecStartEvent', 'expiredFast')]
+    assert len(fast) == 1, events
+    assert all(not any(event == 'ActivityExecStartEvent' and name == activity and owner == fast[0]
+                       for event, name, owner in events)
+               for activity in ('expired', 'expiredLater')), events
+    assert traffic.empty()
+    print('PASS: Apache ODE completes a timer-only event pick on the earliest Timer Catch branch')
+
+
 def verify_standard_loop_case(endpoint, management, traffic, log):
     inputs = [(SAMPLE, 3), ('no loop', 0)]
     for count, (payload, expected_loops) in enumerate(inputs, 1):
@@ -1492,7 +1552,7 @@ def main():
         correlated_fixture = args.fixture / 'correlated'
         correlated_output, bindings = check_correlation(args.mapper, correlated_fixture, work)
         receive_source = check_receive_task(args.mapper, correlated_fixture, work, correlated_output, bindings)
-        event_source, event_output, event_bindings, second_timer_source, second_timer_output, second_timer_bindings = check_event_pick(args.mapper, correlated_fixture, work, bindings)
+        event_source, event_output, event_bindings, second_timer_source, second_timer_output, second_timer_bindings, timer_only_source, timer_only_output = check_event_pick(args.mapper, correlated_fixture, work, bindings)
         if args.bpmn_schema:
             validate_schema(args.fixture / 'intake.bpmn', args.bpmn_schema)
             validate_schema(exclusive_source, args.bpmn_schema)
@@ -1512,6 +1572,7 @@ def main():
             validate_schema(receive_source, args.bpmn_schema)
             validate_schema(event_source, args.bpmn_schema)
             validate_schema(second_timer_source, args.bpmn_schema)
+            validate_schema(timer_only_source, args.bpmn_schema)
             print('PASS: all source fixtures conform to the BPMN XML schema')
         if args.schema:
             assert args.xml_schema
@@ -1533,6 +1594,7 @@ def main():
             validate_schema(correlated_output, local)
             validate_schema(event_output, local)
             validate_schema(second_timer_output, local)
+            validate_schema(timer_only_output, local)
             print('PASS: all generated artifacts conform to the OASIS WS-BPEL 2.0 executable schema')
         if args.varprop_schema:
             assert args.xml_schema
@@ -1588,6 +1650,8 @@ def main():
             verify_ode(args.ode, args.catalina_home, args.fixture, second_timer_output, work / 'event-pick-second-timer', [],
                        bindings=second_timer_bindings,
                        scenario=lambda *case: verify_event_pick(*case, timeout_activity='expiredLater', timeout_floor=3.9))
+            verify_ode(args.ode, args.catalina_home, args.fixture, timer_only_output, work / 'event-pick-timer-only', [],
+                       scenario=verify_timer_only_pick)
 
 
 if __name__ == '__main__':
