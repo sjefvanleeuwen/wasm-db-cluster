@@ -1599,6 +1599,9 @@ test('author a collaboration, enforce flow constraints and exchange it with an i
   await addElement(page, 'serviceTask', 'Process_2');
   await page.locator('[name="label"]').fill('Accept order');
   await page.getByRole('button', { name: 'Apply changes' }).click();
+  const authoredEndOutline = await page.locator('[data-bpmn-id="endEvent_1"] .shape').evaluate(shape => ({
+    type: shape.tagName.toLowerCase(), strokeWidth: getComputedStyle(shape).strokeWidth, fill: getComputedStyle(shape).fill
+  }));
   await addElement(page, 'parallelGateway', 'Process_2');
   await addElement(page, 'task', 'Process_2');
   await page.getByText('Connect elements', { exact: true }).click();
@@ -1633,8 +1636,18 @@ test('author a collaboration, enforce flow constraints and exchange it with an i
       const collaboration = definitions.rootElements.find(element => element.$type === 'bpmn:Collaboration');
       const registry = viewer.get('elementRegistry');
       const flow = registry.get('messageFlow_1');
+      const endEvent = registry.get('endEvent_1');
+      const endGraphic = registry.getGraphics(endEvent);
+      const endCircle = endGraphic.querySelector('circle');
       return {
         warnings: warnings.map(warning => warning.message),
+        endEvent: {
+          type: endEvent.businessObject.$type,
+          eventDefinitions: endEvent.businessObject.eventDefinitions?.length ?? 0,
+          circleCount: endGraphic.querySelectorAll('circle').length,
+          strokeWidth: endCircle ? getComputedStyle(endCircle).strokeWidth : null,
+          fill: endCircle ? getComputedStyle(endCircle).fill : null
+        },
         pools: collaboration.participants.map(participant => [participant.name, participant.processRef?.id ?? null]),
         sequenceFlows: definitions.rootElements.filter(element => element.$type === 'bpmn:Process').map(process =>
           process.flowElements.filter(element => element.$type === 'bpmn:SequenceFlow')
@@ -1647,6 +1660,13 @@ test('author a collaboration, enforce flow constraints and exchange it with an i
     } finally { viewer.destroy(); }
   }, xml);
   assert.deepEqual(verified.warnings, []);
+  assert.equal(authoredEndOutline.type, 'ellipse');
+  assert.equal(authoredEndOutline.strokeWidth, '4px');
+  assert.equal(verified.endEvent.type, 'bpmn:EndEvent');
+  assert.equal(verified.endEvent.eventDefinitions, 0);
+  assert.equal(verified.endEvent.circleCount, 1);
+  assert.equal(verified.endEvent.strokeWidth, authoredEndOutline.strokeWidth);
+  assert.equal(verified.endEvent.fill, authoredEndOutline.fill);
   assert.deepEqual(verified.pools, [['Buyer', 'Process_1'], ['Supplier', 'Process_2'], ['Carrier', null]]);
   assert.deepEqual(verified.sequenceFlows, [[['startEvent_1', 'userTask_1'], ['userTask_1', 'endEvent_1']], []]);
   assert.deepEqual(verified.messageFlows, [['userTask_1', 'serviceTask_1', 'Purchase order'], ['participant_2', 'participant_3', null]]);
