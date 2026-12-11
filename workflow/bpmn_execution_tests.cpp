@@ -125,6 +125,68 @@ void standard_loop(const std::filesystem::path& fixture) {
  rejects([&] { Program::compile(invalid,"bad-loop"); });
 }
 
+void sequential_multi_instance(const std::filesystem::path& fixture) {
+ const auto program = Program::load(fixture,"sequential-mi-v1");
+ auto process = Execution(program);
+ auto step = process.start();
+ check(step.status==Status::waiting && step.work.size()==1 &&
+       step.work[0].element=="review" && step.work[0].loop_counter==1,
+       "sequential multi-instance starts the first task with loopCounter one");
+ std::uint64_t previous = step.work[0].activation;
+ std::size_t starts = 0, ends = 0;
+ auto count_events = [&](const ExecutionStep& result) {
+  starts += std::count_if(result.trace.begin(),result.trace.end(),[](const TraceEvent& e) {
+   return e.type=="activity.start" && e.element=="review";
+  });
+  ends += std::count_if(result.trace.begin(),result.trace.end(),[](const TraceEvent& e) {
+   return e.type=="activity.end" && e.element=="review";
+  });
+ };
+ count_events(step);
+ step = process.complete(previous,{{"iterationResult",1.0}},100);
+ check(step.status==Status::waiting && step.work.size()==1 &&
+       step.work[0].activation!=previous && step.work[0].loop_counter==2 &&
+       step.data.at("resultObject")==Scalar(1.0),
+       "first sequential instance commits output before arming the second");
+ count_events(step);
+ auto saved = checkpoint_json::decode(checkpoint_json::encode(process.checkpoint()));
+ auto restored = Execution::restore(program,saved);
+ previous = step.work[0].activation;
+ step = restored.complete(previous,{{"iterationResult",2.0}},200);
+ check(step.status==Status::waiting && step.work.size()==1 &&
+       step.work[0].activation!=previous && step.work[0].loop_counter==3 &&
+       step.data.at("resultObject")==Scalar(2.0),
+       "checkpoint restore preserves the next sequential instance and its mapped data");
+ count_events(step);
+ previous = step.work[0].activation;
+ step = restored.complete(previous,{{"iterationResult",3.0}},300);
+ check(step.status==Status::completed && step.work.empty() &&
+       step.data.at("resultObject")==Scalar(3.0) && event(step,"flow.take","complete"),
+       "last sequential instance commits output and releases the outgoing flow");
+ count_events(step);
+ check(starts==3 && ends==3,"each multi-instance iteration has exactly one activity lifecycle");
+ rejects([&] { restored.complete(previous,{{"iterationResult",4.0}},400); });
+
+ auto zero_source = program.source();
+ const auto cardinality = zero_source.find(">3</bpmn:loopCardinality>");
+ check(cardinality!=std::string::npos,"fixture contains a literal multi-instance cardinality");
+ zero_source.replace(cardinality,std::string(">3</bpmn:loopCardinality>").size(),">0</bpmn:loopCardinality>");
+ auto zero = Execution(Program::compile(zero_source,"sequential-mi-zero"));
+ const auto skipped = zero.start();
+ check(skipped.status==Status::completed && skipped.work.empty() &&
+       event(skipped,"activity.loop.skip","review"),
+       "zero sequential instances skip the activity without creating task work");
+
+ auto parallel_source=program.source();
+ const auto sequential=parallel_source.find("isSequential=\"true\"");
+ check(sequential!=std::string::npos,"fixture explicitly selects sequential execution");
+ parallel_source.replace(sequential,std::string("isSequential=\"true\"").size(),"isSequential=\"false\"");
+ rejects([&] { Program::compile(parallel_source,"parallel-mi-unsupported"); });
+ auto invalid_source=program.source();
+ const auto literal=invalid_source.find(">3</bpmn:loopCardinality>");
+ invalid_source.replace(literal,std::string(">3</bpmn:loopCardinality>").size(),">many</bpmn:loopCardinality>");
+ rejects([&] { Program::compile(invalid_source,"expression-mi-unsupported"); });
+}
 void parallel(const std::filesystem::path& fixture) {
  for (const auto first : {0,1}) {
   auto process = Execution::load(fixture,"v1");
@@ -791,6 +853,7 @@ int main(int argc, char** argv) {
   const auto fixtures = std::filesystem::u8path(argv[1]);
   routing(fixtures/"routing.bpmn");
   standard_loop(fixtures/"standard-loop.bpmn");
+  sequential_multi_instance(fixtures/"multi-instance-sequential.bpmn");
   parallel(fixtures/"parallel.bpmn");
   inclusive(fixtures/"inclusive.bpmn");
   event_based(fixtures/"event-based.bpmn");
