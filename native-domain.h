@@ -258,6 +258,7 @@ static i32 sql_execute(Host&,bool);static int sql_managed(Host&,const std::strin
 #include "native-ontology-graph-write.h"
 #include "native-ontology-assertion-import.h"
 #include "native-vault.h"
+#include "workflow/native_operation_registry.inc"
 static_assert(native_vault::security_operation>native_ontology_assertion_import::security_operation,
               "Vault security operation must not collide with ontology operations");
 static Host parse_decoded_command(Db& db,I request,const std::string& raw,bool replicated,const native_query::J& j){
