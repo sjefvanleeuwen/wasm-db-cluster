@@ -46,6 +46,7 @@ struct Node {
  std::optional<Instant> duration;
  std::string loop_condition;
  std::optional<std::uint64_t> loop_maximum;
+ std::optional<std::uint64_t> multi_instance_cardinality;
  std::optional<std::size_t> attached_to;
  std::vector<std::size_t> boundaries;
  bool interrupting = true;
@@ -464,6 +465,7 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
  std::vector<xmlNode*> associations;
  bool has_ports = false;
  bool has_loop = false;
+ bool has_multi_instance = false;
  for (auto* child : elements(element)) {
   if (is(child,"incoming") || is(child,"outgoing")) continue;
   if (node.kind == Kind::end && !node.terminate && is(child,"terminateEventDefinition") &&
@@ -489,7 +491,7 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
    continue;
   }
   if (is(child,"standardLoopCharacteristics")) {
-   if (has_loop || node.kind != Kind::work)
+   if (has_loop || has_multi_instance || node.kind != Kind::work)
     reject(child,"the execution profile supports one standard loop on user, manual, or service tasks");
    has_loop = true;
    const auto before = attr(child,"testBefore");
@@ -511,6 +513,28 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
    if (!loop_children.empty()) node.loop_condition = expression(loop_children.front(),language);
    if (node.loop_condition.empty())
     reject(child,"an executable standard loop requires a loopCondition expression");
+   continue;
+  }
+  if (is(child,"multiInstanceLoopCharacteristics")) {
+   if (has_loop || has_multi_instance || node.kind != Kind::work)
+    reject(child,"sequential multi-instance is supported only once on user, manual, or service tasks and cannot combine with Standard Loop");
+   has_multi_instance = true;
+   const auto sequential = attr(child,"isSequential");
+   if (sequential != "true" && sequential != "1")
+    reject(child,"only explicitly sequential multi-instance activities are supported");
+   const auto definitions = elements(child);
+   if (definitions.size() != 1 || !is(definitions.front(),"loopCardinality"))
+    reject(child,"sequential multi-instance requires one literal loopCardinality and no data items or completionCondition");
+   const auto cardinality_element = definitions.front();
+   if (!elements(cardinality_element).empty())
+    reject(cardinality_element,"loopCardinality must be a literal integer");
+   const auto text = trim(xml::content(cardinality_element));
+   std::uint64_t cardinality = 0;
+   const auto parsed = std::from_chars(text.data(),text.data()+text.size(),cardinality);
+   if (text.empty() || parsed.ec != std::errc{} || parsed.ptr != text.data()+text.size() ||
+       cardinality > max_loop_iterations)
+    reject(cardinality_element,"loopCardinality must be an integer from 0 through 1000000");
+   node.multi_instance_cardinality = cardinality;
    continue;
   }
   if (node.kind == Kind::work && is(child,"ioSpecification") && !has_ports) {
@@ -1131,8 +1155,10 @@ struct Execution::Impl {
        (!external(node.kind) && node.kind != Kind::subprocess) ||
        (node.kind == Kind::subprocess && !saved.scopes.count(activation)) ||
        (work.awaiting_reply && node.kind != Kind::choreography_task) ||
-       (node.loop_condition.empty() != (work.loop_counter == 0)) || work.loop_counter > max_loop_iterations ||
+       ((!node.loop_condition.empty() || node.multi_instance_cardinality.has_value()) != (work.loop_counter != 0)) ||
+       work.loop_counter > max_loop_iterations ||
        (node.loop_maximum && work.loop_counter > *node.loop_maximum) ||
+       (node.multi_instance_cardinality && work.loop_counter > *node.multi_instance_cardinality) ||
        work.inputs.size() != node.input_map.size() ||
        work.due.has_value() != node.duration.has_value())
     throw std::invalid_argument("invalid work inputs in BPMN checkpoint");
@@ -1386,9 +1412,10 @@ struct Execution::Impl {
     if (!resetting) consumed.insert(edge);
    } else if (node.kind != Kind::parallel && node.kind != Kind::inclusive) break;
   }
-  if (!node.loop_condition.empty() &&
-      ((node.loop_maximum && *node.loop_maximum == 0) ||
-       (node.loop_test_before && !loop_condition(current,scope,node,1)))) {
+  if ((node.multi_instance_cardinality && *node.multi_instance_cardinality == 0) ||
+      (!node.loop_condition.empty() &&
+       ((node.loop_maximum && *node.loop_maximum == 0) ||
+        (node.loop_test_before && !loop_condition(current,scope,node,1))))) {
    trace.push_back({"activity.loop.skip",node.id,0});
    for (auto edge : node.outgoing) {
     ++marking.tokens[edge];
@@ -1409,7 +1436,8 @@ struct Execution::Impl {
    return;
   }
   if (external(node.kind)) {
-   arm(current,trace,index,activation,scope,effective,race,0,node.loop_condition.empty() ? 0 : 1);
+   const auto iteration = (!node.loop_condition.empty() || node.multi_instance_cardinality) ? 1 : 0;
+   arm(current,trace,index,activation,scope,effective,race,0,iteration);
    for (const auto boundary : node.boundaries) arm_boundary(current,trace,boundary,activation,effective);
    return;
   }
@@ -1603,7 +1631,12 @@ ExecutionStep Execution::complete(std::uint64_t activation, const Values& output
  const auto loop_counter = work->second.loop_counter;
  bool repeat_loop = false;
  std::uint64_t next_loop_counter = 0;
- if (loop_counter) {
+ if (node.multi_instance_cardinality && loop_counter < *node.multi_instance_cardinality) {
+  if (loop_counter == std::numeric_limits<std::uint64_t>::max())
+   throw std::invalid_argument("BPMN sequential multi-instance counter overflowed");
+  next_loop_counter = loop_counter+1;
+  repeat_loop = true;
+ } else if (loop_counter && !node.multi_instance_cardinality) {
   if (!node.loop_maximum || loop_counter < *node.loop_maximum) {
    if (loop_counter == std::numeric_limits<std::uint64_t>::max() || loop_counter >= max_loop_iterations)
     throw std::invalid_argument("BPMN standard loop exceeded the execution profile iteration limit");
