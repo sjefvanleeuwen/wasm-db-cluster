@@ -16,6 +16,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import uuid
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 import xml.etree.ElementTree as ET
@@ -1954,9 +1955,13 @@ def verify_ode(archive, catalina, fixture, artifact, work, cases, final_delay=0,
         shutil.copyfile(bindings, process / bindings.name)
 
     traffic = queue.Queue()
+    audit_path = f'/audit/{uuid.uuid4().hex}'
 
     class Audit(BaseHTTPRequestHandler):
         def do_POST(self):
+            if self.path != audit_path:
+                self.send_error(404)
+                return
             if self.headers.get('Transfer-Encoding', '').lower() == 'chunked':
                 chunks = []
                 while True:
@@ -1992,9 +1997,12 @@ def verify_ode(archive, catalina, fixture, artifact, work, cases, final_delay=0,
     audit = ThreadingHTTPServer(('127.0.0.1', 0), Audit)
     audit_port = audit.server_address[1]
     deployed_contract = process / contract.name
+    contract_text = deployed_contract.read_text(encoding='utf-8')
+    old_address = 'http://127.0.0.1:8081/audit'
+    if contract_text.count(old_address) != 1:
+        raise AssertionError(f'Expected one audit endpoint in {deployed_contract}')
     deployed_contract.write_text(
-        deployed_contract.read_text(encoding='utf-8').replace(
-            'http://127.0.0.1:8081/audit', f'http://127.0.0.1:{audit_port}/audit'),
+        contract_text.replace(old_address, f'http://127.0.0.1:{audit_port}{audit_path}'),
         encoding='utf-8')
     thread = threading.Thread(target=audit.serve_forever)
     thread.start()
