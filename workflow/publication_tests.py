@@ -47,7 +47,7 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     submit('secIdentity', actor='root', subject='colleague', value={'tenant': 'A', 'roles': ['writer']})
     colleague = token('colleague')
     for action in ('read', 'write', 'history'):
-        for table in ('WorkflowDefinition', 'WorkflowCase'):
+        for table in ('WorkflowDefinition', 'WorkflowCase', 'WorkflowOperation'):
             submit('secPolicy', actor='root', key=f'publication-{table}-{action}', value={
                 'effect': 'allow', 'action': action, 'role': 'writer', 'table': table, 'columns': '*'})
 
@@ -138,7 +138,15 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         catalog_request({'op': 'ontologyPart', 'tenant': 'A', 'draft': 'procurement-v1', 'index': index, 'hex': chunk})
     catalog_request({'op': 'ontologyValidate', 'tenant': 'A', 'draft': 'procurement-v1'})
     catalog_request({'op': 'ontologyReview', 'tenant': 'A', 'draft': 'procurement-v1'})
-    catalog_published = catalog_request({'op': 'ontologyPublish', 'tenant': 'A', 'draft': 'procurement-v1'})
+    catalog_published = catalog_request({'op': 'ontologyPublish', 'tenant': 'A', 'draft': 'procurement-v1'})
+    schema_draft = {'tenant': 'A', 'draft': 'procurement-schema-v1'}
+    request({'op': 'ontologySchemaDraft', **schema_draft, 'catalog': 'procurement', 'version': 'v1',
+             'parts': 0, 'ik': 'workflow-schema-draft-v1'})
+    schema_plan = request({'op': 'ontologySchemaPreview', **schema_draft})
+    schema_applied = request({'op': 'ontologySchemaApply', **schema_draft, 'base': schema_plan['base'],
+                              'ik': 'workflow-schema-apply-v1'})
+    order_binding = schema_plan['classes']['order']
+    risk_field = next(item['field'] for item in order_binding['properties'] if item['id'] == 'risk')
     rejected_binding('missing-version', lambda bindings: bindings['ontology'].update(version='missing'),
                      'ontology-version-missing')
     rejected_binding('missing-task', lambda bindings: bindings['tasks'][0].update(element='unknown-task'),
