@@ -523,14 +523,39 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     [iri('has-value-shape'),'<'+sh+'property>','_:has-value-score',hasValueShapes],
     [iri('has-value-shape'),'<'+sh+'property>','_:has-value-sequence',hasValueShapes],
     ['_:has-value-label','<'+sh+'path>',iri('has-value-label'),hasValueShapes],
+    ['_:has-value-label','<'+sh+'datatype>','<'+xs+'string>',hasValueShapes],
     ['_:has-value-label','<'+sh+'hasValue>','"priority"^^<'+xs+'string>',hasValueShapes],
     ['_:has-value-score','<'+sh+'path>',iri('has-value-score'),hasValueShapes],
+    ['_:has-value-score','<'+sh+'datatype>','<'+xs+'decimal>',hasValueShapes],
     ['_:has-value-score','<'+sh+'hasValue>','"3.500"^^<'+xs+'decimal>',hasValueShapes],
     ['_:has-value-sequence','<'+sh+'path>',iri('has-value-sequence'),hasValueShapes],
+    ['_:has-value-sequence','<'+sh+'datatype>','<'+xs+'integer>',hasValueShapes],
     ['_:has-value-sequence','<'+sh+'hasValue>','"9007199254740993"^^<'+xs+'integer>',hasValueShapes]
    ].map(line=>line.join(' ')+' .').join('\n');
    const hasValueScope={tenant:'A',catalog:'typed-property-has-value',version:'v1'};
    const hasValueDraft={tenant:'A',draft:'typed-property-interchange'};
+   const stageTypedShape=(draftName,catalog,document)=>{
+    const bytes=new TextEncoder().encode(document),draftFields={tenant:'A',draft:draftName};
+    write('ontologyDraft',{tenant:'A',catalog,version:'v1',...draftFields,
+     format:'nquads-v1',source:'urn:datatype:browser',parts:Math.ceil(bytes.length/96)});
+    for(let index=0;index*96<bytes.length;index++){
+     const hex=Array.from(bytes.slice(index*96,(index+1)*96),b=>b.toString(16).padStart(2,'0')).join('');
+     write('ontologyPart',{...draftFields,index,hex});
+    }
+    return client(c,{op:'ontologyInterchangePreview',...draftFields});
+   };
+   const decimalDatatypeStatement=iri('has-value-score')+' <'+sh+'datatype> <'+xs+'decimal> '+hasValueShapes+' .';
+   const mismatchedDatatypeRdf=hasValueRdf.replace(decimalDatatypeStatement,
+    iri('has-value-score')+' <'+sh+'datatype> <'+xs+'integer> '+hasValueShapes+' .');
+   const mismatchedDatatype=stageTypedShape('datatype-range-mismatch','typed-datatype-mismatch',mismatchedDatatypeRdf);
+   if(mismatchedDatatype.supported||!mismatchedDatatype.diagnostic.includes('sh:datatype'))
+    throw Error('Chromium SHACL datatype range mismatch was not rejected explicitly');
+   const unsupportedDatatypeRdf=hasValueRdf.replace(
+    iri('has-value-label')+' <'+sh+'datatype> <'+xs+'string> '+hasValueShapes+' .',
+    iri('has-value-label')+' <'+sh+'datatype> <'+xs+'boolean> '+hasValueShapes+' .');
+   const unsupportedDatatype=stageTypedShape('datatype-unsupported','typed-datatype-unsupported',unsupportedDatatypeRdf);
+   if(unsupportedDatatype.supported||!unsupportedDatatype.diagnostic.includes('sh:datatype'))
+    throw Error('Chromium unsupported SHACL datatype was not rejected explicitly');
    const hasValueInput=new TextEncoder().encode(hasValueRdf);
    write('ontologyDraft',{...hasValueScope,...hasValueDraft,format:'nquads-v1',
     source:'urn:has-value:browser',parts:Math.ceil(hasValueInput.length/96)});
@@ -554,7 +579,10 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    if(!roundtripPreview.supported||Object.keys(roundtripShapes).length!==3||
       roundtripShapes['has-value-label']?.hasValue!=='priority'||
       roundtripShapes['has-value-score']?.hasValue?.['$raftdb.scalar/v1']?.value!=='3.500'||
-      roundtripShapes['has-value-sequence']?.hasValue?.['$raftdb.scalar/v1']?.value!=='9007199254740993')
+      roundtripShapes['has-value-sequence']?.hasValue?.['$raftdb.scalar/v1']?.value!=='9007199254740993'||
+      roundtripShapes['has-value-label']?.datatype!==xs+'string'||
+      roundtripShapes['has-value-score']?.datatype!==xs+'decimal'||
+      roundtripShapes['has-value-sequence']?.datatype!==xs+'integer')
     throw Error('Chromium typed SHACL hasValue RDF import/export round-trip changed its semantics');
    for(const op of ['ontologyValidate','ontologyReview','ontologyPublish'])write(op,roundtripDraft);
    const hasValueSchemaDraft={tenant:'A',draft:'typed-property-has-value-schema'};

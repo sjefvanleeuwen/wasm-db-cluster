@@ -1131,16 +1131,67 @@ def property_has_value_fixture(*, shapes=True):
          SH + "targetClass": [ref(BASE + "order")],
          SH + "property": [ref("_:label-value"), ref("_:score-value"), ref("_:sequence-value")]},
         {"@id": "_:label-value", "@type": [SH + "PropertyShape"],
-         SH + "path": [ref(BASE + "label")], SH + "hasValue": [literal("priority", XSD + "string")]},
+         SH + "path": [ref(BASE + "label")], SH + "datatype": [ref(XSD + "string")],
+         SH + "hasValue": [literal("priority", XSD + "string")]},
         {"@id": "_:score-value", "@type": [SH + "PropertyShape"],
-         SH + "path": [ref(BASE + "score")], SH + "hasValue": [literal("3.500", XSD + "decimal")]},
+         SH + "path": [ref(BASE + "score")], SH + "datatype": [ref(XSD + "decimal")],
+         SH + "hasValue": [literal("3.500", XSD + "decimal")]},
         {"@id": "_:sequence-value", "@type": [SH + "PropertyShape"],
-         SH + "path": [ref(BASE + "sequence")], SH + "hasValue": [literal("9007199254740993", XSD + "integer")]},
+         SH + "path": [ref(BASE + "sequence")], SH + "datatype": [ref(XSD + "integer")],
+         SH + "hasValue": [literal("9007199254740993", XSD + "integer")]},
     ]}]
 
 
 def verify_property_has_value(request, write, draft, publish):
     scope = {"tenant": "A", "catalog": "property-has-value", "version": "v1"}
+
+    # A datatype declaration is independently useful to an RDF/SHACL consumer,
+    # even when the versioned adopted property already carries the same type.
+    datatype_only = property_has_value_fixture()
+    expected_types = {
+        BASE + "label": XSD + "string",
+        BASE + "score": XSD + "decimal",
+        BASE + "sequence": XSD + "integer",
+    }
+    for property_shape in datatype_only[1]["@graph"]:
+        if SH + "path" not in property_shape:
+            continue
+        path = property_shape[SH + "path"][0]["@id"]
+        property_shape.pop(SH + "hasValue")
+        property_shape[SH + "datatype"] = [ref(expected_types[path])]
+    only_datatype = draft("property-value-datatype-only", "datatype-only", datatype_only,
+                          catalog=scope["catalog"])
+    assert only_datatype["supported"]
+    assert {shape["datatype"] for shape in only_datatype["shapes"]} == set(expected_types.values())
+    datatype_count = property_has_value_fixture()
+    datatype_count[1]["@graph"][1].pop(SH + "hasValue")
+    datatype_count[1]["@graph"][1][SH + "minCount"] = [literal("1", XSD + "integer")]
+    datatype_count[1]["@graph"][1][SH + "datatype"] = [ref(XSD + "string")]
+    result = draft("property-value-datatype-min-count", "unsupported-datatype-count", datatype_count,
+                   catalog=scope["catalog"])
+    assert not result["supported"]
+
+    mismatched_datatype = property_has_value_fixture()
+    mismatched_datatype[1]["@graph"][2][SH + "datatype"] = [ref(XSD + "integer")]
+    result = draft("property-value-datatype-range-mismatch", "bad-datatype-range", mismatched_datatype,
+                   catalog=scope["catalog"])
+    assert not result["supported"] and "sh:datatype" in result["diagnostic"]
+    unsupported_datatype = property_has_value_fixture()
+    unsupported_datatype[1]["@graph"][1][SH + "datatype"] = [ref(XSD + "boolean")]
+    result = draft("property-value-unsupported-datatype", "bad-datatype", unsupported_datatype,
+                   catalog=scope["catalog"])
+    assert not result["supported"] and "sh:datatype" in result["diagnostic"]
+    tagged_datatype = property_has_value_fixture()
+    tagged_datatype[1]["@graph"][1][SH + "datatype"] = [{"@value": XSD + "string", "@language": "en"}]
+    result = draft("property-value-tagged-datatype", "tagged-datatype", tagged_datatype,
+                   catalog=scope["catalog"])
+    assert not result["supported"] and "sh:datatype" in result["diagnostic"]
+    path_datatype = fixture()
+    path_datatype[1]["@graph"][1][SH + "datatype"] = [ref(XSD + "string")]
+    result = draft("property-value-relationship-datatype", "relationship-datatype", path_datatype,
+                   catalog=scope["catalog"])
+    assert not result["supported"] and "datatype" in result["diagnostic"]
+
     wrong_string_type = property_has_value_fixture()
     wrong_string_type[1]["@graph"][1][SH + "hasValue"] = [literal("priority", XSD + "normalizedString")]
     result = draft("property-value-wrong-string-type", "bad-string-type", wrong_string_type,
@@ -1168,6 +1219,56 @@ def verify_property_has_value(request, write, draft, publish):
     order_table = schema_v1["classes"]["order"]["relation"]
     fields = {prop["id"]: prop["field"] for prop in schema_v1["classes"]["order"]["properties"]}
 
+    publish("property-value-datatype-only")
+    datatype_scope = {"tenant": "A", "catalog": scope["catalog"], "version": "datatype-only"}
+    datatype_schema_key = {"tenant": "A", "draft": "property-value-datatype-schema"}
+    write("ontologySchemaDraft", **{**datatype_scope, **datatype_schema_key}, parts=0)
+    datatype_schema = request({"op": "ontologySchemaPreview", **datatype_schema_key})
+    datatype_schema_revision = write(
+        "ontologySchemaApply", **datatype_schema_key, base=datatype_schema["base"]
+    )["schemaRevision"]
+    datatype_table = datatype_schema["classes"]["order"]["relation"]
+    datatype_fields = {prop["id"]: prop["field"]
+                       for prop in datatype_schema["classes"]["order"]["properties"]}
+    optional_row = write("secWrite", changes=[{
+        "op": "set", "table": datatype_table, "key": "datatype-optional-missing",
+        "from": 0, "to": 50, "value": {"tenant": "A"},
+    }])["revision"]
+
+    def datatype_report(revision, at):
+        return request({"op": "ontologyValidateSnapshot", "tenant": "A", "catalog": scope["catalog"],
+                        "version": "datatype-only", "revision": revision, "at": at, "facts": "asserted"})
+
+    assert datatype_report(optional_row, 5)["conforms"]
+    valid_datatype_row = write("ontologyGraphWrite", tenant="A", catalog=scope["catalog"],
+        version="datatype-only", schemaRevision=datatype_schema_revision, dataRevision=optional_row,
+        **{"from": 10, "to": 20}, edits=[["create", "order", "datatype-valid", {
+            datatype_fields["label"]: "typed string",
+            datatype_fields["score"]: {"$raftdb.scalar/v1": {"type": "decimal", "value": "0.10"}},
+            datatype_fields["sequence"]: {"$raftdb.scalar/v1": {"type": "bigint", "value": "9007199254740993"}},
+        }]])["revision"]
+    assert datatype_report(valid_datatype_row, 15)["conforms"]
+    assert datatype_report(valid_datatype_row, 5)["conforms"]
+    rejected_datatype_batch = write("ontologyGraphWrite", 409, tenant="A", catalog=scope["catalog"],
+        version="datatype-only", schemaRevision=datatype_schema_revision, dataRevision=valid_datatype_row,
+        **{"from": 20, "to": 30}, edits=[
+            ["create", "order", "datatype-batch-good", {
+                datatype_fields["label"]: "atomic",
+                datatype_fields["score"]: {"$raftdb.scalar/v1": {"type": "decimal", "value": "1.25"}},
+                datatype_fields["sequence"]: {"$raftdb.scalar/v1": {"type": "bigint", "value": "9007199254740994"}},
+            }],
+            ["create", "order", "datatype-batch-wrong-type", {
+                datatype_fields["label"]: "wrong",
+                datatype_fields["score"]: {"$raftdb.scalar/v1": {"type": "bigint", "value": "1"}},
+                datatype_fields["sequence"]: {"$raftdb.scalar/v1": {"type": "bigint", "value": "9007199254740994"}},
+            }],
+        ])
+    assert rejected_datatype_batch["outcome"] == "rejected: ontology graph constraint"
+    for key in ("datatype-batch-good", "datatype-batch-wrong-type"):
+        assert request({"op": "query", "at": 25,
+                        "plan": {"op": "scan", "table": datatype_table, "key": key}})["rows"] == []
+    assert datatype_report(valid_datatype_row, 25)["conforms"]
+
     def scalar(kind, value):
         return {"$raftdb.scalar/v1": {"type": kind, "value": value}}
 
@@ -1189,6 +1290,7 @@ def verify_property_has_value(request, write, draft, publish):
     assert constrained["supported"] and len(constrained["shapes"]) == 3
     shapes = constrained["shapes"]
     assert {shape["propertyType"] for shape in shapes} == {"string", "decimal", "bigint"}
+    assert {shape["datatype"] for shape in shapes} == {XSD + "string", XSD + "decimal", XSD + "integer"}
     publication = publish("property-value-constrained")
     exported = request({"op": "ontologyExport", "tenant": "A", "catalog": scope["catalog"],
                         "version": "v2", "format": "nquads-v1"})["document"]
