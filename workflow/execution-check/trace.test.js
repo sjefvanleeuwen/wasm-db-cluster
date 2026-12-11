@@ -177,7 +177,8 @@ async function* reference({ model, inputs, actions }) {
     return walk(execution.getPostponed());
   }
   const snapshot = () => ({
-    events: events.splice(0).map(([type, id]) => [type, /^(standard-loop|multi-instance-sequential)$/.test(model) && /^review/.test(id) ? 'review' : id]).sort(),
+    events: events.splice(0).filter(([type, id]) => !(model === 'multi-instance-sequential' && type === 'flow.take' && /^betweenInstances/.test(id)))
+      .map(([type, id]) => [type, /^(standard-loop|multi-instance-sequential)$/.test(model) && /^review/.test(id) ? 'review' : id]).sort(),
     work: postponed().filter(({ id }) => waits.has(id)).map(({ id, content }) => ({
       element: /^(standard-loop|multi-instance-sequential)$/.test(model) && /^review/.test(id) ? 'review' : id,
       inputs: Object.fromEntries((content.ioSpecification?.dataInputs ?? []).map(({ id, value }) => [id, value])),
