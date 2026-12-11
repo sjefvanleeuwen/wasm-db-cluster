@@ -1701,6 +1701,7 @@ int main(int argc,char** argv){
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
 #include "identity-offline-import.h"
 #endif
+#ifndef RAFTDB_ONTOLOGY_DEPENDENCY_SCAN_UNIT_TEST
 int main(int argc,char** argv){
  try{
 #if defined(RAFTDB_IDENTITY_LOG_EXPERIMENT)
@@ -1783,3 +1784,5 @@ int main(int argc,char** argv){
 }
 
 #endif
+
+#endif // RAFTDB_ONTOLOGY_DEPENDENCY_SCAN_UNIT_TEST
