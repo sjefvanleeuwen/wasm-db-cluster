@@ -129,7 +129,8 @@ static J wire_command(const J& input) {
  J data;
  if(op=="workflowActionPropose"){
   const auto& action=body.at("action");
-  const bool extended=action.at("operation")!=secured_workflow::decision_operation_id;
+  const bool extended=action.contains("operation")&&
+                      action.at("operation")!=secured_workflow::decision_operation_id;
   const auto encoded=action.at("kind")=="signal"?
    action.at("event"):
    action.contains("input")?(extended?
