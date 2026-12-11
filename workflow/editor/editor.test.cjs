@@ -188,7 +188,7 @@ async function inspectUnboundParallelModeler(page, xml) {
         elements,
         flows,
         approvedName: reopenedRegistry.get('approve').businessObject.name,
-        noProductBindings: !/<bpmn:extensionElements\\b|urn:(?:raftdb|sintrilis|syntriq):/i.test(saved)
+        noProductBindings: !/<bpmn:extensionElements\b|urn:(?:raftdb|sintrilis|syntriq):/i.test(saved)
       };
     } finally {
       reopenedModeler.destroy();
