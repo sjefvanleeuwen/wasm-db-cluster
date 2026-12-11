@@ -7,6 +7,7 @@
     "test": "node --test trace.test.js"
   },
   "devDependencies": {
-    "bpmn-engine": "26.0.6"
+    "bpmn-engine": "26.0.6",
+    "bpmn-moddle": "10.4.0"
   }
 }
