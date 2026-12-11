@@ -1475,7 +1475,7 @@ struct Execution::Impl {
    return;
   }
   if (node.kind == Kind::subprocess) {
-   current.work.emplace(activation,Pending{index,{},0,{},0,{},scope,false,node.loop_condition.empty() ? 0 : 1});
+   current.work.emplace(activation,Pending{index,{},0,{},0,{},scope,false,(!node.loop_condition.empty() || node.multi_instance_cardinality) ? 1 : 0});
    current.scopes.emplace(activation,ActiveScope{index,scope,{},{}});
    for (const auto boundary : node.boundaries) arm_boundary(current,trace,boundary,activation,effective);
    enter(current,trace,model.scopes.at(index).initial,effective,activation);
@@ -1524,8 +1524,12 @@ struct Execution::Impl {
   const auto loop_counter = owner->second.loop_counter;
   bool repeat_loop = false;
   std::uint64_t next_loop_counter = 0;
-  if (!terminated && !node.loop_condition.empty() &&
-      (!node.loop_maximum || loop_counter < *node.loop_maximum)) {
+  if (!terminated && node.multi_instance_cardinality &&
+      loop_counter < *node.multi_instance_cardinality) {
+   next_loop_counter = loop_counter+1;
+   repeat_loop = true;
+  } else if (!terminated && !node.loop_condition.empty() &&
+             (!node.loop_maximum || loop_counter < *node.loop_maximum)) {
    if (loop_counter == std::numeric_limits<std::uint64_t>::max() || loop_counter >= max_loop_iterations)
     throw std::invalid_argument("BPMN subprocess loop exceeded the execution profile iteration limit");
    next_loop_counter = loop_counter+1;
