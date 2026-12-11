@@ -1361,7 +1361,7 @@ static int execute_migration(Host& host,const native_domain::Policy& policy){
  workflow_replication::Command command{host.proposed,effective,static_cast<I>(expected),
   case_key(proposal),"migration",target.at("graph").dump()};
  workflow_replication::Journal journal(host.db,command,host.revision,events,actor);
- workflow_replication::Record migrated{instance,proposal.at("definition").get<std::string>(),
+ workflow_replication::Record migrated{case_key(proposal),proposal.at("definition").get<std::string>(),
   targetVersion,std::to_string(host.request),"migration",
   visible.at("state").get<std::string>(),preview.at("targetActiveStep").get<std::string>(),
   expected+1,false};
