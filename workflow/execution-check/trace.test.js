@@ -317,6 +317,12 @@ async function compareScenario(scenario, { fixturePath, referenceSource } = {}) 
     const timerNodes = new Set(step.work.filter(({ due }) => due !== undefined).map(({ element }) => element));
     const eventTypes = scenario.model === 'standard-loop' ? new Set(['activity.wait','activity.end'])
       : scenario.model.startsWith('escalation-boundary-') ? new Set([...monitored,'activity.catch']) : monitored;
+    // bpmn-engine fires the non-interrupting escalation catch and handler but
+    // removes the boundary subscription instead of rearming it. RaftDB's native
+    // acceptance separately asserts rearming; compare only shared reference semantics here.
+    const normalizeBoundaryRearm = scenario.model === 'escalation-boundary-noninterrupt';
+    const isSharedEvent = ([type, element]) => eventTypes.has(type) &&
+      !(normalizeBoundaryRearm && type === 'activity.wait' && element === 'escalationBoundary');
     if (scenario.model === 'multi-instance-sequential' || scenario.model === 'multi-instance-completion-condition') {
       const taskLifecycle = step.trace.filter(({ type, element }) =>
         (type === 'activity.wait' || type === 'activity.end') && element === 'review').map(({ type }) => type).sort();
@@ -325,13 +331,19 @@ async function compareScenario(scenario, { fixturePath, referenceSource } = {}) 
       assert.deepEqual(taskLifecycle, expectedLifecycle, `native MI lifecycle at marking ${count}`);
     }
     const actual = {
-      events: step.trace.filter(({ type, element }) => eventTypes.has(type) &&
+      events: step.trace.filter(({ type, element }) => isSharedEvent([type, element]) &&
         (type !== 'activity.wait' || !timerNodes.has(element))).map(({ type, element }) => [type, element]).sort(),
-      work: step.work.map(({ element, inputs }) => ({ element, inputs }))
+      work: step.work.filter(({ element }) => !(normalizeBoundaryRearm && element === 'escalationBoundary'))
+        .map(({ element, inputs }) => ({ element, inputs }))
         .sort((a, b) => a.element.localeCompare(b.element)),
       completed: step.state === 'completed' || step.state === 'terminated'
     };
-    assert.deepEqual(actual, { ...expected[count], events: expected[count].events.filter(([type]) => eventTypes.has(type)) }, `marking ${count}`);
+    const expectedStep = {
+      ...expected[count],
+      events: expected[count].events.filter(isSharedEvent),
+      work: expected[count].work.filter(({ element }) => !(normalizeBoundaryRearm && element === 'escalationBoundary'))
+    };
+    assert.deepEqual(actual, expectedStep, `marking ${count}`);
     ++count;
   }
   assert.equal(count, expected.length);
