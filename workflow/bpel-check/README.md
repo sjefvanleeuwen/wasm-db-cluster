@@ -19,7 +19,7 @@ python3 workflow/bpel-check/verify.py build/workflow/workflow_bpmn_bpel workflow
   --ode /inputs/ode-axis2-war-1.3.8.war --catalina-home /usr/local/tomcat
 ```
 
-The fixture uses isolated Tomcat and Derby storage in a temporary directory, with Tomcat on port 8080 and the SOAP receiver on port 8081. The checked-in `deploy.xml` binds services only for the test runtime. The generated BPEL process and its WSDL remain independent of that descriptor format. [Apache ODE deployment](https://ode.apache.org/war-deployment.html) · [Apache ODE execution events](https://ode.apache.org/ode-execution-events.html)
+The fixture uses isolated Tomcat and Derby storage in a temporary directory, with Tomcat on port 8080 and a per-run ephemeral loopback port for the SOAP receiver. The checked-in `deploy.xml` binds services only for the test runtime. The generated BPEL process and its WSDL remain independent of that descriptor format. [Apache ODE deployment](https://ode.apache.org/war-deployment.html) · [Apache ODE execution events](https://ode.apache.org/ode-execution-events.html)
 
 The correlation fixture emits the process and a separate `correlation.wsdl`. Keep both beside `contract.wsdl` when deploying the process. The key maps `account` and `orderId` in the start payload to `customer` and `reference` in the notice payload. The test reorders responses across three active cases and verifies the completing instance ID and both payloads. [Correlation fixture](../fixtures/bpel/correlated/intake.bpmn)
 
