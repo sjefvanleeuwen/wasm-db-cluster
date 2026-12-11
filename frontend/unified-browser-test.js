@@ -187,6 +187,35 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    check(first.outcome==='applied'&&corrected.outcome==='applied','typed writes replicated');
    check(amount(c,first.revision,150)==='0.10'&&amount(c,corrected.revision,150)==='0.20'&&
      amount(c,corrected.revision,200)==='0.10','exact decimal scale survives temporal correction');
+   const calendarWrites=[
+    c.commit({op:'temporal',valueFormat:'raftdb-scalar/v1',ts:1200,changes:[
+     {op:'set',table:'calendarTimes',key:'early',from:0,to:null,value:{name:'early',
+      calendar:typed('date','2024-02-28'),start:typed('time','01:02:03.09')}}
+    ]}),
+    c.commit({op:'temporal',valueFormat:'raftdb-scalar/v1',ts:1201,changes:[
+     {op:'set',table:'calendarTimes',key:'middle',from:0,to:null,value:{name:'middle',
+      calendar:typed('date','2024-02-29'),start:typed('time','01:02:03.1')}}
+    ]}),
+    c.commit({op:'temporal',valueFormat:'raftdb-scalar/v1',ts:1202,changes:[
+     {op:'set',table:'calendarTimes',key:'late',from:0,to:null,value:{name:'late',
+      calendar:typed('date','2024-03-01'),start:typed('time','01:02:03.11')}}
+    ]})
+   ];
+   const calendarWrite=calendarWrites[2];
+   check(calendarWrites.every(write=>write.outcome==='applied'),'typed calendar values replicated');
+   const calendarScan={op:'scan',table:'calendarTimes'};
+   const calendarNames=field=>c.call(c.leader(),{op:'snapshot',revision:calendarWrite.revision,at:150,
+    plan:{op:'sort',input:calendarScan,by:[{field}]}}).rows.map(row=>row.values.name);
+   check(JSON.stringify(calendarNames('calendar'))==='["early","middle","late"]',
+     'typed calendar dates order and retain their day across the spring zone boundary');
+   check(JSON.stringify(calendarNames('start'))==='["early","middle","late"]',
+     'typed local times order by their fractional precision');
+   const calendarMatch=equals=>c.call(c.leader(),{op:'snapshot',revision:calendarWrite.revision,at:150,
+    plan:{...calendarScan,attribute:equals}}).rows.map(row=>row.values.name);
+   check(JSON.stringify(calendarMatch({field:'calendar',equals:typed('date','2024-02-29')}))==='["middle"]'&&
+     JSON.stringify(calendarMatch({field:'start',equals:typed('time','01:02:03.100')}))==='["middle"]'&&
+     calendarMatch({field:'calendar',equals:typed('time','01:02:03')}).length===0,
+     'typed date equality, fractional local-time equality, and date/time type isolation');
    const resolve=fold=>c.call(c.leader(),{op:'snapshot',revision:corrected.revision,at:150,
     plan:{op:'project',input:scan,fields:[{as:'occurrence',compute:{op:'resolveZone',rules,fold,
      date:{field:'date'},time:{field:'time'},zone:{field:'zone'}}}]}}).rows[0].values.occurrence;
@@ -1264,4 +1293,5 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
  assert.equal(count,100);assert.deepEqual(errors,[]);
  await page.evaluate(()=>globalThis.parityCluster.close());
 }finally{await browser.close()}})().catch(e=>{console.error(e);process.exitCode=1});
+
 

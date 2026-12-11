@@ -303,6 +303,22 @@ with tempfile.TemporaryDirectory() as d:
             'by':[{'field':field}]},rev=typed_rev))]==['early','late']
     assert len(snap({**scan('typedValues'),'attribute':{'field':'amount','equals':typed('decimal','0.1000')}},
                     rev=typed_rev))==2
+    calendar_rev=write_typed(33,
+        set_('typedCalendar','early',{'name':'early','calendar':typed('date','2024-02-28'),
+                                      'start':typed('time','01:02:03.09')}),
+        set_('typedCalendar','middle',{'name':'middle','calendar':typed('date','2024-02-29'),
+                                       'start':typed('time','01:02:03.1')}),
+        set_('typedCalendar','late',{'name':'late','calendar':typed('date','2024-03-01'),
+                                     'start':typed('time','01:02:03.11')}))['revision']
+    for field in ('calendar','start'):
+        assert [row['name'] for row in values(snap({'op':'sort','input':scan('typedCalendar'),
+            'by':[{'field':field}]},rev=calendar_rev))]==['early','middle','late']
+    assert [row['name'] for row in values(snap({**scan('typedCalendar'),
+        'attribute':{'field':'calendar','equals':typed('date','2024-02-29')}},rev=calendar_rev))]==['middle']
+    assert [row['name'] for row in values(snap({**scan('typedCalendar'),
+        'attribute':{'field':'start','equals':typed('time','01:02:03.100')}},rev=calendar_rev))]==['middle']
+    assert not snap({**scan('typedCalendar'),
+        'attribute':{'field':'calendar','equals':typed('time','01:02:03')}},rev=calendar_rev)
     for op in ('group','columnarGroup'):
         typed_group={'op':op,'input':scan('typedValues'),'by':['amount'],'measures':[{'fn':'count','as':'n'}]}
         assert values(snap(typed_group,rev=typed_rev))==[{'amount':second['amount'],'n':2}]
@@ -317,7 +333,7 @@ with tempfile.TemporaryDirectory() as d:
         typed('instant','2024-02-29T00:00:00.1234567890Z'), typed('zone','../Europe/Amsterdam'),
     ],start=40):
         write_typed(i,set_('typedValues','invalid',{'value':bad}),expected=1)
-    assert run('latest')==typed_rev
+    assert run('latest')==calendar_rev
     print('PASS: lossless typed scalar histories, SELECT, temporal comparisons and bounds')
 
     def compute(alias,op,left,right):
@@ -405,3 +421,4 @@ with tempfile.TemporaryDirectory() as d:
     ]:
         run('snapshot',schedule_rev,50,json.dumps(p),expected=1,error=error)
     print('PASS: pinned named time-zone rules, fold, gap and fractional UTC resolution')
+
