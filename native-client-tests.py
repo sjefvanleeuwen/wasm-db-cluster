@@ -67,7 +67,7 @@ with tempfile.TemporaryDirectory() as d:
         try:
             q=subprocess.Popen(a,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
                                text=True,bufsize=1,start_new_session=True)
-        except BaseException:
+        except OSError:
             for n in needed:reservations[n]=reserve_port(port+n)
             raise
         nodes[i]=q
