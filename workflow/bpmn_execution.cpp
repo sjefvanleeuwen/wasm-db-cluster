@@ -463,13 +463,33 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
   reject(element,"bound services require an operation runtime");
  if (node.kind == Kind::subprocess) {
   bool has_loop = false;
+  bool has_multi_instance = false;
   for (auto* child : elements(element)) {
    if (is(child,"standardLoopCharacteristics")) {
-    if (has_loop) reject(child,"only one standard loop on an ordinary Sub-Process is supported");
+    if (has_loop || has_multi_instance)
+     reject(child,"only one Standard Loop or sequential Multi-Instance characteristic is supported");
     has_loop = true;
     parse_standard_loop(child,node,language);
    } else if (is(child,"multiInstanceLoopCharacteristics")) {
-    reject(child,"multi-instance characteristics on Sub-Processes are outside this execution profile");
+    if (has_loop || has_multi_instance)
+     reject(child,"only one Standard Loop or sequential Multi-Instance characteristic is supported");
+    has_multi_instance = true;
+    const auto sequential = attr(child,"isSequential");
+    if (sequential != "true" && sequential != "1")
+     reject(child,"only explicitly sequential multi-instance activities are supported");
+    const auto definitions = elements(child);
+    if (definitions.size() != 1 || !is(definitions.front(),"loopCardinality"))
+     reject(child,"sequential multi-instance requires one literal loopCardinality and no data items or completionCondition");
+    const auto cardinality_element = definitions.front();
+    if (!elements(cardinality_element).empty())
+     reject(cardinality_element,"loopCardinality must be a literal integer");
+    const auto text = trim(xml::content(cardinality_element));
+    std::uint64_t cardinality = 0;
+    const auto parsed = std::from_chars(text.data(),text.data()+text.size(),cardinality);
+    if (text.empty() || parsed.ec != std::errc{} || parsed.ptr != text.data()+text.size() ||
+        cardinality > max_loop_iterations)
+     reject(cardinality_element,"loopCardinality must be an integer from 0 through 1000000");
+    node.multi_instance_cardinality = cardinality;
    }
   }
   const auto event = attr(element,"triggeredByEvent");
