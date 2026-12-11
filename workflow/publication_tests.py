@@ -429,16 +429,12 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert preview['preview']['selectedRevision'] == source_evidence['selectedRevision']
     assert preview['preview']['inputEvidence']['risk']['entityKey'] == 'order-1'
     assert request(preview_args) == preview
-    current_state = request({'op': 'workflowState', 'tenant': 'A', 'instance': decision_scope['instance']})
-    request({**preview_args, 'selectedRevision': current_state['asOfRevision'] + 1000000}, status=400)
-    missing_preview = request({**preview_args, 'selectedRevision': 0}, status=404)
-    assert 'preview' not in missing_preview
+
     request(preview_args, outside, 403)
     if decision_mcp is not None:
         case_revision = decision_state['instanceRevision']
         recording_revision = decided['revision']
         verify_decision_mcp('visible', case_revision, recording_revision)
-        verify_preview_mcp(case_revision, recording_revision, source_evidence['selectedRevision'])
         verify_decision_mcp('missing', case_revision, recording_revision)
         verify_decision_mcp('tenant-denied', case_revision, recording_revision, outside)
         submit('secIdentity', actor='root', subject='alice', value={'tenant': 'A', 'roles': ['writer']})
@@ -498,6 +494,77 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert snapshot >= advanced['revision']
     start(lagging)
     until(lambda: True if call(lagging, 'status')['base'] >= snapshot else None)
+    # Compare an uncommitted candidate table with the pinned table using the
+    # same authorized event, ontology property, valid time and selected revision.
+    candidate_rules = [
+        {'when': {'risk': 'low'}, 'result': 'approve'},
+        {'when': {'risk': 'high'}, 'result': 'approve'},
+    ]
+    candidate_args = {**preview_args, 'op': 'workflowDecisionCandidatePreview',
+                      'candidateRules': candidate_rules}
+    candidate_preview = request(candidate_args)
+    assert candidate_preview['kind'] == 'candidate-rule-preview'
+    assert candidate_preview['recorded'] == preview['recorded']
+    assert candidate_preview['selectedRevision'] == source_evidence['selectedRevision']
+    assert candidate_preview['baseline']['event'] == 'manual'
+    assert candidate_preview['baseline']['nextStep'] == 'ManualReview'
+    assert candidate_preview['candidate']['event'] == 'approve'
+    assert candidate_preview['candidate']['nextStep'] == 'Approved'
+    assert candidate_preview['candidate']['ruleSource'] == 'candidate'
+    assert candidate_preview['candidate']['hitPolicy'] == 'unique'
+    assert candidate_preview['candidate']['candidateRules'] == candidate_rules
+    assert candidate_preview['comparison'] == {'outcomeChanged': False, 'eventChanged': True}
+    assert request(candidate_args) == candidate_preview
+    no_match_candidate = {**candidate_args, 'candidateRules': [
+        {'when': {'risk': 'low'}, 'result': 'approve'}]}
+    no_match_candidate_result = request(no_match_candidate)
+    assert no_match_candidate_result['baseline']['event'] == 'manual'
+    assert no_match_candidate_result['candidate']['outcome'] == 'no-match'
+    assert no_match_candidate_result['candidate']['event'] is None
+    assert no_match_candidate_result['comparison'] == {'outcomeChanged': True, 'eventChanged': True}
+    invalid_event = {**candidate_args, 'candidateRules': [
+        {'when': {'risk': 'high'}, 'result': 'unpublished-event'}]}
+    request(invalid_event, status=404)
+    unknown_condition = {**candidate_args, 'candidateRules': [
+        {'when': {'not-an-input': 'high'}, 'result': 'approve'}]}
+    request(unknown_condition, status=404)
+    oversized_rules = {**candidate_args, 'candidateRules': [
+        {'when': {'risk': str(index)}, 'result': 'approve'} for index in range(65)]}
+    request(oversized_rules, status=400)
+    oversized_table = {**candidate_args, 'candidateRules': [
+        {'when': {'risk': 'x' * 240}, 'result': 'approve'} for _ in range(20)]}
+    request(oversized_table, status=400)
+    request(candidate_args, outside, 403)
+    current_state = request({'op': 'workflowState', 'tenant': 'A', 'instance': decision_scope['instance']})
+    request({**preview_args, 'selectedRevision': current_state['asOfRevision'] + 1000000}, status=400)
+    request({**candidate_args, 'selectedRevision': current_state['asOfRevision'] + 1000000}, status=400)
+    missing_preview = request({**preview_args, 'selectedRevision': 0}, status=404)
+    assert 'preview' not in missing_preview
+    missing_candidate = request({**candidate_args, 'selectedRevision': 0}, status=404)
+    assert 'candidate' not in missing_candidate
+
+    # Run candidate-specific policy checks only after the lagging peer has
+    # satisfied the snapshot catch-up assertion above.
+    if decision_mcp is not None:
+        verify_preview_mcp(case_revision, recording_revision, source_evidence['selectedRevision'])
+    submit('secIdentity', actor='root', subject='alice', value={'tenant': 'A', 'roles': ['writer']})
+    request(candidate_args, status=404)
+    submit('secIdentity', actor='root', subject='alice', value={
+        'tenant': 'A', 'roles': ['writer', 'ontology-author', 'ontology-reviewer', 'ontology-publisher']})
+    submit('secPolicy', actor='root', key='publication-WorkflowCase-history', value=None)
+    request(candidate_args, status=404)
+    submit('secPolicy', actor='root', key='publication-WorkflowCase-history', value={
+        'effect': 'allow', 'action': 'history', 'role': 'writer', 'table': 'WorkflowCase', 'columns': '*'})
+    submit('secPolicy', actor='root', key='publication-WorkflowDefinition-read', value=None)
+    request(candidate_args, status=404)
+    submit('secPolicy', actor='root', key='publication-WorkflowDefinition-read', value={
+        'effect': 'allow', 'action': 'read', 'role': 'writer', 'table': 'WorkflowDefinition', 'columns': '*'})
+    submit('secPolicy', actor='root', key='preview-hide-property-history', value={
+        'effect': 'deny', 'action': 'history', 'subject': 'alice',
+        'table': order_binding['relation'], 'columns': [risk_field]})
+    hidden_candidate = request({**candidate_args, 'selectedRevision': no_match_correction['revision']}, status=404)
+    assert 'candidate' not in hidden_candidate and 'baseline' not in hidden_candidate
+    submit('secPolicy', actor='root', key='preview-hide-property-history', value=None)
     stop(elected)
     assert request(read) == definition and request(signal) == advanced
     assert request(governed_action['execute'], governed_action['actor']) == governed_action['receipt']
