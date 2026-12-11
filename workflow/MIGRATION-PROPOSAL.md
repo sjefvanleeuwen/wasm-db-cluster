@@ -1,6 +1,6 @@
 # Live workflow migration: bounded Phase 6.10 increment
 
-Phase 6.10 has a bounded preview and a reviewed apply path for the current linear event-graph workflow profile. These operations do not claim migration support for arbitrary BPMN token programs, dynamic bindings, subprocesses, relationship transformations, or general ontology evolution.
+Phase 6.10 has a bounded preview and a reviewed apply path for the current deterministic event-graph workflow profile. It supports explicit one-to-one mappings and, with separate reviewer approval, additive signal paths that terminate in target-only steps. It does not claim migration support for arbitrary BPMN token programs, dynamic bindings, subprocesses, relationship transformations, or general ontology evolution.
 
 ## Preview
 
@@ -32,7 +32,7 @@ The receipt records the author, reviewer, apply actor, source and target version
 
 The migration event becomes the first case event pinned to the target version. Earlier event and decision records retain their original workflow, ontology, operation and evidence pins. New signals and decisions use the target workflow version. Other cases remain on their existing versions, while new cases may start on the newly published version.
 
-This increment only migrates compatible linear event graphs with an explicit one-to-one reachable-step mapping. It does not provide conversions for changed task contracts, relationship splits, dynamic bindings, token execution, subprocesses or arbitrary ontology evolution. Phase 6.10 stays open until those profiles have defined compatibility/mapping semantics and acceptance coverage.
+This increment migrates the bounded deterministic event-graph profile with an explicit one-to-one mapping for all previously reachable steps. It can also adopt explicitly reviewed additive signal paths under the rules above. It does not provide conversions for changed existing task contracts, relationship splits, dynamic bindings, token execution, subprocesses or arbitrary ontology evolution. Phase 6.10 stays open until those profiles have defined compatibility/mapping semantics and acceptance coverage.
 
 ## Native acceptance
 
