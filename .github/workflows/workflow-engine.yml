@@ -84,12 +84,10 @@ jobs:
             printf 'native=false\nbrowser=false\nwasi=false\node=false\n' >> "$GITHUB_OUTPUT"
           fi
 
-  native-tests:
+  native-build:
     needs: changes
     if: always() && needs.changes.outputs.native == 'true' && needs.changes.outputs.reuse_native != 'true'
     runs-on: ubuntu-24.04
-    outputs:
-      ode_completed: ${{ steps.ode.outputs.completed }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -97,14 +95,48 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y libxml2-dev nlohmann-json3-dev
       - run: cmake -S workflow -B build/workflow -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build/workflow --parallel
+      - run: build/workflow/workflow_benchmark
+      - uses: actions/upload-artifact@v4
+        with:
+          name: workflow-native-build
+          path: build/workflow/
+          if-no-files-found: error
+          retention-days: 1
+
+  native-tests:
+    needs: [changes, native-build]
+    if: always() && needs.changes.outputs.native == 'true' && needs.changes.outputs.reuse_native != 'true' && needs.native-build.result == 'success'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - run: sudo apt-get update && sudo apt-get install -y libxml2-dev nlohmann-json3-dev
+      - uses: actions/download-artifact@v4
+        with:
+          name: workflow-native-build
+          path: build/workflow
       - run: ctest --test-dir build/workflow --output-on-failure
+
+  native-ode-tests:
+    needs: [changes, native-build]
+    if: always() && needs.changes.outputs.native == 'true' && needs.changes.outputs.reuse_native != 'true' && needs.changes.outputs.ode == 'true' && needs.native-build.result == 'success'
+    runs-on: ubuntu-24.04
+    outputs:
+      ode_completed: ${{ steps.ode.outputs.completed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: workflow-native-build
+          path: build/workflow
       - uses: actions/setup-java@v4
-        if: needs.changes.outputs.ode == 'true'
         with:
           distribution: temurin
           java-version: '8'
       - name: Restore pinned Apache ODE and Tomcat cache
-        if: needs.changes.outputs.ode == 'true'
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -115,7 +147,6 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-workflow-ode-1.3.8-a8e81c459ba146cd5eba1356c8a64e79e85d1633e6f94d34c04db767544c94ec-tomcat-9.0.124-925e4fefe25b2ecccd032acd0b4cb1b506455037ed0f8b0e51824bed839c5e92bf5e58982b990d2fdcbc790bcda1a533db7faffb325f8a7baee939fc8ae871c1-
       - name: Download pinned Apache ODE and Tomcat
-        if: needs.changes.outputs.ode == 'true'
         timeout-minutes: 15
         run: |
           if ! echo '925e4fefe25b2ecccd032acd0b4cb1b506455037ed0f8b0e51824bed839c5e92bf5e58982b990d2fdcbc790bcda1a533db7faffb325f8a7baee939fc8ae871c1  '"$RUNNER_TEMP/tomcat.tar.gz" | sha512sum --status -c -; then
@@ -129,7 +160,7 @@ jobs:
             curl -C - --retry 2 --retry-all-errors --retry-delay 2 --retry-max-time 900 --max-time 300 --connect-timeout 30 -fsSL https://repo.maven.apache.org/maven2/org/apache/ode/ode-axis2-war/1.3.8/ode-axis2-war-1.3.8.war -o "$RUNNER_TEMP/ode-axis2-war-1.3.8.war" || true
           fi
       - name: Save pinned Apache ODE and Tomcat cache
-        if: always() && needs.changes.outputs.ode == 'true'
+        if: always()
         uses: actions/cache/save@v4
         with:
           path: |
@@ -138,18 +169,29 @@ jobs:
             ${{ runner.temp }}/tomcat.tar.gz
           key: ${{ runner.os }}-workflow-ode-1.3.8-a8e81c459ba146cd5eba1356c8a64e79e85d1633e6f94d34c04db767544c94ec-tomcat-9.0.124-925e4fefe25b2ecccd032acd0b4cb1b506455037ed0f8b0e51824bed839c5e92bf5e58982b990d2fdcbc790bcda1a533db7faffb325f8a7baee939fc8ae871c1-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Verify pinned Apache ODE and Tomcat
-        if: needs.changes.outputs.ode == 'true'
         run: |
           echo '925e4fefe25b2ecccd032acd0b4cb1b506455037ed0f8b0e51824bed839c5e92bf5e58982b990d2fdcbc790bcda1a533db7faffb325f8a7baee939fc8ae871c1  '"$RUNNER_TEMP/tomcat.tar.gz" | sha512sum -c -
-          echo 'a8e81c459ba146cd5eba1356c8a64e79e85d1633e6f94d34c04db767544c94ec  '"$RUNNER_TEMP/ode-axis2-war-1.3.8.war" | sha256sum -c -
+          echo 'a8e81c459ba146cd5eba1356c8a64ec4  '"$RUNNER_TEMP/ode-axis2-war-1.3.8.war" | sha256sum -c -
       - name: Compare mapped BPMN traces with Apache ODE
         id: ode
-        if: needs.changes.outputs.ode == 'true'
         timeout-minutes: 15
         run: |
           python3 workflow/bpel-check/verify.py build/workflow/workflow_bpmn_bpel workflow/fixtures/bpel \
             --ode "$RUNNER_TEMP/ode-axis2-war-1.3.8.war" --catalina-home "$RUNNER_TEMP/apache-tomcat-9.0.124"
           echo "completed=true" >> "$GITHUB_OUTPUT"
+
+  native-reference-tests:
+    needs: [changes, native-build]
+    if: always() && needs.changes.outputs.native == 'true' && needs.changes.outputs.reuse_native != 'true' && needs.native-build.result == 'success'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: workflow-native-build
+          path: build/workflow
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -160,7 +202,6 @@ jobs:
         env:
           WORKFLOW_EXECUTE_COMMAND: '["../../build/workflow/workflow_bpmn_execute"]'
         run: npm --prefix workflow/execution-check test
-      - run: build/workflow/workflow_benchmark
 
   browser-wasm-tests:
     needs: changes
@@ -225,30 +266,36 @@ jobs:
           path: build/workflow-wasi/
 
   native:
-    needs: [changes, native-tests]
+    needs: [changes, native-build, native-tests, native-ode-tests, native-reference-tests]
     if: always() && needs.changes.outputs.native == 'true'
     runs-on: ubuntu-24.04
     outputs:
-      ode_completed: ${{ steps.report.outputs.completed }}
+      ode_completed: ${{ needs.native-ode-tests.outputs.ode_completed }}
     steps:
       - name: Preserve native status and ODE evidence
-        id: report
         env:
           REUSE_NATIVE: ${{ needs.changes.outputs.reuse_native }}
           REUSE_ODE: ${{ needs.changes.outputs.reuse_ode }}
+          NATIVE_BUILD_RESULT: ${{ needs.native-build.result }}
           NATIVE_TEST_RESULT: ${{ needs.native-tests.result }}
+          REFERENCE_TEST_RESULT: ${{ needs.native-reference-tests.result }}
           ODE_EXPECTED: ${{ needs.changes.outputs.ode }}
-          ODE_TEST_RESULT: ${{ needs.native-tests.outputs.ode_completed }}
+          ODE_TEST_RESULT: ${{ needs.native-ode-tests.result }}
+          ODE_COMPLETED: ${{ needs.native-ode-tests.outputs.ode_completed }}
         run: |
           set -euo pipefail
           if [[ "$REUSE_NATIVE" == true ]]; then
-            [[ "$NATIVE_TEST_RESULT" == skipped && "$REUSE_ODE" == "$ODE_EXPECTED" ]]
+            [[ "$NATIVE_BUILD_RESULT" == skipped && "$NATIVE_TEST_RESULT" == skipped && "$REFERENCE_TEST_RESULT" == skipped && "$ODE_TEST_RESULT" == skipped ]]
+            [[ "$REUSE_ODE" == "$ODE_EXPECTED" ]]
             if [[ "$ODE_EXPECTED" == true ]]; then echo 'completed=true' >> "$GITHUB_OUTPUT"; fi
-          elif [[ "$NATIVE_TEST_RESULT" == success ]]; then
-            if [[ "$ODE_EXPECTED" == true && "$ODE_TEST_RESULT" != true ]]; then exit 1; fi
+          elif [[ "$NATIVE_BUILD_RESULT" == success && "$NATIVE_TEST_RESULT" == success && "$REFERENCE_TEST_RESULT" == success ]]; then
+            if [[ "$ODE_EXPECTED" == true && ( "$ODE_TEST_RESULT" != success || "$ODE_COMPLETED" != true ) ]]; then
+              echo "Selected Apache ODE comparison did not pass (result: $ODE_TEST_RESULT)" >&2
+              exit 1
+            fi
             if [[ "$ODE_EXPECTED" == true ]]; then echo 'completed=true' >> "$GITHUB_OUTPUT"; fi
           else
-            echo "Native tests did not pass (result: $NATIVE_TEST_RESULT)" >&2
+            echo "Native test matrix did not pass (build=$NATIVE_BUILD_RESULT ctest=$NATIVE_TEST_RESULT reference=$REFERENCE_TEST_RESULT ODE=$ODE_TEST_RESULT)" >&2
             exit 1
           fi
 
