@@ -381,6 +381,30 @@ test('W8.8 typed BPMN scalars survive bpmn-moddle round-trip with the same indep
     }
   });
 
+test('W8.8 shared Signal Event Definition references survive interchange and keep the independent trace',
+  { timeout: 20000 }, async () => {
+    const fixture = join(fixtures, 'signal-throw.bpmn');
+    const source = await readFile(fixture, 'utf8');
+    const moddle = new BpmnModdle();
+    const imported = await moddle.fromXML(source);
+    assert.deepEqual(imported.warnings, []);
+    const exported = await moddle.toXML(imported.rootElement, { format: true });
+    assert.deepEqual(exported.warnings, []);
+    assert.match(exported.xml, /signalEventDefinition[^>]*id="SignalDefinition_Notice"[^>]*signalRef="notice"/);
+    assert.equal((exported.xml.match(/eventDefinitionRef>SignalDefinition_Notice</g) ?? []).length, 4);
+    const reopened = await moddle.fromXML(exported.xml);
+    assert.deepEqual(reopened.warnings, []);
+    const directory = await mkdtemp(join(tmpdir(), 'raftdb-w8-shared-signal-'));
+    try {
+      const roundTripPath = join(directory, 'signal-throw.bpmn');
+      await writeFile(roundTripPath, exported.xml, 'utf8');
+      const scenario = scenarios.find(({ model }) => model === 'signal-throw');
+      await compareScenario(scenario, { fixturePath: roundTripPath, referenceSource: exported.xml });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
 test('W8.8 escalation declarations survive bpmn-moddle interchange and retain the independent trace',
   { timeout: 20000 }, async () => {
     const fixture = join(fixtures, 'escalation-boundary-noninterrupt.bpmn');
