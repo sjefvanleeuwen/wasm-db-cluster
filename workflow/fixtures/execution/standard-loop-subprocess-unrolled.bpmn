@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  id="subprocessLoopReferenceDefinitions" targetNamespace="urn:raftdb:subprocess-loop-reference">
+  <bpmn:process id="standardLoopSubprocessReference" isExecutable="true">
+    <bpmn:startEvent id="start"/>
+    <bpmn:subProcess id="reviewCycle1">
+      <bpmn:startEvent id="cycleStart1"/>
+      <bpmn:userTask id="review1"/>
+      <bpmn:endEvent id="cycleEnd1"/>
+      <bpmn:sequenceFlow id="reviewInside1" sourceRef="cycleStart1" targetRef="review1"/>
+      <bpmn:sequenceFlow id="finishInside1" sourceRef="review1" targetRef="cycleEnd1"/>
+    </bpmn:subProcess>
+    <bpmn:subProcess id="reviewCycle2">
+      <bpmn:startEvent id="cycleStart2"/>
+      <bpmn:userTask id="review2"/>
+      <bpmn:endEvent id="cycleEnd2"/>
+      <bpmn:sequenceFlow id="reviewInside2" sourceRef="cycleStart2" targetRef="review2"/>
+      <bpmn:sequenceFlow id="finishInside2" sourceRef="review2" targetRef="cycleEnd2"/>
+    </bpmn:subProcess>
+    <bpmn:subProcess id="reviewCycle3">
+      <bpmn:startEvent id="cycleStart3"/>
+      <bpmn:userTask id="review3"/>
+      <bpmn:endEvent id="cycleEnd3"/>
+      <bpmn:sequenceFlow id="reviewInside3" sourceRef="cycleStart3" targetRef="review3"/>
+      <bpmn:sequenceFlow id="finishInside3" sourceRef="review3" targetRef="cycleEnd3"/>
+    </bpmn:subProcess>
+    <bpmn:endEvent id="finished"/>
+    <bpmn:sequenceFlow id="toReviewCycle" sourceRef="start" targetRef="reviewCycle1"/>
+    <bpmn:sequenceFlow id="betweenCycles2" sourceRef="reviewCycle1" targetRef="reviewCycle2"/>
+    <bpmn:sequenceFlow id="betweenCycles3" sourceRef="reviewCycle2" targetRef="reviewCycle3"/>
+    <bpmn:sequenceFlow id="complete" sourceRef="reviewCycle3" targetRef="finished"/>
+  </bpmn:process>
+</bpmn:definitions>
