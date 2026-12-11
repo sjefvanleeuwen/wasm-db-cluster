@@ -1379,10 +1379,8 @@ def verify_dated_event_pick(endpoint, management, traffic, log, *, deadline):
               if (event, name) == ('ActivityExecStartEvent', 'waitForNotice')]
     assert len(owners) == 1, events
     owner = owners[0]
-    starts = [index for index, (event, name, case) in enumerate(events)
-              if case == owner and event == 'ActivityExecStartEvent']
-    assert ('ActivityExecStartEvent', 'expired', owner) in events
-    assert ('ActivityExecEndEvent', 'expired', owner) in events
+    assert events.count(('ActivityExecStartEvent', 'expired', owner)) == 1, events
+    assert events.count(('ActivityExecEndEvent', 'expired', owner)) == 1, events
     assert not any(event == 'ActivityExecStartEvent' and name in ('expiredLater', 'complete') and case == owner
                    for event, name, case in events), events
     assert len([1 for event, name, case in events
