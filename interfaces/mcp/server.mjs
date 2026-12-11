@@ -26,8 +26,11 @@ const argsWorkflowState = z.object({ tenant: stableId, instance: stableId, ...po
 const workflowSignal = z.strictObject({ kind: z.literal('signal'), event: stableId });
 const workflowAdvance = z.strictObject({
   kind: z.literal('advance'), operation: z.literal('decision-table-exact-match-v1'),
-  input: stableId,
-  value: z.strictObject({ entity: stableId }),
+  input: stableId, literalAllowed: z.literal(true).optional(),
+  value: z.union([
+    z.strictObject({ entity: stableId }),
+    z.strictObject({ literal: z.string().min(1).refine(value => Buffer.byteLength(value) <= 256) }),
+  ]),
 });
 const argsWorkflowActionProposal = z.strictObject({
   tenant: stableId, instance: stableId, delegate: stableId, expected: revisionType.positive(),
@@ -205,7 +208,7 @@ export function createMcpServer(createExecutor) {
     conflict: 'Conflicting workflow action',
     unavailable: 'Invalid or unavailable workflow action',
   };
-  writeTool('propose_workflow_action', 'Propose a named signal or one registered exact-match decision for a delegate against the exact task revision and token.',
+  writeTool('propose_workflow_action', 'Propose a named signal or registered exact-match decision using an entity reference or binding-opted-in literal for a delegate at the exact task revision and token.',
     argsWorkflowActionProposal, 'workflowActionPropose', false, actionErrors);
   writeTool('review_workflow_action', 'Approve or reject a workflow action proposal as an independent reviewer.',
     argsWorkflowActionReview, 'workflowActionReview', false, actionErrors);
