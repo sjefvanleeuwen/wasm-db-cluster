@@ -302,7 +302,7 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         'op': 'workflowMigrationPreview', 'tenant': 'A', 'instance': case['instance'],
         'definition': graph['id'], 'fromVersion': 'v1', 'toVersion': 'v2',
         'expectedInstanceRevision': migration_state['state']['instanceRevision'],
-        'expectedDataRevision': migration_state['asOfRevision'],
+        'expectedDataRevision': migration_state['state']['dataRevision'],
         'steps': {step: rename.get(step, step) for step in steps[1:]}
     }
     request({**migration_args, 'toVersion': 'v1'}, status=400)
@@ -313,7 +313,10 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert migration_preview['activeStep'] == steps[1]
     assert migration_preview['targetActiveStep'] == renamed_active_step
     assert migration_preview['checkpoint']['instanceRevision'] == migration_state['state']['instanceRevision']
-    assert migration_preview['checkpoint']['dataRevision'] == migration_state['asOfRevision']
+    assert migration_preview['checkpoint']['dataRevision'] == migration_state['state']['dataRevision']
+    same_state_preview = request(migration_args)
+    assert same_state_preview['ready'] is True
+    assert same_state_preview['checkpoint']['dataRevision'] == migration_state['state']['dataRevision']
     duplicate_targets = dict(migration_args['steps'])
     duplicate_targets[steps[2]] = duplicate_targets[steps[1]]
     request({**migration_args, 'steps': duplicate_targets}, status=400)
@@ -409,13 +412,19 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         'op': 'workflowMigrationPreview', 'tenant': 'A', 'instance': boundary_case['instance'],
         'definition': 'MigrationBoundary', 'fromVersion': 'v1', 'toVersion': 'v2',
         'expectedInstanceRevision': boundary_state['state']['instanceRevision'],
-        'expectedDataRevision': boundary_state['asOfRevision'],
+        'expectedDataRevision': boundary_state['state']['dataRevision'],
         'steps': {step: step for step in boundary_steps}
     }
     boundary_preview = request(boundary_args)
     assert boundary_preview['ready'] is True and len(boundary_preview['steps']) == 24, boundary_preview
     over_edge_preview = request({**boundary_args, 'toVersion': 'v3'})
     assert over_edge_preview['ready'] is False and over_edge_preview['code'] == 'incompatible-workflow-mapping', over_edge_preview
+    boundary_event = next(iter(boundary_graph['steps'][boundary_steps[0]]))
+    request({'op': 'workflowSignal', **boundary_case, 'at': 301, 'event': boundary_event,
+             'expected': boundary_state['state']['instanceRevision'], 'ik': 'migration-boundary-advance'})
+    stale_boundary = request(boundary_args)
+    assert stale_boundary == {'kind': 'workflow-migration-preview', 'ready': False,
+                              'code': 'stale-case-checkpoint'}, stale_boundary
     # Reverse ontology impact reaches the exact immutable task binding and the
     # active case that is waiting at that step, under one committed read fence.
     property_impact = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'procurement',
