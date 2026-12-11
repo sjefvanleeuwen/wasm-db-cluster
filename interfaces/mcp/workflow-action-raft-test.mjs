@@ -79,7 +79,14 @@ try {
       risk: 'ontology-property', reviewStatus: 'caller',
     });
     assert.equal(after.state.decision.inputSource, 'mixed');
-    console.log('PASS: HTTPS/MCP multi-input action independently authorizes entity and reviewed literal inputs');
+    const preview = await action(delegate, 'preview_decision', {
+      instance, caseRevision: after.state.instanceRevision, revision: receipt.revision,
+      selectedRevision: after.state.decision.inputEvidence.risk.selectedRevision,
+    });
+    assert.equal(preview.kind, 'counterfactual-preview');
+    assert.deepEqual(preview.preview.inputs, { risk: 'high', reviewStatus: 'manual' });
+    assert.deepEqual(Object.keys(preview.preview.inputEvidence), ['risk']);
+    console.log('PASS: HTTPS/MCP mixed-source preview preserves the caller literal without reading its denied property');
   } else if (process.env.RAFTDB_ACTION_LITERAL_ONLY === '1') {
     const instance = process.env.RAFTDB_ACTION_DECISION_LITERAL_INSTANCE;
     assert.ok(instance, 'literal-only decision fixture instance');
