@@ -448,12 +448,12 @@ static J mutation_body(Db& db,J input){
 
 static void validate_lookup(const J& input){
  if(input.at("op")=="workflowMigrationPreview"){
-  require(input.size()==10,"Invalid workflow migration preview");
+  require(input.size()==9,"Invalid workflow migration preview");
   for(const char* item:{"tenant","instance","definition","fromVersion","toVersion"})sec_name(input.at(item));
   const auto& ir=input.at("expectedInstanceRevision");const auto& dr=input.at("expectedDataRevision");
   require(ir.is_number_integer()&&ir.get<double>()>=1&&ir.get<double>()<=SAFE,"Invalid workflow case revision");
   require(dr.is_number_integer()&&dr.get<double>()>=0&&dr.get<double>()<=SAFE,"Invalid workflow data revision");
-  native_query::instant(input.at("at"));
+  require(input.at("fromVersion")!=input.at("toVersion"),"Migration requires different workflow versions");
   const auto& steps=input.at("steps");
   require(steps.is_object()&&!steps.empty()&&steps.size()<=24,"Invalid workflow step mapping");
   std::set<std::string> targets;
@@ -787,11 +787,11 @@ static const J* migration_task(const J& model,const std::string& step){
  }
  return found;
 }
-static J migration_preview(Db& db,const J& query,const native_domain::Policy& policy,I data_revision,I fence){
+static J migration_preview(Db& db,const J& query,const native_domain::Policy& policy,I data_revision,I fence,I at){
  try{
   const auto tenant=query.at("tenant").get<std::string>();
   if(!policy.tenant_is(tenant))return nullptr;
-  const auto state=case_state(db,query,data_revision,native_query::instant(query.at("at")));
+  const auto state=case_state(db,query,data_revision,at);
   if(state.is_null())return nullptr;
   const auto visible=policy.read("WorkflowCase",state,false);
   if(!migration_visible_case(visible))return nullptr;
