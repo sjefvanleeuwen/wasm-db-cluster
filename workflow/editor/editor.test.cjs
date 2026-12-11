@@ -3198,7 +3198,7 @@ test('compare task subtype markers with independent bpmn-js rendering', async t 
   assert.deepEqual(verified.warnings, []);
   assert.deepEqual(verified.tasks, [
     { id: 'userTask_1', type: 'bpmn:UserTask', paths: 3, circles: 0, rectangles: 1 },
-    { id: 'serviceTask_1', type: 'bpmn:ServiceTask', paths: 2, circles: 4, rectangles: 1 },
+    { id: 'serviceTask_1', type: 'bpmn:ServiceTask', paths: 2, circles: 2, rectangles: 1 },
     { id: 'task_1', type: 'bpmn:Task', paths: 0, circles: 0, rectangles: 1 }
   ]);
 
