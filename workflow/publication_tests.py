@@ -1211,7 +1211,24 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert stale_boundary == {'kind': 'workflow-migration-preview', 'ready': False,
                               'code': 'stale-case-checkpoint'}, stale_boundary
 
-    print('PASS: large immutable BPMN publication, exact source and graph, minority retry and snapshot recovery')
+    # Retry a bound decision after its original leader has crashed. The committed
+    # idempotency receipt must survive leader replacement without a second event.
+    decision_leader = leader()
+    assert decision_leader is not None
+    stop(decision_leader)
+    replacement = until(leader)
+    assert replacement != decision_leader
+    recovered_receipt = request(loop_second_command)
+    assert recovered_receipt == loop_second
+    recovered_state = request({'op': 'workflowState', 'tenant': 'A',
+                               'instance': loop_scope['instance']})['state']
+    assert recovered_state['state'] == 'Review' and recovered_state['instanceRevision'] == 5
+    recovered_explanation = request({'op': 'workflowDecisionExplain', 'tenant': 'A',
+        'instance': loop_scope['instance'], 'caseRevision': recovered_state['instanceRevision'],
+        'revision': loop_second['revision']})
+    assert recovered_explanation['recorded']['activityOccurrenceId'] == 'A/risk-order-loop:5'
+
+    print('PASS: immutable BPMN publication, bound decision occurrence identity, same-key retry after leader loss, and receipt recovery')
 
 
 if __name__ == '__main__':
