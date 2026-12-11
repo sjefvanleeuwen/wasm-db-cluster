@@ -274,6 +274,62 @@ def check_standard_loop(mapper, fixture, work):
     return source, artifact, post_source, limited_artifact
 
 
+def check_multi_instance(mapper, source, work):
+    model = source.read_text(encoding='utf-8')
+    pattern = r'<bpmn:standardLoopCharacteristics\\b[^>]*>.*?</bpmn:standardLoopCharacteristics>'
+    loop, count = re.subn(pattern,
+        '<bpmn:multiInstanceLoopCharacteristics isSequential="true">'
+        '<bpmn:loopCardinality xsi:type="bpmn:tFormalExpression">3</bpmn:loopCardinality>'
+        '</bpmn:multiInstanceLoopCharacteristics>', model, count=1, flags=re.S)
+    assert count == 1
+    directory = work / 'sequential-multi-instance'
+    directory.mkdir()
+    model_source = directory / 'intake.bpmn'
+    model_source.write_text(loop, encoding='utf-8')
+    shutil.copyfile(source.parent / 'contract.wsdl', directory / 'contract.wsdl')
+    mapped = convert(mapper, model_source)
+    process = ET.fromstring(mapped)
+    for_each = process.find(f'.//{BPEL}forEach')
+    assert for_each is not None
+    assert for_each.get('parallel') == 'no'
+    assert for_each.get('counterName') == 'finalizeInstanceCounter'
+    assert for_each.findtext(BPEL + 'startCounterValue') == '1'
+    assert for_each.findtext(BPEL + 'finalCounterValue') == '3'
+    assert for_each.find(f'.//{BPEL}invoke').get('name') == 'finalize'
+    assert process.find(f'{BPEL}variables/{BPEL}variable[@name="finalizeInstanceCounter"]') is None
+
+    zero_model = loop.replace('>3</bpmn:loopCardinality>', '>0</bpmn:loopCardinality>')
+    zero_source = directory / 'zero.bpmn'
+    zero_source.write_text(zero_model, encoding='utf-8')
+    zero_mapped = ET.fromstring(convert(mapper, zero_source))
+    assert zero_mapped.find(f'.//{BPEL}forEach') is None
+    assert zero_mapped.find(f'.//{BPEL}empty[@name="finalize"]') is not None
+
+    invalid = [
+        (loop.replace('isSequential="true"', 'isSequential="false"'),
+         'Only explicitly sequential multi-instance activities are supported'),
+        (loop.replace('>3</bpmn:loopCardinality>', '>$count</bpmn:loopCardinality>'),
+         'Expected a non-negative literal loopCardinality no greater than 1000'),
+        (loop.replace('>3</bpmn:loopCardinality>', '>1001</bpmn:loopCardinality>'),
+         'Expected a non-negative literal loopCardinality no greater than 1000'),
+        (loop.replace('</bpmn:multiInstanceLoopCharacteristics>',
+                      '<bpmn:completionCondition>true()</bpmn:completionCondition></bpmn:multiInstanceLoopCharacteristics>'),
+         'Unsupported content in multiInstanceLoopCharacteristics'),
+        (loop.replace(' loopMaximum="3"', ''),
+         'Standard Loop and Multi-Instance characteristics cannot be combined'),
+    ]
+    combined = loop.replace('</bpmn:multiInstanceLoopCharacteristics>',
+                            '</bpmn:multiInstanceLoopCharacteristics><bpmn:standardLoopCharacteristics>')
+    combined = combined.replace('</bpmn:standardLoopCharacteristics>',
+                                '<bpmn:loopCondition>true()</bpmn:loopCondition></bpmn:standardLoopCharacteristics>')
+    invalid[-1] = (combined, 'Standard Loop and Multi-Instance characteristics cannot be combined')
+    reject_models(mapper, directory, invalid)
+    artifact = directory / 'intake.bpel'
+    artifact.write_bytes(mapped)
+    print('PASS: sequential BPMN Multi-Instance maps to schema-valid BPEL forEach with zero-cardinality skip and refusals')
+    return model_source, artifact
+
+
 def check_timers(mapper, fixture, work):
     model = (fixture / 'intake.bpmn').read_text(encoding='utf-8')
     model = model.replace('xmlns:tns=', 'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:tns=', 1)
