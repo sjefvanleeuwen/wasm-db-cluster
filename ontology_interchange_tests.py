@@ -3,6 +3,7 @@
 import json
 
 
+RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
 OWL = "http://www.w3.org/2002/07/owl#"
 RDFS = "http://www.w3.org/2000/01/rdf-schema#"
 SH = "http://www.w3.org/ns/shacl#"
@@ -247,6 +248,7 @@ def verify_interchange(api, token, leader, until, call, start, stop):
     verify_equals(request, write, draft, publish)
     verify_numeric_bounds(request, write, draft, publish)
     verify_property_has_value(request, write, draft, publish)
+    verify_datatype_in(request, write, draft, publish)
     verify_string_lengths(request, write, draft, publish)
     verify_in_constraint(request, write, draft, publish)
 
@@ -1342,6 +1344,182 @@ def verify_property_has_value(request, write, draft, publish):
     assert report(valid, 15)["publicationRevision"] == publication
     print("PASS: typed property sh:hasValue exact datatype parsing, RDF round trip, snapshot and atomic temporal enforcement")
 
+
+
+def verify_datatype_in(request, write, draft, publish):
+    catalog = "datatype-property-in"
+    scope = {"tenant": "A", "catalog": catalog, "version": "v1"}
+    base_values = {
+        BASE + "label": [literal("pending", XSD + "string"), literal("approved", XSD + "string")],
+        BASE + "score": [literal("0.10", XSD + "decimal"), literal("0.20", XSD + "decimal")],
+        BASE + "sequence": [literal("4", XSD + "integer"), literal("9007199254740993", XSD + "integer")],
+    }
+
+    def fixture(values=None):
+        document = property_has_value_fixture()
+        shape_graph = document[1]["@graph"]
+        entries = values or base_values
+        paths = {BASE + "label": "_:label-value", BASE + "score": "_:score-value",
+                 BASE + "sequence": "_:sequence-value"}
+        for property_iri, list_values in entries.items():
+            shape = next(node for node in shape_graph if node.get("@id") == paths[property_iri])
+            shape.pop(SH + "hasValue")
+            head = f"_:in-{property_iri[len(BASE):]}-0"
+            shape[SH + "in"] = [ref(head)]
+            for index, value in enumerate(list_values):
+                cell = f"_:in-{property_iri[len(BASE):]}-{index}"
+                tail = f"_:in-{property_iri[len(BASE):]}-{index + 1}" if index + 1 < len(list_values) else RDF + "nil"
+                shape_graph.append({ "@id": cell, RDF + "first": [value], RDF + "rest": [ref(tail)] })
+        return document
+
+    # Seed legacy data under an unconstrained version, then apply sh:in in v1.
+    legacy_model = property_has_value_fixture(shapes=False)
+    legacy = draft("datatype-in-legacy", "v0", legacy_model, catalog=catalog)
+    assert legacy["supported"]
+    publish("datatype-in-legacy")
+    legacy_schema_draft = "datatype-in-legacy-schema"
+    write("ontologySchemaDraft", tenant="A", catalog=catalog, version="v0",
+          draft=legacy_schema_draft, parts=0)
+    legacy_plan = request({"op": "ontologySchemaPreview", "tenant": "A", "draft": legacy_schema_draft})
+    write("ontologySchemaApply", tenant="A", draft=legacy_schema_draft, base=legacy_plan["base"])
+    legacy_order = legacy_plan["classes"]["order"]
+    legacy_table = legacy_order["relation"]
+    legacy_fields = {prop["id"]: prop["field"] for prop in legacy_order["properties"]}
+
+    def legacy_row(key, label, score, sequence):
+        return {"op": "set", "table": legacy_table, "key": key, "from": 0, "to": 10,
+                "value": {"tenant": "A", legacy_fields["label"]: label,
+                          legacy_fields["score"]: {"$raftdb.scalar/v1": {"type": "decimal", "value": score}},
+                          legacy_fields["sequence"]: {"$raftdb.scalar/v1": {"type": "bigint", "value": sequence}}}}
+
+    for legacy_change in (
+        legacy_row("in-valid", "approved", "0.10", "4"),
+        legacy_row("in-invalid-string", "blocked", "0.10", "4"),
+        legacy_row("in-invalid-decimal-lexical", "approved", "0.100", "4"),
+        legacy_row("in-invalid-integer-value", "approved", "0.10", "5"),
+    ):
+        write("secWrite", changes=[legacy_change])
+
+    malformed_range = dict(base_values)
+    malformed_range[BASE + "sequence"] = [literal("4", XSD + "byte"), literal("9", XSD + "integer")]
+    rejected = draft("datatype-in-range-mismatch", "bad-range", fixture(malformed_range), catalog=catalog)
+    assert not rejected["supported"], "SHACL sh:in must reject literal datatype mismatches"
+
+    noncanonical_integer = dict(base_values)
+    noncanonical_integer[BASE + "sequence"] = [literal("04", XSD + "integer")]
+    rejected = draft("datatype-in-noncanonical-integer", "bad-integer-lexical",
+                     fixture(noncanonical_integer), catalog=catalog)
+    assert not rejected["supported"], "SHACL sh:in must reject integer lexicals the scalar engine cannot preserve"
+
+    tagged_values = dict(base_values)
+    tagged_values[BASE + "label"] = [{"@value": "approved", "@language": "en"}]
+    rejected = draft("datatype-in-language-tag", "bad-language", fixture(tagged_values), catalog=catalog)
+    assert not rejected["supported"], "SHACL datatype-property sh:in must reject language-tagged literals"
+
+    iri_values = dict(base_values)
+    iri_values[BASE + "label"] = [ref(BASE + "approved")]
+    rejected = draft("datatype-in-iri-member", "bad-iri-member", fixture(iri_values), catalog=catalog)
+    assert not rejected["supported"], "SHACL datatype-property sh:in must reject IRI list members"
+
+    preview = draft("datatype-in", "v1", fixture(), catalog=catalog)
+    assert preview["supported"], preview
+    assert len(preview["shapes"]) == 3, preview
+    shapes = {shape["property"]: shape for shape in preview["shapes"]}
+    assert shapes["label"]["allowedValues"] == ["pending", "approved"]
+    assert [typed_values for typed_values in shapes["score"]["allowedValues"]] == [
+        {"$raftdb.scalar/v1": {"type": "decimal", "value": "0.10"}},
+        {"$raftdb.scalar/v1": {"type": "decimal", "value": "0.20"}},
+    ]
+    assert [typed_values for typed_values in shapes["sequence"]["allowedValues"]] == [
+        {"$raftdb.scalar/v1": {"type": "bigint", "value": "4"}},
+        {"$raftdb.scalar/v1": {"type": "bigint", "value": "9007199254740993"}},
+    ]
+    publish("datatype-in")
+
+    exported = request({"op": "ontologyExport", "tenant": "A", "catalog": catalog,
+                        "version": "v1", "format": "nquads-v1"})["document"]
+    roundtrip = draft("datatype-in-roundtrip", "v2", exported, "nquads-v1", catalog=catalog)
+    assert roundtrip == preview
+
+    schema_key = {"tenant": "A", "draft": "datatype-in-schema"}
+    write("ontologySchemaDraft", **{**scope, **schema_key}, parts=0)
+    plan = request({"op": "ontologySchemaPreview", **schema_key})
+    applied = write("ontologySchemaApply", **schema_key, base=plan["base"])
+    order = plan["classes"]["order"]
+    table = order["relation"]
+    fields = {prop["id"]: prop["field"] for prop in order["properties"]}
+
+    def scalar(kind, value):
+        return {"$raftdb.scalar/v1": {"type": kind, "value": value}}
+
+    def row(key, label=None, score=None, sequence=None, start=0, end=10):
+        value = {"tenant": "A"}
+        if label is not None:
+            value[fields["label"]] = label
+        if score is not None:
+            value[fields["score"]] = scalar("decimal", score)
+        if sequence is not None:
+            value[fields["sequence"]] = scalar("bigint", sequence)
+        return {"op": "set", "table": table, "key": key, "from": start, "to": end, "value": value}
+
+    assert table == legacy_table and fields == legacy_fields
+    recorded = write("secWrite", changes=[
+        row("in-post-activation-valid", "approved", "0.10", "4"),
+    ])["revision"]
+
+    legacy_snapshot = request({"op": "ontologyValidateSnapshot", "tenant": "A", "catalog": catalog,
+                               "version": "v0", "revision": recorded, "at": 5, "facts": "asserted"})
+    assert legacy_snapshot["conforms"]
+
+    def report(revision, at):
+        return request({"op": "ontologyValidateSnapshot", "tenant": "A", "catalog": catalog,
+                        "version": "v1", "revision": revision, "at": at, "facts": "asserted"})
+
+    invalid = report(recorded, 5)
+    assert not invalid["conforms"] and len(invalid["results"]) == 3
+    issues = {issue["property"]: issue for issue in invalid["results"]}
+    assert set(issues) == {"label", "score", "sequence"}
+    assert issues["label"]["component"] == SH + "InConstraintComponent"
+    assert issues["score"]["component"] == SH + "InConstraintComponent"
+    assert issues["score"]["value"] == scalar("decimal", "0.100")
+    assert issues["score"]["in"][0] == scalar("decimal", "0.10")
+    assert issues["sequence"]["component"] == SH + "InConstraintComponent"
+    assert issues["sequence"]["value"] == scalar("bigint", "5")
+    assert issues["sequence"]["in"][0] == scalar("bigint", "4")
+    assert report(recorded, 10)["conforms"]
+
+    graph = {"tenant": "A", "catalog": catalog, "version": "v1",
+             "schemaRevision": applied["schemaRevision"], "dataRevision": recorded,
+             "from": 10, "to": 20}
+    valid = write("ontologyGraphWrite", **graph, edits=[
+        ["create", "order", "in-graph-valid", {
+            "label": "approved", "score": scalar("decimal", "0.10"), "sequence": scalar("bigint", "4")
+        }]
+    ])["revision"]
+    assert report(valid, 15)["conforms"] and not report(valid, 5)["conforms"]
+
+    # Keep one atomic command below the 512-byte Raft payload ceiling. The
+    # list violation needs only label; typed numeric write paths are checked below.
+    rejected_batch = write("ontologyGraphWrite", 409, **{**graph, "dataRevision": valid, "from": 20, "to": 30},
+        edits=[
+            ["create", "order", "in-batch-good", {"label": "pending"}],
+            ["create", "order", "in-batch-invalid-string", {"label": "blocked"}],
+        ])
+    assert rejected_batch["outcome"] == "rejected: ontology graph constraint"
+    for key in ("in-batch-good", "in-batch-invalid-string"):
+        assert request({"op": "query", "at": 25, "plan": {"op": "scan", "table": table, "key": key}})["rows"] == []
+    assert report(valid, 25)["conforms"]
+
+    for key, field, kind, value in (
+        ("in-invalid-decimal-write", "score", "decimal", "0.30"),
+        ("in-invalid-integer-write", "sequence", "bigint", "5"),
+    ):
+        rejected_typed = write("ontologyGraphWrite", 409,
+            **{**graph, "dataRevision": valid, "from": 30, "to": 40},
+            edits=[["create", "order", key, {field: scalar(kind, value)}]])
+        assert rejected_typed["outcome"] == "rejected: ontology graph constraint"
+        assert request({"op": "query", "at": 35, "plan": {"op": "scan", "table": table, "key": key}})["rows"] == []
+    print("PASS: typed datatype-property sh:in exact RDF terms, lexical preservation, RDF round trip, snapshots and atomic writes")
 
 def verify_numeric_bounds(request, write, draft, publish):
     scope = {"tenant": "A", "catalog": "numeric-bounds", "version": "v1"}
