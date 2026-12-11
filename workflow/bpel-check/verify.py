@@ -1978,7 +1978,7 @@ def verify_ode(archive, catalina, fixture, artifact, work, cases, final_delay=0,
             payload, = list(envelope.find(f'{{{SOAP}}}Body'))
             action = self.headers.get('SOAPAction', '').strip('"')
             content = tuple((child.tag, child.text) for child in payload) if bindings else payload.text
-            traffic.put((self.path, action, payload.tag, content, time.monotonic()))
+            traffic.put(('/audit', action, payload.tag, content, time.monotonic()))
             output = b''
             if service and action == 'urn:raftdb:bpel:enrich':
                 output = (f'<s:Envelope xmlns:s="{SOAP}"><s:Body><m:EnrichedOrder xmlns:m="{CONTRACT}">'
