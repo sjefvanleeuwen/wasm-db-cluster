@@ -27,6 +27,8 @@ const scenarios = [
     ] },
   { name: 'sequential multi-instance task executes its literal cardinality in order', model: 'multi-instance-sequential',
     actions: [1, 2, 3].map((iterationResult) => ({ node: 'review', output: { iterationResult } })) },
+  { name: 'sequential multi-instance completion condition stops after two committed tasks', model: 'multi-instance-completion-condition',
+    actions: [1, 2].map((iterationResult) => ({ node: 'review', output: { iterationResult } })) },
   { name: 'standard loop repeats an embedded subprocess three times in order', model: 'standard-loop-subprocess',
     actions: [1, 2, 3].map(() => ({ node: 'review' })) },
   { name: 'sequential multi-instance subprocess starts one nested work item at a time', model: 'multi-instance-subprocess',
@@ -111,7 +113,8 @@ function variableArguments(values = {}) {
 
 async function* native(scenario) {
   const { model, inputs, actions } = scenario;
-  const nativeModel = model === 'multi-instance-subprocess' ? 'multi-instance-sequential-subprocess' : model;
+  const nativeModel = model === 'multi-instance-subprocess' ? 'multi-instance-sequential-subprocess'
+    : model === 'multi-instance-completion-condition' ? 'multi-instance-completion-condition' : model;
   const [command, ...prefix] = executable;
   const path = `${nativeFixtures.replace(/[\\/]$/, '')}/${nativeModel}.bpmn`;
   const child = spawn(command, [...prefix, path, 'reference-v1', ...variableArguments(inputs)], {
@@ -156,6 +159,7 @@ async function* native(scenario) {
 async function* reference({ model, inputs, actions }) {
   const referenceModel = model === 'standard-loop' ? 'standard-loop-unrolled'
     : model === 'multi-instance-sequential' ? 'multi-instance-sequential-unrolled'
+    : model === 'multi-instance-completion-condition' ? 'multi-instance-completion-condition-unrolled'
     : (model === 'standard-loop-subprocess' || model === 'multi-instance-subprocess') ? 'standard-loop-subprocess-unrolled' : model;
   const source = await readFile(join(fixtures, `${referenceModel}.bpmn`), 'utf8');
   const engine = new Engine(['timer', 'boundary', 'boundary-receive', 'subprocess', 'terminate-process', 'standard-loop-subprocess', 'multi-instance-subprocess'].includes(model)
@@ -184,7 +188,7 @@ async function* reference({ model, inputs, actions }) {
   }
   const referenceId = (id) => {
     if (model === 'standard-loop' && /^review/.test(id)) return 'review';
-    if (model === 'multi-instance-sequential' && /^review/.test(id)) return 'review';
+    if ((model === 'multi-instance-sequential' || model === 'multi-instance-completion-condition') && /^review/.test(id)) return 'review';
     if (model === 'standard-loop-subprocess' || model === 'multi-instance-subprocess') {
       if (/^reviewCycle[123]$/.test(id)) return 'reviewCycle';
       if (/^review[123]$/.test(id)) return 'review';
@@ -197,7 +201,7 @@ async function* reference({ model, inputs, actions }) {
   };
   const snapshot = () => ({
     events: events.splice(0).filter(([type, id]) => {
-      if (model === 'multi-instance-sequential' && type === 'flow.take' && /^betweenInstances/.test(id)) return false;
+      if ((model === 'multi-instance-sequential' || model === 'multi-instance-completion-condition') && type === 'flow.take' && /^betweenInstances/.test(id)) return false;
       if ((model === 'standard-loop-subprocess' || model === 'multi-instance-subprocess') && type === 'flow.take' && /^betweenCycles/.test(id)) return false;
       return true;
     }).map(([type, id]) => [type, referenceId(id)]).sort(),
@@ -215,8 +219,8 @@ async function* reference({ model, inputs, actions }) {
     for (const action of actions) {
       const referenceNode = model === 'standard-loop'
         ? (standardLoopIteration++ === 0 ? 'reviewFirst' : 'reviewSecond')
-         : model === 'multi-instance-sequential'
-          ? ['reviewFirst', 'reviewSecond', 'reviewThird'][sequentialMultiInstanceIteration++]
+         : (model === 'multi-instance-sequential' || model === 'multi-instance-completion-condition')
+          ? (model === 'multi-instance-completion-condition' ? ['reviewFirst', 'reviewSecond'] : ['reviewFirst', 'reviewSecond', 'reviewThird'])[sequentialMultiInstanceIteration++]
           : (model === 'standard-loop-subprocess' || model === 'multi-instance-subprocess')
             ? ['review1', 'review2', 'review3'][subprocessLoopIteration++]
             : action.node;
@@ -251,7 +255,7 @@ for (const scenario of scenarios) {
     for await (const step of native(scenario)) {
       const timerNodes = new Set(step.work.filter(({ due }) => due !== undefined).map(({ element }) => element));
       const eventTypes = scenario.model === 'standard-loop' ? new Set(['activity.wait','activity.end']) : monitored;
-      if (scenario.model === 'multi-instance-sequential') {
+      if (scenario.model === 'multi-instance-sequential' || scenario.model === 'multi-instance-completion-condition') {
         const taskLifecycle = step.trace.filter(({ type, element }) =>
           (type === 'activity.wait' || type === 'activity.end') && element === 'review').map(({ type }) => type).sort();
         const expectedLifecycle = count === 0 ? ['activity.wait']
