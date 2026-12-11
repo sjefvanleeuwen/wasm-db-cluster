@@ -23,6 +23,7 @@ constexpr std::size_t max_nested_values = 1024;
 constexpr std::uint64_t max_loop_iterations = 1000000;
 constexpr std::size_t process_scope = max_nodes, max_scope_depth = 16;
 constexpr std::size_t max_dispatches = 4096;
+constexpr std::size_t max_call_targets = 8;
 
 enum class Kind { start, end, task, work, subprocess, call, catch_event, boundary, receive, signal_throw, choreography_task,
                   exclusive, parallel, inclusive, event_based, complex };
@@ -751,8 +752,8 @@ void load_scope(Process& model, xmlNode* element, std::size_t container, std::si
      reject(child,"Call Activity to a global task requires a separate execution profile");
     reject(child,"calledElement must resolve to a local executable process");
    }
-   if (called_processes.size() >= 2 || !called_processes.insert(target_id).second)
-    reject(child,"the execution profile supports one non-recursive local process Call Activity");
+   if (called_processes.size() >= max_call_targets + 1 || !called_processes.insert(target_id).second)
+    reject(child,"the execution profile supports up to eight distinct local process Call Activity targets; repeated targets and recursion are unsupported");
    const auto executable = attr(target->second,"isExecutable");
    if (executable != "true" && executable != "1")
     reject(child,"called process must declare isExecutable=true");
@@ -846,7 +847,7 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
  load_scope(result,process,process_scope,0,nodes,flows,aliases,subscription,
             process_definitions,global_task_ids,called_processes);
  if (!choreography && process_definitions.size() != called_processes.size())
-  reject(definitions,"only the entry process and its single called process are supported");
+  reject(definitions,"the execution profile requires the entry process and up to eight uniquely called local processes");
  if (choreography && !process_definitions.empty())
   reject(definitions,"standalone choreography cannot contain executable process definitions");
  if (result.data_refs.size()+aliases.size() > max_nodes)
