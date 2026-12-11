@@ -233,6 +233,11 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     malformed_report = candidate(malformed_bpmn, 'malformed-bpmn-draft', deploy_status=None)
     assert not malformed_report['ready'] and 'malformed-bpmn' in {
         item['code'] for item in malformed_report['diagnostics']}, malformed_report
+    wrong_property_type = json.loads(json.dumps(manifest))
+    wrong_property_type['bindings']['tasks'][0]['inputs']['orderTotal']['type'] = 'string'
+    wrong_type_report = candidate(wrong_property_type, 'property-type-mismatch-draft', deploy_status=None)
+    assert not wrong_type_report['ready'] and 'property-type-mismatch' in {
+        item['code'] for item in wrong_type_report['diagnostics']}, wrong_type_report
     rejected_binding('missing-task', lambda bindings: bindings['tasks'][0].update(element='unknown-task'),
                      'task-reference-unresolved')
     rejected_binding('missing-rule', lambda bindings: bindings['tasks'][0].update(rule='unknown-rule'),
