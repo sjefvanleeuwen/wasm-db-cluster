@@ -767,6 +767,7 @@ static Model compile(const Dataset& data){
     const auto* allowed_values=shape_parameter(graph,property_shape,iri(shacl,"in"),field->graph);
     const auto* equals_property=shape_parameter(graph,property_shape,iri(shacl,"equals"),field->graph);
     const auto* less_than_property=shape_parameter(graph,property_shape,iri(shacl,"lessThan"),field->graph);
+    const auto* less_than_or_equals_property=shape_parameter(graph,property_shape,iri(shacl,"lessThanOrEquals"),field->graph);
     const bool numeric_type=property_type=="decimal"||property_type=="bigint";
     std::string expected_datatype=property_type=="string"?iri(xsd,"string"):
                                   property_type=="decimal"?iri(xsd,"decimal"):
@@ -817,6 +818,19 @@ static Model compile(const Dataset& data){
              "SHACL datatype-property sh:lessThan properties must have the same numeric XSD datatype");
      shape["lessThanProperty"]=other_id;
     }
+    if(less_than_or_equals_property){
+     require(!less_than_or_equals_property->literal&&numeric_type,
+             "SHACL datatype-property sh:lessThanOrEquals supports adopted xsd:decimal or xsd:integer properties");
+     const auto term=term_id(less_than_or_equals_property->object,false);
+     require(properties.count(term)!=0,
+             "SHACL datatype-property sh:lessThanOrEquals must name an adopted datatype property");
+     const auto other_id=properties.at(term);
+     require(property_classes.at(other_id)==focus_class,
+             "SHACL datatype-property sh:lessThanOrEquals must share the focus class");
+     require(property_types.at(other_id)==property_type,
+             "SHACL datatype-property sh:lessThanOrEquals properties must have the same numeric XSD datatype");
+     shape["lessThanOrEqualsProperty"]=other_id;
+    }
     if(min_length||max_length)
      require(property_type=="string"&&!minimum&&!maximum,
              "SHACL string length bounds require an xsd:string property and no numeric bounds");
@@ -826,7 +840,7 @@ static Model compile(const Dataset& data){
     else{
      require(numeric_type,"SHACL datatype supports only xsd:string, xsd:decimal or xsd:integer properties");
      require(minimum||maximum||required||declared_datatype||allowed_values||equals_property||less_than_property,
-             "SHACL numeric property requires datatype, hasValue, sh:in, sh:equals, sh:lessThan or inclusive numeric bounds");
+             "SHACL numeric property requires datatype, hasValue, sh:in, sh:equals, sh:lessThan, sh:lessThanOrEquals or inclusive numeric bounds");
     }
     require(graph.values(property_shape,iri(shacl,"class")).empty()&&
             graph.values(property_shape,iri(shacl,"minCount")).empty()&&
@@ -835,7 +849,7 @@ static Model compile(const Dataset& data){
             graph.values(property_shape,iri(shacl,"qualifiedValueShape")).empty()&&
             graph.values(property_shape,iri(shacl,"qualifiedMinCount")).empty()&&
             graph.values(property_shape,iri(shacl,"qualifiedMaxCount")).empty(),
-            "SHACL datatype property profile supports exact datatype, hasValue, sh:in, same-range sh:equals/sh:lessThan, inclusive numeric bounds or string length facets");
+            "SHACL datatype property profile supports exact datatype, hasValue, sh:in, same-range sh:equals/sh:lessThan/sh:lessThanOrEquals, inclusive numeric bounds or string length facets");
     if(required){
      require(required->literal&&required->language.empty(),
              "SHACL datatype property hasValue must be a typed literal without a language tag");
