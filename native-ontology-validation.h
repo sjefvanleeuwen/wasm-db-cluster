@@ -171,9 +171,22 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
      results.push_back(std::move(issue));
      continue;
     }
+    const auto add_in_issue=[&](){
+     require(results.size()<4000,"Ontology validation result limit");
+     J issue={{"shape",shape.at("id")},{"shapeIri",shape.at("shapeIri")},{"focus",subject},
+              {"property",shape.at("property")},{"value",row.at(field)},
+              {"component",native_ontology_interchange::iri(native_ontology_interchange::shacl,"InConstraintComponent")},
+              {"severity",shape.value("severity",native_ontology_interchange::iri(native_ontology_interchange::shacl,"Violation"))},
+              {"in",shape.at("allowedValues")}};
+     if(shape.contains("messages"))issue["messages"]=shape.at("messages");
+     results.push_back(std::move(issue));
+    };
     if(shape.at("propertyType")=="string"){
      require(row.at(field).is_string(),"Stored value does not match SHACL string property type");
      if(shape.contains("hasValue")&&row.at(field)!=shape.at("hasValue"))add_has_value_issue();
+     if(shape.contains("allowedValues")&&
+        std::find(shape.at("allowedValues").begin(),shape.at("allowedValues").end(),row.at(field))==shape.at("allowedValues").end())
+      add_in_issue();
      const auto length=native_ontology_interchange::string_codepoints(row.at(field).get_ref<const std::string&>());
      const auto add_length_issue=[&](const char* component,const char* bound){
       require(results.size()<4000,"Ontology validation result limit");
@@ -194,6 +207,9 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
     const auto scalar=typed_values::scalar(row.at(field));
     const auto expected_kind=shape.at("propertyType")=="decimal"?typed_values::Kind::decimal:typed_values::Kind::bigint;
     require(scalar&&scalar.kind==expected_kind,"Stored value does not match SHACL numeric property type");
+    if(shape.contains("allowedValues")&&
+       std::find(shape.at("allowedValues").begin(),shape.at("allowedValues").end(),row.at(field))==shape.at("allowedValues").end())
+     add_in_issue();
     const auto add_issue=[&](const char* component,const char* bound){
      require(results.size()<4000,"Ontology validation result limit");
      J issue={{"shape",shape.at("id")},{"shapeIri",shape.at("shapeIri")},{"focus",subject},
