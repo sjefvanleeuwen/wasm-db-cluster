@@ -8,14 +8,15 @@ import sys
 
 
 ALL = {"native": True, "browser": True, "wasi": True, "ode": True}
-NONE = {"native": False, "browser": False, "wasi": False, "ode": False}
-
-
 def is_editor_file(path: str) -> bool:
     return path.startswith("workflow/editor/") or path in {
         "workflow/browser_smoke.cjs",
         "workflow/browser_smoke.html",
     }
+
+
+def is_execution_fixture(path: str) -> bool:
+    return path.startswith("workflow/fixtures/execution/")
 
 
 def is_extension_test(path: str) -> bool:
@@ -28,8 +29,7 @@ def is_extension_test(path: str) -> bool:
 def is_bpmn_file(path: str) -> bool:
     if path == "workflow/bpmn_message.hpp":
         return True
-    if path.startswith(("workflow/bpel-check/", "workflow/fixtures/bpel/",
-                        "workflow/fixtures/execution/")):
+    if path.startswith(("workflow/bpel-check/", "workflow/fixtures/bpel/")):
         return True
     if not path.startswith("workflow/"):
         return False
@@ -44,6 +44,9 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
 
     if all(is_editor_file(path) for path in paths):
         return {"native": False, "browser": True, "wasi": False, "ode": False}
+
+    if all(is_execution_fixture(path) for path in paths):
+        return {"native": True, "browser": True, "wasi": False, "ode": False}
 
     if all(is_extension_test(path) for path in paths):
         return {
@@ -70,7 +73,7 @@ def changed_paths(event: str, base: str, head: str) -> list[str]:
     if not base or not head or set(base) == {"0"}:
         return []
     result = subprocess.run(
-        ["git", "diff", "--name-only", "-z", base, head],
+        ["git", "diff", "--name-only", "--no-renames", "-z", base, head],
         check=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -91,6 +94,11 @@ def self_test() -> None:
             {"native": True, "browser": False, "wasi": False, "ode": True},
         ),
         (
+            ["workflow/fixtures/execution/call-activity.json"],
+            "pull_request",
+            {"native": True, "browser": True, "wasi": False, "ode": False},
+        ),
+        (
             ["workflow/extension_tests.cpp"],
             "pull_request",
             {"native": True, "browser": True, "wasi": True, "ode": False},
@@ -104,6 +112,11 @@ def self_test() -> None:
             ["workflow/bpmn_message.hpp"],
             "pull_request",
             {"native": True, "browser": False, "wasi": True, "ode": True},
+        ),
+        (
+            ["workflow/native_secured.inc", "workflow/editor/editor.test.cjs"],
+            "pull_request",
+            ALL,
         ),
         (
             ["workflow/editor/editor.test.cjs", "workflow/bpmn_bpel.cpp"],
