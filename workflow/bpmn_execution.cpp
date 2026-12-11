@@ -26,9 +26,9 @@ constexpr std::size_t process_scope = max_nodes, max_scope_depth = 16;
 constexpr std::size_t max_dispatches = 4096;
 constexpr std::size_t max_call_targets = 8;
 
-enum class Kind { start, end, task, work, subprocess, call, catch_event, boundary, receive, signal_throw, choreography_task,
+enum class Kind { start, end, task, work, subprocess, call, catch_event, boundary, receive, signal_throw, escalation_throw, choreography_task,
                   exclusive, parallel, inclusive, event_based, complex };
-enum class Trigger { message, signal };
+enum class Trigger { message, signal, escalation };
 enum class ScalarType { boolean, number, string, decimal, integer, date_time };
 
 struct Binding {
@@ -433,7 +433,9 @@ std::string local_reference(xmlNode* node, const std::string& value) {
 }
 
 std::string trigger_reference(xmlNode* node, const Process& process, Trigger type) {
- const auto id = local_reference(node,attr(node,type == Trigger::message ? "messageRef" : "signalRef"));
+ const char* reference_attribute = type == Trigger::message ? "messageRef" :
+  type == Trigger::signal ? "signalRef" : "escalationRef";
+ const auto id = local_reference(node,attr(node,reference_attribute));
  const auto found = process.triggers.find(id);
  if (found == process.triggers.end() || found->second != type)
   reject(node,"event must reference a local trigger definition of the corresponding type");
@@ -630,12 +632,15 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
    continue;
   }
   if (node.kind == Kind::signal_throw) {
-   if (!node.trigger.empty() || !is(child,"signalEventDefinition"))
-    reject(child,"intermediate throw events support exactly one Signal Event Definition");
+   const bool signal = is(child,"signalEventDefinition");
+   const bool escalation = is(child,"escalationEventDefinition");
+   if (!node.trigger.empty() || (!signal && !escalation))
+    reject(child,"intermediate throw events support exactly one Signal or Escalation Event Definition");
    if (!elements(child).empty() || !attr(child,"operationRef").empty())
-    reject(child,"Signal Event Definitions cannot contain operation bindings or nested metadata");
-   node.trigger_type = Trigger::signal;
-   node.trigger = trigger_reference(child,process,Trigger::signal);
+    reject(child,"Signal and Escalation Event Definitions cannot contain payload or nested metadata");
+   node.trigger_type = signal ? Trigger::signal : Trigger::escalation;
+   node.trigger = trigger_reference(child,process,*node.trigger_type);
+   if (escalation) node.kind = Kind::escalation_throw;
    continue;
   }
   if (catches && node.trigger.empty() && !node.duration &&
@@ -644,10 +649,14 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
    continue;
   }
   if (catches && node.trigger.empty() && !node.duration &&
-      (is(child,"messageEventDefinition") || is(child,"signalEventDefinition"))) {
+      (is(child,"messageEventDefinition") || is(child,"signalEventDefinition") ||
+       is(child,"escalationEventDefinition"))) {
+   if (is(child,"escalationEventDefinition") && node.kind != Kind::boundary)
+    reject(child,"Escalation Catch is supported only as a Boundary Event in this profile");
    if (!elements(child).empty() || !attr(child,"operationRef").empty())
-    reject(child,"only unbound message and signal events are supported");
-   node.trigger_type = is(child,"messageEventDefinition") ? Trigger::message : Trigger::signal;
+    reject(child,"trigger definitions cannot contain payload or nested metadata");
+   node.trigger_type = is(child,"messageEventDefinition") ? Trigger::message :
+    is(child,"signalEventDefinition") ? Trigger::signal : Trigger::escalation;
    node.trigger = trigger_reference(child,process,*node.trigger_type);
    continue;
   }
@@ -676,9 +685,9 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
  for (auto* association : associations)
   map_port(association,process,node,is(association,"dataInputAssociation") ? inputs : outputs);
  if (catches && node.trigger.empty() && !node.duration)
-  reject(element,"declare one in-process message, signal or duration timer catch definition");
+  reject(element,"declare one supported in-process message, signal, escalation boundary or duration timer catch definition");
  if (node.kind == Kind::signal_throw && node.trigger.empty())
-  reject(element,"intermediate Signal Throw Event requires one Signal Event Definition");
+  reject(element,"intermediate throw event requires one supported Signal or Escalation Event Definition");
  if (node.kind == Kind::complex && node.activation_condition.empty())
   reject(element,"complex gateway needs an XPath activation condition");
 }
@@ -916,10 +925,16 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
    const auto required = attr(child,"mustUnderstand");
    if (!required.empty() && required != "false" && required != "0")
     reject(child,"required extension has no BPMN execution implementation");
-  } else if (is(child,"message") || is(child,"signal")) {
-   if (!attr(child,"itemRef").empty() || !attr(child,"structureRef").empty() || !elements(child).empty())
-    reject(child,"only message and signal definitions without payload schemas are supported");
-   result.triggers.emplace(required_id(child),is(child,"message") ? Trigger::message : Trigger::signal);
+  } else if (is(child,"message") || is(child,"signal") || is(child,"escalation")) {
+   if (!elements(child).empty() || !attr(child,"itemRef").empty() || !attr(child,"structureRef").empty())
+    reject(child,"message, signal and escalation payload schemas are outside the execution profile");
+   const auto type = is(child,"message") ? Trigger::message :
+    is(child,"signal") ? Trigger::signal : Trigger::escalation;
+   if (type == Trigger::escalation &&
+       std::any_of(result.triggers.begin(),result.triggers.end(),[](const auto& entry) {
+        return entry.second == Trigger::escalation;
+       })) reject(child,"only one local Escalation definition is supported");
+   result.triggers.emplace(required_id(child),type);
   } else if (!in_ns(child,diagram_ns)) reject(child,"unsupported execution definition");
  }
  if (!process) reject(definitions,"one executable process or choreography is required");
@@ -1651,9 +1666,10 @@ struct Execution::Impl {
    }
    return;
   }
-  if (node.kind == Kind::signal_throw) {
-   broadcast_signal(current,trace,node.trigger,effective);
-   if (!current.scopes.count(scope)) return; // An interrupting signal boundary may cancel this scope.
+  if (node.kind == Kind::signal_throw || node.kind == Kind::escalation_throw) {
+   if (node.trigger_type == Trigger::signal) broadcast_signal(current,trace,node.trigger,effective);
+   else broadcast_escalation(current,trace,node.trigger,scope,effective);
+   if (!current.scopes.count(scope)) return; // An interrupting handler may cancel this scope.
    trace.push_back({"activity.end",node.id,activation});
    leave(current,trace,node,activation,scope,resetting);
    return;
@@ -1831,6 +1847,21 @@ struct Execution::Impl {
   }
  }
 
+ void broadcast_escalation(State& next, std::vector<TraceEvent>& trace,
+                           const std::string& reference, std::uint64_t scope,
+                           Instant effective) const {
+  std::vector<std::uint64_t> listeners;
+  for (const auto& [activation,work] : next.work) {
+   const auto& node = model.nodes[work.node];
+   if (node.kind == Kind::boundary && node.trigger_type == Trigger::escalation &&
+       node.trigger == reference && work.attached_to && work.scope == scope &&
+       next.work.count(work.attached_to)) listeners.push_back(activation);
+  }
+  if (listeners.size() > 1)
+   throw std::invalid_argument("Escalation Throw Event matches more than one active local boundary");
+  if (!listeners.empty()) resolve_event(next,trace,listeners.front(),effective);
+ }
+
  ExecutionStep resolve_event(std::uint64_t activation, Instant effective) {
   auto next = state;
   std::vector<TraceEvent> trace;
@@ -1951,6 +1982,8 @@ ExecutionStep Execution::trigger(std::uint64_t activation, const std::string& re
   return PendingTrigger{node.id,expected_message(node.trigger,node.reply,active.awaiting_reply)};
  });
  const auto& node = impl_->model.nodes[work->second.node];
+ if (node.trigger_type == Trigger::escalation)
+  throw std::invalid_argument("Escalation Boundary Events are raised only by a matching BPMN Throw Event");
  if (impl_->model.message_keys.count(reference))
   throw std::invalid_argument("use a correlated message delivery for " + node.id);
  if (node.kind == Kind::choreography_task && !work->second.awaiting_reply) {

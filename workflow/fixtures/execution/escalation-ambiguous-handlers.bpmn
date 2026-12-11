@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  id="Definitions_EscalationAmbiguous" targetNamespace="urn:raftdb:w8:escalation:ambiguous">
+  <bpmn:escalation id="Escalation_Notice" escalationCode="review_required" />
+  <bpmn:process id="Process_EscalationAmbiguous" isExecutable="true">
+    <bpmn:startEvent id="start" />
+    <bpmn:sequenceFlow id="startFork" sourceRef="start" targetRef="fork" />
+    <bpmn:parallelGateway id="fork" gatewayDirection="Diverging" />
+    <bpmn:sequenceFlow id="forkReviewA" sourceRef="fork" targetRef="reviewA" />
+    <bpmn:sequenceFlow id="forkReviewB" sourceRef="fork" targetRef="reviewB" />
+    <bpmn:sequenceFlow id="forkRaise" sourceRef="fork" targetRef="raise" />
+    <bpmn:userTask id="reviewA" />
+    <bpmn:boundaryEvent id="catchA" attachedToRef="reviewA"><bpmn:escalationEventDefinition escalationRef="Escalation_Notice" /></bpmn:boundaryEvent>
+    <bpmn:userTask id="reviewB" />
+    <bpmn:boundaryEvent id="catchB" attachedToRef="reviewB"><bpmn:escalationEventDefinition escalationRef="Escalation_Notice" /></bpmn:boundaryEvent>
+    <bpmn:userTask id="raise" />
+    <bpmn:sequenceFlow id="raiseFlow" sourceRef="raise" targetRef="escalationThrow" />
+    <bpmn:intermediateThrowEvent id="escalationThrow"><bpmn:escalationEventDefinition escalationRef="Escalation_Notice" /></bpmn:intermediateThrowEvent>
+    <bpmn:sequenceFlow id="throwEnd" sourceRef="escalationThrow" targetRef="raiseEnd" />
+    <bpmn:endEvent id="raiseEnd" />
+    <bpmn:sequenceFlow id="reviewAEnd" sourceRef="reviewA" targetRef="endA" />
+    <bpmn:endEvent id="endA" />
+    <bpmn:sequenceFlow id="reviewBEnd" sourceRef="reviewB" targetRef="endB" />
+    <bpmn:endEvent id="endB" />
+    <bpmn:sequenceFlow id="catchAEnd" sourceRef="catchA" targetRef="endCatchA" />
+    <bpmn:endEvent id="endCatchA" />
+    <bpmn:sequenceFlow id="catchBEnd" sourceRef="catchB" targetRef="endCatchB" />
+    <bpmn:endEvent id="endCatchB" />
+  </bpmn:process>
+</bpmn:definitions>

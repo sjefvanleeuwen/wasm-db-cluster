@@ -71,6 +71,12 @@ const scenarios = [
   { name: 'signal withdraws the duration timer', model: 'timer', actions: [{ node: 'reply', trigger: 'replySignal' }] },
   { name: 'Signal Throw Event broadcasts to all active catches and resolves an event gateway race',
     model: 'signal-throw', actions: [{ node: 'emit' }] },
+  { name: 'non-interrupting escalation throw runs its local boundary and preserves the task',
+    model: 'escalation-boundary-noninterrupt', actions: [{ node: 'raise' }, { node: 'review' }] },
+  { name: 'interrupting escalation throw cancels its task and runs the boundary path',
+    model: 'escalation-boundary-interrupt', actions: [{ node: 'raise' }] },
+  { name: 'unhandled escalation throw continues on its normal sequence flow',
+    model: 'escalation-unhandled', actions: [{ node: 'raise' }] },
   { name: 'non-interrupting reminder and normal task completion', model: 'boundary',
     actions: [{ node: 'reminder', fire: 2000 }, { node: 'review' }, { node: 'reminderTask' }] },
   { name: 'interrupting deadline preserves an already-started reminder', model: 'boundary',
@@ -211,7 +217,9 @@ async function* reference({ model, inputs, actions }, sourceOverride) {
       : [];
   listener.on('activity.wait', ({ id }) => { waits.add(id); });
   listener.on('activity.timer', ({ id }) => { waits.add(id); });
-  for (const type of monitored) {
+  const referenceEvents = model.startsWith('escalation-boundary-')
+    ? new Set([...monitored,'activity.catch']) : monitored;
+  for (const type of referenceEvents) {
     listener.on(type, (api) => {
       // bpmn-engine starts every executable process directly and also starts the
       // called process from invokeReview. Compare only the latter execution.
@@ -307,7 +315,8 @@ async function compareScenario(scenario, { fixturePath, referenceSource } = {}) 
   let count = 0;
   for await (const step of native({ ...scenario, ...(fixturePath ? { fixturePath } : {}) })) {
     const timerNodes = new Set(step.work.filter(({ due }) => due !== undefined).map(({ element }) => element));
-    const eventTypes = scenario.model === 'standard-loop' ? new Set(['activity.wait','activity.end']) : monitored;
+    const eventTypes = scenario.model === 'standard-loop' ? new Set(['activity.wait','activity.end'])
+      : scenario.model.startsWith('escalation-boundary-') ? new Set([...monitored,'activity.catch']) : monitored;
     if (scenario.model === 'multi-instance-sequential' || scenario.model === 'multi-instance-completion-condition') {
       const taskLifecycle = step.trace.filter(({ type, element }) =>
         (type === 'activity.wait' || type === 'activity.end') && element === 'review').map(({ type }) => type).sort();
@@ -354,6 +363,30 @@ test('W8.8 typed BPMN scalars survive bpmn-moddle round-trip with the same indep
       const roundTripPath = join(directory, 'typed-scalar-data.bpmn');
       await writeFile(roundTripPath, exported.xml, 'utf8');
       const scenario = scenarios.find(({ model }) => model === 'typed-scalar-data');
+      await compareScenario(scenario, { fixturePath: roundTripPath, referenceSource: exported.xml });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+test('W8.8 escalation declarations survive bpmn-moddle interchange and retain the independent trace',
+  { timeout: 20000 }, async () => {
+    const fixture = join(fixtures, 'escalation-boundary-noninterrupt.bpmn');
+    const source = await readFile(fixture, 'utf8');
+    const moddle = new BpmnModdle();
+    const imported = await moddle.fromXML(source);
+    assert.deepEqual(imported.warnings, []);
+    const exported = await moddle.toXML(imported.rootElement, { format: true });
+    assert.deepEqual(exported.warnings, []);
+    assert.match(exported.xml, /escalationCode="review_required"/);
+    assert.match(exported.xml, /escalationRef="[^"]*Escalation_Notice"/);
+    const reopened = await moddle.fromXML(exported.xml);
+    assert.deepEqual(reopened.warnings, []);
+    const directory = await mkdtemp(join(tmpdir(), 'raftdb-w8-escalation-'));
+    try {
+      const roundTripPath = join(directory, 'escalation-boundary-noninterrupt.bpmn');
+      await writeFile(roundTripPath, exported.xml, 'utf8');
+      const scenario = scenarios.find(({ model }) => model === 'escalation-boundary-noninterrupt');
       await compareScenario(scenario, { fixturePath: roundTripPath, referenceSource: exported.xml });
     } finally {
       await rm(directory, { recursive: true, force: true });

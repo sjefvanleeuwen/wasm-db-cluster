@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  id="Definitions_EscalationUnhandled" targetNamespace="urn:raftdb:w8:escalation:unhandled">
+  <bpmn:escalation id="Escalation_Notice" escalationCode="review_required" />
+  <bpmn:process id="Process_EscalationUnhandled" isExecutable="true">
+    <bpmn:startEvent id="start" />
+    <bpmn:sequenceFlow id="startRaise" sourceRef="start" targetRef="raise" />
+    <bpmn:userTask id="raise" />
+    <bpmn:sequenceFlow id="raiseThrow" sourceRef="raise" targetRef="escalationThrow" />
+    <bpmn:intermediateThrowEvent id="escalationThrow">
+      <bpmn:escalationEventDefinition escalationRef="Escalation_Notice" />
+    </bpmn:intermediateThrowEvent>
+    <bpmn:sequenceFlow id="throwEnd" sourceRef="escalationThrow" targetRef="end" />
+    <bpmn:endEvent id="end" />
+  </bpmn:process>
+</bpmn:definitions>
