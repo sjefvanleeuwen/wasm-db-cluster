@@ -454,7 +454,7 @@ std::optional<SharedEventDefinition> event_definition(xmlNode* node, const Proce
   const auto id=local_reference(node,trim(xml::content(node)));
   const auto found=process.event_definitions.find(id);
   if (found==process.event_definitions.end())
-   reject(node,"eventDefinitionRef must resolve to a supported local shared Signal Event Definition");
+   reject(node,"eventDefinitionRef must resolve to a supported local shared Message or Signal Event Definition");
   return found->second;
  }
  const bool message=is(node,"messageEventDefinition");
@@ -908,7 +908,7 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
  auto* definitions = xmlDocGetRootElement(doc.get());
  xmlNode *process = nullptr, *collaboration = nullptr, *subscription = nullptr;
  std::map<std::string,xmlNode*> properties;
- std::map<std::string,std::pair<xmlNode*,std::string>> shared_signal_nodes;
+ std::map<std::string,std::pair<xmlNode*,std::string>> shared_event_definition_nodes;
  std::map<std::string,xmlNode*> process_definitions;
  std::set<std::string> global_task_ids;
  Process result;
@@ -959,20 +959,22 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
        })) reject(child,"only one local Escalation definition is supported");
    if (!result.triggers.emplace(required_id(child),type).second)
     reject(child,"duplicate local trigger definition ID");
-  } else if (is(child,"signalEventDefinition")) {
+  } else if (is(child,"signalEventDefinition") || is(child,"messageEventDefinition")) {
    if (!elements(child).empty() || !attr(child,"operationRef").empty())
-    reject(child,"shared Signal Event Definition cannot contain payload or nested metadata");
+    reject(child,"shared Message and Signal Event Definitions cannot contain payload or nested metadata");
    const auto id=required_id(child);
-   if (!shared_signal_nodes.emplace(id,std::make_pair(child,attr(child,"signalRef"))).second)
+   const auto reference=attr(child,is(child,"messageEventDefinition") ? "messageRef" : "signalRef");
+   if (!shared_event_definition_nodes.emplace(id,std::make_pair(child,reference)).second)
     reject(child,"duplicate shared event definition ID");
   } else if (!in_ns(child,diagram_ns)) reject(child,"unsupported execution definition");
  }
- for (const auto& [id,definition] : shared_signal_nodes) {
-  const auto signal=local_reference(definition.first,definition.second);
-  const auto found=result.triggers.find(signal);
-  if (found==result.triggers.end() || found->second!=Trigger::signal)
-   reject(definition.first,"shared Signal Event Definition must reference a local Signal");
-  result.event_definitions.emplace(id,SharedEventDefinition{Trigger::signal,signal});
+ for (const auto& [id,definition] : shared_event_definition_nodes) {
+  const auto type=is(definition.first,"messageEventDefinition") ? Trigger::message : Trigger::signal;
+  const auto trigger=local_reference(definition.first,definition.second);
+  const auto found=result.triggers.find(trigger);
+  if (found==result.triggers.end() || found->second!=type)
+   reject(definition.first,"shared event definition must reference a local trigger of the corresponding type");
+  result.event_definitions.emplace(id,SharedEventDefinition{type,trigger});
  }
  if (!process) reject(definitions,"one executable process or choreography is required");
  const bool choreography = is(process,"choreography");
