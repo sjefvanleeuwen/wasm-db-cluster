@@ -553,6 +553,75 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert loop_explanation['recorded']['activityId'] == 'Eligibility'
     assert loop_explanation['recorded']['activityOccurrenceId'] == 'A/risk-order-loop:5'
 
+    # Inject a leader crash while this fixture is still small. Require the
+    # surviving voters to be current already, so this test isolates decision
+    # receipt replay and does not enter the large-history snapshot catch-up path.
+    decision_leader = leader()
+    assert decision_leader is not None
+    before_failover = {index: call(index, 'status') for index in range(3)}
+    leader_commit = before_failover[decision_leader]['commit']
+    assert before_failover[decision_leader]['role'] == 2
+    assert all(state['commit'] == leader_commit and state['applied'] == leader_commit
+               for state in before_failover.values()), before_failover
+    stop(decision_leader)
+
+    observed_leader = None
+    observed_term = None
+    stable_observations = 0
+
+    def synchronized_replacement():
+        nonlocal observed_leader, observed_term, stable_observations
+        elected = leader()
+        if elected is None:
+            observed_leader = observed_term = None
+            stable_observations = 0
+            return None
+        status = call(elected, 'status')
+        if status['role'] != 2 or status['applied'] != status['commit']:
+            observed_leader = observed_term = None
+            stable_observations = 0
+            return None
+        if elected == observed_leader and status['term'] == observed_term:
+            stable_observations += 1
+        else:
+            observed_leader, observed_term = elected, status['term']
+            stable_observations = 1
+        return elected if stable_observations >= 3 else None
+
+    replacement = until(synchronized_replacement, 30)
+    assert replacement != decision_leader
+    try:
+        recovered_receipt = request(loop_second_command)
+    except AssertionError as error:
+        survivors = {index: call(index, 'status') for index in range(3) if index != decision_leader}
+        raise AssertionError(f'bound decision retry after leader loss timed out; statuses={survivors}') from error
+    assert recovered_receipt == loop_second
+    recovered_state = request({'op': 'workflowState', 'tenant': 'A',
+                               'instance': loop_scope['instance']})['state']
+    assert recovered_state['state'] == 'Review' and recovered_state['instanceRevision'] == 5
+    recovered_explanation = request({'op': 'workflowDecisionExplain', 'tenant': 'A',
+        'instance': loop_scope['instance'], 'caseRevision': recovered_state['instanceRevision'],
+        'revision': loop_second['revision']})
+    assert recovered_explanation['recorded']['activityOccurrenceId'] == 'A/risk-order-loop:5'
+
+    start(decision_leader)
+
+    def synchronized_restored_cluster():
+        elected = leader()
+        if elected is None:
+            return None
+        states = {index: call(index, 'status') for index in range(3)}
+        committed = states[elected]['commit']
+        if states[elected]['role'] != 2:
+            return None
+        if all(state['commit'] == committed and state['applied'] == committed
+               for state in states.values()):
+            return elected
+        return None
+
+    assert until(synchronized_restored_cluster, 30) is not None
+
+
     after_explanation = request({'op': 'workflowState', 'tenant': 'A',
                                  'instance': decision_scope['instance']})['state']
     assert after_explanation['instanceRevision'] == decision_state['instanceRevision']
@@ -1210,51 +1279,6 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     stale_boundary = request(boundary_args)
     assert stale_boundary == {'kind': 'workflow-migration-preview', 'ready': False,
                               'code': 'stale-case-checkpoint'}, stale_boundary
-
-    # Retry a bound decision after its original leader has crashed. The committed
-    # idempotency receipt must survive leader replacement without a second event.
-    decision_leader = leader()
-    assert decision_leader is not None
-    stop(decision_leader)
-
-    observed_leader = None
-    observed_term = None
-    stable_observations = 0
-
-    def synchronized_replacement():
-        nonlocal observed_leader, observed_term, stable_observations
-        elected = leader()
-        if elected is None:
-            observed_leader = observed_term = None
-            stable_observations = 0
-            return None
-        status = call(elected, 'status')
-        if status['role'] != 2 or status['applied'] != status['commit']:
-            observed_leader = observed_term = None
-            stable_observations = 0
-            return None
-        if elected == observed_leader and status['term'] == observed_term:
-            stable_observations += 1
-        else:
-            observed_leader, observed_term = elected, status['term']
-            stable_observations = 1
-        return elected if stable_observations >= 3 else None
-
-    replacement = until(synchronized_replacement, 30)
-    assert replacement != decision_leader
-    try:
-        recovered_receipt = request(loop_second_command)
-    except AssertionError as error:
-        survivors = {index: call(index, 'status') for index in range(3) if index != decision_leader}
-        raise AssertionError(f'bound decision retry after leader loss timed out; statuses={survivors}') from error
-    assert recovered_receipt == loop_second
-    recovered_state = request({'op': 'workflowState', 'tenant': 'A',
-                               'instance': loop_scope['instance']})['state']
-    assert recovered_state['state'] == 'Review' and recovered_state['instanceRevision'] == 5
-    recovered_explanation = request({'op': 'workflowDecisionExplain', 'tenant': 'A',
-        'instance': loop_scope['instance'], 'caseRevision': recovered_state['instanceRevision'],
-        'revision': loop_second['revision']})
-    assert recovered_explanation['recorded']['activityOccurrenceId'] == 'A/risk-order-loop:5'
 
     print('PASS: large immutable BPMN publication, exact source and graph, minority retry and snapshot recovery')
     print('PASS: bound decision occurrence identity, same-key retry after leader loss, and receipt recovery')
