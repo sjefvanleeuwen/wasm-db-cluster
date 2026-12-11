@@ -1372,6 +1372,33 @@ def verify_datatype_in(request, write, draft, publish):
                 shape_graph.append({ "@id": cell, RDF + "first": [value], RDF + "rest": [ref(tail)] })
         return document
 
+    # Seed legacy data under an unconstrained version, then apply sh:in in v1.
+    legacy_model = property_has_value_fixture(shapes=False)
+    legacy = draft("datatype-in-legacy", "v0", legacy_model, catalog=catalog)
+    assert legacy["supported"]
+    publish("datatype-in-legacy")
+    legacy_schema_draft = "datatype-in-legacy-schema"
+    write("ontologySchemaDraft", tenant="A", catalog=catalog, version="v0",
+          draft=legacy_schema_draft, parts=0)
+    legacy_plan = request({"op": "ontologySchemaPreview", "tenant": "A", "draft": legacy_schema_draft})
+    write("ontologySchemaApply", tenant="A", draft=legacy_schema_draft, base=legacy_plan["base"])
+    legacy_order = legacy_plan["classes"]["order"]
+    legacy_table = legacy_order["relation"]
+    legacy_fields = {prop["id"]: prop["field"] for prop in legacy_order["properties"]}
+
+    def legacy_row(key, label, score, sequence):
+        return {"op": "set", "table": legacy_table, "key": key, "from": 0, "to": 10,
+                "value": {"tenant": "A", legacy_fields["label"]: label,
+                          legacy_fields["score"]: {"$raftdb.scalar/v1": {"type": "decimal", "value": score}},
+                          legacy_fields["sequence"]: {"$raftdb.scalar/v1": {"type": "bigint", "value": sequence}}}}
+
+    write("secWrite", changes=[
+        legacy_row("in-valid", "approved", "0.10", "4"),
+        legacy_row("in-invalid-string", "blocked", "0.10", "4"),
+        legacy_row("in-invalid-decimal-lexical", "approved", "0.100", "4"),
+        legacy_row("in-invalid-integer-value", "approved", "0.10", "5"),
+    ])
+
     malformed_range = dict(base_values)
     malformed_range[BASE + "sequence"] = [literal("4", XSD + "byte"), literal("9", XSD + "integer")]
     rejected = draft("datatype-in-range-mismatch", "bad-range", fixture(malformed_range), catalog=catalog)
@@ -1434,12 +1461,14 @@ def verify_datatype_in(request, write, draft, publish):
             value[fields["sequence"]] = scalar("bigint", sequence)
         return {"op": "set", "table": table, "key": key, "from": start, "to": end, "value": value}
 
+    assert table == legacy_table and fields == legacy_fields
     recorded = write("secWrite", changes=[
-        row("in-valid", "approved", "0.10", "4"),
-        row("in-invalid-string", "blocked", "0.10", "4"),
-        row("in-invalid-decimal-lexical", "approved", "0.100", "4"),
-        row("in-invalid-integer-value", "approved", "0.10", "5"),
+        row("in-post-activation-valid", "approved", "0.10", "4"),
     ])["revision"]
+
+    legacy_snapshot = request({"op": "ontologyValidateSnapshot", "tenant": "A", "catalog": catalog,
+                               "version": "v0", "revision": recorded, "at": 5, "facts": "asserted"})
+    assert legacy_snapshot["conforms"]
 
     def report(revision, at):
         return request({"op": "ontologyValidateSnapshot", "tenant": "A", "catalog": catalog,
