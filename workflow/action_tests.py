@@ -7,8 +7,8 @@ import subprocess
 
 def verify_actions(request, token, leader, until, call, start, stop, stopped, mcp, definition, version):
     tenant = 'A'
-    proposer, delegate, reviewer, outsider = (
-        'action-proposer', 'action-delegate', 'action-reviewer', 'action-outsider')
+    proposer, delegate, reviewer, starter, outsider = (
+        'action-proposer', 'action-delegate', 'action-reviewer', 'action-starter', 'action-outsider')
     serial = 0
 
     def admin(op, **fields):
@@ -17,7 +17,8 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
         result = request({'op': op, 'ik': f'action-admin-{serial:04}', **fields}, token('root'))
         assert result['outcome'] == 'applied', result
 
-    for subject, owner in ((proposer, 'A'), (delegate, 'A'), (reviewer, 'A'), (outsider, 'B')):
+    for subject, owner in ((proposer, 'A'), (delegate, 'A'), (reviewer, 'A'),
+                           (starter, 'A'), (outsider, 'B')):
         admin('secIdentity', subject=subject, value={'tenant': owner, 'roles': []})
 
     def policy(key, subject, action, table, *, where=None, effect='allow'):
@@ -34,7 +35,7 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
             policy(f'action-definition-{index}-{mode}', name, mode, 'WorkflowDefinition',
                    where=('definition', definition))
     policy('action-propose', proposer, 'write', 'WorkflowActionProposal', where=('definition', definition))
-    policy('action-case-start', proposer, 'write', 'WorkflowCase', where=('definition', definition))
+    policy('action-case-start', starter, 'write', 'WorkflowCase', where=('definition', definition))
     reviewer_policy = 'action-approve'
     policy(reviewer_policy, reviewer, 'write', 'WorkflowActionApproval', where=('definition', definition))
     policy('action-case-write', delegate, 'write', 'WorkflowActionCase', where=('definition', definition))
@@ -45,7 +46,7 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
         return request({'op': op, 'tenant': tenant, **details}, token(actor), status)
 
     def start_case(instance):
-        result = invoke('workflowStart', proposer, definition=definition, version=version,
+        result = invoke('workflowStart', starter, definition=definition, version=version,
                         instance=instance, at=10, ik='start-' + instance)
         assert result['outcome'] == 'applied', result
 
@@ -137,7 +138,7 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
     stale, _, _ = propose('governed-stale', 'propose-stale')
     stale_approval = review(stale)
     stale_case = task('governed-stale')['state']
-    advanced = invoke('workflowSignal', proposer, definition=definition, version=version,
+    advanced = invoke('workflowSignal', starter, definition=definition, version=version,
                       instance='governed-stale', event=action['event'],
                       expected=stale_case['instanceRevision'], at=20, ik='advance-stale-case')
     assert advanced['outcome'] == 'applied', advanced
