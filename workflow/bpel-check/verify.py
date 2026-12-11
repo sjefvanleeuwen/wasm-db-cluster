@@ -1990,6 +1990,12 @@ def verify_ode(archive, catalina, fixture, artifact, work, cases, final_delay=0,
             pass
 
     audit = ThreadingHTTPServer(('127.0.0.1', 8081), Audit)
+    audit_port = audit.server_address[1]
+    deployed_contract = process / contract.name
+    deployed_contract.write_text(
+        deployed_contract.read_text(encoding='utf-8').replace(
+            'http://127.0.0.1:8081/audit', f'http://127.0.0.1:{audit_port}/audit'),
+        encoding='utf-8')
     thread = threading.Thread(target=audit.serve_forever)
     thread.start()
     env = {**os.environ, 'CATALINA_BASE': str(base), 'CATALINA_HOME': str(catalina), 'JAVA_OPTS': '-Xms64m -Xmx384m'}
