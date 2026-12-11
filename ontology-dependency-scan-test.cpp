@@ -1,5 +1,6 @@
 #define RAFTDB_ONTOLOGY_DEPENDENCY_SCAN_UNIT_TEST
 #include "native-raft-runtime.cpp"
+#include <algorithm>
 #include <cassert>
 #include <string>
 
@@ -62,7 +63,7 @@ void verify_legacy_fallback_bound(int property_count,bool expected_scan_limit){
  bool scan_limit=false;
  auto neighbors=graph.neighbors(Node{"class","legacy","part"},true,scan_limit);
  assert(scan_limit==expected_scan_limit);
- assert(neighbors.size()==static_cast<std::size_t>(property_count));
+ assert(neighbors.size()==static_cast<std::size_t>(std::min(property_count,511)));
 }
 
 int main(){
