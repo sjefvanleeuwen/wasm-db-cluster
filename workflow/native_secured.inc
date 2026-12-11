@@ -602,12 +602,34 @@ static int execute(Host& host){
   if(ontology.is_null()||ontology.at("publicationRevision")!=pin.at("publicationRevision"))
    return rejected("workflow-invalid");
   const auto& inputMap=binding->at("inputs");
-  const auto& values=body.at("values");
-  if(values.size()!=inputMap.size())return rejected("workflow-invalid");
+  const auto& supplied=body.at("values");
+  if(supplied.size()!=inputMap.size())return rejected("workflow-invalid");
   std::map<std::string,std::string> facts;
+  J effectiveInputs=J::object(),inputEvidence=J::object();
+  bool propertySourced=false;
   for(auto item=inputMap.begin();item!=inputMap.end();++item){
-   if(!values.contains(item.key())||!values.at(item.key()).is_string())return rejected("workflow-invalid");
-   facts.emplace(item.key(),values.at(item.key()).get<std::string>());
+   if(!supplied.contains(item.key()))return rejected("workflow-invalid");
+   if(item.value().contains("sourceOperation")){
+    if(!supplied.at(item.key()).is_object()||supplied.at(item.key()).size()!=1||
+       !supplied.at(item.key()).contains("entity"))return rejected("workflow-invalid");
+    const auto entity=sec_name(supplied.at(item.key()).at("entity"));
+    auto registered=workflow_operation_registry::resolve(host.db,item.value().at("sourceOperation"),
+                                                           ontologyScope,host.previous,&policy);
+    if(registered.is_null()||registered.at("property")!=item.value().at("property")||
+       registered.at("type")!=item.value().at("type"))return rejected("workflow-invalid");
+    J witness;
+    const auto value=workflow_operation_registry::property_value(host.db,policy,registered,entity,
+                                                                  host.previous,cmd.effective,&witness);
+    if(!value.is_string())return rejected("workflow-invalid");
+    facts.emplace(item.key(),value.get<std::string>());
+    effectiveInputs[item.key()]=value;
+    inputEvidence[item.key()]=std::move(witness);
+    propertySourced=true;
+   }else{
+    if(!supplied.at(item.key()).is_string())return rejected("workflow-invalid");
+    const auto value=supplied.at(item.key()).get<std::string>();
+    facts.emplace(item.key(),value);effectiveInputs[item.key()]=value;
+   }
   }
   const auto& operation=binding->at("operation");
   std::vector<raftdb::workflow::Rule> rules;
@@ -625,9 +647,14 @@ static int execute(Host& host){
   decision={{"operation",operation.at("id")},
             {"definition",{{"id",body.at("definition")},{"version",body.at("version")},
                            {"publicationRevision",prior.at("revision")}}},
-            {"tableSource","workflow-definition"},{"inputSource","caller"},{"ontology",pin},
-            {"validTime",cmd.effective},{"event",event},{"inputs",values},
+            {"tableSource","workflow-definition"},
+            {"inputSource",propertySourced?"ontology-property":"caller"},{"ontology",pin},
+            {"validTime",cmd.effective},{"event",event},{"inputs",effectiveInputs},
             {"outputs",{{operation.at("result").get<std::string>(),event}}}};
+  if(propertySourced){
+   decision["inputEvidence"]=std::move(inputEvidence);
+   decision["evaluator"]=workflow_operation_registry::evaluator_id;
+  }
  }else if(!starting)event=body.at("event").get<std::string>();
  const auto result=starting?engine.start(cmd.instance,command):
   engine.signal({cmd.instance,command,event,body.at("expected").get<std::uint64_t>()});
