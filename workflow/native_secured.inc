@@ -107,7 +107,7 @@ static J mutation_body(Db& db,J input){
 
 static void validate_lookup(const J& input){
  if(input.at("op")=="workflowDecisionExplain"){
-  require(input.size()==3+input.contains("revision"),"Invalid workflow decision explanation");
+  require(input.size()==4+input.contains("revision"),"Invalid workflow decision explanation");
   sec_name(input.at("tenant"));sec_name(input.at("instance"));
   const auto& case_revision=input.at("caseRevision");
   require(case_revision.is_number_integer()&&case_revision.get<double>()>=1&&case_revision.get<double>()<=SAFE,
@@ -662,7 +662,9 @@ static J decision_explanation(Db& db,const J& query,const native_domain::Policy&
  if(!binding||!binding->contains("inputs"))return nullptr;
  const auto& operation=binding->at("operation");
  if(operation.value("id",std::string())!=decision_operation_id||
-    !operation.contains("hitPolicy")||!operation.contains("result")||!operation.contains("rules")||
+    !operation.contains("hitPolicy")||
+    (operation.at("hitPolicy")!="first"&&operation.at("hitPolicy")!="unique")||
+    !operation.contains("result")||!operation.at("result").is_string()||!operation.contains("rules")||
     !operation.at("rules").is_array()||!binding->at("inputs").is_object()||
     !decision.at("inputs").is_object()||decision.at("inputs").size()!=binding->at("inputs").size())return nullptr;
  std::map<std::string,std::string> facts;
