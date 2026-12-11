@@ -232,7 +232,11 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     organization_name_operation = request({'op': 'workflowOperationRegister', 'tenant': 'A',
         'operation': 'organization-name-source', 'version': 'v1', 'catalog': 'procurement',
         'ontologyVersion': 'v1', 'property': 'organization-name', 'ik': 'organization-name-register'})
-    assert organization_name_operation['property'] == 'organization-name'
+    assert 'operation' in organization_name_operation, organization_name_operation
+    organization_name_row = next(item for item in request(operation_listing)['operations']
+                                if item['operation'] == 'organization-name-source')
+    assert organization_name_row['property'] == 'organization-name'
+    assert organization_name_row['inputClass'] == 'organization'
 
     rejected_binding('missing-version', lambda bindings: bindings['ontology'].update(version='missing'),
                      'ontology-version-missing')
@@ -442,10 +446,11 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         item['code'] for item in class_mismatch_report['diagnostics']}, class_mismatch_report
     stale_operation = json.loads(json.dumps(decision_package))
     stale_pin = stale_operation['bindings']['tasks'][0]['inputs']['risk']['sourceOperation']
-    stale_pin.update({'registryRevision': registered_operation['revision'] + 1,
-                      'evaluator': registered_operation['evaluator'],
-                      'publicationRevision': registered_operation['publicationRevision'],
-                      'schemaRevision': registered_operation['schemaRevision']})
+    risk_operation = by_name['risk-source']
+    stale_pin.update({'registryRevision': risk_operation['revision'] + 1,
+                      'evaluator': risk_operation['evaluator'],
+                      'publicationRevision': risk_operation['publicationRevision'],
+                      'schemaRevision': risk_operation['schemaRevision']})
     stale_report = candidate(stale_operation, 'stale-operation-pin', deploy_status=None)
     assert not stale_report['ready'] and 'operation-registry-pin-stale' in {
         item['code'] for item in stale_report['diagnostics']}, stale_report
