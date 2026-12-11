@@ -224,7 +224,7 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
      add_issue("MinInclusiveConstraintComponent","minInclusive");
     if(shape.contains("maxInclusive")&&typed_values::compare(scalar,typed_values::scalar(shape.at("maxInclusive")))>0)
      add_issue("MaxInclusiveConstraintComponent","maxInclusive");
-    if(shape.contains("hasValue")&&typed_values::compare(scalar,typed_values::scalar(shape.at("hasValue")))!=0)
+    if(shape.contains("hasValue")&&scalar.text!=typed_values::scalar(shape.at("hasValue")).text)
      add_has_value_issue();
    }
    continue;
