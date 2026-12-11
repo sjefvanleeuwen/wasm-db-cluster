@@ -291,7 +291,7 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     pending_feed = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
                             'node': ['property', 'v1', 'order-total'], 'at': 300})
     assert next(item for item in pending_feed['coverage']['externalCheckpoints']
-                if item['engine'] == 'impact-fresh')['status'] == 'absent'
+                if item['engine'] == 'impact-fresh')['status'] == 'incomplete'
     assert not any(item.get('instance', '').startswith('external-case-')
                    for item in pending_feed['cases']), pending_feed
     fresh_checkpoint = engine_checkpoint('impact-fresh', 1, 200, details=external_details,
@@ -346,7 +346,18 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     assert engine_checkpoint('impact-fresh', 1, 200, details=altered_details,
                              key='impact-engine-checkpoint-altered',
                              expected_status=409)['outcome'] == 'workflow-conflict'
-    engine_checkpoint('impact-fresh', 2, 250, key='impact-engine-checkpoint-fresh-2')
+    pending_newer = engine_checkpoint('impact-fresh', 2, 250, details=external_details,
+                                        omit_part=len(detail_chunks) - 1, expected_status=400)
+    pending_newer_report = request({'op': 'workflowImpact', 'tenant': 'A',
+                                    'catalog': 'impact-procurement',
+                                    'node': ['property', 'v1', 'order-total'], 'at': 249})
+    pending_newer_feed = next(item for item in pending_newer_report['coverage']['externalCheckpoints']
+                              if item['engine'] == 'impact-fresh')
+    assert pending_newer_feed['status'] == 'incomplete', pending_newer_feed
+    assert not any(item.get('instance', '').startswith('external-case-')
+                   for item in pending_newer_report['cases']), pending_newer_report
+    engine_checkpoint('impact-fresh', 2, 250, details=external_details,
+                      key='impact-engine-checkpoint-fresh-2')
     assert engine_checkpoint('impact-fresh', 1, 200,
                              key='impact-engine-checkpoint-regression',
                              expected_status=409)['outcome'] == 'workflow-conflict'
