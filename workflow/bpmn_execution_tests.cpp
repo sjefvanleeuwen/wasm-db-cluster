@@ -664,6 +664,86 @@ void signal_throw_broadcast(const std::filesystem::path& fixture) {
 }
 
 
+void escalation_boundary_noninterrupt(const std::filesystem::path& fixture) {
+ const auto program = Program::load(fixture,"v1");
+ auto execution = Execution(program);
+ const auto started = execution.start({},1000);
+ const auto owner = pending(started,"review").activation;
+ const auto raise = pending(started,"raise").activation;
+ const auto boundary = pending(started,"escalationBoundary");
+ check(started.status==Status::waiting && started.work.size()==3 &&
+       boundary.attached_to==owner && boundary.trigger=="Escalation_Notice",
+       "non-interrupting Escalation Boundary arms on its owning activity");
+ const auto checkpoint = execution.checkpoint();
+ auto reopened = Execution::restore(program,checkpoint);
+ rejects([&] { reopened.trigger(boundary.activation,"Escalation_Notice",1050); });
+ const auto escalated = reopened.complete(raise,{},1100);
+ check(event(escalated,"activity.catch","escalationBoundary") &&
+       event(escalated,"activity.end","escalationThrow") &&
+       event(escalated,"flow.take","handlerFlow") &&
+       pending(escalated,"review").activation==owner &&
+       pending(escalated,"escalationBoundary").attached_to==owner &&
+       pending(escalated,"escalationBoundary").activation!=boundary.activation,
+       "matching throw runs the boundary handler while retaining and rearming the owner");
+ auto afterThrow = Execution::restore(program,reopened.checkpoint());
+ const auto completed = afterThrow.complete(owner,{},1200);
+ check(completed.status==Status::completed && completed.work.empty() &&
+       event(completed,"activity.end","review") && !event(completed,"activity.catch","escalationBoundary"),
+       "normal owner completion withdraws the rearmed escalation boundary");
+}
+
+void escalation_boundary_interrupt(const std::filesystem::path& fixture) {
+ const auto program = Program::load(fixture,"v1");
+ auto execution = Execution(program);
+ const auto started = execution.start({},1000);
+ const auto owner = pending(started,"review").activation;
+ const auto raise = pending(started,"raise").activation;
+ const auto escalated = execution.complete(raise,{},1100);
+ check(escalated.status==Status::completed && escalated.work.empty() &&
+       event(escalated,"activity.catch","escalationBoundary") &&
+       event(escalated,"activity.discard","review") &&
+       !event(escalated,"activity.end","review") &&
+       event(escalated,"activity.end","handleEscalation") &&
+       event(escalated,"activity.end","raiseEnd"),
+       "interrupting escalation cancels the activity and completes the handler path");
+ rejects([&] { execution.complete(owner); });
+}
+
+void escalation_unhandled(const std::filesystem::path& fixture) {
+ auto execution = Execution::load(fixture,"v1");
+ const auto started = execution.start();
+ const auto raise = pending(started,"raise").activation;
+ const auto completed = execution.complete(raise);
+ check(completed.status==Status::completed && completed.work.empty() &&
+       event(completed,"activity.end","escalationThrow") &&
+       event(completed,"flow.take","throwEnd") && !event(completed,"activity.catch","escalationThrow"),
+       "an unhandled escalation continues through the throw event's normal outgoing flow");
+}
+
+void escalation_ambiguous_handler_refusal(const std::filesystem::path& fixture) {
+ auto execution = Execution::load(fixture,"v1");
+ const auto started = execution.start();
+ check(started.status==Status::waiting && started.work.size()==5,
+       "both same-code escalation boundaries and their owners are armed");
+ const auto raise = pending(started,"raise").activation;
+ const auto before = checkpoint_json::encode(execution.checkpoint());
+ rejects([&] { execution.complete(raise); });
+ const auto after = checkpoint_json::encode(execution.checkpoint());
+ const auto unchanged = execution.snapshot();
+ check(before==after && unchanged.status==Status::waiting && unchanged.work.size()==5 &&
+       pending(unchanged,"reviewA").activation==pending(started,"reviewA").activation &&
+       pending(unchanged,"reviewB").activation==pending(started,"reviewB").activation &&
+       pending(unchanged,"catchA").attached_to==pending(started,"catchA").attached_to &&
+       pending(unchanged,"catchB").attached_to==pending(started,"catchB").attached_to,
+       "ambiguous simultaneous handlers fail closed without changing the case");
+}
+
+void escalation_profile_refusals(const std::filesystem::path& fixtures) {
+ rejects([&] { Program::load(fixtures/"escalation-invalid-payload.bpmn","v1"); });
+ rejects([&] { Program::load(fixtures/"escalation-invalid-catch.bpmn","v1"); });
+ rejects([&] { Program::load(fixtures/"escalation-invalid-multiple.bpmn","v1"); });
+}
+
 void boundary(const std::filesystem::path& fixture) {
  const auto program = Program::load(fixture,"v1");
  auto execution = Execution(program);
@@ -1276,6 +1356,11 @@ int main(int argc, char** argv) {
   inclusive(fixtures/"inclusive.bpmn");
   event_based(fixtures/"event-based.bpmn");
   signal_throw_broadcast(fixtures/"signal-throw.bpmn");
+  escalation_boundary_noninterrupt(fixtures/"escalation-boundary-noninterrupt.bpmn");
+  escalation_boundary_interrupt(fixtures/"escalation-boundary-interrupt.bpmn");
+  escalation_unhandled(fixtures/"escalation-unhandled.bpmn");
+  escalation_ambiguous_handler_refusal(fixtures/"escalation-ambiguous-handlers.bpmn");
+  escalation_profile_refusals(fixtures);
   complex(fixtures/"complex.bpmn");
   complex_repeat(fixtures/"complex-repeat.bpmn");
   checkpoints(fixtures);

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  id="Definitions_EscalationMultiple" targetNamespace="urn:raftdb:w8:escalation:multiple">
+  <bpmn:escalation id="Escalation_Notice" escalationCode="review_required" />
+  <bpmn:signal id="Signal_Notice" />
+  <bpmn:process id="Process_EscalationMultiple" isExecutable="true">
+    <bpmn:startEvent id="start" />
+    <bpmn:sequenceFlow id="startFlow" sourceRef="start" targetRef="review" />
+    <bpmn:userTask id="review" />
+    <bpmn:boundaryEvent id="boundary" attachedToRef="review">
+      <bpmn:escalationEventDefinition escalationRef="Escalation_Notice" />
+      <bpmn:signalEventDefinition signalRef="Signal_Notice" />
+    </bpmn:boundaryEvent>
+    <bpmn:sequenceFlow id="reviewEndFlow" sourceRef="review" targetRef="reviewEnd" />
+    <bpmn:endEvent id="reviewEnd" />
+    <bpmn:sequenceFlow id="boundaryEndFlow" sourceRef="boundary" targetRef="boundaryEnd" />
+    <bpmn:endEvent id="boundaryEnd" />
+  </bpmn:process>
+</bpmn:definitions>

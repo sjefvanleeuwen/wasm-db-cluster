@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  id="Definitions_EscalationInvalidCatch" targetNamespace="urn:raftdb:w8:escalation:invalid-catch">
+  <bpmn:escalation id="Escalation_Notice" escalationCode="review_required" />
+  <bpmn:process id="Process_InvalidCatch" isExecutable="true">
+    <bpmn:startEvent id="start" />
+    <bpmn:sequenceFlow id="startFlow" sourceRef="start" targetRef="catchEvent" />
+    <bpmn:intermediateCatchEvent id="catchEvent">
+      <bpmn:escalationEventDefinition escalationRef="Escalation_Notice" />
+    </bpmn:intermediateCatchEvent>
+    <bpmn:sequenceFlow id="endFlow" sourceRef="catchEvent" targetRef="end" />
+    <bpmn:endEvent id="end" />
+  </bpmn:process>
+</bpmn:definitions>

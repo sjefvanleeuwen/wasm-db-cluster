@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+  id="Definitions_EscalationInvalid" targetNamespace="urn:raftdb:w8:escalation:invalid">
+  <bpmn:escalation id="Escalation_Notice" structureRef="xsd:string" />
+  <bpmn:process id="Process_InvalidEscalation" isExecutable="true">
+    <bpmn:startEvent id="start" />
+    <bpmn:sequenceFlow id="startFlow" sourceRef="start" targetRef="end" />
+    <bpmn:endEvent id="end" />
+  </bpmn:process>
+</bpmn:definitions>

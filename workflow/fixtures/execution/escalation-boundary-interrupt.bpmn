@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  id="Definitions_Escalation" targetNamespace="urn:raftdb:w8:escalation">
+  <bpmn:escalation id="Escalation_Notice" escalationCode="review_required" />
+  <bpmn:process id="Process_Escalation" isExecutable="true">
+    <bpmn:startEvent id="start" />
+    <bpmn:sequenceFlow id="startFork" sourceRef="start" targetRef="fork" />
+    <bpmn:parallelGateway id="fork" gatewayDirection="Diverging" />
+    <bpmn:sequenceFlow id="forkReview" sourceRef="fork" targetRef="review" />
+    <bpmn:sequenceFlow id="forkRaise" sourceRef="fork" targetRef="raise" />
+    <bpmn:userTask id="review" name="Long-running review" />
+    <bpmn:boundaryEvent id="escalationBoundary" attachedToRef="review" cancelActivity="true">
+      <bpmn:escalationEventDefinition escalationRef="Escalation_Notice" />
+    </bpmn:boundaryEvent>
+    <bpmn:sequenceFlow id="reviewNormal" sourceRef="review" targetRef="reviewEnd" />
+    <bpmn:task id="handleEscalation" />
+    <bpmn:sequenceFlow id="handlerFlow" sourceRef="escalationBoundary" targetRef="handleEscalation" />
+    <bpmn:sequenceFlow id="handlerEndFlow" sourceRef="handleEscalation" targetRef="handlerEnd" />
+    <bpmn:endEvent id="handlerEnd" />
+    <bpmn:userTask id="raise" name="Raise escalation" />
+    <bpmn:sequenceFlow id="raiseFlow" sourceRef="raise" targetRef="escalationThrow" />
+    <bpmn:intermediateThrowEvent id="escalationThrow">
+      <bpmn:escalationEventDefinition escalationRef="Escalation_Notice" />
+    </bpmn:intermediateThrowEvent>
+    <bpmn:sequenceFlow id="throwEndFlow" sourceRef="escalationThrow" targetRef="raiseEnd" />
+    <bpmn:endEvent id="raiseEnd" />
+    <bpmn:endEvent id="reviewEnd" />
+  </bpmn:process>
+</bpmn:definitions>
