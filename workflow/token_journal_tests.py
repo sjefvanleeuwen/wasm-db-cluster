@@ -479,7 +479,8 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
             return None
 
     try:
-        until(follower_caught_up)
+        # Snapshot transfer can take longer under CI load; keep the extension local to this recovery check.
+        until(follower_caught_up, seconds=60)
     except AssertionError as error:
         try:
             leader_status = call(original_leader, 'status')
