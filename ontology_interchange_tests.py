@@ -1307,7 +1307,7 @@ def verify_property_has_value(request, write, draft, publish):
     schema_v2_revision = write("ontologySchemaApply", **schema_key, base=schema_v2["base"])["schemaRevision"]
 
     mismatched = write("secWrite", changes=[
-        set_record("priority-order", 0, 10, "ordinary", "3.6", "9007199254740994"),
+        set_record("priority-order", 0, 10, "ordinary", "3.6", "9007199254740992"),
     ])["revision"]
     mismatched = write("secWrite", changes=[
         set_record("missing-order", 0, 10, None, None, None),
@@ -1336,6 +1336,11 @@ def verify_property_has_value(request, write, draft, publish):
     assert {issue["component"] for issue in invalid["results"]} == {SH + "HasValueConstraintComponent"}
     assert len({json.dumps(issue["expected"], sort_keys=True) for issue in invalid["results"]}) == 3
     assert sum("value" not in issue for issue in invalid["results"]) == 3
+    rounded_collision = [issue for issue in invalid["results"]
+                         if issue.get("focus") == "priority-order" and issue.get("property") == "sequence"]
+    assert len(rounded_collision) == 1, rounded_collision
+    assert rounded_collision[0]["value"] == scalar("bigint", "9007199254740992")
+    assert rounded_collision[0]["expected"] == scalar("bigint", "9007199254740993")
 
     valid = write("ontologyGraphWrite", tenant="A", catalog=scope["catalog"], version="v2",
                   schemaRevision=schema_v2_revision, dataRevision=lexical_mismatch,
@@ -1355,6 +1360,16 @@ def verify_property_has_value(request, write, draft, publish):
     rows = request({"op": "query", "at": 25, "plan": {"op": "scan", "table": order_table,
                                                         "key": "invalid-order"}})["rows"]
     assert rows == []
+    rounded_rejected = write("ontologyGraphWrite", 409, tenant="A", catalog=scope["catalog"], version="v2",
+        schemaRevision=schema_v2_revision, dataRevision=valid, **{"from": 30, "to": 40},
+        edits=[["create", "order", "invalid-rounded-integer-order", {
+            "label": "priority", "score": scalar("decimal", "3.500"),
+            "sequence": scalar("bigint", "9007199254740992")
+        }]])
+    assert rounded_rejected["outcome"] == "rejected: ontology graph constraint"
+    rounded_rows = request({"op": "query", "at": 35, "plan": {"op": "scan", "table": order_table,
+                                                                "key": "invalid-rounded-integer-order"}})["rows"]
+    assert rounded_rows == []
     assert report(valid, 15)["publicationRevision"] == publication
     print("PASS: typed property sh:hasValue exact datatype parsing, RDF round trip, snapshot and atomic temporal enforcement")
 
