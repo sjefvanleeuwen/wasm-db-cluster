@@ -1,4 +1,8 @@
 #pragma once
+#include <array>
+#include <cstdint>
+#include <cstdio>
+#include <vector>
 #include "publication_bundle.hpp"
 #include "governance.hpp"
 #if defined(RAFTDB_BPMN_EXECUTION)
@@ -58,13 +62,71 @@ static void check_part(const J& input){
  for(char c:hex)require(digit(c)>=0,"Invalid workflow part encoding");
 }
 
+static std::string engine_detail_digest(const J& details){
+ static constexpr std::array<std::uint32_t,64> constants={
+  0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+  0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+  0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+  0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+  0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+  0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+  0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+  0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2};
+ const auto canonical=details.dump();
+ std::vector<std::uint8_t> bytes(canonical.begin(),canonical.end());
+ const auto bit_length=static_cast<std::uint64_t>(bytes.size())*8;
+ bytes.push_back(0x80);
+ while(bytes.size()%64!=56)bytes.push_back(0);
+ for(int shift=56;shift>=0;shift-=8)bytes.push_back(static_cast<std::uint8_t>(bit_length>>shift));
+ std::array<std::uint32_t,8> hash={0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,
+                                   0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19};
+ const auto rotate=[](std::uint32_t x,unsigned n){return (x>>n)|(x<<(32-n));};
+ for(std::size_t offset=0;offset<bytes.size();offset+=64){
+  std::array<std::uint32_t,64> words{};
+  for(std::size_t i=0;i<16;++i){
+   const auto at=offset+4*i;
+   words[i]=(std::uint32_t(bytes[at])<<24)|(std::uint32_t(bytes[at+1])<<16)|
+            (std::uint32_t(bytes[at+2])<<8)|std::uint32_t(bytes[at+3]);
+  }
+  for(std::size_t i=16;i<words.size();++i){
+   const auto s0=rotate(words[i-15],7)^rotate(words[i-15],18)^(words[i-15]>>3);
+   const auto s1=rotate(words[i-2],17)^rotate(words[i-2],19)^(words[i-2]>>10);
+   words[i]=words[i-16]+s0+words[i-7]+s1;
+  }
+  auto a=hash[0],b=hash[1],c=hash[2],d=hash[3],e=hash[4],f=hash[5],g=hash[6],h=hash[7];
+  for(std::size_t i=0;i<words.size();++i){
+   const auto s1=rotate(e,6)^rotate(e,11)^rotate(e,25);
+   const auto choice=(e&f)^((~e)&g);
+   const auto temp1=h+s1+choice+constants[i]+words[i];
+   const auto s0=rotate(a,2)^rotate(a,13)^rotate(a,22);
+   const auto majority=(a&b)^(a&c)^(b&c);
+   const auto temp2=s0+majority;
+   h=g;g=f;f=e;e=d+temp1;d=c;c=b;b=a;a=temp1+temp2;
+  }
+  hash[0]+=a;hash[1]+=b;hash[2]+=c;hash[3]+=d;
+  hash[4]+=e;hash[5]+=f;hash[6]+=g;hash[7]+=h;
+ }
+ std::string digest;digest.reserve(64);
+ for(const auto word:hash)for(int shift=28;shift>=0;shift-=4)
+  digest.push_back("0123456789abcdef"[(word>>shift)&0x0f]);
+ return digest;
+}
 static J mutation_body(Db& db,J input){
  const auto op=input.at("op").get<std::string>();
  if(workflow_operation_registry::mutation(op))return workflow_operation_registry::mutation_body(std::move(input));
  if(engine_feed_mutation(op)){
+  try {
   const bool registration=op=="workflowEngineRegister";
-  const std::size_t fields=registration?9u:17u;
-  require(input.is_object()&&input.size()==fields,"Invalid workflow engine feed fields");
+  const bool has_details=input.contains("details");
+  require(input.is_object()&&input.size()==(registration?9u:(has_details?18u:17u)),
+          "Invalid workflow engine feed fields");
+  if(!registration&&!has_details){
+   input["details"]={{"dependencies",J::array()},{"definitions",J::array()},{"cases",J::array()}};
+   input["dependenciesComplete"]=false;
+   input["definitionsComplete"]=false;
+   input["casesComplete"]=false;
+   input["detailDigest"]=engine_detail_digest(input.at("details"));
+  }
   for(const char* item:{"actor","tenant","engine","catalog"})sec_name(input.at(item));
   native_domain::client_key(input.at("ik"));
   native_query::instant(input.at("ts"));
@@ -92,9 +154,100 @@ static J mutation_body(Db& db,J input){
    require(digest.is_string()&&digest.get_ref<const std::string&>().size()==64&&
            digest.get_ref<const std::string&>().find_first_not_of("0123456789abcdef")==std::string::npos,
            "Invalid workflow engine detail digest");
+   const auto& details=input.at("details");
+   require(details.is_object()&&details.size()==3&&details.at("dependencies").is_array()&&
+           details.at("definitions").is_array()&&details.at("cases").is_array()&&
+           details.at("dependencies").size()<=256&&details.at("definitions").size()<=128&&
+           details.at("cases").size()<=256&&details.dump().size()<=262144,
+           "Invalid workflow engine checkpoint details");
+   auto node=[&](const J& value){
+    require(value.is_array()&&value.size()==3,"Invalid external dependency node");
+    for(const auto& part:value)require(part.is_string(),"Invalid external dependency node");
+    const auto kind=value.at(0).get<std::string>();
+    require(kind=="class"||kind=="property"||kind=="relationship"||kind=="rule",
+            "Invalid external dependency node");
+    sec_name(value.at(1));sec_name(value.at(2));
+   };
+   for(const auto& dependency:details.at("dependencies")){
+    require(dependency.is_object()&&dependency.size()==5&&dependency.contains("source")&&
+            dependency.contains("path")&&dependency.contains("definition")&&dependency.contains("version")&&
+            dependency.contains("step"),
+            "Invalid external dependency detail");
+    node(dependency.at("source"));
+    const auto& path=dependency.at("path");
+    require(path.is_array()&&!path.empty()&&path.size()<=16&&path.front()==dependency.at("source"),
+            "Invalid external dependency path");
+    for(const auto& item:path)node(item);
+    sec_name(dependency.at("definition"));sec_name(dependency.at("step"));
+    require(dependency.at("version").is_string(),"Invalid external dependency version");sec_name(dependency.at("version"));
+   }
+   std::map<std::pair<std::string,std::string>,std::set<std::string>> external_steps;
+   std::set<std::string> seen_definitions;
+   for(const auto& definition:details.at("definitions")){
+    require(definition.is_object()&&definition.size()==8,"Invalid external definition detail");
+    for(const char* item:{"definition","version","catalog","ontologyVersion"})sec_name(definition.at(item));
+    require(definition.at("catalog")==input.at("catalog"),"External definition catalog mismatch");
+    const auto revision_value=definition.at("revision");
+    const auto publication=definition.at("publicationRevision");
+    const auto schema=definition.at("schemaRevision");
+    require(revision_value.is_number_integer()&&revision_value.get<double>()>0&&revision_value.get<double>()<SAFE&&
+            publication.is_number_integer()&&publication.get<double>()>0&&publication.get<double>()<SAFE&&
+            schema.is_number_integer()&&schema.get<double>()>0&&schema.get<double>()<SAFE,
+            "Invalid external definition revision");
+    const auto identity=definition.at("definition").get<std::string>()+"\n"+
+                        definition.at("version").get<std::string>();
+    require(seen_definitions.insert(identity).second,"Duplicate external definition detail");
+    const auto& steps=definition.at("steps");
+    require(steps.is_object()&&!steps.empty()&&steps.size()<=256,"Invalid external definition graph");
+    auto& names=external_steps[{definition.at("definition").get<std::string>(),
+                                definition.at("version").get<std::string>()}];
+    for(auto item=steps.begin();item!=steps.end();++item){
+     sec_name(item.key());
+     require(item.value().is_array()&&item.value().size()<=64,"Invalid external definition edge list");
+     names.insert(item.key());
+     for(const auto& target:item.value()){sec_name(target);require(steps.contains(target.get<std::string>()),"Unresolved external workflow edge");}
+    }
+   }
+   for(const auto& dependency:details.at("dependencies")){
+    const auto it=external_steps.find({dependency.at("definition").get<std::string>(),
+                                 dependency.at("version").get<std::string>()});
+    require(it!=external_steps.end()&&it->second.count(dependency.at("step").get<std::string>()),
+            "External dependency has no definition step");
+   }
+   std::set<std::string> seen_cases;
+   for(const auto& external_case:details.at("cases")){
+    require(external_case.is_object()&&external_case.size()==6,"Invalid external running case");
+    for(const char* item:{"instance","definition","version"})sec_name(external_case.at(item));
+    const auto case_identity=external_case.at("definition").get<std::string>()+"\n"+
+                             external_case.at("version").get<std::string>()+"\n"+
+                             external_case.at("instance").get<std::string>();
+    require(seen_cases.insert(case_identity).second,"Duplicate external case detail");
+    const auto instance_revision=external_case.at("instanceRevision");
+    const auto data_revision=external_case.at("dataRevision");
+    require(instance_revision.is_number_integer()&&instance_revision.get<double>()>0&&instance_revision.get<double>()<SAFE&&
+            data_revision.is_number_integer()&&data_revision.get<double>()>=0&&data_revision.get<double>()<SAFE,
+            "Invalid external case revision");
+    const auto def=external_steps.find({external_case.at("definition").get<std::string>(),
+                                      external_case.at("version").get<std::string>()});
+    const auto& active=external_case.at("activeSteps");
+    require(def!=external_steps.end()&&active.is_array()&&!active.empty()&&active.size()<=64,
+            "Invalid external active steps");
+    for(const auto& step:active){sec_name(step);require(def->second.count(step.get<std::string>()),"Unknown external active step");}
+   }
+   if(input.at("dependenciesComplete").get<bool>())
+    require(input.at("dependencyCount")==details.at("dependencies").size(),"Incomplete external dependency detail");
+   if(input.at("definitionsComplete").get<bool>())
+    require(input.at("definitionCount")==details.at("definitions").size(),"Incomplete external definition detail");
+   if(input.at("casesComplete").get<bool>())
+    require(input.at("caseCount")==details.at("cases").size(),"Incomplete external case detail");
+   require(digest==engine_detail_digest(details),"Workflow engine detail digest mismatch");
   }
   input.erase("ts");
   return input;
+  } catch(const std::exception& error) {
+   std::fprintf(stderr,"workflowEngineCheckpoint validation detail: %s\n",error.what());
+   throw;
+  }
  }
 #if defined(RAFTDB_BPMN_EXECUTION)
  if(token_mutation(op)){
@@ -638,7 +791,7 @@ static int execute_engine_feed(Host& host,const native_domain::Policy& policy){
       previous.at("dependencyCount")==body.at("dependencyCount")&&
       previous.at("definitionCount")==body.at("definitionCount")&&
       previous.at("caseCount")==body.at("caseCount")&&
-      previous.at("detailDigest")==body.at("detailDigest");
+      previous.at("detailDigest")==body.at("detailDigest")&&previous.at("details")==body.at("details");
    return identical?0:rejected("workflow-conflict");
   }
   sequence_gap=sequence>last+1;
@@ -650,7 +803,7 @@ static int execute_engine_feed(Host& host,const native_domain::Policy& policy){
                {"definitionsComplete",body.at("definitionsComplete")},{"casesComplete",body.at("casesComplete")},
                {"dependencyCount",body.at("dependencyCount")},{"definitionCount",body.at("definitionCount")},
                {"caseCount",body.at("caseCount")},{"detailDigest",body.at("detailDigest")},
-               {"sequenceGap",sequence_gap},{"committedRevision",host.revision}};
+               {"details",body.at("details")},{"sequenceGap",sequence_gap},{"committedRevision",host.revision}};
  store(host,engine_checkpoints,key,checkpoint);
  return 0;
 }
