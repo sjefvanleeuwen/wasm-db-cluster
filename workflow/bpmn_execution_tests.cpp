@@ -125,6 +125,73 @@ void standard_loop(const std::filesystem::path& fixture) {
  rejects([&] { Program::compile(invalid,"bad-loop"); });
 }
 
+void standard_loop_subprocess(const std::filesystem::path& fixture) {
+ const auto program = Program::load(fixture,"subprocess-loop-v1");
+ auto process = Execution(program);
+ auto step = process.start();
+ check(step.status==Status::waiting && step.work.size()==1 && step.work[0].element=="review",
+       "pre-test subprocess loop starts its first nested task");
+ auto loop_activation = [&](const ExecutionStep& current) {
+  const auto found = std::find_if(current.trace.rbegin(),current.trace.rend(),[](const TraceEvent& e) {
+   return e.type=="activity.start" && e.element=="reviewCycle";
+  });
+  return found == current.trace.rend() ? std::uint64_t{0} : found->activation;
+ };
+ auto count = [&](const ExecutionStep& current,const std::string& type,const std::string& element) {
+  return std::count_if(current.trace.begin(),current.trace.end(),[&](const TraceEvent& e) {
+   return e.type==type && e.element==element;
+  });
+ };
+ std::size_t subprocess_starts=count(step,"activity.start","reviewCycle");
+ std::size_t subprocess_ends=0;
+ const auto first_loop=loop_activation(step);
+ check(first_loop!=0 && process.checkpoint().work.at(first_loop).loop_counter==1,
+       "subprocess checkpoint stores its first loopCounter");
+ auto restored=Execution::restore(program,checkpoint_json::decode(checkpoint_json::encode(process.checkpoint())));
+ auto previous=step.work[0].activation;
+ step=restored.complete(previous,{},100);
+ check(step.status==Status::waiting && step.work.size()==1 && step.work[0].element=="review" &&
+       step.work[0].activation!=previous && count(step,"activity.end","reviewCycle")==1,
+       "first subprocess iteration ends and arms a fresh nested work item");
+ subprocess_starts+=count(step,"activity.start","reviewCycle");
+ subprocess_ends+=count(step,"activity.end","reviewCycle");
+ auto second_loop=loop_activation(step);
+ check(second_loop!=first_loop && restored.checkpoint().work.at(second_loop).loop_counter==2,
+       "second subprocess activation advances and checkpoints loopCounter");
+ restored=Execution::restore(program,restored.checkpoint());
+ previous=step.work[0].activation;
+ step=restored.complete(previous,{},200);
+ check(step.status==Status::waiting && step.work.size()==1 && step.work[0].element=="review" &&
+       step.work[0].activation!=previous && count(step,"activity.end","reviewCycle")==1,
+       "second subprocess iteration arms the third nested work item");
+ subprocess_starts+=count(step,"activity.start","reviewCycle");
+ subprocess_ends+=count(step,"activity.end","reviewCycle");
+ previous=step.work[0].activation;
+ step=restored.complete(previous,{},300);
+ check(step.status==Status::completed && step.work.empty() &&
+       count(step,"activity.end","reviewCycle")==1 && event(step,"flow.take","complete"),
+       "false pre-test condition exits the subprocess loop and takes its outgoing flow");
+ subprocess_ends+=count(step,"activity.end","reviewCycle");
+ check(subprocess_starts==3 && subprocess_ends==3,
+       "each subprocess iteration has one activation and completion lifecycle");
+
+ auto skipped_source=program.source();
+ const auto condition=skipped_source.find("$loopCounter &lt; 4");
+ check(condition!=std::string::npos,"fixture contains its bounded pre-test condition");
+ skipped_source.replace(condition,std::string("$loopCounter &lt; 4").size(),"$loopCounter &lt; 1");
+ auto skipped=Execution(Program::compile(skipped_source,"subprocess-loop-skip")).start();
+ check(skipped.status==Status::completed && skipped.work.empty() &&
+       event(skipped,"activity.loop.skip","reviewCycle") && event(skipped,"flow.take","complete"),
+       "false pre-test condition skips the subprocess and follows its outgoing flow");
+
+ auto unsupported=program.source();
+ const auto loop=unsupported.find("<bpmn:standardLoopCharacteristics");
+ check(loop!=std::string::npos,"fixture contains standard loop characteristics");
+ unsupported.replace(loop,std::string("<bpmn:standardLoopCharacteristics").size(),
+                     "<bpmn:multiInstanceLoopCharacteristics");
+ rejects([&] { Program::compile(unsupported,"subprocess-mi-unsupported"); });
+}
+
 void sequential_multi_instance(const std::filesystem::path& fixture) {
  const auto program = Program::load(fixture,"sequential-mi-v1");
  auto process = Execution(program);
@@ -853,6 +920,7 @@ int main(int argc, char** argv) {
   const auto fixtures = std::filesystem::u8path(argv[1]);
   routing(fixtures/"routing.bpmn");
   standard_loop(fixtures/"standard-loop.bpmn");
+  standard_loop_subprocess(fixtures/"standard-loop-subprocess.bpmn");
   sequential_multi_instance(fixtures/"multi-instance-sequential.bpmn");
   parallel(fixtures/"parallel.bpmn");
   inclusive(fixtures/"inclusive.bpmn");
