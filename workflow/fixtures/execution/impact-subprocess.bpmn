@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+             id="impactSubprocessDefinitions" targetNamespace="urn:raftdb:impact-subprocess">
+  <process id="impactSubprocess" isExecutable="true">
+    <startEvent id="start"><outgoing>startScreen</outgoing></startEvent>
+    <userTask id="screen"><incoming>startScreen</incoming><outgoing>enterReview</outgoing></userTask>
+    <subProcess id="reviewScope">
+      <incoming>enterReview</incoming><outgoing>reviewDone</outgoing>
+      <startEvent id="scopeStart"><outgoing>startInnerReview</outgoing></startEvent>
+      <userTask id="innerReview"><incoming>startInnerReview</incoming><outgoing>finishScope</outgoing></userTask>
+      <endEvent id="scopeEnd"><incoming>finishScope</incoming></endEvent>
+      <sequenceFlow id="startInnerReview" sourceRef="scopeStart" targetRef="innerReview"/>
+      <sequenceFlow id="finishScope" sourceRef="innerReview" targetRef="scopeEnd"/>
+    </subProcess>
+    <userTask id="approve"><incoming>reviewDone</incoming><outgoing>approvalComplete</outgoing></userTask>
+    <endEvent id="end"><incoming>approvalComplete</incoming></endEvent>
+    <sequenceFlow id="startScreen" sourceRef="start" targetRef="screen"/>
+    <sequenceFlow id="enterReview" sourceRef="screen" targetRef="reviewScope"/>
+    <sequenceFlow id="reviewDone" sourceRef="reviewScope" targetRef="approve"/>
+    <sequenceFlow id="approvalComplete" sourceRef="approve" targetRef="end"/>
+  </process>
+</definitions>
