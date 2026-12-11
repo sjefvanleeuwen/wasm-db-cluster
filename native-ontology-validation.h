@@ -375,6 +375,18 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
      fail("EqualsConstraintComponent",{{"value",value},{"equals",other_predicate}});
     }
    }
+   if(shape.contains("orClasses")&&values!=objects.end()){
+    for(const auto& object:values->second){
+     bool accepted=false;
+     for(const auto& alternative:shape.at("orClasses")){
+      const auto type=alternative.get<std::string>();
+      if(classes_by_type.count({range,type})||members(type).count(object)){accepted=true;break;}
+     }
+     if(accepted)continue;
+     require(results.size()<4000,"Ontology validation result limit");
+     fail("OrConstraintComponent",{{"value",object}});
+    }
+   }
    if(count&&shape.contains("valueClass")&&
       !classes_by_type.count({range,shape.at("valueClass").get<std::string>()})){
     const auto& accepted=members(shape.at("valueClass").get<std::string>());

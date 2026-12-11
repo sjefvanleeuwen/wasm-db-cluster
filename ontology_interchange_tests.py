@@ -254,6 +254,7 @@ def verify_interchange(api, token, leader, until, call, start, stop):
     verify_string_lengths(request, write, draft, publish)
     verify_string_patterns(request, write, draft, publish)
     verify_in_constraint(request, write, draft, publish)
+    verify_logical_or(request, write, draft, publish)
 
 
 def qualified_fixture():
@@ -2309,3 +2310,131 @@ def verify_in_constraint(request, write, draft, publish):
     assert report(corrected, 5)["results"][0]["value"] == BASE + "supplier-c"
     assert report(invalid, 12)["results"][0]["value"] == BASE + "supplier-c"
     print("PASS: SHACL sh:in named-IRI profile, RDF roundtrip, rejection cases, temporal snapshots and atomic rollback/correction")
+
+
+def logical_or_fixture(include_shapes=True, *, singleton=False, nested=False, datatype=False):
+    model = {"@id": MODEL, "@graph": [
+        {"@id": BASE + "order", "@type": [OWL + "Class"]},
+        {"@id": BASE + "party", "@type": [OWL + "Class"]},
+        {"@id": BASE + "person", "@type": [OWL + "Class"], RDFS + "subClassOf": [ref(BASE + "party")]},
+        {"@id": BASE + "organization", "@type": [OWL + "Class"], RDFS + "subClassOf": [ref(BASE + "party")]},
+        {"@id": BASE + "customer", "@type": [OWL + "ObjectProperty"],
+         RDFS + "domain": [ref(BASE + "order")], RDFS + "range": [ref(BASE + "party")]},
+        *([{"@id": BASE + "code", "@type": [OWL + "DatatypeProperty"],
+            RDFS + "domain": [ref(BASE + "order")], RDFS + "range": [ref(XSD + "string")]}]
+          if datatype else []),
+    ]}
+    if not include_shapes:
+        return [model]
+    operands = ["_:or-person", "_:or-organization"][:1 if singleton else 2]
+    shapes = {"@id": SHAPES, "@graph": [
+        {"@id": BASE + "customer-shape", "@type": [SH + "NodeShape"],
+         SH + "targetClass": [ref(BASE + "order")], SH + "property": [ref("_:or-customer")]},
+        {"@id": "_:or-customer", "@type": [SH + "PropertyShape"],
+         SH + "path": [ref(BASE + ("code" if datatype else "customer"))],
+         SH + "or": [ref("_:or-list-1")]},
+        {"@id": "_:or-list-1", RDF + "first": [ref(operands[0])],
+         RDF + "rest": [ref("_:or-list-2" if len(operands) > 1 else RDF + "nil")]},
+        *([{"@id": "_:or-list-2", RDF + "first": [ref(operands[1])], RDF + "rest": [ref(RDF + "nil")]}]
+          if len(operands) > 1 else []),
+        {"@id": operands[0], "@type": [SH + "NodeShape"], SH + "class": [ref(BASE + "person")]},
+        *([{"@id": operands[1], "@type": [SH + "NodeShape"], SH + "class": [ref(BASE + "organization")]}]
+          if len(operands) > 1 else []),
+    ]}
+    if nested:
+        shapes["@graph"][-2][SH + "property"] = [ref("_:nested")]
+        shapes["@graph"].append({"@id": "_:nested", SH + "path": [ref(BASE + "person")]})
+    return [model, shapes]
+
+
+def verify_logical_or(request, write, draft, publish):
+    catalog = "or-classes"
+    scope = {"tenant": "A", "catalog": catalog, "version": "v1"}
+    for name, document, diagnostic in [
+        ("or-singleton", logical_or_fixture(singleton=True), "2 through 8"),
+        ("or-nested", logical_or_fixture(nested=True), "only one named sh:class"),
+        ("or-datatype", logical_or_fixture(datatype=True), "relationship PropertyShape"),
+    ]:
+        preview = draft(name, "unused", document, catalog=catalog)
+        assert not preview["supported"] and diagnostic in preview["diagnostic"], (name, preview)
+        rejected = write("ontologyValidate", 409, tenant="A", draft=name)
+        assert rejected["outcome"] == "rejected: invalid ontology definition"
+
+    base_model = logical_or_fixture(include_shapes=False)
+    base_preview = draft("or-base", "v0", base_model, catalog=catalog)
+    assert base_preview["supported"] and base_preview["shapes"] == []
+    publish("or-base")
+    base_schema = {"tenant": "A", "draft": "or-schema-v0"}
+    write("ontologySchemaDraft", **{**scope, **base_schema, "version": "v0"}, parts=0)
+    base_plan = request({"op": "ontologySchemaPreview", **base_schema})
+    write("ontologySchemaApply", **base_schema, base=base_plan["base"])
+    classes = base_plan["classes"]
+
+    def instance(class_id, key):
+        return {"op": "set", "table": classes[class_id]["relation"], "key": key, "from": 0, "to": 30,
+                "value": {"tenant": "A"}}
+
+    write("secWrite", changes=[instance("order", key) for key in ("bad-order", "person-order", "org-order", "write-order")])
+    write("secWrite", changes=[instance("party", key) for key in ("party-bad", "party-person", "party-org")])
+    write("secWrite", changes=[instance("person", "party-person"), instance("organization", "party-org")])
+
+    def edge(assertion, subject, obj, start=0, stop=30):
+        return write("ontologyAssert", **{**scope, "version": "v0", "assertion": assertion,
+                    "predicate": "customer", "subject": subject, "object": obj, "source": "urn:or:test",
+                    "from": start, "to": stop})["revision"]
+
+    edge("bad-legacy", "bad-order", "party-bad")
+    edge("person-legacy", "person-order", "party-person")
+
+    profile = logical_or_fixture()
+    preview = draft("or-profile", "v1", profile, catalog=catalog)
+    assert preview["supported"], preview
+    shape, = preview["shapes"]
+    assert shape["predicate"] == "customer" and shape["orClasses"] == ["person", "organization"]
+    publication = publish("or-profile")
+    exported = request({"op": "ontologyExport", **scope, "format": "nquads-v1"})["document"]
+    roundtrip = draft("or-roundtrip", "v2", exported, "nquads-v1", catalog=catalog)
+    assert roundtrip["shapes"] == preview["shapes"] and roundtrip["definition"] == preview["definition"]
+
+    schema = {"tenant": "A", "draft": "or-schema-v1"}
+    write("ontologySchemaDraft", **{**scope, **schema}, parts=0)
+    plan = request({"op": "ontologySchemaPreview", **schema})
+    schema_revision = write("ontologySchemaApply", **schema, base=plan["base"])["schemaRevision"]
+
+    def report(revision, at, facts="asserted"):
+        return request({"op": "ontologyValidateSnapshot", **scope, "revision": revision, "at": at, "facts": facts})
+
+    invalid = report(schema_revision, 5)
+    issue, = [result for result in invalid["results"] if result["focus"] == "bad-order"]
+    assert not invalid["conforms"] and issue["component"] == SH + "OrConstraintComponent"
+    assert issue["value"] == "party-bad"
+    entailed = report(schema_revision, 5, "entailed")
+    assert not entailed["conforms"] and any(issue["component"] == SH + "OrConstraintComponent"
+                                           for issue in entailed["results"])
+    assert report(schema_revision, 5)["conforms"] is False
+    assert not [r for r in report(schema_revision, 5)["results"] if r["focus"] == "person-order"]
+    assert not [r for r in report(schema_revision, 5)["results"] if r["focus"] == "org-order"]
+
+    graph = {"tenant": "A", "catalog": catalog, "version": "v1", "schemaRevision": schema_revision,
+             "dataRevision": schema_revision, "from": 0, "to": 30}
+    valid_person = write("ontologyGraphWrite", **graph,
+                         edits=[["connect", "customer", "person-write", "write-order", "party-person"]])["revision"]
+    assert report(valid_person, 5)["conforms"] is False
+    assert not [r for r in report(valid_person, 5)["results"] if r["focus"] == "write-order"]
+    valid_org = write("ontologyGraphWrite", **{**graph, "dataRevision": valid_person},
+                      edits=[["connect", "customer", "org-write", "org-order", "party-org"]])["revision"]
+    assert report(valid_org, 5)["conforms"] is False
+    assert not [r for r in report(valid_org, 5)["results"] if r["focus"] == "org-order"]
+
+    rejected = write("ontologyGraphWrite", 409, **{**graph, "dataRevision": valid_org, "from": 10, "to": 20},
+                     edits=[["connect", "customer", "bad-write", "person-order", "party-bad"]])
+    assert rejected["outcome"] == "rejected: ontology graph constraint"
+    after_reject = report(rejected["revision"], 15)
+    assert not [r for r in after_reject["results"] if r["focus"] == "person-order"]
+    # Classification changes are checked against already linked entities.
+    classified = write("ontologyGraphWrite", **{**graph, "dataRevision": valid_org, "from": 10, "to": 20},
+                       edits=[["create", "person", "party-bad", {}]])["revision"]
+    assert not [r for r in report(classified, 15)["results"] if r["focus"] == "bad-order"]
+    assert [r for r in report(classified, 20)["results"] if r["focus"] == "bad-order"]
+    print("PASS: bounded SHACL relationship sh:or class alternatives, RDF round trip, pinned temporal snapshots, "
+          "asserted/entailed profiles and atomic edge/classification writes")

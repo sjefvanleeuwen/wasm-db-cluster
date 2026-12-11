@@ -1013,6 +1013,85 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
       patternReport(patternCorrected.revision,5).conforms!==patternReport(patternSeed.revision,5).conforms)
     throw Error('Chromium SHACL pattern temporal snapshot behavior failed');
    console.log('PASS: Chromium bounded SHACL string pattern compilation, snapshots and atomic graph writes');
+   const rdfNs='http://www.w3.org/1999/02/22-rdf-syntax-ns#';
+   const orModel=iri('or-model'),orShapes=iri('or-shapes');
+   const orTerms=[
+    [iri('or-order'),type,'<'+owl+'Class>',orModel],
+    [iri('or-party'),type,'<'+owl+'Class>',orModel],
+    [iri('or-person'),type,'<'+owl+'Class>',orModel],
+    [iri('or-person'),'<'+rdfs+'subClassOf>',iri('or-party'),orModel],
+    [iri('or-organization'),type,'<'+owl+'Class>',orModel],
+    [iri('or-organization'),'<'+rdfs+'subClassOf>',iri('or-party'),orModel],
+    [iri('or-customer'),type,'<'+owl+'ObjectProperty>',orModel],
+    [iri('or-customer'),'<'+rdfs+'domain>',iri('or-order'),orModel],
+    [iri('or-customer'),'<'+rdfs+'range>',iri('or-party'),orModel],
+    [iri('or-rule'),type,'<'+sh+'NodeShape>',orShapes],
+    [iri('or-rule'),'<'+sh+'targetClass>',iri('or-order'),orShapes],
+    [iri('or-rule'),'<'+sh+'property>','_:or-customer-shape',orShapes],
+    ['_:or-customer-shape',type,'<'+sh+'PropertyShape>',orShapes],
+    ['_:or-customer-shape','<'+sh+'path>',iri('or-customer'),orShapes],
+    ['_:or-customer-shape','<'+sh+'or>','_:or-list-1',orShapes],
+    ['_:or-list-1','<'+rdf+'first>','_:or-person-shape',orShapes],
+    ['_:or-list-1','<'+rdf+'rest>','_:or-list-2',orShapes],
+    ['_:or-list-2','<'+rdf+'first>','_:or-organization-shape',orShapes],
+    ['_:or-list-2','<'+rdf+'rest>','<'+rdf+'nil>',orShapes],
+    ['_:or-person-shape',type,'<'+sh+'NodeShape>',orShapes],
+    ['_:or-person-shape','<'+sh+'class>',iri('or-person'),orShapes],
+    ['_:or-organization-shape',type,'<'+sh+'NodeShape>',orShapes],
+    ['_:or-organization-shape','<'+sh+'class>',iri('or-organization'),orShapes]
+   ].map(line=>line.join(' ')+' .').join('\n');
+   const orPreview=stageTypedShape('browser-or-profile','browser-shacl-or',orTerms);
+   if(!orPreview.supported||orPreview.shapes.length!==1||
+      JSON.stringify(orPreview.shapes[0].orClasses)!==JSON.stringify(['or-person','or-organization']))
+    throw Error('Chromium bounded SHACL sh:or compile response: '+JSON.stringify(orPreview));
+   const orScope={tenant:'A',catalog:'browser-shacl-or',version:'v1'};
+   const orDraft={tenant:'A',draft:'browser-or-profile'};
+   for(const op of ['ontologyValidate','ontologyReview','ontologyPublish'])write(op,orDraft);
+   const orSchemaDraft={tenant:'A',draft:'browser-or-schema'};
+   write('ontologySchemaDraft',{...orScope,...orSchemaDraft,parts:0});
+   const orSchemaPlan=client(c,{op:'ontologySchemaPreview',...orSchemaDraft});
+   const orSchema=write('ontologySchemaApply',{...orSchemaDraft,base:orSchemaPlan.base});
+   let orRevision=orSchema.revision;
+   const addOrEntity=(classId,key)=>{
+    const receipt=write('secWrite',{changes:[{op:'set',table:orSchemaPlan.classes[classId].relation,key,
+     from:0,to:30,value:{tenant:'A'}}]});
+    orRevision=receipt.revision;
+   };
+   for(const key of ['bad-order','person-order','org-order','write-order'])
+    addOrEntity('or-order',key);
+   for(const key of ['party-bad','party-person','party-org'])
+    addOrEntity('or-party',key);
+   addOrEntity('or-person','party-person');
+   addOrEntity('or-organization','party-org');
+   const badOrEdge=write('ontologyAssert',{...orScope,assertion:'bad-or-edge',predicate:'or-customer',
+    subject:'bad-order',object:'party-bad',source:'urn:or:browser',from:0,to:30});
+   orRevision=badOrEdge.revision;
+   const orReport=(revision,at=5,facts='asserted')=>client(c,{op:'ontologyValidateSnapshot',...orScope,revision,at,facts});
+   const badOrSnapshot=orReport(orRevision);
+   if(badOrSnapshot.conforms||!badOrSnapshot.results.some(result=>
+      result.focus==='bad-order'&&result.value==='party-bad'&&result.component===sh+'OrConstraintComponent'))
+    throw Error('Chromium SHACL sh:or snapshot must reject a value in neither class');
+   const orGraph={...orScope,schemaRevision:orSchema.schemaRevision,dataRevision:orRevision,from:0,to:30};
+   const personOrWrite=write('ontologyGraphWrite',{...orGraph,
+    edits:[['connect','or-customer','person-or-write','person-order','party-person']]});
+   orRevision=personOrWrite.revision;
+   const organizationOrWrite=write('ontologyGraphWrite',{...orGraph,dataRevision:orRevision,
+    edits:[['connect','or-customer','organization-or-write','org-order','party-org']]});
+   orRevision=organizationOrWrite.revision;
+   if(!orReport(orRevision,5).results.some(result=>result.focus==='bad-order')||
+      orReport(orRevision,5).results.some(result=>result.focus==='person-order'||result.focus==='org-order'))
+    throw Error('Chromium SHACL sh:or must accept each declared class alternative');
+   const rejectedOrWrite=write('ontologyGraphWrite',{...orGraph,dataRevision:orRevision,from:10,to:20,
+    edits:[['connect','or-customer','invalid-or-write','person-order','party-bad']]},409);
+   if(rejectedOrWrite.outcome!=='rejected: ontology graph constraint'||
+      orReport(rejectedOrWrite.revision,15).results.some(result=>result.focus==='person-order'))
+    throw Error('Chromium SHACL sh:or graph write must reject atomically');
+   const classifiedOr=write('ontologyGraphWrite',{...orGraph,dataRevision:orRevision,from:10,to:20,
+    edits:[['create','or-person','party-bad',{}]]});
+   if(orReport(classifiedOr.revision,15).results.some(result=>result.focus==='bad-order')||
+      !orReport(classifiedOr.revision,20).results.some(result=>result.focus==='bad-order'))
+    throw Error('Chromium SHACL sh:or must recheck staged class membership at half-open boundaries');
+   console.log('PASS: Chromium bounded SHACL sh:or class alternatives, temporal snapshots and atomic edge/class writes');
    const equalsModel=iri('equals-model'),equalsShapes=iri('equals-shapes');
    const equalsTerms=[
     [iri('equals-order'),type,'<'+owl+'Class>',equalsModel],

@@ -214,6 +214,10 @@ static void check_shape(Host& host,const J& scope_body,const J& shape,const J& c
  std::set<std::string> membership_checks;
  for(const auto& type:{value_class,qualified_class})
   if(!type.empty()&&!types.count({range,type}))membership_checks.insert(type);
+ if(shape.contains("orClasses"))for(const auto& alternative:shape.at("orClasses")){
+  const auto type=alternative.get<std::string>();
+  if(!types.count({range,type}))membership_checks.insert(type);
+ }
  std::map<std::string,std::map<std::string,Spans>> object_types;
  std::set<double> points{double(from),to};
  const auto add_points=[&](const Spans& spans){
@@ -288,6 +292,14 @@ static void check_shape(Host& host,const J& scope_body,const J& shape,const J& c
   }
   if(membership_checks.count(value_class))
    for(const auto& key:values)if(!active(object_types.at(key).at(value_class),at,work))throw Reject{invalid_graph};
+  if(shape.contains("orClasses"))for(const auto& key:values){
+   bool accepted=false;
+   for(const auto& alternative:shape.at("orClasses")){
+    const auto type=alternative.get<std::string>();
+    if(types.count({range,type})||active(object_types.at(key).at(type),at,work)){accepted=true;break;}
+   }
+   if(!accepted)throw Reject{invalid_graph};
+  }
   if(!qualified_class.empty()){
    std::size_t qualified_count=values.size();
    if(membership_checks.count(qualified_class))
@@ -396,7 +408,11 @@ static void check_imported_shapes(Host& host,const J& publication,const J& class
   std::set<std::string> affected;
   const auto type=shape.at("class").get<std::string>(),predicate=shape.at("predicate").get<std::string>();
   const auto range=relationships.at(predicate).at("target").get<std::string>();
-  const auto qualified_class=shape.value("qualifiedClass","");
+  std::set<std::string> membership_classes;
+  if(shape.contains("qualifiedClass"))membership_classes.insert(shape.at("qualifiedClass").get<std::string>());
+  if(shape.contains("valueClass"))membership_classes.insert(shape.at("valueClass").get<std::string>());
+  if(shape.contains("orClasses"))for(const auto& alternative:shape.at("orClasses"))
+   membership_classes.insert(alternative.get<std::string>());
   auto scope=host.body;
   scope["predicate"]=predicate;
   for(const auto& edit:host.body.at("edits")){
@@ -404,14 +420,15 @@ static void check_imported_shapes(Host& host,const J& publication,const J& class
     const auto& changed_class=edit.at(1).get_ref<const std::string&>();
     const auto& key=edit.at(2).get_ref<const std::string&>();
     if(types.count({changed_class,type}))affected.insert(key);
-    if(!qualified_class.empty()&&!types.count({range,qualified_class})&&types.count({changed_class,qualified_class})){
-     const auto edges=native_ontology_assertions::predicate_rows(host.db,host.revision,scope,"object",key,from,to,false);
-     for(const auto& edge:edges){
-      if(++work>100000)throw Reject{invalid_graph};
-      const auto& value=edge.stored.at("value");
-      if(value.at("asserted")==true)affected.insert(value.at("subject").get<std::string>());
+    for(const auto& target_class:membership_classes)
+     if(!types.count({range,target_class})&&types.count({changed_class,target_class})){
+      const auto edges=native_ontology_assertions::predicate_rows(host.db,host.revision,scope,"object",key,from,to,false);
+      for(const auto& edge:edges){
+       if(++work>100000)throw Reject{invalid_graph};
+       const auto& value=edge.stored.at("value");
+       if(value.at("asserted")==true)affected.insert(value.at("subject").get<std::string>());
+      }
      }
-    }
    }else{
     const auto [subject,object]=affected_endpoints(shape,edit.at(1));
     if(subject)affected.insert(edit.at(3).get<std::string>());
