@@ -204,6 +204,15 @@ async function* reference({ model, inputs, actions }, sourceOverride) {
     source = source.replace(/<(?:(?:bpmn):)?itemDefinition\b[^>]*\/>/g, '')
       .replace(/\s+itemSubjectRef="[^"]*"/g, '');
   }
+  if (model === 'signal-throw') {
+    // bpmn-engine 26.0.6 ignores BPMN eventDefinitionRef. Differential execution
+    // uses the equivalent inline signal definition; native tests execute the
+    // shared-reference source and bpmn-moddle verifies that source's interchange.
+    source = source
+      .replaceAll('<bpmn:eventDefinitionRef>SignalDefinition_Notice</bpmn:eventDefinitionRef>',
+        '<bpmn:signalEventDefinition signalRef="notice" />')
+      .replace(/<bpmn:signalEventDefinition(?=[^>]*\bid="SignalDefinition_Notice")[^>]*\/>/, '');
+  }
   const engine = new Engine(['timer', 'boundary', 'boundary-receive', 'subprocess', 'terminate-process', 'standard-loop-subprocess', 'multi-instance-subprocess'].includes(model)
     ? { source } : { source, expressions });
   const listener = new EventEmitter();
