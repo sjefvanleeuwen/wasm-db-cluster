@@ -314,6 +314,13 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert migration_preview['targetActiveStep'] == renamed_active_step
     assert migration_preview['checkpoint']['instanceRevision'] == migration_state['state']['instanceRevision']
     assert migration_preview['checkpoint']['dataRevision'] == migration_state['asOfRevision']
+    duplicate_targets = dict(migration_args['steps'])
+    duplicate_targets[steps[2]] = duplicate_targets[steps[1]]
+    request({**migration_args, 'steps': duplicate_targets}, status=400)
+    too_many_mappings = dict(migration_args['steps'])
+    for index in range(24 - len(too_many_mappings) + 1):
+        too_many_mappings[f'extra-step-{index}'] = f'extra-target-{index}'
+    request({**migration_args, 'steps': too_many_mappings}, status=400)
     stale_instance = request({**migration_args,
         'expectedInstanceRevision': migration_args['expectedInstanceRevision'] + 1})
     assert stale_instance == {'kind': 'workflow-migration-preview', 'ready': False,
