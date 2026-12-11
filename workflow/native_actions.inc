@@ -22,6 +22,12 @@ static bool mutation(const std::string& op) {
 }
 static bool lookup(const std::string& op) { return op=="workflowActionGet"; }
 
+static I positive_revision(const J& value) {
+ const I revision=native_ontology_schema::revision(value);
+ require(revision>0,"Invalid workflow action revision");
+ return revision;
+}
+
 static J action_body(const J& input) {
  require(input.is_object()&&input.size()==2&&input.value("kind",std::string())=="signal",
          "Invalid workflow signal proposal");
@@ -33,13 +39,13 @@ static J mutation_body(const J& input) {
  const auto ik = native_domain::client_key(input.at("ik"));
  J body={{"op",op},{"actor",sec_name(input.at("actor"))},{"tenant",sec_name(input.at("tenant"))},{"ik",ik}};
  native_query::instant(input.at("ts"));
- body["expected"]=secured_workflow::positive_revision(input.at("expected"));
+ body["expected"]=positive_revision(input.at("expected"));
  if(op=="workflowActionPropose"){
   require(input.size()==10,"Invalid workflow action proposal");
   body["proposal"]=ik;
   body["instance"]=sec_name(input.at("instance"));
   body["delegate"]=sec_name(input.at("delegate"));
-  body["stepToken"]=secured_workflow::positive_revision(input.at("stepToken"));
+  body["stepToken"]=positive_revision(input.at("stepToken"));
   body["action"]=action_body(input.at("action"));
  }else{
   const bool review=op=="workflowActionReview";
