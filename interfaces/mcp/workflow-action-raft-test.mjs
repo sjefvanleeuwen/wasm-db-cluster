@@ -33,6 +33,33 @@ try {
     assert.equal(tool.annotations.readOnlyHint, name === 'read_workflow_action');
   }
 
+  if (process.env.RAFTDB_ACTION_LITERAL_ONLY === '1') {
+    const instance = process.env.RAFTDB_ACTION_DECISION_LITERAL_INSTANCE;
+    assert.ok(instance, 'literal-only decision fixture instance');
+    const task = await action(proposer, 'read_task', { instance });
+    assert.deepEqual(task.proposalActions, [{
+      kind: 'advance', operation: 'decision-table-exact-match-v1', input: 'risk', literalAllowed: true,
+    }]);
+    const proposal = await action(proposer, 'propose_workflow_action', {
+      instance, delegate: 'action-delegate', expected: task.state.instanceRevision,
+      stepToken: task.state.stepToken,
+      action: { ...task.proposalActions[0], value: { literal: 'high' } },
+      ik: 'mcp-literal-no-operation-proposal',
+    });
+    assert.equal(proposal.state, 'pending');
+    const observed = await action(reviewer, 'read_workflow_action', { proposal: proposal.proposal });
+    assert.deepEqual(observed.value, { literal: 'high' });
+    const approval = await action(reviewer, 'review_workflow_action', {
+      proposal: proposal.proposal, expected: proposal.revision, decision: 'approve',
+      ik: 'mcp-literal-no-operation-review',
+    });
+    const result = await action(delegate, 'execute_workflow_action', {
+      proposal: proposal.proposal, expected: approval.approvalRevision,
+      ik: 'mcp-literal-no-operation-execute',
+    });
+    assert.equal(result.state, 'committed');
+    console.log('PASS: HTTPS/MCP governed literal executes without WorkflowOperation read/history grants');
+  } else {
   const instance = 'governed-mcp';
   const task = await action(proposer, 'read_task', { instance });
   assert.deepEqual(task.actions, []);
@@ -200,6 +227,7 @@ try {
   assert.equal(decisionAfter.state.state, 'ManualReview');
   assert.deepEqual(decisionAfter.state.decision.outputs, { decisionResult: 'manual' });
   console.log('PASS: real MCP client uses HTTPS for scoped signal, entity and opted-in literal decisions, review, execution and status');
+  }
 } finally {
   for (const client of clients.reverse()) await client.close();
 }
