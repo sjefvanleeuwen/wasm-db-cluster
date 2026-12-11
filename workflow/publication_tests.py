@@ -282,149 +282,6 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert historical_state['freshness']['dataRevision'] == started['revision']
     assert historical_state['checkpoint']['revision'] >= historical_state['freshness']['dataRevision']
 
-    # A bounded, read-only migration preflight accepts a renamed active step
-    # under an isomorphic graph mapping and rejects stale checkpoint fences.
-    migration_target = json.loads(json.dumps(manifest))
-    migration_target['graph']['version'] = 'v2'
-    renamed_active_step = 'supplier-screening-v2'
-    rename = {steps[1]: renamed_active_step}
-    migration_target['graph']['steps'] = {
-        rename.get(source, source): {event: rename.get(target, target) for event, target in flows.items()}
-        for source, flows in graph['steps'].items()
-    }
-    migration_target['bindings']['tasks'][0]['element'] = renamed_active_step
-    target_xml = base64.b64decode(migration_target['source']['files']['approval.bpmn'])
-    target_xml = target_xml.replace(steps[1].encode(), renamed_active_step.encode())
-    migration_target['source']['files']['approval.bpmn'] = base64.b64encode(target_xml).decode()
-    candidate(migration_target, 'migration-target-v2', deploy_status=200)
-    migration_state = request(state)
-    migration_args = {
-        'op': 'workflowMigrationPreview', 'tenant': 'A', 'instance': case['instance'],
-        'definition': graph['id'], 'fromVersion': 'v1', 'toVersion': 'v2',
-        'expectedInstanceRevision': migration_state['state']['instanceRevision'],
-        'expectedDataRevision': migration_state['state']['dataRevision'],
-        'steps': {step: rename.get(step, step) for step in steps[1:]}
-    }
-    request({**migration_args, 'toVersion': 'v1'}, status=400)
-    migration_preview = request(migration_args)
-    assert migration_preview['ready'] is True, migration_preview
-    assert migration_preview['kind'] == 'workflow-migration-preview'
-    assert migration_preview['steps'] == migration_args['steps']
-    assert migration_preview['activeStep'] == steps[1]
-    assert migration_preview['targetActiveStep'] == renamed_active_step
-    assert migration_preview['checkpoint']['instanceRevision'] == migration_state['state']['instanceRevision']
-    assert migration_preview['checkpoint']['dataRevision'] == migration_state['state']['dataRevision']
-    same_state_preview = request(migration_args)
-    assert same_state_preview['ready'] is True
-    assert same_state_preview['checkpoint']['dataRevision'] == migration_state['state']['dataRevision']
-    duplicate_targets = dict(migration_args['steps'])
-    duplicate_targets[steps[2]] = duplicate_targets[steps[1]]
-    request({**migration_args, 'steps': duplicate_targets}, status=400)
-    too_many_mappings = dict(migration_args['steps'])
-    for index in range(24 - len(too_many_mappings) + 1):
-        too_many_mappings[f'extra-step-{index}'] = f'extra-target-{index}'
-    request({**migration_args, 'steps': too_many_mappings}, status=400)
-    stale_instance = request({**migration_args,
-        'expectedInstanceRevision': migration_args['expectedInstanceRevision'] + 1})
-    assert stale_instance == {'kind': 'workflow-migration-preview', 'ready': False,
-                              'code': 'stale-case-checkpoint'}, stale_instance
-    stale_data = request({**migration_args,
-        'expectedDataRevision': migration_args['expectedDataRevision'] - 1})
-    assert stale_data == {'kind': 'workflow-migration-preview', 'ready': False,
-                          'code': 'stale-case-checkpoint'}, stale_data
-    incomplete_mapping = dict(migration_args['steps'])
-    incomplete_mapping.pop(steps[-1])
-    incomplete = request({**migration_args, 'steps': incomplete_mapping})
-    assert incomplete['ready'] is False and incomplete['code'] == 'incomplete-step-mapping', incomplete
-    unreachable_mapping = dict(migration_args['steps'])
-    unreachable_mapping[steps[1]] = 'not-a-reachable-step'
-    unreachable = request({**migration_args, 'steps': unreachable_mapping})
-    assert unreachable['ready'] is False and unreachable['code'] == 'incompatible-workflow-mapping', unreachable
-    assert request(state)['state'] == migration_state['state']
-
-    # Masked definition shape must suppress the preview and mapping details.
-    submit('secPolicy', actor='root', key='migration-hide-definition-graph', value={
-        'effect': 'deny', 'action': 'read', 'subject': 'alice',
-        'table': 'WorkflowDefinition', 'columns': ['graph']})
-    hidden_migration = request(migration_args, status=404)
-    assert 'steps' not in hidden_migration and 'activeStep' not in hidden_migration
-    submit('secPolicy', actor='root', key='migration-hide-definition-graph', value=None)
-    submit('secPolicy', actor='root', key='migration-hide-definition-bindings', value={
-        'effect': 'deny', 'action': 'read', 'subject': 'alice',
-        'table': 'WorkflowDefinition', 'columns': ['bindings']})
-    hidden_binding = request(migration_args, status=404)
-    assert 'steps' not in hidden_binding and 'activeStep' not in hidden_binding
-    submit('secPolicy', actor='root', key='migration-hide-definition-bindings', value=None)
-    submit('secPolicy', actor='root', key='migration-hide-case-state', value={
-        'effect': 'deny', 'action': 'read', 'subject': 'alice',
-        'table': 'WorkflowCase', 'columns': ['state']})
-    hidden_case = request(migration_args, status=404)
-    assert 'steps' not in hidden_case and 'activeStep' not in hidden_case
-    submit('secPolicy', actor='root', key='migration-hide-case-state', value=None)
-    request(migration_args, outside, 403)
-
-    # The current graph engine caps each definition at 24 steps and 24
-    # outgoing signals per step. Preview accepts the 24-node/512-edge boundary,
-    # terminates across cycles, and fails closed at 513 edges.
-    boundary_steps = [f'migration-step-{index}' for index in range(24)]
-    def edge_graph(version, extra_edge=False):
-        graph_steps = {step: {} for step in boundary_steps}
-        signals = 'abcdefghijklmnopqrstuvwx'
-        graph_steps[boundary_steps[0]] = {
-            signals[index]: target for index, target in enumerate(boundary_steps[1:])
-        }
-        edge_count = 23
-        for index in range(1, 21):
-            source = boundary_steps[index]
-            graph_steps[source] = {
-                signals[offset]: boundary_steps[(index + offset) % 24]
-                for offset in range(24)
-            }
-            edge_count += 24
-        graph_steps[boundary_steps[21]] = {
-            signals[offset]: boundary_steps[(22 + offset) % 24]
-            for offset in range(9 + int(extra_edge))
-        }
-        edge_count += 9 + int(extra_edge)
-        assert edge_count == (513 if extra_edge else 512)
-        return {'id': 'MigrationBoundary', 'version': version,
-                'initial': boundary_steps[0], 'steps': graph_steps}
-    boundary_graph = edge_graph('v1')
-    boundary_package = {'format': 'raftdb-bpmn-bundle-v1', 'graph': boundary_graph,
-                        'source': manifest['source']}
-    candidate(boundary_package, 'migration-boundary-v1', deploy_status=200)
-    boundary_v2 = json.loads(json.dumps(boundary_package))
-    boundary_v2['graph']['version'] = 'v2'
-    candidate(boundary_v2, 'migration-boundary-v2', deploy_status=200)
-    boundary_v3 = json.loads(json.dumps(boundary_package))
-    boundary_v3['graph'] = edge_graph('v3', extra_edge=True)
-    over_edge_target = candidate(boundary_v3, 'migration-boundary-v3', deploy_status=200)
-    assert over_edge_target['outcome'] == 'applied', over_edge_target
-    node_overflow = json.loads(json.dumps(boundary_package))
-    node_overflow['graph']['steps']['migration-step-24'] = {}
-    rejected_nodes = candidate(node_overflow, 'migration-boundary-25-nodes')
-    assert rejected_nodes.get('outcome') == 'workflow-invalid', rejected_nodes
-    boundary_case = {'tenant': 'A', 'definition': 'MigrationBoundary', 'version': 'v1',
-                     'instance': 'migration-boundary-case'}
-    request({'op': 'workflowStart', **boundary_case, 'at': 300, 'ik': 'migration-boundary-start'})
-    boundary_state = request({'op': 'workflowState', 'tenant': 'A', 'instance': boundary_case['instance']})
-    boundary_args = {
-        'op': 'workflowMigrationPreview', 'tenant': 'A', 'instance': boundary_case['instance'],
-        'definition': 'MigrationBoundary', 'fromVersion': 'v1', 'toVersion': 'v2',
-        'expectedInstanceRevision': boundary_state['state']['instanceRevision'],
-        'expectedDataRevision': boundary_state['state']['dataRevision'],
-        'steps': {step: step for step in boundary_steps}
-    }
-    boundary_preview = request(boundary_args)
-    assert boundary_preview['ready'] is True and len(boundary_preview['steps']) == 24, boundary_preview
-    over_edge_preview = request({**boundary_args, 'toVersion': 'v3'})
-    assert over_edge_preview['ready'] is False and over_edge_preview['code'] == 'incompatible-workflow-mapping', over_edge_preview
-    boundary_event = next(iter(boundary_graph['steps'][boundary_steps[0]]))
-    request({'op': 'workflowSignal', **boundary_case, 'at': 301, 'event': boundary_event,
-             'expected': boundary_state['state']['instanceRevision'], 'ik': 'migration-boundary-advance'})
-    stale_boundary = request(boundary_args)
-    assert stale_boundary == {'kind': 'workflow-migration-preview', 'ready': False,
-                              'code': 'stale-case-checkpoint'}, stale_boundary
     # Reverse ontology impact reaches the exact immutable task binding and the
     # active case that is waiting at that step, under one committed read fence.
     property_impact = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'procurement',
@@ -640,6 +497,150 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert request(read) == definition and request(signal) == advanced
     assert request(governed_action['execute'], governed_action['actor']) == governed_action['receipt']
     assert request(governed_action['read'], governed_action['actor'])['state'] == 'committed'
+
+    # A bounded, read-only migration preflight accepts a renamed active step
+    # under an isomorphic graph mapping and rejects stale checkpoint fences.
+    migration_target = json.loads(json.dumps(manifest))
+    migration_target['graph']['version'] = 'v2'
+    renamed_active_step = 'supplier-screening-v2'
+    rename = {steps[1]: renamed_active_step}
+    migration_target['graph']['steps'] = {
+        rename.get(source, source): {event: rename.get(target, target) for event, target in flows.items()}
+        for source, flows in graph['steps'].items()
+    }
+    migration_target['bindings']['tasks'][0]['element'] = renamed_active_step
+    target_xml = base64.b64decode(migration_target['source']['files']['approval.bpmn'])
+    target_xml = target_xml.replace(steps[1].encode(), renamed_active_step.encode())
+    migration_target['source']['files']['approval.bpmn'] = base64.b64encode(target_xml).decode()
+    candidate(migration_target, 'migration-target-v2', deploy_status=200)
+    migration_state = request(state)
+    migration_args = {
+        'op': 'workflowMigrationPreview', 'tenant': 'A', 'instance': case['instance'],
+        'definition': graph['id'], 'fromVersion': 'v1', 'toVersion': 'v2',
+        'expectedInstanceRevision': migration_state['state']['instanceRevision'],
+        'expectedDataRevision': migration_state['state']['dataRevision'],
+        'steps': {step: rename.get(step, step) for step in steps[1:]}
+    }
+    request({**migration_args, 'toVersion': 'v1'}, status=400)
+    migration_preview = request(migration_args)
+    assert migration_preview['ready'] is True, migration_preview
+    assert migration_preview['kind'] == 'workflow-migration-preview'
+    assert migration_preview['steps'] == migration_args['steps']
+    assert migration_preview['activeStep'] == steps[1]
+    assert migration_preview['targetActiveStep'] == renamed_active_step
+    assert migration_preview['checkpoint']['instanceRevision'] == migration_state['state']['instanceRevision']
+    assert migration_preview['checkpoint']['dataRevision'] == migration_state['state']['dataRevision']
+    same_state_preview = request(migration_args)
+    assert same_state_preview['ready'] is True
+    assert same_state_preview['checkpoint']['dataRevision'] == migration_state['state']['dataRevision']
+    duplicate_targets = dict(migration_args['steps'])
+    duplicate_targets[steps[2]] = duplicate_targets[steps[1]]
+    request({**migration_args, 'steps': duplicate_targets}, status=400)
+    too_many_mappings = dict(migration_args['steps'])
+    for index in range(24 - len(too_many_mappings) + 1):
+        too_many_mappings[f'extra-step-{index}'] = f'extra-target-{index}'
+    request({**migration_args, 'steps': too_many_mappings}, status=400)
+    stale_instance = request({**migration_args,
+        'expectedInstanceRevision': migration_args['expectedInstanceRevision'] + 1})
+    assert stale_instance == {'kind': 'workflow-migration-preview', 'ready': False,
+                              'code': 'stale-case-checkpoint'}, stale_instance
+    stale_data = request({**migration_args,
+        'expectedDataRevision': migration_args['expectedDataRevision'] - 1})
+    assert stale_data == {'kind': 'workflow-migration-preview', 'ready': False,
+                          'code': 'stale-case-checkpoint'}, stale_data
+    incomplete_mapping = dict(migration_args['steps'])
+    incomplete_mapping.pop(steps[-1])
+    incomplete = request({**migration_args, 'steps': incomplete_mapping})
+    assert incomplete['ready'] is False and incomplete['code'] == 'incomplete-step-mapping', incomplete
+    unreachable_mapping = dict(migration_args['steps'])
+    unreachable_mapping[steps[1]] = 'not-a-reachable-step'
+    unreachable = request({**migration_args, 'steps': unreachable_mapping})
+    assert unreachable['ready'] is False and unreachable['code'] == 'incompatible-workflow-mapping', unreachable
+    assert request(state)['state'] == migration_state['state']
+
+    # Masked definition shape must suppress the preview and mapping details.
+    submit('secPolicy', actor='root', key='migration-hide-definition-graph', value={
+        'effect': 'deny', 'action': 'read', 'subject': 'alice',
+        'table': 'WorkflowDefinition', 'columns': ['graph']})
+    hidden_migration = request(migration_args, status=404)
+    assert 'steps' not in hidden_migration and 'activeStep' not in hidden_migration
+    submit('secPolicy', actor='root', key='migration-hide-definition-graph', value=None)
+    submit('secPolicy', actor='root', key='migration-hide-definition-bindings', value={
+        'effect': 'deny', 'action': 'read', 'subject': 'alice',
+        'table': 'WorkflowDefinition', 'columns': ['bindings']})
+    hidden_binding = request(migration_args, status=404)
+    assert 'steps' not in hidden_binding and 'activeStep' not in hidden_binding
+    submit('secPolicy', actor='root', key='migration-hide-definition-bindings', value=None)
+    submit('secPolicy', actor='root', key='migration-hide-case-state', value={
+        'effect': 'deny', 'action': 'read', 'subject': 'alice',
+        'table': 'WorkflowCase', 'columns': ['state']})
+    hidden_case = request(migration_args, status=404)
+    assert 'steps' not in hidden_case and 'activeStep' not in hidden_case
+    submit('secPolicy', actor='root', key='migration-hide-case-state', value=None)
+    request(migration_args, outside, 403)
+
+    # The current graph engine caps each definition at 24 steps and 24
+    # outgoing signals per step. Preview accepts the 24-node/512-edge boundary,
+    # terminates across cycles, and fails closed at 513 edges.
+    boundary_steps = [f'migration-step-{index}' for index in range(24)]
+    def edge_graph(version, extra_edge=False):
+        graph_steps = {step: {} for step in boundary_steps}
+        signals = 'abcdefghijklmnopqrstuvwx'
+        graph_steps[boundary_steps[0]] = {
+            signals[index]: target for index, target in enumerate(boundary_steps[1:])
+        }
+        edge_count = 23
+        for index in range(1, 21):
+            source = boundary_steps[index]
+            graph_steps[source] = {
+                signals[offset]: boundary_steps[(index + offset) % 24]
+                for offset in range(24)
+            }
+            edge_count += 24
+        graph_steps[boundary_steps[21]] = {
+            signals[offset]: boundary_steps[(22 + offset) % 24]
+            for offset in range(9 + int(extra_edge))
+        }
+        edge_count += 9 + int(extra_edge)
+        assert edge_count == (513 if extra_edge else 512)
+        return {'id': 'MigrationBoundary', 'version': version,
+                'initial': boundary_steps[0], 'steps': graph_steps}
+    boundary_graph = edge_graph('v1')
+    boundary_package = {'format': 'raftdb-bpmn-bundle-v1', 'graph': boundary_graph,
+                        'source': manifest['source']}
+    candidate(boundary_package, 'migration-boundary-v1', deploy_status=200)
+    boundary_v2 = json.loads(json.dumps(boundary_package))
+    boundary_v2['graph']['version'] = 'v2'
+    candidate(boundary_v2, 'migration-boundary-v2', deploy_status=200)
+    boundary_v3 = json.loads(json.dumps(boundary_package))
+    boundary_v3['graph'] = edge_graph('v3', extra_edge=True)
+    over_edge_target = candidate(boundary_v3, 'migration-boundary-v3', deploy_status=200)
+    assert over_edge_target['outcome'] == 'applied', over_edge_target
+    node_overflow = json.loads(json.dumps(boundary_package))
+    node_overflow['graph']['steps']['migration-step-24'] = {}
+    rejected_nodes = candidate(node_overflow, 'migration-boundary-25-nodes')
+    assert rejected_nodes.get('outcome') == 'workflow-invalid', rejected_nodes
+    boundary_case = {'tenant': 'A', 'definition': 'MigrationBoundary', 'version': 'v1',
+                     'instance': 'migration-boundary-case'}
+    request({'op': 'workflowStart', **boundary_case, 'at': 300, 'ik': 'migration-boundary-start'})
+    boundary_state = request({'op': 'workflowState', 'tenant': 'A', 'instance': boundary_case['instance']})
+    boundary_args = {
+        'op': 'workflowMigrationPreview', 'tenant': 'A', 'instance': boundary_case['instance'],
+        'definition': 'MigrationBoundary', 'fromVersion': 'v1', 'toVersion': 'v2',
+        'expectedInstanceRevision': boundary_state['state']['instanceRevision'],
+        'expectedDataRevision': boundary_state['state']['dataRevision'],
+        'steps': {step: step for step in boundary_steps}
+    }
+    boundary_preview = request(boundary_args)
+    assert boundary_preview['ready'] is True and len(boundary_preview['steps']) == 24, boundary_preview
+    over_edge_preview = request({**boundary_args, 'toVersion': 'v3'})
+    assert over_edge_preview['ready'] is False and over_edge_preview['code'] == 'incompatible-workflow-mapping', over_edge_preview
+    boundary_event = next(iter(boundary_graph['steps'][boundary_steps[0]]))
+    request({'op': 'workflowSignal', **boundary_case, 'at': 301, 'event': boundary_event,
+             'expected': boundary_state['state']['instanceRevision'], 'ik': 'migration-boundary-advance'})
+    stale_boundary = request(boundary_args)
+    assert stale_boundary == {'kind': 'workflow-migration-preview', 'ready': False,
+                              'code': 'stale-case-checkpoint'}, stale_boundary
     start(elected)
     print('PASS: large immutable BPMN publication, exact source and graph, minority retry and snapshot recovery')
 
