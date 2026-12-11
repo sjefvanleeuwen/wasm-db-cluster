@@ -918,4 +918,29 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     assert request({**query, 'at': 150})['state'] == active
     request(query, 403, outside)
     start(original_leader)
-    print('PASS: durable BPMN scope markings, boundary and correlation waits, receipts and history across snapshot catch-up and failover')
+
+    error_definition, _ = deploy('error-end-root.bpmn', 'errorEndRoot', 'error-end-package')
+    error_pin = {**error_definition, 'instance': 'root-error-case'}
+    error_query = {'op': 'workflowState', 'tenant': 'A', 'instance': error_pin['instance']}
+    error_start = {'op': 'workflowTokenStart', **error_pin, 'at': 100, 'ik': 'root-error-start', 'values': {}}
+    error_receipt = request(error_start)
+    assert request(error_start) == error_receipt
+    started_error = request(error_query)['state']
+    assert started_error['state'] == 'waiting' and not started_error['terminal'], started_error
+    approve, observe = started_error['work']
+    assert [approve['element'], observe['element']] == ['approve', 'observe'], started_error
+    fail_error = {'op': 'workflowTokenComplete', **error_pin, 'at': 200, 'ik': 'root-error-approve',
+                  'expected': 1, 'activation': approve['activation'], 'values': {}}
+    error_receipt = request(fail_error)
+    assert request(fail_error) == error_receipt
+    failed = request(error_query)['state']
+    assert failed['terminal'] and failed['state'] == 'failed' and failed['errorCode'] == 'OrderRejected', failed
+    assert failed['work'] == [] and not failed['tokens'], failed
+    assert ('activity.throw', 'reject') in {(event['type'], event['element']) for event in failed['trace']}, failed
+    assert ('process.error', 'OrderRejected') in {(event['type'], event['element']) for event in failed['trace']}, failed
+    assert ('activity.discard', 'observe') in {(event['type'], event['element']) for event in failed['trace']}, failed
+    stop(original_leader)
+    start(original_leader)
+    recovered_failure = request(error_query)['state']
+    assert recovered_failure == failed
+    print('PASS: durable BPMN scope markings, root Error End fault code, boundary and correlation waits, receipts and history across snapshot catch-up and failover')
