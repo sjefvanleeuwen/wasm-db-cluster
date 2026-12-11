@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  id="Definitions_SignalThrow" targetNamespace="urn:raftdb:w8:signal-throw">
+  <bpmn:signal id="notice" name="Notice" />
+  <bpmn:process id="Process_Signal" isExecutable="true">
+    <bpmn:startEvent id="start" />
+    <bpmn:sequenceFlow id="startFork" sourceRef="start" targetRef="fork" />
+    <bpmn:parallelGateway id="fork" />
+    <bpmn:sequenceFlow id="forkNorth" sourceRef="fork" targetRef="north" />
+    <bpmn:sequenceFlow id="forkSouth" sourceRef="fork" targetRef="south" />
+    <bpmn:sequenceFlow id="forkEmitter" sourceRef="fork" targetRef="emit" />
+    <bpmn:sequenceFlow id="forkRace" sourceRef="fork" targetRef="race" />
+    <bpmn:intermediateCatchEvent id="north"><bpmn:signalEventDefinition signalRef="notice" /></bpmn:intermediateCatchEvent>
+    <bpmn:sequenceFlow id="northJoin" sourceRef="north" targetRef="join" />
+    <bpmn:intermediateCatchEvent id="south"><bpmn:signalEventDefinition signalRef="notice" /></bpmn:intermediateCatchEvent>
+    <bpmn:sequenceFlow id="southJoin" sourceRef="south" targetRef="join" />
+    <bpmn:userTask id="emit" />
+    <bpmn:sequenceFlow id="emitSignal" sourceRef="emit" targetRef="signalThrow" />
+    <bpmn:intermediateThrowEvent id="signalThrow"><bpmn:signalEventDefinition signalRef="notice" /></bpmn:intermediateThrowEvent>
+    <bpmn:sequenceFlow id="throwJoin" sourceRef="signalThrow" targetRef="join" />
+    <bpmn:eventBasedGateway id="race" />
+    <bpmn:sequenceFlow id="raceSignal" sourceRef="race" targetRef="raceCatch" />
+    <bpmn:sequenceFlow id="raceDeadline" sourceRef="race" targetRef="deadline" />
+    <bpmn:intermediateCatchEvent id="raceCatch"><bpmn:signalEventDefinition signalRef="notice" /></bpmn:intermediateCatchEvent>
+    <bpmn:sequenceFlow id="signalMerge" sourceRef="raceCatch" targetRef="raceMerge" />
+    <bpmn:intermediateCatchEvent id="deadline"><bpmn:timerEventDefinition><bpmn:timeDuration>PT1H</bpmn:timeDuration></bpmn:timerEventDefinition></bpmn:intermediateCatchEvent>
+    <bpmn:sequenceFlow id="deadlineMerge" sourceRef="deadline" targetRef="raceMerge" />
+    <bpmn:exclusiveGateway id="raceMerge" />
+    <bpmn:sequenceFlow id="raceJoin" sourceRef="raceMerge" targetRef="join" />
+    <bpmn:parallelGateway id="join" gatewayDirection="Converging" />
+    <bpmn:sequenceFlow id="joinEnd" sourceRef="join" targetRef="end" />
+    <bpmn:endEvent id="end" />
+  </bpmn:process>
+</bpmn:definitions>
