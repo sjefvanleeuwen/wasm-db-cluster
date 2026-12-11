@@ -33,6 +33,33 @@ try {
     assert.equal(tool.annotations.readOnlyHint, name === 'read_workflow_action');
   }
 
+  if (process.env.RAFTDB_ACTION_LITERAL_ONLY === '1') {
+    const instance = process.env.RAFTDB_ACTION_DECISION_LITERAL_INSTANCE;
+    assert.ok(instance, 'literal-only decision fixture instance');
+    const task = await action(proposer, 'read_task', { instance });
+    assert.deepEqual(task.proposalActions, [{
+      kind: 'advance', operation: 'decision-table-exact-match-v1', input: 'risk', literalAllowed: true,
+    }]);
+    const proposal = await action(proposer, 'propose_workflow_action', {
+      instance, delegate: 'action-delegate', expected: task.state.instanceRevision,
+      stepToken: task.state.stepToken,
+      action: { ...task.proposalActions[0], value: { literal: 'high' } },
+      ik: 'mcp-literal-no-operation-proposal',
+    });
+    assert.equal(proposal.state, 'pending');
+    const observed = await action(reviewer, 'read_workflow_action', { proposal: proposal.proposal });
+    assert.deepEqual(observed.value, { literal: 'high' });
+    const approval = await action(reviewer, 'review_workflow_action', {
+      proposal: proposal.proposal, expected: proposal.revision, decision: 'approve',
+      ik: 'mcp-literal-no-operation-review',
+    });
+    const result = await action(delegate, 'execute_workflow_action', {
+      proposal: proposal.proposal, expected: approval.approvalRevision,
+      ik: 'mcp-literal-no-operation-execute',
+    });
+    assert.equal(result.state, 'committed');
+    console.log('PASS: HTTPS/MCP governed literal executes without WorkflowOperation read/history grants');
+  } else {
   const instance = 'governed-mcp';
   const task = await action(proposer, 'read_task', { instance });
   assert.deepEqual(task.actions, []);
@@ -110,6 +137,68 @@ try {
   assert.equal(noMatchAfter.state.state, 'Eligibility');
   assert.equal(noMatchAfter.state.instanceRevision, noMatchTask.state.instanceRevision);
   assert.equal(noMatchAfter.state.dataRevision, noMatchTask.state.dataRevision);
+  const literalInstance = process.env.RAFTDB_ACTION_DECISION_LITERAL_INSTANCE;
+  assert.ok(literalInstance, 'decision literal fixture instance');
+  const literalTask = await action(proposer, 'read_task', { instance: literalInstance });
+  assert.deepEqual(literalTask.proposalActions, [{
+    kind: 'advance', operation: 'decision-table-exact-match-v1', input: 'risk', literalAllowed: true,
+  }]);
+  const overlongUtf8 = await proposer.callTool({ name: 'propose_workflow_action', arguments: {
+    tenant: 'A', instance: literalInstance, delegate: 'action-delegate',
+    expected: literalTask.state.instanceRevision, stepToken: literalTask.state.stepToken,
+    action: { ...literalTask.proposalActions[0], value: { literal: 'é'.repeat(129) } },
+    ik: 'mcp-literal-too-many-utf8-bytes',
+  } });
+  assert.equal(overlongUtf8.isError, true, 'literal input limit counts UTF-8 bytes');
+  assert.equal((await action(proposer, 'read_task', { instance: literalInstance })).state.instanceRevision,
+    literalTask.state.instanceRevision, 'oversized UTF-8 literal does not submit a proposal');
+  const escapedBoundary = '"'.repeat(127); // JSON string encoding is exactly 256 bytes.
+  assert.equal(Buffer.byteLength(JSON.stringify(escapedBoundary)), 256);
+  const boundaryProposal = await action(proposer, 'propose_workflow_action', {
+    instance: literalInstance, delegate: 'action-delegate',
+    expected: literalTask.state.instanceRevision, stepToken: literalTask.state.stepToken,
+    action: { ...literalTask.proposalActions[0], value: { literal: escapedBoundary } },
+    ik: 'mcp-literal-escaped-boundary',
+  });
+  assert.equal(boundaryProposal.state, 'pending', 'encoded-size boundary is accepted');
+  assert.deepEqual((await action(reviewer, 'read_workflow_action', {
+    proposal: boundaryProposal.proposal,
+  })).value, { literal: escapedBoundary });
+  const boundaryApproval = await action(reviewer, 'review_workflow_action', {
+    proposal: boundaryProposal.proposal, expected: boundaryProposal.revision,
+    decision: 'approve', ik: 'mcp-literal-escaped-review',
+  });
+  const boundaryResult = await action(delegate, 'execute_workflow_action', {
+    proposal: boundaryProposal.proposal, expected: boundaryApproval.approvalRevision,
+    ik: 'mcp-literal-escaped-execute',
+  });
+  assert.equal(boundaryResult.state, 'rejected');
+  assert.equal(boundaryResult.reason, 'action-unavailable');
+  assert.equal((await action(delegate, 'read_task', { instance: literalInstance })).state.instanceRevision,
+    literalTask.state.instanceRevision, 'unmatched boundary literal leaves case state unchanged');
+  const literalProposal = await action(proposer, 'propose_workflow_action', {
+    instance: literalInstance, delegate: 'action-delegate',
+    expected: literalTask.state.instanceRevision, stepToken: literalTask.state.stepToken,
+    action: { ...literalTask.proposalActions[0], value: { literal: 'high' } }, ik: 'mcp-literal-proposal',
+  });
+  assert.equal(literalProposal.state, 'pending');
+  assert.deepEqual((await action(reviewer, 'read_workflow_action', {
+    proposal: literalProposal.proposal,
+  })).value, { literal: 'high' });
+  const literalApproval = await action(reviewer, 'review_workflow_action', {
+    proposal: literalProposal.proposal, expected: literalProposal.revision,
+    decision: 'approve', ik: 'mcp-literal-review',
+  });
+  const literalResult = await action(delegate, 'execute_workflow_action', {
+    proposal: literalProposal.proposal, expected: literalApproval.approvalRevision,
+    ik: 'mcp-literal-execute',
+  });
+  assert.equal(literalResult.state, 'committed');
+  const literalAfter = await action(delegate, 'read_task', { instance: literalInstance });
+  assert.equal(literalAfter.state.state, 'ManualReview');
+  assert.deepEqual(literalAfter.state.decision.inputs, { risk: 'high' });
+  assert.equal(literalAfter.state.decision.inputSource, 'caller');
+
   const decisionInstance = process.env.RAFTDB_ACTION_DECISION_INSTANCE;
   const decisionTask = await action(proposer, 'read_task', { instance: decisionInstance });
   assert.deepEqual(decisionTask.proposalActions, [{
@@ -137,7 +226,8 @@ try {
   const decisionAfter = await action(delegate, 'read_task', { instance: decisionInstance });
   assert.equal(decisionAfter.state.state, 'ManualReview');
   assert.deepEqual(decisionAfter.state.decision.outputs, { decisionResult: 'manual' });
-  console.log('PASS: real MCP client uses HTTPS for scoped signal and registered decision proposals, review, execution and status');
+  console.log('PASS: real MCP client uses HTTPS for scoped signal, entity and opted-in literal decisions, review, execution and status');
+  }
 } finally {
   for (const client of clients.reverse()) await client.close();
 }

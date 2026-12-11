@@ -175,6 +175,12 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     conflicting_operation = request({**property_operation, 'property': 'decision-result',
                                      'ik': 'risk-source-register-conflict'}, status=409)
     assert conflicting_operation['outcome'] == 'workflow-conflict'
+    unrelated_property_operation = {'op': 'workflowOperationRegister', 'tenant': 'A',
+                                   'operation': 'decision-result-source', 'version': 'v1',
+                                   'catalog': 'procurement', 'ontologyVersion': 'v1',
+                                   'property': 'decision-result', 'ik': 'decision-result-source-register-v1'}
+    unrelated_registered_operation = request(unrelated_property_operation)
+    assert request(unrelated_property_operation) == unrelated_registered_operation
 
     rejected_binding('missing-version', lambda bindings: bindings['ontology'].update(version='missing'),
                      'ontology-version-missing')
@@ -354,6 +360,31 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert risk_source_pin['publicationRevision'] == catalog_published['publicationRevision']
     assert risk_source_pin['schemaRevision'] == schema_applied['schemaRevision']
     assert risk_source_pin['evaluator'] == 'raftdb-ontology-property-v1'
+    literal_decision_package = json.loads(json.dumps(decision_package))
+    literal_decision_package['graph']['version'] = 'v2'
+    literal_decision_package['bindings']['tasks'][0]['inputs']['risk']['allowProposedLiteral'] = True
+    # This later task has a separate source property operation. It is not active
+    # while the case is at Eligibility, so a literal proposal there must not
+    # require the delegate to read this unrelated operation.
+    literal_decision_package['bindings']['tasks'].append({
+        'element': 'ManualReview', 'rule': 'supplier-is-organization',
+        'inputs': {'priorResult': {'property': 'decision-result', 'type': 'string',
+                                   'sourceOperation': {'operation': 'decision-result-source', 'version': 'v1'}}},
+        'outputs': {},
+    })
+    literal_deploy = candidate(literal_decision_package, 'risk-review-literal-v2', deploy_status=200)
+    assert literal_deploy['outcome'] == 'applied', literal_deploy
+    literal_definition = request({'op': 'workflowDefinition', 'tenant': 'A',
+                                  'definition': 'RiskReview', 'version': 'v2'})
+    assert literal_definition['bindings']['tasks'][0]['inputs']['risk']['allowProposedLiteral'] is True
+    assert literal_definition['bindings']['tasks'][1]['inputs']['priorResult']['sourceOperation']['operation'] == \
+           'decision-result-source'
+    malformed_literal_flag = json.loads(json.dumps(decision_package))
+    malformed_literal_flag['graph']['id'] = 'RiskReviewBadLiteral'
+    malformed_literal_flag['bindings']['tasks'][0]['inputs']['risk']['allowProposedLiteral'] = 'yes'
+    rejected_literal_flag = candidate(malformed_literal_flag, 'risk-review-bad-literal-flag')
+    assert rejected_literal_flag.get('outcome') == 'workflow-invalid', rejected_literal_flag
+    assert rejected_literal_flag.get('diagnostic') == 'literal-input-option-invalid', rejected_literal_flag
     decision_scope = {'tenant': 'A', 'definition': 'RiskReview', 'version': 'v1', 'instance': 'risk-order-1'}
     request({'op': 'workflowStart', **decision_scope, 'at': 200, 'ik': 'decision-start'})
     for entity, risk, key in (('order-1', 'high', 'decision-source-high'), ('order-2', 'medium', 'decision-source-medium')):
@@ -489,7 +520,8 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     from workflow.action_tests import verify_actions
     governed_action = verify_actions(request, token, leader, until, call, start, stop, lagging,
                                      decision_mcp, graph['id'], graph['version'], decision_graph['id'],
-                                     decision_graph['version'], order_binding['relation'], risk_field)
+                                     decision_graph['version'], literal_definition['version'],
+                                     order_binding['relation'], risk_field)
     assert b'<bpmn:extensionElements' not in decision_xml
     assert b'urn:raftdb:' not in decision_xml and b'sintri' not in decision_xml.lower()
     assert set(decision_package['bindings']) == {'ontology', 'tasks'}

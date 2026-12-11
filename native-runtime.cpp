@@ -81,6 +81,7 @@ struct Host {
  std::vector<Version> rows;std::string error;bool open=false;I forcedRevision=0;std::vector<Change> changes;
  nlohmann::json body;I previous=0,at=0,proposedLogical=0;int operation=2,securityOp=-1;
  nlohmann::json inventoryBefore=nlohmann::json::array(),inventoryAfter=nlohmann::json::array();
+ bool governedWorkflowAction=false;
  std::set<std::pair<std::string,std::string>> touched;
 };
 static Host* active=nullptr;

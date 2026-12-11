@@ -6,7 +6,7 @@ import subprocess
 
 
 def verify_actions(request, token, leader, until, call, start, stop, stopped, mcp, definition, version,
-                   decision_definition, decision_version, order_table, risk_field):
+                   decision_definition, decision_version, literal_decision_version, order_table, risk_field):
     tenant = 'A'
     proposer, delegate, reviewer, starter, outsider = (
         'action-proposer', 'action-delegate', 'action-reviewer', 'action-starter', 'action-outsider')
@@ -110,17 +110,21 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
                      'governed-review-revoked', 'governed-reject', 'governed-mcp'):
         start_case(instance)
 
-    def start_decision_case(instance):
-        started = invoke('workflowStart', starter, definition=decision_definition, version=decision_version,
+    def start_decision_case(instance, version=decision_version):
+        started = invoke('workflowStart', starter, definition=decision_definition, version=version,
                          instance=instance, at=10, ik='start-' + instance)
         assert started['outcome'] == 'applied', started
-        entered = invoke('workflowSignal', starter, definition=decision_definition, version=decision_version,
+        entered = invoke('workflowSignal', starter, definition=decision_definition, version=version,
                          instance=instance, event='enter', expected=1, at=11, ik='enter-' + instance)
         assert entered['outcome'] == 'applied', entered
 
     start_decision_case('governed-decision-native')
     start_decision_case('governed-decision-mcp')
     start_decision_case('governed-decision-mcp-no-match')
+    start_decision_case('governed-decision-no-literal')
+    start_decision_case('governed-decision-native-literal', literal_decision_version)
+    start_decision_case('governed-decision-mcp-literal', literal_decision_version)
+    start_decision_case('governed-decision-mcp-literal-no-operation', literal_decision_version)
 
     # A delegate whose policy masks bindings must never see or submit a signal
     # fallback for a decision-bound task.
@@ -217,6 +221,63 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
     assert refused['state'] == 'rejected' and refused['reason'] == 'review-rejected'
     assert task('governed-reject')['state']['instanceRevision'] == 1
 
+    no_literal_task = task('governed-decision-no-literal', proposer)
+    assert no_literal_task['proposalActions'] == [{
+        'kind': 'advance', 'operation': 'decision-table-exact-match-v1', 'input': 'risk'}], no_literal_task
+    no_literal_fields = {'instance': 'governed-decision-no-literal', 'delegate': delegate,
+                         'expected': no_literal_task['state']['instanceRevision'],
+                         'stepToken': no_literal_task['state']['stepToken']}
+    invoke('workflowActionPropose', proposer, status=409, **no_literal_fields,
+           action={'kind': 'advance', 'operation': 'decision-table-exact-match-v1', 'input': 'risk',
+                   'literalAllowed': True, 'value': {'literal': 'high'}},
+           ik='decision-action-literal-not-opted-in')
+    assert task('governed-decision-no-literal')['state']['instanceRevision'] == \
+           no_literal_task['state']['instanceRevision']
+
+    # A direct decision write must not use the literal opt-in to bypass review.
+    literal_instance = 'governed-decision-native-literal'
+    literal_task = task(literal_instance, proposer)
+    policy('action-case-unreviewed-literal', delegate, 'write', 'WorkflowCase',
+           where=('definition', decision_definition))
+    invoke('workflowDecision', delegate, status=409, definition=decision_definition,
+           version=literal_decision_version, instance='governed-decision-native-literal',
+           expected=literal_task['state']['instanceRevision'], at=12,
+           values={'risk': 'high'}, ik='decision-action-literal-review-bypass')
+    admin('secPolicy', key='action-case-unreviewed-literal', value=None)
+    assert task('governed-decision-native-literal')['state']['instanceRevision'] == \
+           literal_task['state']['instanceRevision']
+
+    # An explicitly opted-in binding accepts reviewed caller literals without
+    # granting the delegate access to the underlying ontology property.
+    for mode in ('read', 'history'):
+        policy(f'action-source-risk-{mode}', delegate, mode, order_table,
+               columns=[risk_field], effect='deny')
+        policy(f'action-source-WorkflowOperation-{mode}', delegate, mode,
+               'WorkflowOperation', effect='deny')
+    assert literal_task['proposalActions'] == [{
+        'kind': 'advance', 'operation': 'decision-table-exact-match-v1',
+        'input': 'risk', 'literalAllowed': True}], literal_task
+    literal_action = {**literal_task['proposalActions'][0], 'value': {'literal': 'high'}}
+    literal_fields = {'instance': literal_instance, 'delegate': delegate,
+                      'expected': literal_task['state']['instanceRevision'],
+                      'stepToken': literal_task['state']['stepToken'], 'action': literal_action}
+    literal_proposal = invoke('workflowActionPropose', proposer, **literal_fields,
+                              ik='decision-action-literal-proposal')
+    assert literal_proposal['state'] == 'pending', literal_proposal
+    assert read_action(literal_proposal['proposal'])['value'] == {'literal': 'high'}
+    literal_approval = review(literal_proposal)
+    assert literal_approval['state'] == 'approved', literal_approval
+    literal_receipt = execute(literal_approval, 'decision-action-literal-execute')
+    assert literal_receipt['state'] == 'committed', literal_receipt
+    for mode in ('read', 'history'):
+        policy(f'action-source-WorkflowOperation-{mode}', delegate, mode, 'WorkflowOperation')
+    literal_after = task(literal_instance)
+    assert literal_after['state']['state'] == 'ManualReview', literal_after
+    assert literal_after['state']['decision']['inputs'] == {'risk': 'high'}, literal_after
+    assert literal_after['state']['decision']['inputSource'] == 'caller', literal_after
+    for mode in ('read', 'history'):
+        policy(f'action-source-risk-{mode}', delegate, mode, order_table, columns=[risk_field])
+
     decision_instance = 'governed-decision-native'
     decision_task = task(decision_instance, proposer)
     assert decision_task['proposalActions'] == [{
@@ -227,6 +288,10 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
     invoke('workflowActionPropose', proposer, status=400, **decision_fields,
            action={**decision_task['proposalActions'][0], 'value': {'entity': 'order:1'}},
            ik='decision-action-invalid-entity-key')
+    invoke('workflowActionPropose', proposer, status=400, **decision_fields,
+           action={**decision_task['proposalActions'][0], 'value': {'entity': 'order-1'},
+                   'unexpected': True}, ik='decision-action-unknown-field')
+    assert task(decision_instance)['state']['instanceRevision'] == decision_fields['expected']
     invoke('workflowActionPropose', proposer, status=409, **decision_fields,
            action={'kind': 'signal', 'event': 'manual'}, ik='decision-action-signal-bypass')
     invoke('workflowDecision', delegate, status=403, definition=decision_definition,
@@ -306,6 +371,21 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
         ca, gateway_port = mcp
         node = until(leader)
         fixture = Path(__file__).parent.parent / 'interfaces/mcp/workflow-action-raft-test.mjs'
+        for mode in ('read', 'history'):
+            policy(f'action-source-WorkflowOperation-{mode}', delegate, mode,
+                   'WorkflowOperation', effect='deny')
+        subprocess.run(['node', fixture], check=True, timeout=30, env={
+            **os.environ,
+            'RAFTDB_HTTPS_ORIGIN': f'https://127.0.0.1:{gateway_port + node}',
+            'RAFTDB_HTTPS_CA': str(ca),
+            'RAFTDB_ACTION_PROPOSER': token(proposer),
+            'RAFTDB_ACTION_REVIEWER': token(reviewer),
+            'RAFTDB_ACTION_DELEGATE': token(delegate),
+            'RAFTDB_ACTION_LITERAL_ONLY': '1',
+            'RAFTDB_ACTION_DECISION_LITERAL_INSTANCE': 'governed-decision-mcp-literal-no-operation',
+        })
+        for mode in ('read', 'history'):
+            policy(f'action-source-WorkflowOperation-{mode}', delegate, mode, 'WorkflowOperation')
         subprocess.run(['node', fixture], check=True, timeout=30, env={
             **os.environ,
             'RAFTDB_HTTPS_ORIGIN': f'https://127.0.0.1:{gateway_port + node}',
@@ -316,6 +396,7 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
             'RAFTDB_ACTION_EVENT': action['event'],
             'RAFTDB_ACTION_DECISION_INSTANCE': 'governed-decision-mcp',
             'RAFTDB_ACTION_DECISION_NOMATCH_INSTANCE': 'governed-decision-mcp-no-match',
+            'RAFTDB_ACTION_DECISION_LITERAL_INSTANCE': 'governed-decision-mcp-literal',
         })
 
     return {

@@ -678,7 +678,8 @@ static J ontology_bindings(Db& db,const J& raw,const J& graph,const J& draft,I r
    for(auto item=mappings.begin();item!=mappings.end();++item){
     sec_name(item.key());
     const bool has_source=item.value().contains("sourceOperation");
-    require(item.value().is_object()&&item.value().size()==2+has_source,"Invalid workflow property mapping");
+    const bool has_literal=item.value().contains("allowProposedLiteral");
+    require(item.value().is_object()&&item.value().size()==2+has_source+has_literal,"Invalid workflow property mapping");
     const auto property=sec_name(item.value().at("property"));
     const auto type=sec_name(item.value().at("type"));
     const auto found=properties.find(property);
@@ -686,6 +687,12 @@ static J ontology_bindings(Db& db,const J& raw,const J& graph,const J& draft,I r
     const auto colon=found->second.find(':');
     binding_require(colon!=std::string::npos&&found->second.substr(colon+1)==type,"property-type-mismatch");
     J mapping={{"property",property},{"class",found->second.substr(0,colon)},{"type",type}};
+    if(has_literal){
+     binding_require(std::string(direction)=="inputs","literal-input-on-output");
+     binding_require(item.value().at("allowProposedLiteral").is_boolean(),"literal-input-option-invalid");
+     binding_require(type=="string","literal-input-type-mismatch");
+     if(item.value().at("allowProposedLiteral").get<bool>())mapping["allowProposedLiteral"]=true;
+    }
     if(has_source){
      binding_require(std::string(direction)=="inputs","operation-source-on-output");
      auto operation=workflow_operation_registry::resolve(db,item.value().at("sourceOperation"),scope,revision,nullptr);
@@ -1174,11 +1181,19 @@ static bool allowed(Host& host,const native_domain::Policy& policy,const char* c
   if(!native_ontology::allowed(policy,lookup))return false;
   J operationOntology=pin;operationOntology["tenant"]=body.at("tenant");
   const auto& tasks=definition.at("bindings").at("tasks");
-  for(const auto& task:tasks)if(task.contains("inputs"))
-   for(auto item=task.at("inputs").begin();item!=task.at("inputs").end();++item)
-    if(item.value().contains("sourceOperation")&&
-       workflow_operation_registry::resolve(host.db,item.value().at("sourceOperation"),
-         operationOntology,host.previous,&policy).is_null())return false;
+  for(const auto& task:tasks)
+   if(task.contains("element")&&task.at("element")==prior.at("state")&&task.contains("inputs"))
+   for(auto item=task.at("inputs").begin();item!=task.at("inputs").end();++item){
+    if(!item.value().contains("sourceOperation"))continue;
+    bool suppliedLiteral=false;
+    if(host.governedWorkflowAction&&body.contains("values")&&body.at("values").is_object()&&
+       body.at("values").contains(item.key())){
+     const auto& supplied=body.at("values").at(item.key());
+     suppliedLiteral=supplied.is_string()&&item.value().value("allowProposedLiteral",false);
+    }
+    if(!suppliedLiteral&&workflow_operation_registry::resolve(host.db,item.value().at("sourceOperation"),
+       operationOntology,host.previous,&policy).is_null())return false;
+   }
  }
  return true;
 }
@@ -1496,10 +1511,16 @@ static int execute(Host& host,const char* case_policy="WorkflowCase"){
   bool propertySourced=false;
   for(auto item=inputMap.begin();item!=inputMap.end();++item){
    if(!supplied.contains(item.key()))return rejected("workflow-invalid");
-   if(item.value().contains("sourceOperation")){
-    if(!supplied.at(item.key()).is_object()||supplied.at(item.key()).size()!=1||
-       !supplied.at(item.key()).contains("entity"))return rejected("workflow-invalid");
-    const auto entity=sec_name(supplied.at(item.key()).at("entity"));
+   const auto& suppliedValue=supplied.at(item.key());
+   if(suppliedValue.is_string()){
+    if(item.value().contains("sourceOperation")&&
+       (!item.value().value("allowProposedLiteral",false)||!host.governedWorkflowAction))
+     return rejected("workflow-invalid");
+    const auto value=suppliedValue.get<std::string>();
+    facts.emplace(item.key(),value);effectiveInputs[item.key()]=value;
+   }else if(item.value().contains("sourceOperation")&&suppliedValue.is_object()&&
+            suppliedValue.size()==1&&suppliedValue.contains("entity")){
+    const auto entity=sec_name(suppliedValue.at("entity"));
     auto registered=workflow_operation_registry::resolve(host.db,item.value().at("sourceOperation"),
                                                            ontologyScope,host.previous,&policy);
     if(registered.is_null()||registered.at("property")!=item.value().at("property")||
@@ -1512,11 +1533,7 @@ static int execute(Host& host,const char* case_policy="WorkflowCase"){
     effectiveInputs[item.key()]=value;
     inputEvidence[item.key()]=std::move(witness);
     propertySourced=true;
-   }else{
-    if(!supplied.at(item.key()).is_string())return rejected("workflow-invalid");
-    const auto value=supplied.at(item.key()).get<std::string>();
-    facts.emplace(item.key(),value);effectiveInputs[item.key()]=value;
-   }
+   }else return rejected("workflow-invalid");
   }
   const auto& operation=binding->at("operation");
   std::vector<raftdb::workflow::Rule> rules;
