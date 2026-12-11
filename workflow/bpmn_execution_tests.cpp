@@ -671,15 +671,15 @@ void signal_throw_broadcast(const std::filesystem::path& fixture) {
                  "<bpmn:eventDefinitionRef>MissingSignalDefinition</bpmn:eventDefinitionRef>");
  rejects([&] { Program::compile(invalid,"missing-shared-signal"); });
  invalid=program.source();
- const auto declaration=invalid.find("<bpmn:signalEventDefinition id=\\"SignalDefinition_Notice\\" signalRef=\\"notice\\" />");
+ const auto declaration=invalid.find("<bpmn:signalEventDefinition id=\"SignalDefinition_Notice\" signalRef=\"notice\" />");
  check(declaration!=std::string::npos,"shared Signal Event Definition declaration is present");
- invalid.replace(declaration,std::string("<bpmn:signalEventDefinition id=\\"SignalDefinition_Notice\\" signalRef=\\"notice\\" />").size(),
-                 "<bpmn:messageEventDefinition id=\\"SignalDefinition_Notice\\" messageRef=\\"notice\\" />");
+ invalid.replace(declaration,std::string("<bpmn:signalEventDefinition id=\"SignalDefinition_Notice\" signalRef=\"notice\" />").size(),
+                 "<bpmn:messageEventDefinition id=\"SignalDefinition_Notice\" messageRef=\"notice\" />");
  rejects([&] { Program::compile(invalid,"wrong-shared-definition-type"); });
  invalid=program.source();
  const auto close=invalid.find("</bpmn:definitions>");
  check(close!=std::string::npos,"definitions close tag is present");
- invalid.insert(close,"  <bpmn:signalEventDefinition id=\\"SignalDefinition_Notice\\" signalRef=\\"notice\\" />\\n");
+ invalid.insert(close,"  <bpmn:signalEventDefinition id=\"SignalDefinition_Notice\" signalRef=\"notice\" />\n");
  rejects([&] { Program::compile(invalid,"duplicate-shared-signal"); });
 }
 
