@@ -234,6 +234,9 @@ def check_standard_loop(mapper, fixture, work):
                             '<bpmn:standardLoopCharacteristics loopMaximum="">'),
          'Expected a non-negative literal loopMaximum no greater than 1000'),
         (post_model.replace('<bpmn:standardLoopCharacteristics>',
+                            '<bpmn:standardLoopCharacteristics loopMaximum="1001">'),
+         'Expected a non-negative literal loopMaximum no greater than 1000'),
+        (post_model.replace('<bpmn:standardLoopCharacteristics>',
                             '<bpmn:standardLoopCharacteristics testBefore="bogus">'),
          'Expected testBefore to be true or false'),
         (post_model.replace('<bpmn:standardLoopCharacteristics>',
@@ -257,7 +260,12 @@ def check_standard_loop(mapper, fixture, work):
         "not ($ReceivedPayload = 'north & west <A17>') or $finalizeLoopCounter >= 2")
     assert limited_repeat.find(f'{BPEL}sequence/{BPEL}invoke').get('name') == 'finalize'
     assert limited_repeat.find(f'{BPEL}sequence/{BPEL}assign/{BPEL}copy/{BPEL}from').text == '$finalizeLoopCounter + 1'
-    assert limited_process.find(f'{BPEL}variables/{BPEL}variable[@name="finalizeLoopCounter"]') is not None
+    outer_sequences = [sequence for sequence in limited_process.findall(f'.//{BPEL}sequence')
+                       if sequence.find(BPEL + 'repeatUntil') is not None]
+    assert len(outer_sequences) == 1
+    assert [child.tag for child in list(outer_sequences[0])] == [BPEL + 'assign', BPEL + 'repeatUntil']
+    counter = limited_process.find(f'{BPEL}variables/{BPEL}variable[@name="finalizeLoopCounter"]')
+    assert counter is not None and counter.get('type').endswith(':integer')
     limited_artifact = limited_directory / 'intake.bpel'
     limited_artifact.write_bytes(limited_mapped)
     print('PASS: BPMN post-test standard loop maps to a capped BPEL repeatUntil with initialized counter')
