@@ -46,6 +46,7 @@ const char* status_name(Status status) {
  case Status::blocked: return "blocked";
  case Status::completed: return "completed";
  case Status::terminated: return "terminated";
+ case Status::failed: return "failed";
  }
  throw std::logic_error("unrecognized execution status");
 }
@@ -81,7 +82,9 @@ void resetting(const std::map<std::string,std::vector<std::string>>& marking) {
 
 void print(const Execution& engine, const ExecutionStep& step) {
  std::cout << "{\"process\":" << json(engine.process()) << ",\"version\":" << json(engine.version())
-           << ",\"state\":" << json(status_name(step.status)) << ",\"data\":";
+           << ",\"state\":" << json(status_name(step.status));
+ if (!step.error_code.empty()) std::cout << ",\"errorCode\":" << json(step.error_code);
+ std::cout << ",\"data\":";
  values(step.data);
  std::cout << ",\"tokens\":";
  tokens(step.tokens);
