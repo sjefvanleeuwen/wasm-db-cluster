@@ -1369,7 +1369,7 @@ test('author Call Activities for imported global task and Process targets', asyn
 
   const importedCalls = [
     ['callActivity_2', 'review:manualTask'],
-    ['callActivity_3', 'review:businessRuleTask']
+    ['callActivity_3', 'review:businessRuleTask'],
     ['callActivity_4', 'review:scriptTask'],
     ['callActivity_5', 'review:reviewProcess']
   ];
@@ -1423,7 +1423,7 @@ test('author Call Activities for imported global task and Process targets', asyn
   assert.deepEqual(evidence.calls, [
     ['callActivity_1', 'review:reviewTask'],
     ['callActivity_2', 'review:manualTask'],
-    ['callActivity_3', 'review:businessRuleTask']
+    ['callActivity_3', 'review:businessRuleTask'],
     ['callActivity_4', 'review:scriptTask'],
     ['callActivity_5', 'review:reviewProcess']
   ]);
