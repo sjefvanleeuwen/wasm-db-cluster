@@ -270,7 +270,7 @@ static J ontology_bindings(Db& db,const J& raw,const J& graph,const J& draft,I r
      binding_require(!operation.is_null(),"operation-reference-unavailable");
      binding_require(operation.at("property")==property&&operation.at("type")==type&&
                      operation.at("inputClass")==mapping.at("class"),"operation-binding-mismatch");
-     mapping["sourceOperation"]=workflow_operation_registry::reference(item.value().at("sourceOperation"));
+     mapping["sourceOperation"]=workflow_operation_registry::pinned_reference(operation);
     }
     result[item.key()]=std::move(mapping);
    }
