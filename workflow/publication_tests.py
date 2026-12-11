@@ -346,6 +346,12 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     hidden_migration = request(migration_args, status=404)
     assert 'steps' not in hidden_migration and 'activeStep' not in hidden_migration
     submit('secPolicy', actor='root', key='migration-hide-definition-graph', value=None)
+    submit('secPolicy', actor='root', key='migration-hide-definition-bindings', value={
+        'effect': 'deny', 'action': 'read', 'subject': 'alice',
+        'table': 'WorkflowDefinition', 'columns': ['bindings']})
+    hidden_binding = request(migration_args, status=404)
+    assert 'steps' not in hidden_binding and 'activeStep' not in hidden_binding
+    submit('secPolicy', actor='root', key='migration-hide-definition-bindings', value=None)
     submit('secPolicy', actor='root', key='migration-hide-case-state', value={
         'effect': 'deny', 'action': 'read', 'subject': 'alice',
         'table': 'WorkflowCase', 'columns': ['state']})
