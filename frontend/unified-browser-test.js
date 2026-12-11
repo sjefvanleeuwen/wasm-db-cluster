@@ -697,6 +697,76 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     throw Error('Chromium atomic SHACL sh:in correction or revision preservation failed');
    console.log('PASS: Chromium exact numeric bounds and Unicode SHACL string lengths, bitemporal reads and atomic rollback');
    console.log('PASS: Chromium exact numeric bounds, Unicode lengths, and SHACL sh:in bitemporal validation and atomic rollback');
+   const typedInModel=iri('typed-in-model'),typedInShapeGraph=iri('typed-in-shapes');
+   const typedInRdf=[
+    [iri('typed-in-order'),type,'<'+owl+'Class>',typedInModel],
+    [iri('typed-in-total'),type,'<'+owl+'DatatypeProperty>',typedInModel],
+    [iri('typed-in-total'),'<'+rdfs+'domain>',iri('typed-in-order'),typedInModel],
+    [iri('typed-in-total'),'<'+rdfs+'range>','<'+xs+'decimal>',typedInModel],
+    [iri('typed-in-shape'),type,'<'+sh+'NodeShape>',typedInShapeGraph],
+    [iri('typed-in-shape'),'<'+sh+'targetClass>',iri('typed-in-order'),typedInShapeGraph],
+    [iri('typed-in-shape'),'<'+sh+'property>','_:typed-in-total',typedInShapeGraph],
+    ['_:typed-in-total','<'+sh+'path>',iri('typed-in-total'),typedInShapeGraph],
+    ['_:typed-in-total','<'+sh+'in>','_:typed-in-list-a',typedInShapeGraph],
+    ['_:typed-in-list-a','<'+inRdf+'first>','"0.10"^^<'+xs+'decimal>',typedInShapeGraph],
+    ['_:typed-in-list-a','<'+inRdf+'rest>','_:typed-in-list-b',typedInShapeGraph],
+    ['_:typed-in-list-b','<'+inRdf+'first>','"0.20"^^<'+xs+'decimal>',typedInShapeGraph],
+    ['_:typed-in-list-b','<'+inRdf+'rest>','<'+inRdf+'nil>',typedInShapeGraph]
+   ].map(line=>line.join(' ')+' .').join('\n');
+   const typedInScope={tenant:'A',catalog:'browser-datatype-in',version:'v1'};
+   const typedInFirst='_:typed-in-list-a <'+inRdf+'first> "0.10"^^<'+xs+'decimal> '+typedInShapeGraph+' .';
+   const typedInWrongRange=stageTypedShape('datatype-in-range','browser-datatype-in-range',
+    typedInRdf.replace(typedInFirst,'_:typed-in-list-a <'+inRdf+'first> "0.10"^^<'+xs+'integer> '+typedInShapeGraph+' .'));
+   if(typedInWrongRange.supported||!typedInWrongRange.diagnostic.includes('datatype must match'))
+    throw Error('Chromium datatype-property sh:in must reject a mismatched RDF literal datatype');
+   const typedInPreview=stageTypedShape('datatype-in','browser-datatype-in',typedInRdf);
+   const typedInPreviewShape=typedInPreview.shapes.find(shape=>shape.property==='typed-in-total');
+   if(!typedInPreview.supported||
+      typedInPreviewShape?.allowedValues?.[0]?.['$raftdb.scalar/v1']?.value!=='0.10')
+    throw Error('Chromium datatype-property sh:in lost exact decimal lexical form');
+   for(const op of ['ontologyValidate','ontologyReview','ontologyPublish'])write(op,{tenant:'A',draft:'datatype-in'});
+   const typedInExport=client(c,{op:'ontologyExport',...typedInScope,format:'nquads-v1'}).document;
+   const typedInRoundtrip=stageTypedShape('datatype-in-roundtrip','browser-datatype-in-roundtrip',typedInExport);
+   if(!typedInRoundtrip.supported||
+      typedInRoundtrip.shapes.find(shape=>shape.property==='typed-in-total')?.allowedValues?.[0]?.['$raftdb.scalar/v1']?.value!=='0.10')
+    throw Error('Chromium datatype-property sh:in RDF round-trip changed its exact decimal term');
+   const typedInSchemaDraft={tenant:'A',draft:'datatype-in-schema'};
+   write('ontologySchemaDraft',{...typedInScope,...typedInSchemaDraft,parts:0});
+   const typedInPlan=client(c,{op:'ontologySchemaPreview',...typedInSchemaDraft});
+   const typedInAdoption=write('ontologySchemaApply',{...typedInSchemaDraft,base:typedInPlan.base});
+   const typedInClass=typedInPlan.classes['typed-in-order'],typedInTable=typedInClass.relation;
+   const typedInField=typedInClass.properties.find(property=>property.id==='typed-in-total').field;
+   const typedInScalar=value=>({'$raftdb.scalar/v1':{type:'decimal',value}});
+   const typedInRow=(key,total,from=0,to=10)=>({op:'set',table:typedInTable,key,from,to,
+    value:{tenant:'A',[typedInField]:typedInScalar(total)}});
+   const typedInRecorded=write('secWrite',{changes:[
+    typedInRow('typed-in-valid','0.10'),typedInRow('typed-in-lexical-mismatch','0.100')
+   ]});
+   const typedInReport=(revision,at)=>client(c,{op:'ontologyValidateSnapshot',...typedInScope,revision,at,facts:'asserted'});
+   const typedInInvalid=typedInReport(typedInRecorded.revision,5);
+   if(typedInInvalid.conforms||typedInInvalid.results.length!==1||
+      typedInInvalid.results[0].component!==sh+'InConstraintComponent'||
+      typedInInvalid.results[0].value?.['$raftdb.scalar/v1']?.value!=='0.100'||
+      typedInInvalid.results[0].in?.[0]?.['$raftdb.scalar/v1']?.value!=='0.10'||
+      !typedInReport(typedInRecorded.revision,10).conforms)
+    throw Error('Chromium SHACL sh:in must compare exact decimal RDF terms at the pinned snapshot');
+   const typedInGraph={...typedInScope,schemaRevision:typedInAdoption.schemaRevision,
+    dataRevision:typedInRecorded.revision,from:10,to:20};
+   const typedInGood=write('ontologyGraphWrite',{...typedInGraph,edits:[
+    ['create','typed-in-order','typed-in-graph-valid',{'typed-in-total':typedInScalar('0.10')}]
+   ]});
+   if(!typedInReport(typedInGood.revision,15).conforms)
+    throw Error('Chromium datatype-property sh:in should accept the matching decimal term');
+   const typedInRejected=write('ontologyGraphWrite',{...typedInGraph,dataRevision:typedInGood.revision,from:20,to:30,
+    edits:[
+     ['create','typed-in-order','typed-in-batch-valid',{'typed-in-total':typedInScalar('0.20')}],
+     ['create','typed-in-order','typed-in-batch-lexical-mismatch',{'typed-in-total':typedInScalar('0.200')}]
+    ]},409);
+   if(typedInRejected.outcome!=='rejected: ontology graph constraint'||
+      client(c,{op:'query',at:25,plan:{op:'scan',table:typedInTable,key:'typed-in-batch-valid'}}).rows.length||
+      client(c,{op:'query',at:25,plan:{op:'scan',table:typedInTable,key:'typed-in-batch-lexical-mismatch'}}).rows.length||
+      !typedInReport(typedInGood.revision,25).conforms)
+    throw Error('Chromium datatype-property sh:in atomic batch rollback failed');
    const equalsModel=iri('equals-model'),equalsShapes=iri('equals-shapes');
    const equalsTerms=[
     [iri('equals-order'),type,'<'+owl+'Class>',equalsModel],
