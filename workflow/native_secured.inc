@@ -10,6 +10,14 @@ namespace secured_workflow {
 using native_query::J;
 using native_query::require;
 using native_domain::sec_name;
+namespace workflow_operation_registry {
+static bool mutation(const std::string&);
+static J mutation_body(J);
+static bool allowed(const Host&,const native_domain::Policy&);
+static int execute(Host&,const native_domain::Policy&);
+static J resolve(Db&,const J&,const J&,I,const native_domain::Policy*);
+static J property_value(Db&,const native_domain::Policy&,const J&,const std::string&,I,I,J*);
+}
 constexpr int security_operation=32;
 constexpr char definitions[]="@workflow/definitions";
 constexpr char events[]="@workflow/events";
@@ -33,7 +41,7 @@ static bool token_mutation(const std::string& op){
 }
 
 static bool mutation(const std::string& op){
- return op=="workflowPublish"||op=="workflowStart"||op=="workflowSignal"||op=="workflowDecision"||uploading(op)||token_mutation(op);
+ return op=="workflowPublish"||op=="workflowStart"||op=="workflowSignal"||op=="workflowDecision"||uploading(op)||token_mutation(op)||workflow_operation_registry::mutation(op);
 }
 static int digit(char c){return c>='0'&&c<='9'?c-'0':c>='a'&&c<='f'?c-'a'+10:-1;}
 static void check_part(const J& input){
@@ -44,6 +52,7 @@ static void check_part(const J& input){
 
 static J mutation_body(Db& db,J input){
  const auto op=input.at("op").get<std::string>();
+ if(workflow_operation_registry::mutation(op))return workflow_operation_registry::mutation_body(std::move(input));
 #if defined(RAFTDB_BPMN_EXECUTION)
  if(token_mutation(op)){
   namespace codec=raftdb::workflow::bpmn::checkpoint_json;
