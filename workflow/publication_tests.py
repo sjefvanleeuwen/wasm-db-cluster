@@ -489,6 +489,11 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert snapshot >= advanced['revision']
     start(lagging)
     until(lambda: True if call(lagging, 'status')['base'] >= snapshot else None)
+    assert b'<bpmn:extensionElements' not in decision_xml
+    assert b'urn:raftdb:' not in decision_xml and b'sintri' not in decision_xml.lower()
+    assert set(decision_package['bindings']) == {'ontology', 'tasks'}
+    assert decision_package['bindings']['ontology'] == {'catalog': 'procurement', 'version': 'v1'}
+    assert decision_package['bindings']['tasks'][0]['element'] == 'Eligibility'
     # Compare an uncommitted candidate table with the pinned table using the
     # same authorized event, ontology property, valid time and selected revision.
     candidate_rules = [
