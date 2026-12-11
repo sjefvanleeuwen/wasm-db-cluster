@@ -825,7 +825,7 @@ static J migration_preview(Db& db,const J& query,const native_domain::Policy& po
    const auto& steps=graph.at("steps");if(!steps.contains(start))return false;
    std::vector<std::string> pending{start};visited.insert(start);std::size_t edges=0;
    for(std::size_t i=0;i<pending.size();++i){
-    if(pending.size()>256)return false;
+    if(pending.size()>24)return false;
     const auto& flows=steps.at(pending[i]);if(!flows.is_object())return false;
     for(auto flow=flows.begin();flow!=flows.end();++flow){
      if(++edges>512||!flow.value().is_string())return false;
