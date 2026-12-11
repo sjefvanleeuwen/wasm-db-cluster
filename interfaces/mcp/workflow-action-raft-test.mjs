@@ -125,6 +125,30 @@ try {
   assert.equal(overlongUtf8.isError, true, 'literal input limit counts UTF-8 bytes');
   assert.equal((await action(proposer, 'read_task', { instance: literalInstance })).state.instanceRevision,
     literalTask.state.instanceRevision, 'oversized UTF-8 literal does not submit a proposal');
+  const escapedBoundary = '"'.repeat(127); // JSON string encoding is exactly 256 bytes.
+  assert.equal(Buffer.byteLength(JSON.stringify(escapedBoundary)), 256);
+  const boundaryProposal = await action(proposer, 'propose_workflow_action', {
+    instance: literalInstance, delegate: 'action-delegate',
+    expected: literalTask.state.instanceRevision, stepToken: literalTask.state.stepToken,
+    action: { ...literalTask.proposalActions[0], value: { literal: escapedBoundary } },
+    ik: 'mcp-literal-escaped-boundary',
+  });
+  assert.equal(boundaryProposal.state, 'pending', 'encoded-size boundary is accepted');
+  assert.deepEqual((await action(reviewer, 'read_workflow_action', {
+    proposal: boundaryProposal.proposal,
+  })).value, { literal: escapedBoundary });
+  const boundaryApproval = await action(reviewer, 'review_workflow_action', {
+    proposal: boundaryProposal.proposal, expected: boundaryProposal.revision,
+    decision: 'approve', ik: 'mcp-literal-escaped-review',
+  });
+  const boundaryResult = await action(delegate, 'execute_workflow_action', {
+    proposal: boundaryProposal.proposal, expected: boundaryApproval.approvalRevision,
+    ik: 'mcp-literal-escaped-execute',
+  });
+  assert.equal(boundaryResult.state, 'rejected');
+  assert.equal(boundaryResult.reason, 'action-unavailable');
+  assert.equal((await action(delegate, 'read_task', { instance: literalInstance })).state.instanceRevision,
+    literalTask.state.instanceRevision, 'unmatched boundary literal leaves case state unchanged');
   const literalProposal = await action(proposer, 'propose_workflow_action', {
     instance: literalInstance, delegate: 'action-delegate',
     expected: literalTask.state.instanceRevision, stepToken: literalTask.state.stepToken,
