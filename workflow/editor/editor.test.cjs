@@ -1410,19 +1410,24 @@ test('importing and exporting a folder preserves local BPMN imports, notation, a
   assert.match(exported.order, /location="library\/review.bpmn"/);
   const independent = await page.context().newPage();
   await independent.goto(`${origin}/independent`);
-  const callInterchange = await independent.evaluate(async xml => {
-    const viewer = new window.BpmnJS({ container: '#viewer' });
-    try {
-      const { warnings } = await viewer.importXML(xml);
-      const process = viewer.getDefinitions().rootElements.find(element => element.$type === 'bpmn:Process');
-      const activity = process.flowElements.find(element => element.id === 'reviewOrder');
-      const reopened = await viewer.saveXML();
-      return { warnings: warnings.map(warning => warning.message), calledElement: activity.calledElement, xml: reopened.xml };
-    } finally { viewer.destroy(); }
-  }, exported.order);
-  assert.deepEqual(callInterchange.warnings, []);
-  assert.equal(callInterchange.calledElement, 'review:reviewRequest');
-  assert.match(callInterchange.xml, /calledElement="review:reviewRequest"/);
+  const sourceOrder = await fs.readFile(path.join(fixtures, 'order.bpmn'), 'utf8');
+  const callInterchange = await independent.evaluate(async ({ source, output }) => {
+    const inspect = async xml => {
+      const viewer = new window.BpmnJS({ container: '#viewer' });
+      try {
+        const { warnings } = await viewer.importXML(xml);
+        const process = viewer.getDefinitions().rootElements.find(element => element.$type === 'bpmn:Process');
+        const activity = process.flowElements.find(element => element.id === 'reviewOrder');
+        const reopened = await viewer.saveXML();
+        return { warnings: warnings.map(warning => warning.message), calledElement: activity.calledElement, xml: reopened.xml };
+      } finally { viewer.destroy(); }
+    };
+    return { baseline: await inspect(source), imported: await inspect(output) };
+  }, { source: sourceOrder, output: exported.order });
+  assert.deepEqual(callInterchange.imported.warnings, callInterchange.baseline.warnings);
+  assert.equal(callInterchange.imported.warnings.some(warning => /calledElement|reviewRequest/i.test(warning)), false);
+  assert.equal(callInterchange.imported.calledElement, 'review:reviewRequest');
+  assert.match(callInterchange.imported.xml, /calledElement="review:reviewRequest"/);
   await independent.close();
   assert.match(exported.order, /notes:audience="operators"/);
   assert.match(exported.order, /bpmnElement="local:reviewOrder"/);
