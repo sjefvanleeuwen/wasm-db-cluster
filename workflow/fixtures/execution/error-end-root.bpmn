@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" id="rootErrorDefinitions"
+             targetNamespace="urn:raftdb:root-error-end">
+  <error id="OrderError" errorCode="OrderRejected"/>
+  <process id="errorEndRoot" isExecutable="true">
+    <startEvent id="begin"/>
+    <parallelGateway id="fork"/>
+    <userTask id="approve"/>
+    <endEvent id="reject"><errorEventDefinition errorRef="OrderError"/></endEvent>
+    <userTask id="observe"/>
+    <parallelGateway id="join"/>
+    <endEvent id="done"/>
+    <sequenceFlow id="started" sourceRef="begin" targetRef="fork"/>
+    <sequenceFlow id="toApprove" sourceRef="fork" targetRef="approve"/>
+    <sequenceFlow id="toReject" sourceRef="approve" targetRef="reject"/>
+    <sequenceFlow id="toObserve" sourceRef="fork" targetRef="observe"/>
+    <sequenceFlow id="observed" sourceRef="observe" targetRef="join"/>
+    <sequenceFlow id="joined" sourceRef="join" targetRef="done"/>
+  </process>
+</definitions>
