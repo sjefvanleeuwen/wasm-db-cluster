@@ -1498,7 +1498,9 @@ def main():
             assert args.catalina_home
             verify_ode(args.ode, args.catalina_home, args.fixture, terminate_output, work / 'terminal-exit', [], scenario=verify_terminate_case)
             verify_ode(args.ode, args.catalina_home, args.fixture, error_end_output, work / 'terminal-error', [], scenario=verify_error_case)
-            verify_ode(args.ode, args.catalina_home, args.fixture, error_throw_output, work / 'intermediate-error-throw', [],\n                       scenario=lambda *case: verify_error_case(*case, throw_activity='raiseFault'))\n            verify_ode(args.ode, args.catalina_home, args.fixture, typed_error_output, work / 'typed-terminal-error', [],
+            verify_ode(args.ode, args.catalina_home, args.fixture, error_throw_output, work / 'intermediate-error-throw', [],
+                       scenario=lambda *case: verify_error_case(*case, throw_activity='raiseFault'))
+            verify_ode(args.ode, args.catalina_home, args.fixture, typed_error_output, work / 'typed-terminal-error', [],
                        scenario=verify_error_case)
             verify_ode(args.ode, args.catalina_home, args.fixture, fault_observer_output, work / 'observed-terminal-error', [],
                        scenario=lambda *case: verify_error_case(*case, observe_payload=True))
