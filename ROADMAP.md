@@ -136,7 +136,15 @@ R4b.1 native identity and dynamic membership tests passed in core run 4830028125
 
 #### R4b.3a–g — Distributed identity and certificate lifecycle acceptance gates
 
-See the engine preview verification above for the current experimental software evidence. The following entries preserve the development and acceptance history.
+See the engine preview verification above for current experimental software evidence. The entries below retain implementation history; statements such as “not yet implemented” or “verification pending” describe the state when those entries were written and are superseded by this current status.
+
+**Current R4b.3 status at main `ee69779`:**
+
+- **R4b.3a, partial:** replicated identity state, cluster and slot binding, epoch checks, snapshot/history validation, independent local floors, retirement, and stale former-voter isolation are implemented in the opt-in experiment. CI run [48366472868](https://github.com/sjefvanleeuwen/wasm-db-cluster/actions/runs/48366472868) verified native, pipe-host and actual Wasmer paths for the stale former-voter and replacement scenario. This bounded test leaves the retired process running while the current quorum commits a fresh write; the stale process receives no receipt and cannot lead. It does not prove fencing of a partition that retains a stale quorum, simultaneous rollback of both independent local floor stores, or Byzantine/duplicated credentials. Those remain open fencing limits; do not describe the system as a general distributed fencing service.
+- **R4b.3b, implemented and experimentally tested:** a security administrator can request a cluster/slot/epoch-bound proof challenge, prove possession of a unique candidate key, and commit an enrollment credential for a declared-empty slot. This does not enable candidate TLS admission or voting. The separate signed checkpoint import starts a restricted learner, and explicit membership promotion remains a later step. The exact-main [experimental identity run 48874575640](https://github.com/sjefvanleeuwen/wasm-db-cluster/actions/runs/48874575640) passed the native/sidecar enrollment process test, actual Wasmer guest enrollment test, and identity network-namespace test. This is selected software CI evidence, not physical multi-host, power-loss, formal-verification, or production certification.
+- **R4b.3c–g, still open as release gates:** staged/activated rotation and recovery have opt-in implementation and test evidence, but the complete lifecycle, general partition fencing, multi-host and power-loss validation, discovery and operational/security review are not established as production-ready. Preserve fixed-pin compatibility and keep all identity lifecycle features experimental until their remaining acceptance evidence is complete.
+
+The 3a–g bullets that follow define the acceptance gates; they should be read with the bounded current status above.
 
 - **R4b.3a:** stable cluster/slot identity, monotonically increasing replicated credential epoch, compare-and-set transitions, snapshot and journal replay. Do not equate an epoch counter with fencing. A stale voter must be unable to form or contribute to a quorum after replacement.
 - **R4b.3b:** authenticated enrollment of non-voting learners; proof of possession, cluster-bound certificate and unique key, committed authorization before admission.
