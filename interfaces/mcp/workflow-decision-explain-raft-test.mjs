@@ -31,9 +31,24 @@ try {
     ? { ...arguments_, caseRevision: caseRevision + 500 }
     : arguments_;
   const result = await client.callTool({ name: 'explain_decision', arguments: request });
-  assert.equal(result.isError, true);
-  assert.equal(result.structuredContent, undefined);
-  console.log('PASS: property-backed decision explanation fails closed (' + mode + ')');
+  if (mode === 'visible') {
+    assert.notEqual(result.isError, true);
+    const explanation = result.structuredContent;
+    assert.equal(explanation.kind, 'recorded-decision');
+    assert.equal(explanation.reproduction, 'matched');
+    assert.equal(explanation.decision.recorded.caseRevision, caseRevision);
+    assert.equal(explanation.decision.recorded.recordingRevision, revision);
+    assert.equal(explanation.decision.recorded.inputSource, 'ontology-property');
+    assert.deepEqual(explanation.decision.recorded.inputs, { risk: 'high' });
+    assert.equal(explanation.decision.recorded.inputEvidence.risk.entityKey, 'order-1');
+    assert.equal(explanation.decision.recorded.actor, 'alice');
+    assert.equal(explanation.decision.evidence.matchedRule.result, 'manual');
+    console.log('PASS: property-backed decision explanation replays pinned source evidence');
+  } else {
+    assert.equal(result.isError, true);
+    assert.equal(result.structuredContent, undefined);
+    console.log('PASS: property-backed decision explanation fails closed (' + mode + ')');
+  }
 } finally {
   await client.close();
 }
