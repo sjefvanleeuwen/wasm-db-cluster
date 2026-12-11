@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Engine } from 'bpmn-engine';
 
+const require = createRequire(import.meta.url);
+const { BpmnModdle } = require('bpmn-moddle');
 const fixtures = fileURLToPath(new URL('../fixtures/execution/', import.meta.url));
 const executable = JSON.parse(process.env.WORKFLOW_EXECUTE_COMMAND ?? '["workflow_bpmn_execute"]');
 const nativeFixtures = process.env.WORKFLOW_NATIVE_FIXTURES ?? fixtures;
@@ -116,8 +120,8 @@ async function* native(scenario) {
   const nativeModel = model === 'multi-instance-subprocess' ? 'multi-instance-sequential-subprocess'
     : model === 'multi-instance-completion-condition' ? 'multi-instance-completion-condition' : model;
   const [command, ...prefix] = executable;
-  const path = `${nativeFixtures.replace(/[\\/]$/, '')}/${nativeModel}.bpmn`;
-  const child = spawn(command, [...prefix, path, 'reference-v1', ...variableArguments(inputs)], {
+  const fixturePath = scenario.fixturePath ?? `${nativeFixtures.replace(/[\\/]$/, '')}/${nativeModel}.bpmn`;
+  const child = spawn(command, [...prefix, fixturePath, 'reference-v1', ...variableArguments(inputs)], {
     stdio: ['pipe', 'pipe', 'pipe'],
     signal: AbortSignal.timeout(15000),
   });
@@ -156,12 +160,12 @@ async function* native(scenario) {
   }
 }
 
-async function* reference({ model, inputs, actions }) {
+async function* reference({ model, inputs, actions }, sourceOverride) {
   const referenceModel = model === 'standard-loop' ? 'standard-loop-unrolled'
     : model === 'multi-instance-sequential' ? 'multi-instance-sequential-unrolled'
     : model === 'multi-instance-completion-condition' ? 'multi-instance-completion-condition-unrolled'
     : (model === 'standard-loop-subprocess' || model === 'multi-instance-subprocess') ? 'standard-loop-subprocess-unrolled' : model;
-  const source = await readFile(join(fixtures, `${referenceModel}.bpmn`), 'utf8');
+  const source = sourceOverride ?? await readFile(join(fixtures, `${referenceModel}.bpmn`), 'utf8');
   const engine = new Engine(['timer', 'boundary', 'boundary-receive', 'subprocess', 'terminate-process', 'standard-loop-subprocess', 'multi-instance-subprocess'].includes(model)
     ? { source } : { source, expressions });
   const listener = new EventEmitter();
@@ -247,30 +251,67 @@ async function* reference({ model, inputs, actions }) {
   }
 }
 
+async function compareScenario(scenario, { fixturePath, referenceSource } = {}) {
+  const expected = [];
+  for await (const step of reference(scenario, referenceSource)) expected.push(step);
+  let count = 0;
+  for await (const step of native({ ...scenario, ...(fixturePath ? { fixturePath } : {}) })) {
+    const timerNodes = new Set(step.work.filter(({ due }) => due !== undefined).map(({ element }) => element));
+    const eventTypes = scenario.model === 'standard-loop' ? new Set(['activity.wait','activity.end']) : monitored;
+    if (scenario.model === 'multi-instance-sequential' || scenario.model === 'multi-instance-completion-condition') {
+      const taskLifecycle = step.trace.filter(({ type, element }) =>
+        (type === 'activity.wait' || type === 'activity.end') && element === 'review').map(({ type }) => type).sort();
+      const expectedLifecycle = count === 0 ? ['activity.wait']
+        : count < scenario.actions.length ? ['activity.end', 'activity.wait'] : ['activity.end'];
+      assert.deepEqual(taskLifecycle, expectedLifecycle, `native MI lifecycle at marking ${count}`);
+    }
+    assert.deepEqual({
+      events: step.trace.filter(({ type, element }) => eventTypes.has(type) &&
+        (type !== 'activity.wait' || !timerNodes.has(element))).map(({ type, element }) => [type, element]).sort(),
+      work: step.work.map(({ element, inputs }) => ({ element, inputs }))
+        .sort((a, b) => a.element.localeCompare(b.element)),
+      completed: step.state === 'completed' || step.state === 'terminated',
+    }, { ...expected[count], events: expected[count].events.filter(([type]) => eventTypes.has(type)) }, `marking ${count}`);
+    ++count;
+  }
+  assert.equal(count, expected.length);
+}
+
 for (const scenario of scenarios) {
   test(scenario.name, { timeout: 20000 }, async () => {
-    const expected = [];
-    for await (const step of reference(scenario)) expected.push(step);
-    let count = 0;
-    for await (const step of native(scenario)) {
-      const timerNodes = new Set(step.work.filter(({ due }) => due !== undefined).map(({ element }) => element));
-      const eventTypes = scenario.model === 'standard-loop' ? new Set(['activity.wait','activity.end']) : monitored;
-      if (scenario.model === 'multi-instance-sequential' || scenario.model === 'multi-instance-completion-condition') {
-        const taskLifecycle = step.trace.filter(({ type, element }) =>
-          (type === 'activity.wait' || type === 'activity.end') && element === 'review').map(({ type }) => type).sort();
-        const expectedLifecycle = count === 0 ? ['activity.wait']
-          : count < scenario.actions.length ? ['activity.end', 'activity.wait'] : ['activity.end'];
-        assert.deepEqual(taskLifecycle, expectedLifecycle, `native MI lifecycle at marking ${count}`);
-      }
-      assert.deepEqual({
-        events: step.trace.filter(({ type, element }) => eventTypes.has(type) &&
-          (type !== 'activity.wait' || !timerNodes.has(element))).map(({ type, element }) => [type, element]).sort(),
-        work: step.work.map(({ element, inputs }) => ({ element, inputs }))
-          .sort((a, b) => a.element.localeCompare(b.element)),
-        completed: step.state === 'completed' || step.state === 'terminated',
-      }, { ...expected[count], events: expected[count].events.filter(([type]) => eventTypes.has(type)) }, `marking ${count}`);
-      ++count;
-    }
-    assert.equal(count, expected.length);
+    await compareScenario(scenario);
   });
 }
+
+test('W8.11 unbound BPMN survives independent round-trip and keeps its execution trace', { timeout: 20000 }, async () => {
+  const fixture = join(fixtures, 'parallel.bpmn');
+  const source = await readFile(fixture, 'utf8');
+  const portable = source.replace('targetNamespace="urn:raftdb:parallel"',
+    'targetNamespace="urn:example:plain-bpmn"');
+  assert.notEqual(portable, source, 'the fixture target namespace was made product-neutral');
+  assert.doesNotMatch(portable, /<bpmn:extensionElements\b|urn:(?:raftdb|sintrilis|syntriq):/i,
+    'the release fixture has no product-specific extension or binding');
+
+  const moddle = new BpmnModdle();
+  const imported = await moddle.fromXML(portable);
+  assert.deepEqual(imported.warnings, []);
+  const exported = await moddle.toXML(imported.rootElement, { format: true });
+  assert.deepEqual(exported.warnings, []);
+  const reopened = await moddle.fromXML(exported.xml);
+  assert.deepEqual(reopened.warnings, []);
+  assert.doesNotMatch(exported.xml, /<bpmn:extensionElements\b|urn:(?:raftdb|sintrilis|syntriq):/i);
+
+  const directory = await mkdtemp(join(tmpdir(), 'raftdb-w8-unbound-bpmn-'));
+  try {
+    const roundTripPath = join(directory, 'parallel.bpmn');
+    await writeFile(roundTripPath, exported.xml, 'utf8');
+    const scenario = {
+      name: 'independent round-trip parallel BPMN',
+      model: 'parallel',
+      actions: [{ node: 'approve' }, { node: 'check' }],
+    };
+    await compareScenario(scenario, { fixturePath: roundTripPath, referenceSource: exported.xml });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
