@@ -1376,7 +1376,9 @@ struct Execution::Impl {
  bool multi_instance_complete(const State& current, std::uint64_t scope, const Node& node,
                               std::uint64_t completed) const {
   if (node.multi_instance_completion_condition.empty()) return false;
-  Values local{{"numberOfInstances",static_cast<double>(*node.multi_instance_cardinality)},
+  // Sequential instances are created one at a time, after the previous instance completes.
+  // At this evaluation point all created instances are completed and none remain active.
+  Values local{{"numberOfInstances",static_cast<double>(completed)},
                {"numberOfActiveInstances",0.0},
                {"numberOfCompletedInstances",static_cast<double>(completed)},
                {"numberOfTerminatedInstances",0.0}};
