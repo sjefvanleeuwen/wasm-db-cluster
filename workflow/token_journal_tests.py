@@ -1,5 +1,6 @@
 """Verify committed BPMN markings, immutable publication and Raft recovery."""
 
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -207,22 +208,69 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
             submit('secPolicy', actor='root', key=f'impact-feed-{table}-{action}', value={
                 'effect': 'allow', 'action': action, 'role': 'writer', 'table': table, 'columns': '*'})
 
-    def register_engine(engine, max_age=100):
+    def register_engine(engine, max_age=100, catalog='impact-procurement'):
         return request({'op': 'workflowEngineRegister', 'tenant': 'A', 'engine': engine,
-                        'catalog': 'impact-procurement', 'subject': 'impact-engine-feed',
+                        'catalog': catalog, 'subject': 'impact-engine-feed',
                         'maxCheckpointAge': max_age, 'ik': f'impact-engine-register-{engine}'},
                        actor=engine_admin)
 
-    def engine_checkpoint(engine, sequence, checkpoint_time, digest, *,
+    external_details = {
+        'dependencies': [{
+            'source': ['property', 'v1', 'order-total'],
+            'path': [['property', 'v1', 'order-total']],
+            'definition': 'ExternalApproval', 'version': 'v1', 'step': 'checkSupplier'
+        }],
+        'definitions': [{
+            'definition': 'ExternalApproval', 'version': 'v1', 'revision': 7,
+            'catalog': 'impact-procurement', 'ontologyVersion': 'v1',
+            'publicationRevision': 3, 'schemaRevision': 3,
+            'steps': {'start': ['checkSupplier'], 'checkSupplier': ['approve'],
+                      'approve': [], 'archive': []}
+        }],
+        'cases': [
+            {'instance': 'external-case-1', 'definition': 'ExternalApproval', 'version': 'v1',
+             'instanceRevision': 12, 'dataRevision': 9, 'activeSteps': ['start']},
+            {'instance': 'external-case-waiting', 'definition': 'ExternalApproval', 'version': 'v1',
+             'instanceRevision': 13, 'dataRevision': 10, 'activeSteps': ['checkSupplier']},
+            {'instance': 'external-case-safe', 'definition': 'ExternalApproval', 'version': 'v1',
+             'instanceRevision': 14, 'dataRevision': 11, 'activeSteps': ['archive']}
+        ]
+    }
+
+    detail_upload_number = 0
+
+    def engine_checkpoint(engine, sequence, checkpoint_time, *,
                           dependencies_complete=True, definitions_complete=True, cases_complete=True,
-                          catalog='impact-procurement', key=None, expected_status=200):
-        return request({'op': 'workflowEngineCheckpoint', 'tenant': 'A', 'engine': engine,
+                          details=None, catalog='impact-procurement', key=None, expected_status=200,
+                          part_order=None, omit_part=None, duplicate_part=False, source_revision=None):
+        nonlocal detail_upload_number
+        detail_upload_number += 1
+        upload_number = detail_upload_number
+        details = details if details is not None else {'dependencies': [], 'definitions': [], 'cases': []}
+        encoded = json.dumps(details, sort_keys=True, separators=(',', ':'))
+        assert len(encoded.encode()) <= 96 * 128
+        digest = hashlib.sha256(encoded.encode()).hexdigest()
+        chunks = [encoded[i:i+96] for i in range(0, len(encoded), 96)]
+        order = part_order if part_order is not None else list(range(len(chunks)))
+        for index in order:
+            if index == omit_part:
+                continue
+            part = {'op': 'workflowEngineDetailPart', 'tenant': 'A', 'engine': engine,
+                    'catalog': catalog, 'sequence': sequence, 'partIndex': index,
+                    'partCount': len(chunks), 'detailDigest': digest, 'partData': chunks[index],
+                    'ik': f'wd{upload_number:05d}{index:03d}'}
+            if expected_status == 409:
+                return request(part, 409, actor=engine_feed)
+            request(part, 200, actor=engine_feed)
+            if duplicate_part and index == order[0]:
+                request(part, 200, actor=engine_feed)
+        return request({'op': 'workflowEngineCheckpointFinalize', 'tenant': 'A', 'engine': engine,
                         'catalog': catalog, 'sequence': sequence, 'checkpointTime': checkpoint_time,
-                        'sourceRevision': f'{engine}-revision-{sequence}',
-                        'dependenciesComplete': dependencies_complete,
-                        'definitionsComplete': definitions_complete, 'casesComplete': cases_complete,
-                        'dependencyCount': 3, 'definitionCount': 2, 'caseCount': 4,
-                        'detailDigest': digest, 'ik': key or f'impact-engine-checkpoint-{engine}-{sequence}'},
+                        'sourceRevision': source_revision or f'{engine}-revision-{sequence}',
+                        'completeness': (int(dependencies_complete) | (int(definitions_complete) << 1) |
+                                         (int(cases_complete) << 2)),
+                        'detailDigest': digest,
+                        'ik': key or f'fc{upload_number:05d}'},
                        expected_status, actor=engine_feed)
 
     absent_registration = register_engine('impact-absent')
@@ -230,8 +278,37 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
                     'catalog': 'impact-procurement', 'subject': 'alice', 'maxCheckpointAge': 100,
                     'ik': 'impact-engine-denied-registration'}, 403)['outcome'] == 'rejected: authorization denied'
     fresh_registration = register_engine('impact-fresh')
-    fresh_digest = 'a' * 64
-    fresh_checkpoint = engine_checkpoint('impact-fresh', 1, 200, fresh_digest)
+    register_engine('impact-legacy')
+    legacy_submission = request({'op': 'workflowEngineCheckpoint', 'tenant': 'A', 'engine': 'impact-legacy',
+                                 'catalog': 'impact-procurement', 'sequence': 1, 'checkpointTime': 200,
+                                 'sourceRevision': 'legacy-source-r1', 'dependenciesComplete': True,
+                                 'definitionsComplete': True, 'casesComplete': True, 'dependencyCount': 3,
+                                 'definitionCount': 2, 'caseCount': 4, 'detailDigest': '0' * 64,
+                                 'ik': 'impact-engine-checkpoint-legacy'}, actor=engine_feed)
+    overflow = request({'op': 'workflowEngineDetailPart', 'tenant': 'A', 'engine': 'impact-fresh',
+                         'catalog': 'impact-procurement', 'sequence': 1, 'partIndex': 0,
+                         'partCount': 1, 'detailDigest': '0' * 64, 'partData': 'x' * 97,
+                         'ik': 'overflow-part-1'}, 400, actor=engine_feed)
+    encoded_details = json.dumps(external_details, sort_keys=True, separators=(',', ':'))
+    detail_chunks = [encoded_details[i:i+96] for i in range(0, len(encoded_details), 96)]
+    interrupted = engine_checkpoint('impact-fresh', 1, 200, details=external_details,
+                                    omit_part=len(detail_chunks) - 1, expected_status=400)
+    pending_feed = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
+                            'node': ['property', 'v1', 'order-total'], 'at': 300})
+    assert next(item for item in pending_feed['coverage']['externalCheckpoints']
+                if item['engine'] == 'impact-fresh')['status'] == 'incomplete'
+    assert not any(item.get('instance', '').startswith('external-case-')
+                   for item in pending_feed['cases']), pending_feed
+    fresh_checkpoint = engine_checkpoint('impact-fresh', 1, 200, details=external_details,
+                                         part_order=list(reversed(range(len(detail_chunks)))),
+                                         duplicate_part=True)
+    conflict_part = request({'op': 'workflowEngineDetailPart', 'tenant': 'A', 'engine': 'impact-fresh',
+                             'catalog': 'impact-procurement', 'sequence': 1, 'partIndex': 0,
+                             'partCount': len(detail_chunks), 'detailDigest': hashlib.sha256(
+                                 encoded_details.encode()).hexdigest(),
+                             'partData': 'z' + detail_chunks[0][1:], 'ik': 'conflict-part-1'},
+                            409, actor=engine_feed)
+    assert conflict_part['outcome'] == 'workflow-conflict', conflict_part
     current_feed = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
                             'node': ['property', 'v1', 'order-total'], 'at': 300})
     absent_feed = next(item for item in current_feed['coverage']['externalCheckpoints']
@@ -240,7 +317,53 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     fresh_feed = next(item for item in current_feed['coverage']['externalCheckpoints']
                       if item['engine'] == 'impact-fresh')
     assert fresh_feed['status'] == 'current' and fresh_feed['sequence'] == 1, fresh_feed
-    assert 'external-engine-impact-details-unavailable' in current_feed['coverage']['issues'], current_feed
+    legacy_feed = next(item for item in current_feed['coverage']['externalCheckpoints']
+                       if item['engine'] == 'impact-legacy')
+    assert legacy_feed['status'] == 'incomplete', legacy_feed
+    assert not {'dependencyCount', 'definitionCount', 'caseCount'} & legacy_feed.keys(), legacy_feed
+    assert not any(item.get('engine') == 'impact-fresh' and item.get('status') == 'unavailable'
+                   for item in current_feed['coverage']['externalCheckpoints']), current_feed
+    external_path = next(item for item in current_feed['paths'] if item.get('engine') == 'impact-fresh')
+    assert external_path['status'] == 'resolved' and external_path['step'] == 'checkSupplier', external_path
+    external_case = next(item for item in current_feed['cases'] if item.get('instance') == 'external-case-1')
+    assert external_case['position'] == 'can-reach-affected-step', external_case
+    assert external_case['migrationStatus'] == 'may-reach-affected-step', external_case
+    assert external_case['engineSourceRevision'] == 'impact-fresh-revision-1', external_case
+    assert external_case['sourceDataRevision'] == 9, external_case
+    assert external_case['activeStepReachability'] == [
+        {'element': 'start', 'status': 'can-reach-affected-step'}], external_case
+    waiting = next(item for item in current_feed['cases'] if item.get('instance') == 'external-case-waiting')
+    assert waiting['migrationStatus'] == 'waiting-at-affected-step', waiting
+    safe = next(item for item in current_feed['cases'] if item.get('instance') == 'external-case-safe')
+    assert safe['migrationStatus'] == 'safe-on-pinned-version', safe
+    max_definitions = []
+    for index in range(48):
+        definition = f'D{index:03d}' + 'X' * 44
+        step = f'S{index:03d}' + 'Y' * 44
+        max_definitions.append({'definition': definition, 'version': 'v1', 'revision': 1,
+                                'catalog': 'impact-procurement', 'ontologyVersion': 'v1',
+                                'publicationRevision': 1, 'schemaRevision': 1,
+                                'steps': {step: []}})
+    max_detail = {'dependencies': [], 'definitions': max_definitions, 'cases': []}
+    max_encoded = json.dumps(max_detail, sort_keys=True, separators=(',', ':'))
+    assert len(max_encoded.encode()) == 12286, len(max_encoded.encode())
+    register_engine('impact-max-bound')
+    max_checkpoint = engine_checkpoint('impact-max-bound', 1, 200, details=max_detail,
+                                       source_revision='max-bound-1')
+    assert max_checkpoint['outcome'] == 'applied', max_checkpoint
+    max_report = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
+                          'node': ['property', 'v1', 'order-total'], 'at': 200})
+    assert next(item for item in max_report['coverage']['externalCheckpoints']
+                if item['engine'] == 'impact-max-bound')['status'] == 'current'
+    max_catalog = 'catalog-0123456789012345'
+    assert len('max-engine-01234') == 16 and len(max_catalog) == 24
+    register_engine('max-engine-01234', catalog=max_catalog)
+    maximum_finalize = engine_checkpoint('max-engine-01234', 1, 200,
+                                         details={'dependencies': [], 'definitions': [], 'cases': []},
+                                         catalog=max_catalog,
+                                         source_revision='source-revision-01234567',
+                                         key='final-0123456789')
+    assert maximum_finalize['outcome'] == 'applied', maximum_finalize
     stale_feed_report = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
                                  'node': ['property', 'v1', 'order-total'], 'at': 301})
     assert next(item for item in stale_feed_report['coverage']['externalCheckpoints']
@@ -250,21 +373,65 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
                            'revision': fresh_registration['revision']})
     assert next(item for item in before_feed['coverage']['externalCheckpoints']
                 if item['engine'] == 'impact-fresh')['status'] == 'absent'
-    assert engine_checkpoint('impact-fresh', 1, 200, fresh_digest,
-                             key='impact-engine-checkpoint-fresh-replay')['outcome'] == 'applied'
-    assert request({'op': 'workflowEngineCheckpoint', 'tenant': 'A', 'engine': 'impact-fresh',
-                    'catalog': 'impact-procurement', 'sequence': 1, 'checkpointTime': 200,
-                    'sourceRevision': 'altered-revision', 'dependenciesComplete': True,
-                    'definitionsComplete': True, 'casesComplete': True,
-                    'dependencyCount': 3, 'definitionCount': 2, 'caseCount': 4,
-                    'detailDigest': 'b' * 64, 'ik': 'impact-engine-checkpoint-altered'},
-                   409, engine_feed)['outcome'] == 'workflow-conflict'
-    engine_checkpoint('impact-fresh', 2, 250, 'c' * 64, key='impact-engine-checkpoint-fresh-2')
-    assert engine_checkpoint('impact-fresh', 1, 200, fresh_digest,
-                             key='impact-engine-checkpoint-regression',
+    assert engine_checkpoint('impact-fresh', 1, 200, details=external_details,
+                             key='fresh-replay-1')['outcome'] == 'applied'
+    altered_details = {**external_details, 'cases': [{**external_details['cases'][0], 'instance': 'altered'}]}
+    assert engine_checkpoint('impact-fresh', 1, 200, details=altered_details,
+                             key='altered-1',
                              expected_status=409)['outcome'] == 'workflow-conflict'
-    assert engine_checkpoint('impact-fresh', 4, 280, 'd' * 64,
-                             key='impact-engine-checkpoint-gap')['outcome'] == 'applied'
+    after_conflict = request({'op': 'workflowImpact', 'tenant': 'A',
+                              'catalog': 'impact-procurement',
+                              'node': ['property', 'v1', 'order-total'], 'at': 200})
+    after_conflict_feed = next(item for item in after_conflict['coverage']['externalCheckpoints']
+                               if item['engine'] == 'impact-fresh')
+    assert after_conflict_feed['status'] == 'current' and after_conflict_feed[
+        'sourceRevision'] == 'impact-fresh-revision-1', after_conflict_feed
+    assert any(item.get('instance') == 'external-case-1'
+               for item in after_conflict['cases']), after_conflict
+    pending_newer = engine_checkpoint('impact-fresh', 2, 250, details=external_details,
+                                        omit_part=len(detail_chunks) - 1, expected_status=400)
+    pending_newer_report = request({'op': 'workflowImpact', 'tenant': 'A',
+                                    'catalog': 'impact-procurement',
+                                    'node': ['property', 'v1', 'order-total'], 'at': 249})
+    pending_newer_feed = next(item for item in pending_newer_report['coverage']['externalCheckpoints']
+                              if item['engine'] == 'impact-fresh')
+    assert pending_newer_feed['status'] == 'incomplete', pending_newer_feed
+    assert not any(item.get('instance', '').startswith('external-case-')
+                   for item in pending_newer_report['cases']), pending_newer_report
+    pending_replacement = engine_checkpoint('impact-fresh', 4, 270, details=external_details,
+                                            omit_part=len(detail_chunks) - 1,
+                                            expected_status=400)
+    stale_finalize = request({'op': 'workflowEngineCheckpointFinalize', 'tenant': 'A',
+                              'engine': 'impact-fresh', 'catalog': 'impact-procurement',
+                              'sequence': 2, 'checkpointTime': 250,
+                              'sourceRevision': 'impact-fresh-revision-2',
+                              'completeness': 7,
+                              'detailDigest': hashlib.sha256(
+                                  encoded_details.encode()).hexdigest(),
+                              'ik': 'stale-final-1'}, 400, actor=engine_feed)
+    stale_part_retry = request({'op': 'workflowEngineDetailPart', 'tenant': 'A',
+                                 'engine': 'impact-fresh', 'catalog': 'impact-procurement',
+                                 'sequence': 2, 'partIndex': 0, 'partCount': len(detail_chunks),
+                                 'detailDigest': hashlib.sha256(
+                                     encoded_details.encode()).hexdigest(),
+                                 'partData': detail_chunks[0],
+                                 'ik': 'stale-part-1'},
+                                409, actor=engine_feed)
+    assert stale_part_retry['outcome'] == 'workflow-conflict', stale_part_retry
+    still_pending = request({'op': 'workflowImpact', 'tenant': 'A',
+                             'catalog': 'impact-procurement',
+                             'node': ['property', 'v1', 'order-total'], 'at': 269})
+    assert next(item for item in still_pending['coverage']['externalCheckpoints']
+                if item['engine'] == 'impact-fresh')['status'] == 'incomplete'
+    replacement_checkpoint = engine_checkpoint('impact-fresh', 4, 270,
+                                               details=external_details,
+                                               key='fresh-4')
+    assert replacement_checkpoint['outcome'] == 'applied', replacement_checkpoint
+    assert engine_checkpoint('impact-fresh', 1, 200,
+                             key='regress-1',
+                             expected_status=409)['outcome'] == 'workflow-conflict'
+    assert engine_checkpoint('impact-fresh', 6, 280,
+                             key='gap-1')['outcome'] == 'applied'
     gap_report = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
                           'node': ['property', 'v1', 'order-total'], 'at': 280})
     gap_feed = next(item for item in gap_report['coverage']['externalCheckpoints']
@@ -272,27 +439,46 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     assert gap_feed['status'] == 'incomplete', gap_feed
     assert 'external-engine-checkpoint-incomplete' in gap_report['coverage']['issues'], gap_report
 
-    register_engine('impact-incomplete')
-    engine_checkpoint('impact-incomplete', 1, 200, 'e' * 64, cases_complete=False)
+    register_engine('impact-partial')
+    engine_checkpoint('impact-partial', 1, 200, cases_complete=False, source_revision='partial-rev-1')
     incomplete_report = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
                                  'node': ['property', 'v1', 'order-total'], 'at': 200})
     assert next(item for item in incomplete_report['coverage']['externalCheckpoints']
-                if item['engine'] == 'impact-incomplete')['status'] == 'incomplete'
+                if item['engine'] == 'impact-partial')['status'] == 'incomplete'
     register_engine('impact-stale')
-    engine_checkpoint('impact-stale', 1, 100, 'f' * 64)
+    engine_checkpoint('impact-stale', 1, 100)
     stale_report = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
                             'node': ['property', 'v1', 'order-total'], 'at': 201})
     assert next(item for item in stale_report['coverage']['externalCheckpoints']
                 if item['engine'] == 'impact-stale')['status'] == 'stale'
-    scope_mismatch = {'op': 'workflowEngineCheckpoint', 'tenant': 'A', 'engine': 'impact-fresh',
-                      'catalog': 'wrong-catalog', 'sequence': 4, 'checkpointTime': 290,
-                      'sourceRevision': 'scope-mismatch', 'dependenciesComplete': True,
-                      'definitionsComplete': True, 'casesComplete': True, 'dependencyCount': 0,
-                      'definitionCount': 0, 'caseCount': 0, 'detailDigest': '1' * 64,
-                      'ik': 'impact-engine-checkpoint-scope-mismatch'}
+    empty_details = {'dependencies': [], 'definitions': [], 'cases': []}
+    empty_digest = hashlib.sha256(json.dumps(empty_details, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    scope_mismatch = {'op': 'workflowEngineDetailPart', 'tenant': 'A', 'engine': 'impact-fresh',
+                      'catalog': 'wrong-catalog', 'sequence': 4, 'partIndex': 0,
+                      'partCount': 1, 'detailDigest': empty_digest, 'partData': '{}',
+                      'ik': 'scope-mismatch1'}
     request(scope_mismatch, 403, engine_feed)
     request({**scope_mismatch, 'catalog': 'impact-procurement',
-             'ik': 'impact-engine-checkpoint-wrong-subject'}, 403)
+             'ik': 'wrong-subject-1'}, 403)
+    register_engine('impact-mask')
+    engine_checkpoint('impact-mask', 1, 200, details=external_details)
+    submit('secPolicy', actor='root', key='impact-mask-external-case-steps', value={
+        'effect': 'deny', 'action': 'history', 'subject': 'alice',
+        'table': 'WorkflowCase', 'columns': ['activeSteps']})
+    masked_external = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
+                               'node': ['property', 'v1', 'order-total'], 'at': 300})
+    masked_text = json.dumps(masked_external, sort_keys=True)
+    assert 'external-case-1' not in masked_text and 'external-case-waiting' not in masked_text
+    assert 'external-case-safe' not in masked_text, masked_external
+    assert not any(case.get('engine') == 'impact-mask' for case in masked_external['cases']), masked_external
+    assert any(path.get('engine') == 'impact-mask' for path in masked_external['paths']), masked_external
+    assert 'external-details-policy-filtered' in masked_external['coverage']['issues'], masked_external
+    masked_feed = next(item for item in masked_external['coverage']['externalCheckpoints']
+                       if item['engine'] == 'impact-mask')
+    assert masked_feed['status'] == 'incomplete', masked_external
+    assert not {'dependencyCount', 'definitionCount', 'caseCount'} & set(masked_feed), masked_external
+    submit('secPolicy', actor='root', key='impact-mask-external-case-steps', value=None)
+
     submit('secPolicy', actor='root', key='impact-hide-engine-registrations', value={
         'effect': 'deny', 'action': 'read', 'role': 'writer',
         'table': 'WorkflowEngineRegistration', 'columns': '*'})
