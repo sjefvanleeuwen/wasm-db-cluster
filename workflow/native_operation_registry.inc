@@ -25,8 +25,20 @@ static J mutation_body(J input){
  return body;
 }
 static J reference(const J& input){
- require(input.is_object()&&input.size()==2,"Invalid workflow operation reference");
- return {{"operation",sec_name(input.at("operation"))},{"version",sec_name(input.at("version"))}};
+ require(input.is_object()&&(input.size()==2||input.size()==6),"Invalid workflow operation reference");
+ J out={{"operation",sec_name(input.at("operation"))},{"version",sec_name(input.at("version"))}};
+ if(input.size()==6){
+  out["registryRevision"]=input.at("registryRevision");
+  out["evaluator"]=input.at("evaluator");
+  out["publicationRevision"]=input.at("publicationRevision");
+  out["schemaRevision"]=input.at("schemaRevision");
+ }
+ return out;
+}
+static J pinned_reference(const J& operation){
+ return {{"operation",operation.at("operation")},{"version",operation.at("version")},
+         {"registryRevision",operation.at("revision")},{"evaluator",operation.at("evaluator")},
+         {"publicationRevision",operation.at("publicationRevision")},{"schemaRevision",operation.at("schemaRevision")}};
 }
 static J record(Db& db,const J& ref,I revision){
  return native_ontology::record(db,relation,operation_key(ref),revision);
@@ -47,6 +59,9 @@ static J resolve(Db& db,const J& raw,const J& ontology,I revision,const Policy* 
  if(found.is_null()||found.value("kind",std::string())!="property"||
     found.at("tenant")!=scope.at("tenant")||found.at("catalog")!=scope.at("catalog")||
     found.at("ontologyVersion")!=scope.at("ontologyVersion"))return nullptr;
+ if(ref.size()==6&&(ref.at("registryRevision")!=found.at("revision")||
+    ref.at("evaluator")!=found.at("evaluator")||ref.at("publicationRevision")!=found.at("publicationRevision")||
+    ref.at("schemaRevision")!=found.at("schemaRevision")))return nullptr;
  const auto pub=found.at("publicationRevision").get<I>(),schemaRev=found.at("schemaRevision").get<I>();
  const J pin={{"tenant",scope.at("tenant")},{"catalog",scope.at("catalog")},{"version",scope.at("ontologyVersion")}};
  const auto publication=native_ontology::record(db,native_ontology::versions,native_ontology::version_key(pin),pub);
