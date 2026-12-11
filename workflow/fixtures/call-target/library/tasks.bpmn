@@ -2,4 +2,6 @@
 <definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
              id="taskLibrary" targetNamespace="urn:raftdb:w8:call-target-library">
   <globalUserTask id="reviewTask" name="Imported review"/>
+  <globalManualTask id="manualTask" name="Imported manual task"/>
+  <globalBusinessRuleTask id="businessRuleTask" name="Imported business rule"/>
 </definitions>
