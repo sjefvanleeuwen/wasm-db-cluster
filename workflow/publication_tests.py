@@ -1028,6 +1028,10 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         for element in task_steps:
             task = json.loads(json.dumps(template))
             task['element'] = element
+            task['operation']['rules'] = [
+                {'when': {'risk': 'low'}, 'result': 'approve'},
+                {'when': {'risk': 'high'}, 'result': 'manual'},
+            ]
             tasks.append(task)
         return {'format': 'raftdb-bpmn-bundle-v1', 'graph': graph,
                 'source': migration_source,
