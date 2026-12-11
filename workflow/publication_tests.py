@@ -468,6 +468,7 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         submit('secIdentity', actor='root', subject='alice', value={'tenant': 'A', 'roles': ['writer']})
         verify_decision_mcp('ontology-denied', case_revision, recording_revision)
         request(preview_args, status=404)
+        request(candidate_args, status=404)
 
         submit('secIdentity', actor='root', subject='alice', value={
             'tenant': 'A', 'roles': ['writer', 'ontology-author', 'ontology-reviewer', 'ontology-publisher']})
@@ -478,11 +479,13 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         submit('secPolicy', actor='root', key='publication-WorkflowCase-history', value=None)
         verify_decision_mcp('history-denied', case_revision, recording_revision)
         request(preview_args, status=404)
+        request(candidate_args, status=404)
         submit('secPolicy', actor='root', key='publication-WorkflowCase-history', value={
             'effect': 'allow', 'action': 'history', 'role': 'writer', 'table': 'WorkflowCase', 'columns': '*'})
         submit('secPolicy', actor='root', key='publication-WorkflowDefinition-read', value=None)
         verify_decision_mcp('definition-hidden', case_revision, recording_revision)
         request(preview_args, status=404)
+        request(candidate_args, status=404)
         submit('secPolicy', actor='root', key='publication-WorkflowDefinition-read', value={
             'effect': 'allow', 'action': 'read', 'role': 'writer', 'table': 'WorkflowDefinition', 'columns': '*'})
     correction = request({'op': 'secWrite', 'ik': 'decision-source-correction',
@@ -507,6 +510,8 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         'table': order_binding['relation'], 'columns': [risk_field]})
     hidden_preview = request({**preview_args, 'selectedRevision': no_match_correction['revision']}, status=404)
     assert 'preview' not in hidden_preview
+    hidden_candidate = request({**candidate_args, 'selectedRevision': no_match_correction['revision']}, status=404)
+    assert 'candidate' not in hidden_candidate and 'baseline' not in hidden_candidate
     submit('secPolicy', actor='root', key='preview-hide-property-history', value=None)
     assert decision_deploy['publicationRevision'] > catalog_published['publicationRevision']
 
