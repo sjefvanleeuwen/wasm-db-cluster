@@ -153,6 +153,25 @@ async function bpmnSchemaParticipantDescriptor() {
   return descriptor;
 }
 
+test('standard loop on embedded subprocess imports and round-trips through bpmn-moddle', async () => {
+  const { BpmnModdle } = require('bpmn-moddle');
+  const moddle = new BpmnModdle();
+  const fixture = path.resolve(__dirname, '../fixtures/execution/standard-loop-subprocess.bpmn');
+  const source = await fs.readFile(fixture, 'utf8');
+  const imported = await moddle.fromXML(source);
+  const process = imported.rootElement.rootElements.find(element => element.$type === 'bpmn:Process');
+  const subprocess = process.flowElements.find(element => element.id === 'reviewCycle');
+  assert.equal(subprocess.loopCharacteristics.$type, 'bpmn:StandardLoopCharacteristics');
+  assert.equal(subprocess.loopCharacteristics.testBefore, true);
+  assert.equal(subprocess.loopCharacteristics.loopCondition.body, '$loopCounter < 4');
+  const exported = await moddle.toXML(imported.rootElement, { format: true });
+  const reopened = await moddle.fromXML(exported.xml);
+  const reopenedProcess = reopened.rootElement.rootElements.find(element => element.$type === 'bpmn:Process');
+  const reopenedSubprocess = reopenedProcess.flowElements.find(element => element.id === 'reviewCycle');
+  assert.equal(reopenedSubprocess.loopCharacteristics.testBefore, true);
+  assert.equal(reopenedSubprocess.loopCharacteristics.loopCondition.body, '$loopCounter < 4');
+});
+
 test('sequential multi-instance execution fixture imports and round-trips through bpmn-moddle', async () => {
   const { BpmnModdle } = require('bpmn-moddle');
   const moddle = new BpmnModdle();
