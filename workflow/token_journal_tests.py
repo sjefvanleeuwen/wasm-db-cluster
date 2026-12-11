@@ -366,6 +366,15 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     assert engine_checkpoint('impact-fresh', 1, 200, details=altered_details,
                              key='impact-engine-checkpoint-altered',
                              expected_status=409)['outcome'] == 'workflow-conflict'
+    after_conflict = request({'op': 'workflowImpact', 'tenant': 'A',
+                              'catalog': 'impact-procurement',
+                              'node': ['property', 'v1', 'order-total'], 'at': 200})
+    after_conflict_feed = next(item for item in after_conflict['coverage']['externalCheckpoints']
+                               if item['engine'] == 'impact-fresh')
+    assert after_conflict_feed['status'] == 'current' and after_conflict_feed[
+        'sourceRevision'] == 'impact-fresh-revision-1', after_conflict_feed
+    assert any(item.get('instance') == 'external-case-1'
+               for item in after_conflict['cases']), after_conflict
     pending_newer = engine_checkpoint('impact-fresh', 2, 250, details=external_details,
                                         omit_part=len(detail_chunks) - 1, expected_status=400)
     pending_newer_report = request({'op': 'workflowImpact', 'tenant': 'A',
