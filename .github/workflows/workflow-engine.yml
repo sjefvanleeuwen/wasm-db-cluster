@@ -14,6 +14,8 @@ on:
       - 'state-machine.cpp'
       - '.github/workflows/workflow-engine.yml'
       - '.github/scripts/workflow_engine_ci_paths.py'
+      - '.github/scripts/workflow_engine_ci_reuse.py'
+      - '.github/scripts/validate_workflow_yaml.rb'
   pull_request:
     paths:
       - 'workflow/**'
@@ -27,9 +29,13 @@ on:
       - 'state-machine.cpp'
       - '.github/workflows/workflow-engine.yml'
       - '.github/scripts/workflow_engine_ci_paths.py'
+      - '.github/scripts/workflow_engine_ci_reuse.py'
+      - '.github/scripts/validate_workflow_yaml.rb'
   workflow_dispatch:
 permissions:
+  actions: read
   contents: read
+  pull-requests: read
 jobs:
   changes:
     runs-on: ubuntu-24.04
@@ -38,27 +44,56 @@ jobs:
       browser: ${{ steps.route.outputs.browser }}
       wasi: ${{ steps.route.outputs.wasi }}
       ode: ${{ steps.route.outputs.ode }}
+      reuse_native: ${{ steps.reuse.outputs.native }}
+      reuse_browser: ${{ steps.reuse.outputs.browser }}
+      reuse_wasi: ${{ steps.reuse.outputs.wasi }}
+      reuse_ode: ${{ steps.reuse.outputs.ode }}
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
       - name: Validate CI path routing examples
         run: python3 .github/scripts/workflow_engine_ci_paths.py --self-test
+      - name: Parse workflow YAML and reject duplicate keys
+        run: ruby .github/scripts/validate_workflow_yaml.rb .github/workflows/workflow-engine.yml
       - name: Select workflow test targets
         id: route
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
-          HEAD_SHA: ${{ github.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: python3 .github/scripts/workflow_engine_ci_paths.py
+      - name: Compile and validate fail-closed proof examples
+        run: |
+          python3 -m py_compile .github/scripts/workflow_engine_ci_reuse.py
+          python3 .github/scripts/workflow_engine_ci_reuse.py --self-test
+      - name: Check for exact passing PR target reuse
+        id: reuse
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.sha }}
+          NATIVE: ${{ steps.route.outputs.native }}
+          BROWSER: ${{ steps.route.outputs.browser }}
+          WASI: ${{ steps.route.outputs.wasi }}
+          ODE: ${{ steps.route.outputs.ode }}
+        run: |
+          if ! python3 .github/scripts/workflow_engine_ci_reuse.py; then
+            echo 'reuse proof errored; fail open to selected tests' >&2
+            printf 'native=false\nbrowser=false\nwasi=false\node=false\n' >> "$GITHUB_OUTPUT"
+          fi
 
-  native:
+  native-tests:
     needs: changes
-    if: needs.changes.outputs.native == 'true'
+    if: always() && needs.changes.outputs.native == 'true' && needs.changes.outputs.reuse_native != 'true'
     runs-on: ubuntu-24.04
     outputs:
       ode_completed: ${{ steps.ode.outputs.completed }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - run: sudo apt-get update && sudo apt-get install -y libxml2-dev nlohmann-json3-dev
       - run: cmake -S workflow -B build/workflow -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build/workflow --parallel
@@ -127,12 +162,14 @@ jobs:
         run: npm --prefix workflow/execution-check test
       - run: build/workflow/workflow_benchmark
 
-  browser-wasm:
+  browser-wasm-tests:
     needs: changes
-    if: needs.changes.outputs.browser == 'true'
+    if: always() && needs.changes.outputs.browser == 'true' && needs.changes.outputs.reuse_browser != 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -158,12 +195,14 @@ jobs:
         with:
           name: workflow-browser-wasm
           path: build/workflow-web/
-  wasi-wasmer:
+  wasi-wasmer-tests:
     needs: changes
-    if: needs.changes.outputs.wasi == 'true'
+    if: always() && needs.changes.outputs.wasi == 'true' && needs.changes.outputs.reuse_wasi != 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Install pinned WASI SDK
         run: |
           curl -fsSL https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz -o /tmp/wasi.tar.gz
@@ -185,15 +224,92 @@ jobs:
           name: workflow-wasi
           path: build/workflow-wasi/
 
+  native:
+    needs: [changes, native-tests]
+    if: always() && needs.changes.outputs.native == 'true'
+    runs-on: ubuntu-24.04
+    outputs:
+      ode_completed: ${{ steps.report.outputs.completed }}
+    steps:
+      - name: Preserve native status and ODE evidence
+        id: report
+        env:
+          REUSE_NATIVE: ${{ needs.changes.outputs.reuse_native }}
+          REUSE_ODE: ${{ needs.changes.outputs.reuse_ode }}
+          NATIVE_TEST_RESULT: ${{ needs.native-tests.result }}
+          ODE_EXPECTED: ${{ needs.changes.outputs.ode }}
+          ODE_TEST_RESULT: ${{ needs.native-tests.outputs.ode_completed }}
+        run: |
+          set -euo pipefail
+          if [[ "$REUSE_NATIVE" == true ]]; then
+            [[ "$NATIVE_TEST_RESULT" == skipped && "$REUSE_ODE" == "$ODE_EXPECTED" ]]
+            if [[ "$ODE_EXPECTED" == true ]]; then echo 'completed=true' >> "$GITHUB_OUTPUT"; fi
+          elif [[ "$NATIVE_TEST_RESULT" == success ]]; then
+            if [[ "$ODE_EXPECTED" == true && "$ODE_TEST_RESULT" != true ]]; then exit 1; fi
+            if [[ "$ODE_EXPECTED" == true ]]; then echo 'completed=true' >> "$GITHUB_OUTPUT"; fi
+          else
+            echo "Native tests did not pass (result: $NATIVE_TEST_RESULT)" >&2
+            exit 1
+          fi
+
+  browser-wasm:
+    needs: [changes, browser-wasm-tests]
+    if: always() && needs.changes.outputs.browser == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Preserve browser status
+        env:
+          REUSE: ${{ needs.changes.outputs.reuse_browser }}
+          TEST_RESULT: ${{ needs.browser-wasm-tests.result }}
+        run: |
+          if [[ "$REUSE" == true ]]; then
+            [[ "$TEST_RESULT" == skipped ]]
+            echo 'Exact PR browser target passed on an identical merge tree.'
+          else
+            [[ "$TEST_RESULT" == success ]]
+          fi
+
+  wasi-wasmer:
+    needs: [changes, wasi-wasmer-tests]
+    if: always() && needs.changes.outputs.wasi == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Preserve WASI status
+        env:
+          REUSE: ${{ needs.changes.outputs.reuse_wasi }}
+          TEST_RESULT: ${{ needs.wasi-wasmer-tests.result }}
+        run: |
+          if [[ "$REUSE" == true ]]; then
+            [[ "$TEST_RESULT" == skipped ]]
+            echo 'Exact PR WASI target passed on an identical merge tree.'
+          else
+            [[ "$TEST_RESULT" == success ]]
+          fi
+
+  mainline-smoke:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Build and run the core workflow smoke test
+        run: |
+          cmake -S workflow -B build/workflow-smoke \
+            -DWORKFLOW_LOCAL_SQLITE=OFF -DWORKFLOW_REPLICATED=OFF -DWORKFLOW_XML=OFF
+          cmake --build build/workflow-smoke --target workflow_tests --parallel
+          ctest --test-dir build/workflow-smoke --output-on-failure -R '^workflow_kernel$'
+
   verify-selected-targets:
     name: Verify selected workflow targets
     if: always()
-    needs: [changes, native, browser-wasm, wasi-wasmer]
+    needs: [changes, native, browser-wasm, wasi-wasmer, mainline-smoke]
     runs-on: ubuntu-24.04
     steps:
       - name: Require each selected target to pass
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
+          SMOKE_EXPECTED: 'true'
+          SMOKE_RESULT: ${{ needs.mainline-smoke.result }}
           NATIVE_EXPECTED: ${{ needs.changes.outputs.native }}
           NATIVE_RESULT: ${{ needs.native.result }}
           BROWSER_EXPECTED: ${{ needs.changes.outputs.browser }}
@@ -205,6 +321,10 @@ jobs:
         run: |
           set -euo pipefail
           test "$CHANGES_RESULT" = success
+          if [[ "$SMOKE_EXPECTED" == "true" && "$SMOKE_RESULT" != "success" ]]; then
+            echo "Mainline smoke/integration check did not pass (result: $SMOKE_RESULT)" >&2
+            exit 1
+          fi
           for target in native browser wasi; do
             expected_var="$(printf '%s_EXPECTED' "$(printf '%s' "$target" | tr '[:lower:]' '[:upper:]')")"
             result_var="$(printf '%s_RESULT' "$(printf '%s' "$target" | tr '[:lower:]' '[:upper:]')")"
