@@ -76,6 +76,8 @@ const scenarios = [
     actions: [{ node: 'observe', fire: 2000 }, { node: 'deadline', fire: 5000 }, { node: 'observer' }] },
   { name: 'local Call Activity executes its called process and returns', model: 'call-activity',
     actions: [{ node: 'review' }] },
+  { name: 'two distinct local Call Activities run in sequence across checkpoint restore', model: 'call-activity-multiple',
+    actions: [{ node: 'review' }, { node: 'archive' }] },
   { name: 'terminate process withdraws its embedded race and parked join', model: 'terminate-process',
     actions: [{ node: 'stage' }, { node: 'abort' }] },
   { name: 'terminate embedded review preserves the parent join and observer', model: 'terminate-subprocess',
@@ -179,6 +181,11 @@ async function* reference({ model, inputs, actions }, sourceOverride) {
   const events = [];
   const waits = new Set();
   let callerCompleted = false;
+  const callTargets = model === 'call-activity'
+    ? [['Process_Reviewer', 'invokeReview']]
+    : model === 'call-activity-multiple'
+      ? [['Process_Reviewer', 'invokeReview'], ['Process_Archiver', 'invokeArchive']]
+      : [];
   listener.on('activity.wait', ({ id }) => { waits.add(id); });
   listener.on('activity.timer', ({ id }) => { waits.add(id); });
   for (const type of monitored) {
@@ -186,8 +193,8 @@ async function* reference({ model, inputs, actions }, sourceOverride) {
       // bpmn-engine starts every executable process directly and also starts the
       // called process from invokeReview. Compare only the latter execution.
       const parent = api.content?.parent;
-      if (model === 'call-activity' && parent?.id === 'Process_Reviewer' &&
-          !parent.executionId.includes('_invokeReview_')) return;
+      if (callTargets.some(([process, activity]) => parent?.id === process &&
+          !parent.executionId.includes(`_${activity}_`))) return;
       if (type === 'activity.end' && api.id === 'callerEnd') callerCompleted = true;
       events.push([type, api.id]);
     });
@@ -205,9 +212,9 @@ async function* reference({ model, inputs, actions }, sourceOverride) {
       });
     }
     return walk(execution.getPostponed()).filter((pending) => {
-      if (model !== 'call-activity') return true;
       const parent = pending.content.parent;
-      return parent?.id !== 'Process_Reviewer' || parent.executionId.includes('_invokeReview_');
+      return !callTargets.some(([process, activity]) => parent?.id === process &&
+        !parent.executionId.includes(`_${activity}_`));
     });
   }
   const referenceId = (id) => {
@@ -233,7 +240,7 @@ async function* reference({ model, inputs, actions }, sourceOverride) {
       element: referenceId(id),
       inputs: Object.fromEntries((content.ioSpecification?.dataInputs ?? []).map(({ id, value }) => [id, value])),
     })).sort((a, b) => a.element.localeCompare(b.element)),
-    completed: model === 'call-activity' ? callerCompleted : engine.state === 'idle',
+    completed: callTargets.length ? callerCompleted : engine.state === 'idle',
   });
   try {
     yield snapshot();
