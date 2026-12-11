@@ -503,6 +503,107 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    ]});
    if(!numericReport(lengthCorrected.revision,45).conforms||numericReport(longNote.revision,45).conforms)
     throw Error('Chromium SHACL length correction or historical revision preservation failed');
+   // Typed property hasValue uses the same exact string/decimal/integer
+   // semantics in Chromium's unified WASM engine as the native validator.
+   const hasValueModel=iri('has-value-model'),hasValueShapes=iri('has-value-shapes');
+   const hasValueRdf=[
+    [iri('has-value-order'),type,'<'+owl+'Class>',hasValueModel],
+    [iri('has-value-label'),type,'<'+owl+'DatatypeProperty>',hasValueModel],
+    [iri('has-value-label'),'<'+rdfs+'domain>',iri('has-value-order'),hasValueModel],
+    [iri('has-value-label'),'<'+rdfs+'range>','<'+xs+'string>',hasValueModel],
+    [iri('has-value-score'),type,'<'+owl+'DatatypeProperty>',hasValueModel],
+    [iri('has-value-score'),'<'+rdfs+'domain>',iri('has-value-order'),hasValueModel],
+    [iri('has-value-score'),'<'+rdfs+'range>','<'+xs+'decimal>',hasValueModel],
+    [iri('has-value-sequence'),type,'<'+owl+'DatatypeProperty>',hasValueModel],
+    [iri('has-value-sequence'),'<'+rdfs+'domain>',iri('has-value-order'),hasValueModel],
+    [iri('has-value-sequence'),'<'+rdfs+'range>','<'+xs+'integer>',hasValueModel],
+    [iri('has-value-shape'),type,'<'+sh+'NodeShape>',hasValueShapes],
+    [iri('has-value-shape'),'<'+sh+'targetClass>',iri('has-value-order'),hasValueShapes],
+    [iri('has-value-shape'),'<'+sh+'property>','_:has-value-label',hasValueShapes],
+    [iri('has-value-shape'),'<'+sh+'property>','_:has-value-score',hasValueShapes],
+    [iri('has-value-shape'),'<'+sh+'property>','_:has-value-sequence',hasValueShapes],
+    ['_:has-value-label','<'+sh+'path>',iri('has-value-label'),hasValueShapes],
+    ['_:has-value-label','<'+sh+'hasValue>','"priority"^^<'+xs+'string>',hasValueShapes],
+    ['_:has-value-score','<'+sh+'path>',iri('has-value-score'),hasValueShapes],
+    ['_:has-value-score','<'+sh+'hasValue>','"3.500"^^<'+xs+'decimal>',hasValueShapes],
+    ['_:has-value-sequence','<'+sh+'path>',iri('has-value-sequence'),hasValueShapes],
+    ['_:has-value-sequence','<'+sh+'hasValue>','"9007199254740993"^^<'+xs+'integer>',hasValueShapes]
+   ].map(line=>line.join(' ')+' .').join('\n');
+   const hasValueScope={tenant:'A',catalog:'typed-property-has-value',version:'v1'};
+   const hasValueDraft={tenant:'A',draft:'typed-property-interchange'};
+   const hasValueInput=new TextEncoder().encode(hasValueRdf);
+   write('ontologyDraft',{...hasValueScope,...hasValueDraft,format:'nquads-v1',
+    source:'urn:has-value:browser',parts:Math.ceil(hasValueInput.length/96)});
+   for(let index=0;index*96<hasValueInput.length;index++){
+    const hex=Array.from(hasValueInput.slice(index*96,(index+1)*96),b=>b.toString(16).padStart(2,'0')).join('');
+    write('ontologyPart',{...hasValueDraft,index,hex});
+   }
+   for(const op of ['ontologyValidate','ontologyReview','ontologyPublish'])write(op,hasValueDraft);
+   const hasValueExport=client(c,{op:'ontologyExport',...hasValueScope,format:'nquads-v1'}).document;
+   const roundtripScope={tenant:'A',catalog:'typed-property-has-value-roundtrip',version:'v1'};
+   const roundtripDraft={tenant:'A',draft:'typed-property-roundtrip'};
+   const roundtripInput=new TextEncoder().encode(hasValueExport);
+   write('ontologyDraft',{...roundtripScope,...roundtripDraft,format:'nquads-v1',
+    source:'urn:has-value:browser:roundtrip',parts:Math.ceil(roundtripInput.length/96)});
+   for(let index=0;index*96<roundtripInput.length;index++){
+    const hex=Array.from(roundtripInput.slice(index*96,(index+1)*96),b=>b.toString(16).padStart(2,'0')).join('');
+    write('ontologyPart',{...roundtripDraft,index,hex});
+   }
+   const roundtripPreview=client(c,{op:'ontologyInterchangePreview',...roundtripDraft});
+   const roundtripShapes=Object.fromEntries(roundtripPreview.shapes.map(shape=>[shape.property,shape]));
+   if(!roundtripPreview.supported||Object.keys(roundtripShapes).length!==3||
+      roundtripShapes['has-value-label']?.hasValue!=='priority'||
+      roundtripShapes['has-value-score']?.hasValue?.['$raftdb.scalar/v1']?.value!=='3.500'||
+      roundtripShapes['has-value-sequence']?.hasValue?.['$raftdb.scalar/v1']?.value!=='9007199254740993')
+    throw Error('Chromium typed SHACL hasValue RDF import/export round-trip changed its semantics');
+   for(const op of ['ontologyValidate','ontologyReview','ontologyPublish'])write(op,roundtripDraft);
+   const hasValueSchemaDraft={tenant:'A',draft:'typed-property-has-value-schema'};
+   write('ontologySchemaDraft',{...hasValueScope,...hasValueSchemaDraft,parts:0});
+   const hasValuePlan=client(c,{op:'ontologySchemaPreview',...hasValueSchemaDraft});
+   const hasValueAdoption=write('ontologySchemaApply',{...hasValueSchemaDraft,base:hasValuePlan.base});
+   const hasValueClass=hasValuePlan.classes['has-value-order'];
+   const hasValueTable=hasValueClass.relation;
+   const hasValueFields=Object.fromEntries(hasValueClass.properties.map(p=>[p.id,p.field]));
+   const hasValueScalar=(kind,value)=>({'$raftdb.scalar/v1':{type:kind,value}});
+   const setHasValue=(key,from,to,label,score,sequence)=>({op:'set',table:hasValueTable,key,from,to,
+    value:{tenant:'A',[hasValueFields['has-value-label']]:label,
+     [hasValueFields['has-value-score']]:hasValueScalar('decimal',score),
+     [hasValueFields['has-value-sequence']]:hasValueScalar('bigint',sequence)}});
+   const wrongHasValue=write('secWrite',{changes:[
+    setHasValue('typed-has-value-wrong',0,10,'ordinary','3.6','9007199254740994'),
+    {op:'set',table:hasValueTable,key:'typed-has-value-missing',from:0,to:10,value:{tenant:'A'}}
+   ]});
+   const hasValueReport=(revision,at=5)=>client(c,{op:'ontologyValidateSnapshot',...hasValueScope,
+    revision,at,facts:'asserted'});
+   const wrongHasValueReport=hasValueReport(wrongHasValue.revision);
+   const typedIssues=wrongHasValueReport.results.filter(issue=>issue.component===sh+'HasValueConstraintComponent');
+   const issueByProperty=Object.fromEntries(typedIssues.filter(issue=>issue.value!==undefined)
+    .map(issue=>[issue.property,issue]));
+   if(wrongHasValueReport.conforms||wrongHasValueReport.checked!==6||typedIssues.length!==6||
+      Object.keys(issueByProperty).length!==3||
+      issueByProperty['has-value-label']?.value!=='ordinary'||
+      issueByProperty['has-value-label']?.expected!=='priority'||
+      issueByProperty['has-value-score']?.expected?.['$raftdb.scalar/v1']?.value!=='3.500'||
+      issueByProperty['has-value-sequence']?.expected?.['$raftdb.scalar/v1']?.value!=='9007199254740993'||
+      typedIssues.filter(issue=>issue.value===undefined).length!==3)
+    throw Error('Chromium typed SHACL hasValue mismatch, exact decimal/integer or missing-value diagnostics failed');
+   const hasValueGraph={...hasValueScope,schemaRevision:hasValueAdoption.schemaRevision,
+    dataRevision:wrongHasValue.revision,from:10,to:20};
+   const validHasValue=write('ontologyGraphWrite',{...hasValueGraph,edits:[
+    ['create','has-value-order','typed-has-value-valid',{
+     'has-value-label':'priority','has-value-score':hasValueScalar('decimal','3.5'),
+     'has-value-sequence':hasValueScalar('bigint','9007199254740993')}]
+   ]});
+   if(!hasValueReport(validHasValue.revision,15).conforms)
+    throw Error('Chromium typed SHACL hasValue should compare decimal values exactly');
+   const invalidHasValue=write('ontologyGraphWrite',{...hasValueGraph,dataRevision:validHasValue.revision,
+    from:20,to:30,edits:[['create','has-value-order','typed-has-value-rejected',{
+     'has-value-label':'priority','has-value-score':hasValueScalar('decimal','3.5001'),
+     'has-value-sequence':hasValueScalar('bigint','9007199254740993')}]]},409);
+   if(invalidHasValue.outcome!=='rejected: ontology graph constraint'||
+      !hasValueReport(invalidHasValue.revision,25).conforms)
+    throw Error('Chromium typed SHACL hasValue atomic write rollback failed');
+
    const inModel=iri('in-model'),inShapes=iri('in-shapes'),inRdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#';
    const inTerms=[
     [iri('in-order'),type,'<'+owl+'Class>',inModel],

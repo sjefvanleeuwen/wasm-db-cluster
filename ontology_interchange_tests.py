@@ -246,6 +246,7 @@ def verify_interchange(api, token, leader, until, call, start, stop):
     verify_disjoint(request, write, draft, publish)
     verify_equals(request, write, draft, publish)
     verify_numeric_bounds(request, write, draft, publish)
+    verify_property_has_value(request, write, draft, publish)
     verify_string_lengths(request, write, draft, publish)
     verify_in_constraint(request, write, draft, publish)
 
@@ -1111,6 +1112,134 @@ def numeric_bounds_fixture(*, shapes=True, total_range=XSD + "decimal", total_mi
          SH + "property": [ref("_:total-bounds"), ref("_:sequence-bounds")]},
         total_shape, sequence_shape,
     ]}]
+
+
+def property_has_value_fixture(*, shapes=True):
+    model = {"@id": MODEL, "@graph": [
+        {"@id": BASE + "order", "@type": [OWL + "Class"]},
+        {"@id": BASE + "label", "@type": [OWL + "DatatypeProperty"],
+         RDFS + "domain": [ref(BASE + "order")], RDFS + "range": [ref(XSD + "string")]},
+        {"@id": BASE + "score", "@type": [OWL + "DatatypeProperty"],
+         RDFS + "domain": [ref(BASE + "order")], RDFS + "range": [ref(XSD + "decimal")]},
+        {"@id": BASE + "sequence", "@type": [OWL + "DatatypeProperty"],
+         RDFS + "domain": [ref(BASE + "order")], RDFS + "range": [ref(XSD + "integer")]},
+    ]}
+    if not shapes:
+        return [model]
+    return [model, {"@id": SHAPES, "@graph": [
+        {"@id": BASE + "order-shape", "@type": [SH + "NodeShape"],
+         SH + "targetClass": [ref(BASE + "order")],
+         SH + "property": [ref("_:label-value"), ref("_:score-value"), ref("_:sequence-value")]},
+        {"@id": "_:label-value", "@type": [SH + "PropertyShape"],
+         SH + "path": [ref(BASE + "label")], SH + "hasValue": [literal("priority", XSD + "string")]},
+        {"@id": "_:score-value", "@type": [SH + "PropertyShape"],
+         SH + "path": [ref(BASE + "score")], SH + "hasValue": [literal("3.500", XSD + "decimal")]},
+        {"@id": "_:sequence-value", "@type": [SH + "PropertyShape"],
+         SH + "path": [ref(BASE + "sequence")], SH + "hasValue": [literal("9007199254740993", XSD + "integer")]},
+    ]}]
+
+
+def verify_property_has_value(request, write, draft, publish):
+    scope = {"tenant": "A", "catalog": "property-has-value", "version": "v1"}
+    wrong_string_type = property_has_value_fixture()
+    wrong_string_type[1]["@graph"][1][SH + "hasValue"] = [literal("priority", XSD + "normalizedString")]
+    result = draft("property-value-wrong-string-type", "bad-string-type", wrong_string_type,
+                   catalog=scope["catalog"])
+    assert not result["supported"] and "must use xsd:string" in result["diagnostic"]
+    wrong_numeric_type = property_has_value_fixture()
+    wrong_numeric_type[1]["@graph"][2][SH + "hasValue"] = [literal("3.5", XSD + "integer")]
+    result = draft("property-value-wrong-numeric-type", "bad-numeric-type", wrong_numeric_type,
+                   catalog=scope["catalog"])
+    assert not result["supported"] and "datatype must match" in result["diagnostic"]
+    malformed_numeric = property_has_value_fixture()
+    malformed_numeric[1]["@graph"][2][SH + "hasValue"] = [literal("3e0", XSD + "decimal")]
+    result = draft("property-value-malformed-numeric", "bad-lexical", malformed_numeric,
+                   catalog=scope["catalog"])
+    assert not result["supported"] and "lexical form" in result["diagnostic"]
+
+    unconstrained = draft("property-value-unconstrained", "v1", property_has_value_fixture(shapes=False),
+                          catalog=scope["catalog"])
+    assert unconstrained["supported"]
+    publish("property-value-unconstrained")
+    schema_v1_key = {"tenant": "A", "draft": "property-value-schema-v1"}
+    write("ontologySchemaDraft", **{**scope, **schema_v1_key}, parts=0)
+    schema_v1 = request({"op": "ontologySchemaPreview", **schema_v1_key})
+    schema_v1_revision = write("ontologySchemaApply", **schema_v1_key, base=schema_v1["base"])["schemaRevision"]
+    order_table = schema_v1["classes"]["order"]["relation"]
+    fields = {prop["id"]: prop["field"] for prop in schema_v1["classes"]["order"]["properties"]}
+
+    def scalar(kind, value):
+        return {"$raftdb.scalar/v1": {"type": kind, "value": value}}
+
+    def set_record(key, start, end, label, score, sequence):
+        value = {"tenant": "A"}
+        if label is not None:
+            value[fields["label"]] = label
+        if score is not None:
+            value[fields["score"]] = scalar("decimal", score)
+        if sequence is not None:
+            value[fields["sequence"]] = scalar("bigint", sequence)
+        change = {"op": "set", "table": order_table, "key": key, "from": start, "value": value}
+        if end is not None:
+            change["to"] = end
+        return change
+
+    constrained = draft("property-value-constrained", "v2", property_has_value_fixture(),
+                        catalog=scope["catalog"])
+    assert constrained["supported"] and len(constrained["shapes"]) == 3
+    shapes = constrained["shapes"]
+    assert {shape["propertyType"] for shape in shapes} == {"string", "decimal", "bigint"}
+    publication = publish("property-value-constrained")
+    exported = request({"op": "ontologyExport", "tenant": "A", "catalog": scope["catalog"],
+                        "version": "v2", "format": "nquads-v1"})["document"]
+    imported = draft("property-value-roundtrip", "v3", exported, "nquads-v1", catalog=scope["catalog"])
+    assert imported == constrained
+    publish("property-value-roundtrip")
+
+    schema_key = {"tenant": "A", "draft": "property-value-schema-v2"}
+    write("ontologySchemaDraft", **{**scope, "version": "v2", **schema_key}, parts=0)
+    schema_v2 = request({"op": "ontologySchemaPreview", **schema_key})
+    schema_v2_revision = write("ontologySchemaApply", **schema_key, base=schema_v2["base"])["schemaRevision"]
+
+    mismatched = write("secWrite", changes=[
+        set_record("priority-order", 0, 10, "ordinary", "3.6", "9007199254740994"),
+    ])["revision"]
+    mismatched = write("secWrite", changes=[
+        set_record("missing-order", 0, 10, None, None, None),
+    ])["revision"]
+
+    def report(revision, at):
+        return request({"op": "ontologyValidateSnapshot", "tenant": "A", "catalog": scope["catalog"],
+                        "version": "v2", "revision": revision, "at": at, "facts": "asserted"})
+
+    assert mismatched >= schema_v2_revision
+    assert report(schema_v2_revision, 5)["conforms"]
+    invalid = report(mismatched, 5)
+    assert not invalid["conforms"] and invalid["checked"] == 6
+    assert {issue["component"] for issue in invalid["results"]} == {SH + "HasValueConstraintComponent"}
+    assert len({json.dumps(issue["expected"], sort_keys=True) for issue in invalid["results"]}) == 3
+    assert sum("value" not in issue for issue in invalid["results"]) == 3
+
+    valid = write("ontologyGraphWrite", tenant="A", catalog=scope["catalog"], version="v2",
+                  schemaRevision=schema_v2_revision, dataRevision=mismatched,
+                  **{"from": 10, "to": 20}, edits=[["create", "order", "valid-order", {
+                      "label": "priority", "score": scalar("decimal", "3.5"),
+                      "sequence": scalar("bigint", "9007199254740993")
+                  }]])["revision"]
+    assert report(valid, 15)["conforms"] and not report(valid, 5)["conforms"]
+
+    rejected = write("ontologyGraphWrite", 409, tenant="A", catalog=scope["catalog"], version="v2",
+                     schemaRevision=schema_v2_revision, dataRevision=valid, **{"from": 20, "to": 30},
+                     edits=[["create", "order", "invalid-order", {
+                         "label": "priority", "score": scalar("decimal", "3.5001"),
+                         "sequence": scalar("bigint", "9007199254740993")
+                     }]])
+    assert rejected["outcome"] == "rejected: ontology graph constraint"
+    rows = request({"op": "query", "at": 25, "plan": {"op": "scan", "table": order_table,
+                                                        "key": "invalid-order"}})["rows"]
+    assert rows == []
+    assert report(valid, 15)["publicationRevision"] == publication
+    print("PASS: typed property sh:hasValue exact datatype parsing, RDF round trip, snapshot and atomic temporal enforcement")
 
 
 def verify_numeric_bounds(request, write, draft, publish):

@@ -144,9 +144,24 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
    for(const auto& subject:members(target)){
     require(++checks<=1000,"Ontology validation check limit");
     const auto row=entity_at(db,table,subject,tenant,revision,at);
-    if(row.is_null()||!row.contains(field)||row.at(field).is_null())continue;
+    const auto add_has_value_issue=[&](){
+     require(results.size()<4000,"Ontology validation result limit");
+     J issue={{"shape",shape.at("id")},{"shapeIri",shape.at("shapeIri")},{"focus",subject},
+              {"property",shape.at("property")},
+              {"component",native_ontology_interchange::iri(native_ontology_interchange::shacl,"HasValueConstraintComponent")},
+              {"severity",shape.value("severity",native_ontology_interchange::iri(native_ontology_interchange::shacl,"Violation"))},
+              {"expected",shape.at("hasValue")}};
+     if(!row.is_null()&&row.contains(field)&&!row.at(field).is_null())issue["value"]=row.at(field);
+     if(shape.contains("messages"))issue["messages"]=shape.at("messages");
+     results.push_back(std::move(issue));
+    };
+    if(row.is_null()||!row.contains(field)||row.at(field).is_null()){
+     if(shape.contains("hasValue"))add_has_value_issue();
+     continue;
+    }
     if(shape.at("propertyType")=="string"){
      require(row.at(field).is_string(),"Stored value does not match SHACL string property type");
+     if(shape.contains("hasValue")&&row.at(field)!=shape.at("hasValue"))add_has_value_issue();
      const auto length=native_ontology_interchange::string_codepoints(row.at(field).get_ref<const std::string&>());
      const auto add_length_issue=[&](const char* component,const char* bound){
       require(results.size()<4000,"Ontology validation result limit");
@@ -181,6 +196,8 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
      add_issue("MinInclusiveConstraintComponent","minInclusive");
     if(shape.contains("maxInclusive")&&typed_values::compare(scalar,typed_values::scalar(shape.at("maxInclusive")))>0)
      add_issue("MaxInclusiveConstraintComponent","maxInclusive");
+    if(shape.contains("hasValue")&&typed_values::compare(scalar,typed_values::scalar(shape.at("hasValue")))!=0)
+     add_has_value_issue();
    }
    continue;
   }
