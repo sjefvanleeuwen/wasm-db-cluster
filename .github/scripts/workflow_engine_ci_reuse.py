@@ -48,6 +48,7 @@ def assess(
     pr_head_commit: dict | None,
     runs: list[dict] | None,
     jobs_by_run: dict[int, list[dict]] | None,
+    run_details_by_id: dict[int, dict] | None,
     workflow_id: int | None,
     selected: dict[str, bool],
 ) -> dict[str, bool]:
@@ -79,7 +80,11 @@ def assess(
     ):
         return empty
 
-    if not isinstance(runs, list) or not isinstance(jobs_by_run, dict):
+    if (
+        not isinstance(runs, list)
+        or not isinstance(jobs_by_run, dict)
+        or not isinstance(run_details_by_id, dict)
+    ):
         return empty
     matching_runs = [
         run for run in runs
@@ -93,9 +98,24 @@ def assess(
     run = matching_runs[0]
     if run.get("status") != "completed" or run.get("conclusion") != "success":
         return empty
-    # The PR workflow explicitly checks out pull_request.head.sha. Bind that exact
-    # run's event metadata to the same PR, tested base, and tested head.
-    run_prs = run.get("pull_requests")
+    # List-runs responses can omit pull_requests even when the detail endpoint
+    # contains it. Fetch the exact selected run's detail and require both objects
+    # to agree on immutable identity/status before trusting its PR association.
+    run_id = run.get("id")
+    if not isinstance(run_id, int):
+        return empty
+    detail = run_details_by_id.get(run_id)
+    if not isinstance(detail, dict):
+        return empty
+    identity_fields = ("id", "event", "workflow_id", "head_sha", "status", "conclusion")
+    if any(detail.get(field) != run.get(field) for field in identity_fields):
+        return empty
+    if detail.get("status") != "completed" or detail.get("conclusion") != "success":
+        return empty
+    tested_tree = (detail.get("head_commit") or {}).get("tree_id")
+    if not tested_tree or tested_tree != pr_head_tree:
+        return empty
+    run_prs = detail.get("pull_requests")
     if not isinstance(run_prs, list) or len(run_prs) != 1:
         return empty
     run_pr = run_prs[0]
@@ -103,10 +123,10 @@ def assess(
         run_pr.get("number") != pr.get("number")
         or (run_pr.get("base") or {}).get("sha") != pr_base
         or (run_pr.get("head") or {}).get("sha") != pr_head_sha
-        or run.get("head_sha") != pr_head_sha
+        or detail.get("head_sha") != pr_head_sha
     ):
         return empty
-    jobs = jobs_by_run.get(run.get("id"))
+    jobs = jobs_by_run.get(run_id)
     if not isinstance(jobs, list) or successful_job(jobs, "Verify selected workflow targets") is None:
         return empty
 
@@ -205,6 +225,9 @@ def live_proof() -> dict[str, bool]:
         run_id = matching[0].get("id")
         if not isinstance(run_id, int):
             return empty
+        run_detail = api_get(f"{api}/actions/runs/{run_id}", token)
+        if not isinstance(run_detail, dict) or run_detail.get("id") != run_id:
+            return empty
         jobs_data = api_get(
             f"{api}/actions/runs/{run_id}/jobs?per_page=100&page=1", token
         )
@@ -221,6 +244,7 @@ def live_proof() -> dict[str, bool]:
             pr_head_commit=pr_head_commit,
             runs=runs,
             jobs_by_run={run_id: jobs},
+            run_details_by_id={run_id: run_detail},
             workflow_id=workflow_id,
             selected=selected,
         )
@@ -262,26 +286,32 @@ def self_test() -> None:
         "head": {"sha": head},
     }
     pr_head = {"commit": {"tree": {"sha": tree}}}
+    # The list endpoint's matching entry intentionally has no pull_requests.
+    # The exact detail endpoint supplies the association and tested tree.
     run = {
         "id": 7,
         "event": "pull_request",
         "workflow_id": 9,
         "head_sha": head,
+        "status": "completed",
+        "conclusion": "success",
+        "created_at": "2026-01-01T00:00:00Z",
+    }
+    run_detail = {
+        **run,
+        "head_commit": {"tree_id": tree},
         "pull_requests": [{
             "number": 123,
             "base": {"sha": base},
             "head": {"sha": head},
         }],
-        "status": "completed",
-        "conclusion": "success",
-        "created_at": "2026-01-01T00:00:00Z",
     }
     pr = {**pr, "number": 123}
     good_jobs = fixture_jobs()
     good = assess(
         event="push", push_sha=sha, push_commit=push, associated_prs=[pr],
         pr_head_commit=pr_head, runs=[run], jobs_by_run={7: good_jobs},
-        workflow_id=9, selected=selected,
+        run_details_by_id={7: run_detail}, workflow_id=9, selected=selected,
     )
     assert good == selected, f"squash merge exact-match fixture failed: {good}"
 
@@ -292,9 +322,12 @@ def self_test() -> None:
         ("tree mismatch", {"pr_head_commit": {"commit": {"tree": {"sha": "f" * 40}}}}),
         ("missing PR", {"associated_prs": []}),
         ("missing exact check", {"runs": []}),
+        ("missing run detail", {"run_details_by_id": {}}),
+        ("detail identity mismatch", {"run_details_by_id": {7: {**run_detail, "head_sha": "e" * 40}}}),
+        ("detail tree mismatch", {"run_details_by_id": {7: {**run_detail, "head_commit": {"tree_id": "f" * 40}}}}),
         (
             "tested base mismatch",
-            {"runs": [{**run, "pull_requests": [{"number": 123, "base": {"sha": "e" * 40}, "head": {"sha": head}}]}]},
+            {"run_details_by_id": {7: {**run_detail, "pull_requests": [{"number": 123, "base": {"sha": "e" * 40}, "head": {"sha": head}}]}}},
         ),
         (
             "missing required verifier",
@@ -306,7 +339,7 @@ def self_test() -> None:
     baseline = dict(
         event="push", push_sha=sha, push_commit=push, associated_prs=[pr],
         pr_head_commit=pr_head, runs=[run], jobs_by_run={7: good_jobs},
-        workflow_id=9, selected=selected,
+        run_details_by_id={7: run_detail}, workflow_id=9, selected=selected,
     )
     for name, changes in cases:
         args = {**baseline, **changes}
