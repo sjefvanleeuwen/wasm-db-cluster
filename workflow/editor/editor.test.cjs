@@ -622,6 +622,72 @@ test('edit externally referenced multiple choreography start definitions', async
   assert.equal(await page.getByLabel('Signal event definition 3 reference').inputValue(), 'OrderReadyDefinition');
 });
 
+test('edit externally referenced multiple timer choreography start definitions', async t => {
+  const page = await openEditor(t);
+  await page.locator('#new-type').selectOption('choreography');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await addElement(page, 'choreographyMultipleStart');
+  await page.getByLabel('Timer 1 kind').selectOption('timeDuration');
+  await page.getByLabel('Timer 1 expression').fill('PT5M');
+  await page.getByLabel('Timer 2 kind').selectOption('timeDate');
+  await page.getByLabel('Timer 2 expression').fill('2027-01-01T10:00:00Z');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  const { BpmnModdle } = await import('bpmn-moddle');
+  const moddle = new BpmnModdle();
+  const { rootElement, warnings } = await moddle.fromXML(await download(page));
+  assert.deepEqual(warnings, []);
+  const choreography = rootElement.rootElements.find(node => node.$type === 'bpmn:Choreography');
+  const start = choreography.flowElements.find(node => node.$type === 'bpmn:StartEvent');
+  const [duration, date] = start.eventDefinitions;
+  duration.id = 'DurationDefinition';
+  date.id = 'AbsoluteDateDefinition';
+  const wrongSignal = moddle.create('bpmn:Signal', { id: 'OtherSignal' });
+  const wrongKind = moddle.create('bpmn:SignalEventDefinition', { id: 'WrongKindDefinition', signalRef: wrongSignal });
+  rootElement.rootElements.unshift(duration, date, wrongSignal, wrongKind);
+  start.eventDefinitions = [];
+  start.eventDefinitionRef = [duration, date];
+  const { xml: externalXml, warnings: externalWarnings } = await moddle.toXML(rootElement, { format: true });
+  assert.deepEqual(externalWarnings, []);
+  await page.locator('#open-file').setInputFiles({
+    name: 'multiple-external-timer-start.bpmn', mimeType: 'application/xml', buffer: Buffer.from(externalXml)
+  });
+  const shape = page.locator('[data-bpmn-id="startEvent_1"] .shape');
+  await shape.click();
+  assert.equal(await page.getByLabel('Timer event definition 1 reference').inputValue(), 'DurationDefinition');
+  assert.equal(await page.getByLabel('Timer event definition 2 reference').inputValue(), 'AbsoluteDateDefinition');
+  await page.getByLabel('Timer event definition 2 reference').fill('WrongKindDefinition');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('status').filter({ hasText: 'Enter a timer event definition ID or QName from the bundle.' }).waitFor();
+  await page.getByLabel('Timer event definition 2 reference').fill('AbsoluteDateDefinition');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  const { rootElement: edited, warnings: editedWarnings } = await moddle.fromXML(await download(page));
+  assert.deepEqual(editedWarnings, []);
+  const editedStart = edited.rootElements.find(node => node.$type === 'bpmn:Choreography')
+    .flowElements.find(node => node.id === 'startEvent_1');
+  assert.deepEqual(editedStart.eventDefinitionRef.map(node => node.id), ['DurationDefinition', 'AbsoluteDateDefinition']);
+  assert.deepEqual(edited.rootElements.filter(node => node.$type === 'bpmn:TimerEventDefinition')
+    .map(node => [node.id, node.timeDuration?.body, node.timeDate?.body]),
+  [['DurationDefinition', 'PT5M', undefined], ['AbsoluteDateDefinition', undefined, '2027-01-01T10:00:00Z']]);
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent`);
+  const checked = await independent.evaluate(async xml => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      await viewer.importXML(xml);
+      const event = viewer.get('elementRegistry').get('startEvent_1').businessObject;
+      const { xml: serialized } = await viewer.saveXML({ format: true });
+      return { refs: event.eventDefinitionRef.map(definition => definition.id), serialized };
+    } finally { viewer.destroy(); }
+  }, await download(page));
+  assert.deepEqual(checked.refs, ['DurationDefinition', 'AbsoluteDateDefinition']);
+  assert.match(checked.serialized, /<bpmn:eventDefinitionRef>AbsoluteDateDefinition<\/bpmn:eventDefinitionRef>/);
+  await page.locator('#open-file').setInputFiles({
+    name: 'external-timer-start-roundtrip.bpmn', mimeType: 'application/xml', buffer: Buffer.from(checked.serialized)
+  });
+  await page.locator('[data-bpmn-id="startEvent_1"] .shape').click();
+  assert.equal(await page.getByLabel('Timer event definition 2 reference').inputValue(), 'AbsoluteDateDefinition');
+});
+
 test('model choreography event-based gateway branches with shared roles', async t => {
   const page = await openEditor(t);
   await page.locator('#new-type').selectOption('choreography');
