@@ -80,13 +80,13 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
             'RAFTDB_TEST_RECORDING_REVISION': str(recording_revision),
         })
 
-    def verify_preview_mcp(case_revision, recording_revision, selected_revision, actor=alice):
+    def verify_preview_mcp(case_revision, recording_revision, selected_revision, actor=alice, mode='full'):
         if decision_mcp is None:
             return
         ca, gateway_base = decision_mcp
         node = until(leader)
         fixture = Path(__file__).parent.parent / 'interfaces/mcp/workflow-decision-preview-raft-test.mjs'
-        subprocess.run(['node', fixture], check=True, timeout=30, env={
+        subprocess.run(['node', fixture, mode], check=True, timeout=30, env={
             **os.environ,
             'RAFTDB_HTTPS_ORIGIN': f'https://127.0.0.1:{gateway_base + node}',
             'RAFTDB_HTTPS_CA': str(ca),
@@ -722,6 +722,19 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     if editor_gateway:
         editor_gateway(alice, {'tenant': 'A', 'catalog': 'procurement', 'version': 'v1'},
                        {'tenant': 'A', 'definition': graph['id'], 'version': graph['version']}, definition, outside)
+    if decision_mcp is not None:
+        # Exercise the MCP adapter before the later parked lagging-follower
+        # snapshot wait. The candidate preview is read-only and needs only the
+        # current leader; the wait itself remains unchanged below.
+        verify_preview_mcp(case_revision, recording_revision, source_evidence['selectedRevision'])
+        verify_preview_mcp(case_revision, recording_revision, source_evidence['selectedRevision'],
+                           actor=outside, mode='tenant-denied')
+        submit('secPolicy', actor='root', key='candidate-mcp-hide-source', value={
+            'effect': 'deny', 'action': 'history', 'subject': 'alice',
+            'table': order_binding['relation'], 'columns': [risk_field]})
+        verify_preview_mcp(case_revision, recording_revision, source_evidence['selectedRevision'],
+                           mode='masked')
+        submit('secPolicy', actor='root', key='candidate-mcp-hide-source', value=None)
     elected = until(leader)
     snapshot = call(elected, 'compact')['base']
     assert snapshot >= advanced['revision']
@@ -787,10 +800,8 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     missing_candidate = request({**candidate_args, 'selectedRevision': 0}, status=404)
     assert 'candidate' not in missing_candidate
 
-    # Run candidate-specific policy checks only after the lagging peer has
-    # satisfied the snapshot catch-up assertion above.
-    if decision_mcp is not None:
-        verify_preview_mcp(case_revision, recording_revision, source_evidence['selectedRevision'])
+    # Direct-gateway candidate policy probes remain after the lagging peer
+    # snapshot assertion above.
     submit('secIdentity', actor='root', subject='alice', value={'tenant': 'A', 'roles': ['writer']})
     request(candidate_args, status=404)
     submit('secIdentity', actor='root', subject='alice', value={

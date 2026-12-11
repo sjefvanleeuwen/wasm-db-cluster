@@ -6,6 +6,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 const caseRevision = Number(process.env.RAFTDB_TEST_CASE_REVISION);
 const revision = Number(process.env.RAFTDB_TEST_RECORDING_REVISION);
 const selectedRevision = Number(process.env.RAFTDB_TEST_SELECTED_REVISION);
+const mode = process.argv[2] ?? 'full';
 assert.ok(Number.isSafeInteger(caseRevision) && caseRevision > 0);
 assert.ok(Number.isSafeInteger(revision) && revision > 0);
 assert.ok(Number.isSafeInteger(selectedRevision) && selectedRevision >= 0);
@@ -33,9 +34,40 @@ try {
   assert.ok(tools.some(candidate => candidate.name === 'read_workflow_state'));
 
   const stateArgs = { tenant: 'A', instance: 'risk-order-1' };
-  const before = await client.callTool({ name: 'read_workflow_state', arguments: stateArgs });
-  assert.ok(before.structuredContent, JSON.stringify(before.content));
-  const arguments_ = { tenant: 'A', instance: 'risk-order-1', caseRevision, revision, selectedRevision };
+  let before;
+  if (mode !== 'tenant-denied') {
+    before = await client.callTool({ name: 'read_workflow_state', arguments: stateArgs });
+    assert.ok(before.structuredContent, JSON.stringify(before.content));
+  }
+  if (mode === 'tenant-denied') {
+    // Alice's existing tenant-A candidate is known to succeed in full mode.
+    // The tenant-B caller must be denied for that same object, not a missing B object.
+    const denied = await client.callTool({
+      name: 'preview_candidate_rule',
+      arguments: {
+        tenant: 'A', instance: 'risk-order-1', caseRevision, revision, selectedRevision,
+        candidateRules: [
+          { when: { risk: 'low' }, result: 'approve' },
+          { when: { risk: 'high' }, result: 'approve' },
+        ],
+      },
+    });
+    assert.equal(denied.isError, true, JSON.stringify(denied.content));
+    console.log('PASS: tenant-B caller is denied for existing tenant-A candidate');
+  } else if (mode === 'masked') {
+    const maskedCandidate = await client.callTool({
+      name: 'preview_candidate_rule',
+      arguments: {
+        tenant: 'A', instance: 'risk-order-1', caseRevision, revision, selectedRevision,
+        candidateRules: [{ when: { risk: 'high' }, result: 'approve' }],
+      },
+    });
+    assert.equal(maskedCandidate.isError, true, JSON.stringify(maskedCandidate.content));
+    const after = await client.callTool({ name: 'read_workflow_state', arguments: stateArgs });
+    assert.deepEqual(after.structuredContent.state, before.structuredContent.state);
+    console.log('PASS: masked source evidence is unavailable to MCP candidate preview');
+  } else {
+    const arguments_ = { tenant: 'A', instance: 'risk-order-1', caseRevision, revision, selectedRevision };
   const result = await client.callTool({ name: 'preview_decision', arguments: arguments_ });
   assert.notEqual(result.isError, true, JSON.stringify(result.content));
   assert.ok(result.structuredContent, JSON.stringify(result.content));
@@ -76,6 +108,26 @@ try {
   });
   assert.deepEqual(candidateReplay.structuredContent, candidateResult.structuredContent);
 
+  const rejectedCandidates = [
+    ['unknown input field', [{ when: { 'not-an-input': 'high' }, result: 'approve' }]],
+    ['invalid result event', [{ when: { risk: 'high' }, result: 'unpublished-event' }]],
+    ['too many candidate rows', Array.from({ length: 65 }, (_, index) =>
+      ({ when: { risk: String(index) }, result: 'approve' }))],
+    ['candidate table byte limit', Array.from({ length: 20 }, () =>
+      ({ when: { risk: 'x'.repeat(240) }, result: 'approve' }))],
+  ];
+  for (const [label, candidateRules] of rejectedCandidates) {
+    const rejected = await client.callTool({
+      name: 'preview_candidate_rule', arguments: { ...arguments_, candidateRules },
+    });
+    assert.equal(rejected.isError, true, label + ': ' + JSON.stringify(rejected.content));
+  }
+  const crossTenant = await client.callTool({
+    name: 'preview_candidate_rule',
+    arguments: { ...candidateArgs, tenant: 'B' },
+  });
+  assert.equal(crossTenant.isError, true, JSON.stringify(crossTenant.content));
+
   const after = await client.callTool({ name: 'read_workflow_state', arguments: stateArgs });
   assert.deepEqual(after.structuredContent.state, before.structuredContent.state);
   assert.equal(after.structuredContent.state.instanceRevision,
@@ -83,7 +135,8 @@ try {
   assert.equal(after.structuredContent.state.dataRevision,
     before.structuredContent.state.dataRevision);
   assert.ok(after.structuredContent.asOfRevision >= before.structuredContent.asOfRevision);
-  console.log('PASS: authenticated deterministic read-only workflow decision preview');
+  console.log('PASS: authenticated deterministic read-only workflow decision preview and candidate-rule rejection cases');
+  }
 } finally {
   await client.close();
 }
