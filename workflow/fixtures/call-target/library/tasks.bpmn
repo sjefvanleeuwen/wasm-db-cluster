@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+             id="taskLibrary" targetNamespace="urn:raftdb:w8:call-target-library">
+  <globalUserTask id="reviewTask" name="Imported review"/>
+</definitions>
