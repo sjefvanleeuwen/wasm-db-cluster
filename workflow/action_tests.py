@@ -111,6 +111,20 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
     start_decision_case('governed-decision-native')
     start_decision_case('governed-decision-mcp')
 
+    # A delegate whose policy masks bindings must never see or submit a signal
+    # fallback for a decision-bound task.
+    hidden_binding_case = task('governed-decision-native', proposer)
+    binding_read_key = f'action-definition-1-{decision_definition}-read'
+    policy(binding_read_key, delegate, 'read', 'WorkflowDefinition',
+           where=('definition', decision_definition), columns=['graph'])
+    assert task('governed-decision-native')['proposalActions'] == []
+    invoke('workflowActionPropose', proposer, status=403, instance='governed-decision-native',
+           delegate=delegate, expected=hidden_binding_case['state']['instanceRevision'],
+           stepToken=hidden_binding_case['state']['stepToken'],
+           action={'kind': 'signal', 'event': 'approve'}, ik='hidden-binding-signal-bypass')
+    policy(binding_read_key, delegate, 'read', 'WorkflowDefinition',
+           where=('definition', decision_definition), columns='*')
+
     assert task('governed-allow', actor=delegate)['proposalActions'] == []
     proposer_task = task('governed-allow', actor=proposer)
     assert proposer_task['proposalActions'], proposer_task
