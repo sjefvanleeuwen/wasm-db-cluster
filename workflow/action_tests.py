@@ -43,6 +43,8 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
         policy(f'action-propose-{process}', proposer, 'write', 'WorkflowActionProposal',
                where=('definition', process))
     policy('action-case-start', starter, 'write', 'WorkflowCase', where=('definition', definition))
+    policy('action-case-start-decision', 'root', 'write', 'WorkflowCase',
+           where=('definition', decision_definition))
     reviewer_policy = 'action-approve'
     policy(reviewer_policy, reviewer, 'write', 'WorkflowActionApproval', where=('definition', definition))
     policy(f'action-approve-{decision_definition}', reviewer, 'write', 'WorkflowActionApproval',
