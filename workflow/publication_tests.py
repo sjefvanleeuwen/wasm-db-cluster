@@ -641,6 +641,8 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         # snapshot wait. The candidate preview is read-only and needs only the
         # current leader; the wait itself remains unchanged below.
         verify_preview_mcp(case_revision, recording_revision, source_evidence['selectedRevision'])
+        verify_preview_mcp(case_revision, recording_revision, source_evidence['selectedRevision'],
+                           actor=outside, mode='tenant-denied')
         submit('secPolicy', actor='root', key='candidate-mcp-hide-source', value={
             'effect': 'deny', 'action': 'history', 'subject': 'alice',
             'table': order_binding['relation'], 'columns': [risk_field]})
