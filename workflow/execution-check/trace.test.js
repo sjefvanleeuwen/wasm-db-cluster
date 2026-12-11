@@ -25,6 +25,8 @@ const scenarios = [
       { node: 'review', output: { continueValue: true } },
       { node: 'review', output: { continueValue: false } },
     ] },
+  { name: 'sequential multi-instance task executes its literal cardinality in order', model: 'multi-instance-sequential',
+    actions: [1, 2, 3].map((iterationResult) => ({ node: 'review', output: { iterationResult } })) },
   ...[['approve', 'check'], ['check', 'approve']].map((order) => ({
     name: `parallel ${order.join(' then ')}`,
     model: 'parallel',
