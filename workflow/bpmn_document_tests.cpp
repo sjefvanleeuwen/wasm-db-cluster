@@ -19,7 +19,6 @@ bool has_issue(const std::vector<BpmnDiagnostic>& issues,const std::string& id,c
  return false;
 }
 
-
 bool has_issue_reason(const std::vector<BpmnDiagnostic>& issues,const std::string& id,const std::string& code,
                      const std::string& fragment) {
  for (const auto& issue:issues)
