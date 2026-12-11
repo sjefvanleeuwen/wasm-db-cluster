@@ -109,6 +109,9 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
     assert invoke('workflowSignal', delegate, status=403, definition=definition, version=version,
                   instance='governed-allow', event=action['event'], expected=observed['state']['instanceRevision'],
                   at=11, ik='direct-action-bypass') is not None
+    assert invoke('workflowSignal', proposer, status=403, definition=definition, version=version,
+                  instance='governed-allow', event=action['event'], expected=observed['state']['instanceRevision'],
+                  at=11, ik='proposer-direct-action-bypass') is not None
     assert task('governed-allow')['state']['instanceRevision'] == observed['state']['instanceRevision']
 
     approved = review(proposed)
