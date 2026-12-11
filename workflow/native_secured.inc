@@ -1,6 +1,9 @@
 #pragma once
 #include <array>
 #include <cstdint>
+#include <map>
+#include <set>
+#include <string>
 #include <vector>
 #include "publication_bundle.hpp"
 #include "governance.hpp"
@@ -444,6 +447,20 @@ static J mutation_body(Db& db,J input){
 }
 
 static void validate_lookup(const J& input){
+ if(input.at("op")=="workflowMigrationPreview"){
+  require(input.size()==9,"Invalid workflow migration preview");
+  for(const char* item:{"tenant","instance","definition","fromVersion","toVersion"})sec_name(input.at(item));
+  const auto& ir=input.at("expectedInstanceRevision");const auto& dr=input.at("expectedDataRevision");
+  require(ir.is_number_integer()&&ir.get<double>()>=1&&ir.get<double>()<=SAFE,"Invalid workflow case revision");
+  require(dr.is_number_integer()&&dr.get<double>()>=0&&dr.get<double>()<=SAFE,"Invalid workflow data revision");
+  require(input.at("fromVersion")!=input.at("toVersion"),"Migration requires different workflow versions");
+  const auto& steps=input.at("steps");
+  require(steps.is_object()&&!steps.empty()&&steps.size()<=24,"Invalid workflow step mapping");
+  std::set<std::string> targets;
+  for(auto item=steps.begin();item!=steps.end();++item)
+   require(targets.insert(sec_name(item.value())).second,"Workflow step mappings must be distinct");
+  return;
+ }
  if(input.at("op")=="workflowDecisionPreview"){
   require(input.size()==5+input.contains("revision"),"Invalid workflow decision preview");
   sec_name(input.at("tenant"));sec_name(input.at("instance"));
@@ -747,6 +764,127 @@ static J case_state(Db& db,const J& body,I revision,I at){
 #endif
  if(event.contains("decision"))result["decision"]=event.at("decision");
  return result;
+}
+
+static bool migration_visible_case(const J& row){
+ for(const char* field:{"tenant","instance","definition","version","state","instanceRevision","terminal","validFrom","dataRevision"})
+  if(!row.is_object()||!row.contains(field))return false;
+ return true;
+}
+static bool migration_visible_model(const J& row){
+ for(const char* field:{"tenant","definition","version","graph","format","profile","revision"})
+  if(!row.is_object()||!row.contains(field))return false;
+ return true;
+}
+static const J* migration_task(const J& model,const std::string& step){
+ if(!model.contains("bindings"))return nullptr;
+ const auto& bindings=model.at("bindings");
+ if(!bindings.is_object()||!bindings.contains("tasks")||!bindings.at("tasks").is_array())return nullptr;
+ const J* found=nullptr;
+ for(const auto& task:bindings.at("tasks")){
+  if(!task.is_object()||!task.contains("element")||!task.at("element").is_string())return nullptr;
+  if(task.at("element")==step){if(found)return nullptr;found=&task;}
+ }
+ return found;
+}
+static J migration_preview(Db& db,const J& query,const native_domain::Policy& policy,I data_revision,I fence,I at){
+ try{
+  const auto tenant=query.at("tenant").get<std::string>();
+  if(!policy.tenant_is(tenant))return nullptr;
+  const auto state=case_state(db,query,data_revision,at);
+  if(state.is_null())return nullptr;
+  const auto visible=policy.read("WorkflowCase",state,false);
+  if(!migration_visible_case(visible))return nullptr;
+  const J from_scope={{"tenant",query.at("tenant")},{"definition",query.at("definition")},{"version",query.at("fromVersion")}};
+  const J to_scope={{"tenant",query.at("tenant")},{"definition",query.at("definition")},{"version",query.at("toVersion")}};
+  const auto source=publication(db,from_scope,data_revision),target=publication(db,to_scope,data_revision);
+  if(source.is_null()||target.is_null())return nullptr;
+  const auto old_model=policy.read("WorkflowDefinition",source,false),new_model=policy.read("WorkflowDefinition",target,false);
+  if(!migration_visible_model(old_model)||!migration_visible_model(new_model))return nullptr;
+  if((source.contains("bindings")&&!old_model.contains("bindings"))||
+     (target.contains("bindings")&&!new_model.contains("bindings")))return nullptr;
+  if(old_model.at("tenant")!=tenant||new_model.at("tenant")!=tenant||
+     old_model.at("definition")!=query.at("definition")||new_model.at("definition")!=query.at("definition")||
+     old_model.at("version")!=query.at("fromVersion")||new_model.at("version")!=query.at("toVersion"))return nullptr;
+  if(visible.at("definition")!=query.at("definition")||visible.at("version")!=query.at("fromVersion")||
+     visible.at("instanceRevision")!=query.at("expectedInstanceRevision")||
+     visible.at("dataRevision")!=query.at("expectedDataRevision"))
+   return {{"kind","workflow-migration-preview"},{"ready",false},{"code","stale-case-checkpoint"}};
+  if(visible.at("terminal").get<bool>())
+   return {{"kind","workflow-migration-preview"},{"ready",false},{"code","case-terminal"}};
+  auto supported=[](const J& model){return model.value("format",std::string())==bundle::format&&
+   model.at("profile").is_object()&&model.at("profile").value("bpmn",std::string())=="linear-event-graph-v1"&&
+   !model.contains("program");};
+  if(!supported(old_model)||!supported(new_model))
+   return {{"kind","workflow-migration-preview"},{"ready",false},{"code","unsupported-workflow-profile"}};
+  const auto& old_graph=old_model.at("graph");const auto& new_graph=new_model.at("graph");
+  if(!old_graph.is_object()||!new_graph.is_object()||!old_graph.contains("steps")||!new_graph.contains("steps")||
+     !old_graph.at("steps").is_object()||!new_graph.at("steps").is_object())
+   return {{"kind","workflow-migration-preview"},{"ready",false},{"code","incompatible-workflow-mapping"}};
+  auto walk=[](const J& graph,const std::string& start,std::set<std::string>& visited)->bool{
+   const auto& steps=graph.at("steps");if(!steps.contains(start))return false;
+   std::vector<std::string> pending{start};visited.insert(start);std::size_t edges=0;
+   for(std::size_t i=0;i<pending.size();++i){
+    if(pending.size()>24)return false;
+    const auto& flows=steps.at(pending[i]);if(!flows.is_object())return false;
+    for(auto flow=flows.begin();flow!=flows.end();++flow){
+     if(++edges>512||!flow.value().is_string())return false;
+     const auto next=flow.value().get<std::string>();if(!steps.contains(next))return false;
+     if(visited.insert(next).second)pending.push_back(next);
+    }
+   }
+   return true;
+  };
+  const auto active=visible.at("state").get<std::string>();
+  std::set<std::string> old_nodes,new_nodes;
+  if(!walk(old_graph,active,old_nodes))
+   return {{"kind","workflow-migration-preview"},{"ready",false},{"code","incompatible-workflow-mapping"}};
+  const auto& supplied=query.at("steps");
+  if(old_nodes.size()>24||supplied.size()!=old_nodes.size())
+   return {{"kind","workflow-migration-preview"},{"ready",false},{"code","incomplete-step-mapping"}};
+  std::map<std::string,std::string> mapping;std::set<std::string> mapped;
+  for(auto item=supplied.begin();item!=supplied.end();++item){
+   const auto from=sec_name(J(item.key())),to=sec_name(item.value());
+   if(!old_nodes.count(from)||!mapped.insert(to).second)
+    return {{"kind","workflow-migration-preview"},{"ready",false},{"code","incompatible-workflow-mapping"}};
+   mapping.emplace(from,to);
+  }
+  auto active_target=mapping.find(active);
+  if(active_target==mapping.end()||!walk(new_graph,active_target->second,new_nodes)||mapped!=new_nodes)
+   return {{"kind","workflow-migration-preview"},{"ready",false},{"code","incompatible-workflow-mapping"}};
+  const bool old_bindings=old_model.contains("bindings"),new_bindings=new_model.contains("bindings");
+  if(old_bindings!=new_bindings)
+   return {{"kind","workflow-migration-preview"},{"ready",false},{"code","incompatible-workflow-binding"}};
+  if(old_bindings){
+   const auto& a=old_model.at("bindings");const auto& b=new_model.at("bindings");
+   if(!a.is_object()||!b.is_object()||!a.contains("ontology")||!b.contains("ontology")||
+      !a.contains("tasks")||!b.contains("tasks")||!a.at("tasks").is_array()||!b.at("tasks").is_array()||
+      a.at("ontology")!=b.at("ontology"))
+    return {{"kind","workflow-migration-preview"},{"ready",false},{"code","incompatible-workflow-binding"}};
+  }
+  for(const auto& from:old_nodes){
+   const auto& flows=old_graph.at("steps").at(from);const auto& mapped_flows=new_graph.at("steps").at(mapping.at(from));
+   if(!flows.is_object()||!mapped_flows.is_object()||flows.size()!=mapped_flows.size())
+    return {{"kind","workflow-migration-preview"},{"ready",false},{"code","incompatible-workflow-mapping"}};
+   for(auto flow=flows.begin();flow!=flows.end();++flow){
+    if(!mapped_flows.contains(flow.key())||!flow.value().is_string()||
+       !mapping.count(flow.value().get<std::string>())||
+       mapped_flows.at(flow.key())!=mapping.at(flow.value().get<std::string>()))
+     return {{"kind","workflow-migration-preview"},{"ready",false},{"code","incompatible-workflow-mapping"}};
+   }
+   const auto* old_task=migration_task(old_model,from);const auto* new_task=migration_task(new_model,mapping.at(from));
+   if((old_task==nullptr)!=(new_task==nullptr))
+    return {{"kind","workflow-migration-preview"},{"ready",false},{"code","incompatible-workflow-binding"}};
+   if(old_task){auto a=*old_task,b=*new_task;a.erase("element");b.erase("element");if(a!=b)
+    return {{"kind","workflow-migration-preview"},{"ready",false},{"code","incompatible-workflow-binding"}};}
+  }
+  J output=J::object();for(const auto& item:mapping)output[item.first]=item.second;
+  return {{"kind","workflow-migration-preview"},{"ready",true},{"observedRevision",data_revision},
+   {"checkpoint",{{"instanceRevision",visible.at("instanceRevision")},{"dataRevision",visible.at("dataRevision")},{"fenceRevision",fence}}},
+   {"source",{{"definition",visible.at("definition")},{"version",visible.at("version")},{"revision",old_model.at("revision")}}},
+   {"target",{{"definition",new_model.at("definition")},{"version",new_model.at("version")},{"revision",new_model.at("revision")}}},
+   {"activeStep",active},{"targetActiveStep",active_target->second},{"steps",std::move(output)}};
+ }catch(const std::exception&){return nullptr;}
 }
 
 struct Upload {
