@@ -8,4 +8,5 @@
     <sequenceFlow id="begin" sourceRef="start" targetRef="review"/>
     <sequenceFlow id="finish" sourceRef="review" targetRef="end"/>
   </process>
+  <globalUserTask id="globalReviewer" name="Global review task"/>
 </definitions>
