@@ -50,7 +50,7 @@ static J lookup_body(const J& input){
          {"catalog",sec_name(input.at("catalog"))},{"ontologyVersion",sec_name(input.at("ontologyVersion"))}};
  if(input.contains("revision")){
   const auto& revision=input.at("revision");
-  require(revision.is_number_integer()&&revision.get<double>()>=0&&revision.get<double>()<=native_query::SAFE,
+  require(revision.is_number_integer()&&revision.get<double>()>=0&&revision.get<double>()<=SAFE,
           "Invalid workflow operation revision");
   body["revision"]=revision.get<I>();
  }
