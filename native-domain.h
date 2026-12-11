@@ -260,6 +260,9 @@ static i32 sql_execute(Host&,bool);static int sql_managed(Host&,const std::strin
 #include "native-ontology-assertion-import.h"
 #include "native-vault.h"
 #include "workflow/native_operation_registry.inc"
+#if defined(RAFTDB_NATIVE_CLUSTER)
+#include "workflow/native_actions.inc"
+#endif
 static_assert(native_vault::security_operation>native_ontology_assertion_import::security_operation,
               "Vault security operation must not collide with ontology operations");
 static Host parse_decoded_command(Db& db,I request,const std::string& raw,bool replicated,const native_query::J& j){
@@ -280,6 +283,11 @@ static Host parse_decoded_command(Db& db,I request,const std::string& raw,bool r
  if(op=="temporal")return parse_temporal(db,request,raw,replicated);
  if(op=="sqlSchema"||op=="sqlPatch")return parse_sql_command(db,request,raw,replicated,j);
 #if defined(RAFTDB_NATIVE_CLUSTER)
+ if(workflow_actions::mutation(op)||op==workflow_actions::wire_operation){
+  Host c{db,request,0,instant(j.at("ts")),0,raw,"applied",{}};
+  c.body=op==workflow_actions::wire_operation?workflow_actions::decode_command(j):workflow_actions::mutation_body(j);
+  c.operation=0;c.securityOp=workflow_actions::security_operation;return c;
+ }
  if(secured_workflow::mutation(op)){
   Host c{db,request,0,instant(j.at("ts")),0,raw,"applied",{}};
   c.body=secured_workflow::mutation_body(db,j);c.operation=0;c.securityOp=secured_workflow::security_operation;return c;
@@ -352,7 +360,7 @@ static i32 domain_replay(Host& c){
  using namespace native_domain;
  if(c.operation!=0||!c.body.contains("ik"))return 0;
  auto actor=c.body["actor"].get<std::string>(),id=c.body["ik"].get<std::string>();
- Statement s(c.db.db,"SELECT command,outcome FROM local_receipts WHERE json_extract(command,'$.actor')=? AND json_extract(command,'$.ik')=? ORDER BY log_index LIMIT 1");s.text(1,actor);s.text(2,id);
+ Statement s(c.db.db,"SELECT command,outcome,log_index FROM local_receipts WHERE json_extract(command,'$.actor')=? AND json_extract(command,'$.ik')=? ORDER BY log_index LIMIT 1");s.text(1,actor);s.text(2,id);
  if(!s.row())return 0;Policy policy(c.db,c.previous,c.at,actor);
  bool allowed=c.securityOp==native_vault::security_operation?native_vault::authorized(c.db,policy,c.body,c.previous):
   c.securityOp==native_ontology::security_operation?native_ontology::allowed(policy,c.body):
@@ -368,6 +376,7 @@ static i32 domain_replay(Host& c){
   c.securityOp==5?policy.present():policy.admin();
 
 #if defined(RAFTDB_NATIVE_CLUSTER)
+ if(c.securityOp==workflow_actions::security_operation)allowed=workflow_actions::replay_allowed(c,policy,s.number(2));
  if(c.securityOp==secured_workflow::security_operation)allowed=secured_workflow::allowed(c,policy);
 #endif
  if(!allowed){c.outcome="rejected: authorization denied";return 1;}
@@ -392,6 +401,7 @@ static i32 domain_execute(Host& c,i32 op){
  if(c.securityOp==native_ontology_assertion_import::security_operation)return guard([&]{return native_ontology_assertion_import::execute(c);});
 
 #if defined(RAFTDB_NATIVE_CLUSTER)
+ if(c.securityOp==workflow_actions::security_operation)return guard([&]{return workflow_actions::execute(c);});
  if(c.securityOp==secured_workflow::security_operation)return guard([&]{return secured_workflow::execute(c);});
 #endif
  SecContext context{c};if(sec)return -1;sec=&context;
@@ -445,7 +455,7 @@ static i32 domain_integrity(Host& c){
     c.securityOp==native_ontology_migration::security_operation||c.securityOp==native_ontology_memory::security_operation)return 0;
 
 #if defined(RAFTDB_NATIVE_CLUSTER)
- if(c.securityOp==secured_workflow::security_operation)return 0;
+ if(c.securityOp==workflow_actions::security_operation||c.securityOp==secured_workflow::security_operation)return 0;
 #endif
  try{
   std::vector<Change> changes=c.changes;if(changes.empty()&&c.operation==2&&!c.change.relation.empty())changes.push_back(c.change);
