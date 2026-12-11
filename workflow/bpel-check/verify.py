@@ -299,6 +299,23 @@ def check_multi_instance(mapper, source, work):
     assert for_each.find(f'.//{BPEL}invoke').get('name') == 'finalize'
     assert process.find(f'{BPEL}variables/{BPEL}variable[@name="finalizeInstanceCounter"]') is None
 
+    early_loop = loop.replace(
+        '</bpmn:multiInstanceLoopCharacteristics>',
+        '<bpmn:completionCondition>$numberOfCompletedInstances &gt;= 2</bpmn:completionCondition>'
+        '</bpmn:multiInstanceLoopCharacteristics>')
+    early_source = directory / 'completion-condition.bpmn'
+    early_source.write_text(early_loop, encoding='utf-8')
+    early_mapped = convert(mapper, early_source)
+    early_process = ET.fromstring(early_mapped)
+    early_for_each = early_process.find(f'.//{BPEL}forEach')
+    assert early_for_each is not None and early_for_each.get('parallel') == 'no'
+    branches = early_for_each.find(f'{BPEL}completionCondition/{BPEL}branches')
+    assert branches is not None and (branches.text or '').strip() == '2'
+    assert branches.get('successfulBranchesOnly') == 'yes'
+    assert early_for_each.find(f'.//{BPEL}invoke').get('name') == 'finalize'
+    early_artifact = directory / 'completion-condition.bpel'
+    early_artifact.write_bytes(early_mapped)
+
     zero_model = loop.replace('>3</bpmn:loopCardinality>', '>0</bpmn:loopCardinality>')
     zero_source = directory / 'zero.bpmn'
     zero_source.write_text(zero_model, encoding='utf-8')
@@ -315,20 +332,27 @@ def check_multi_instance(mapper, source, work):
          'Expected a non-negative literal loopCardinality no greater than 1000'),
         (loop.replace('</bpmn:multiInstanceLoopCharacteristics>',
                       '<bpmn:completionCondition>true()</bpmn:completionCondition></bpmn:multiInstanceLoopCharacteristics>'),
-         'Unsupported content in multiInstanceLoopCharacteristics'),
-        (loop.replace(' loopMaximum="3"', ''),
-         'Standard Loop and Multi-Instance characteristics cannot be combined'),
+         'Expected a sequential completion threshold on $numberOfCompletedInstances'),
+        (loop.replace('</bpmn:multiInstanceLoopCharacteristics>',
+                      '<bpmn:completionCondition>$numberOfInstances &gt;= 2</bpmn:completionCondition></bpmn:multiInstanceLoopCharacteristics>'),
+         'Expected a sequential completion threshold on $numberOfCompletedInstances'),
+        (loop.replace('</bpmn:multiInstanceLoopCharacteristics>',
+                      '<bpmn:completionCondition>$numberOfCompletedInstances &gt;= 0</bpmn:completionCondition></bpmn:multiInstanceLoopCharacteristics>'),
+         'Expected a completion threshold from 1 through loopCardinality'),
+        (loop.replace('</bpmn:multiInstanceLoopCharacteristics>',
+                      '<bpmn:completionCondition>$numberOfCompletedInstances = 4</bpmn:completionCondition></bpmn:multiInstanceLoopCharacteristics>'),
+         'Expected a completion threshold from 1 through loopCardinality'),
     ]
     combined = loop.replace(
         '</bpmn:multiInstanceLoopCharacteristics>',
         '</bpmn:multiInstanceLoopCharacteristics><bpmn:standardLoopCharacteristics>'
         '<bpmn:loopCondition>true()</bpmn:loopCondition></bpmn:standardLoopCharacteristics>')
-    invalid[-1] = (combined, 'Standard Loop and Multi-Instance characteristics cannot be combined')
+    invalid.append((combined, 'Standard Loop and Multi-Instance characteristics cannot be combined'))
     reject_models(mapper, directory, invalid)
     artifact = directory / 'intake.bpel'
     artifact.write_bytes(mapped)
-    print('PASS: sequential BPMN Multi-Instance maps to schema-valid BPEL forEach with zero-cardinality skip and refusals')
-    return model_source, artifact
+    print('PASS: sequential BPMN Multi-Instance maps to BPEL forEach, early completion threshold, zero skip, and refusals')
+    return model_source, artifact, early_source, early_artifact
 
 
 def check_timers(mapper, fixture, work):
