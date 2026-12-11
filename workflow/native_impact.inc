@@ -262,8 +262,156 @@ static J impact_cases(Db& db, const J& body, const Policy& policy, I revision, I
  return result;
 }
 
+static std::string external_position(const J& steps,const std::vector<std::string>& active,
+                                     const std::set<std::string>& affected,
+                                     std::map<std::string,std::string>* per_step=nullptr) {
+ bool can=false, at=false;
+ for(const auto& current:active) {
+  std::string status="cannot-reach-affected-step";
+  if(affected.count(current)){status="at-affected-step";at=true;}
+  else {
+   std::vector<std::string> queue{current};
+   std::set<std::string> visited{current};
+   bool found=false,limited=false;
+   for(std::size_t i=0;i<queue.size()&&!found;++i) {
+    if(queue.size()>4096){limited=true;break;}
+    if(!steps.contains(queue[i])||!steps.at(queue[i]).is_array()){limited=true;break;}
+    for(const auto& target:steps.at(queue[i])) {
+     const auto next=target.get<std::string>();
+     if(affected.count(next)){found=true;break;}
+     if(visited.insert(next).second)queue.push_back(next);
+    }
+   }
+   if(limited)status="unknown";
+   else if(found){status="can-reach-affected-step";can=true;}
+  }
+  if(per_step)(*per_step)[current]=status;
+ }
+ if(at)return "at-affected-step";
+ if(can)return "can-reach-affected-step";
+ if(per_step)for(const auto& item:*per_step)if(item.second=="unknown")return "unknown";
+ return "cannot-reach-affected-step";
+}
+
+static bool project_external_details(const J& details,const std::string& engine,const J& checkpoint,
+ const J& body,const Policy& policy,bool historical,dependencies::Graph& ontology_graph,
+ const std::map<std::string,std::vector<dependencies::Node>>& reachable,J& paths,J& cases,
+ std::set<std::string>& issues) {
+ const auto tenant=body.at("tenant").get<std::string>();
+ const auto catalog=body.at("catalog").get<std::string>();
+ const auto status=checkpoint.at("status").get<std::string>();
+ std::map<std::string,J> definitions;
+ std::map<std::string,std::set<std::string>> affected;
+ bool filtered=false;
+ const auto& source=details.at("definitions");
+ for(const auto& raw:source) {
+  if(raw.at("catalog")!=catalog)continue;
+  const auto id=raw.at("definition").get<std::string>();
+  const auto version=raw.at("version").get<std::string>();
+  const auto key=id+"\n"+version;
+  J definition={{"tenant",tenant},{"definition",id},{"version",version},{"revision",raw.at("revision")},
+                {"catalog",catalog},{"graph",{{"steps",raw.at("steps")}}},
+                {"bindings",{{"ontology",{{"catalog",catalog},{"version",raw.at("ontologyVersion")},
+                                           {"publicationRevision",raw.at("publicationRevision")},
+                                           {"schemaRevision",raw.at("schemaRevision")}}}}}};
+  const auto visible=policy.read(definition_policy,definition,historical);
+  if(!has_fields(visible,{"definition","version","revision","graph","bindings"})||
+     !visible.at("graph").is_object()||!visible.at("graph").contains("steps")||
+     !visible.at("bindings").is_object()||!visible.at("bindings").contains("ontology")||
+     !visible.at("bindings").at("ontology").is_object()||
+     !has_fields(visible.at("bindings").at("ontology"),{"catalog","version","publicationRevision","schemaRevision"})||
+     visible.at("graph").at("steps")!=raw.at("steps"))
+   {filtered=true;continue;}
+  J authorized=raw;
+  authorized["definition"]=visible.at("definition");
+  authorized["version"]=visible.at("version");
+  authorized["revision"]=visible.at("revision");
+  authorized["steps"]=visible.at("graph").at("steps");
+  authorized["ontologyVersion"]=visible.at("bindings").at("ontology").at("version");
+  authorized["publicationRevision"]=visible.at("bindings").at("ontology").at("publicationRevision");
+  authorized["schemaRevision"]=visible.at("bindings").at("ontology").at("schemaRevision");
+  definitions.emplace(key,std::move(authorized));
+ }
+ for(const auto& dependency:details.at("dependencies")) {
+  const auto source_node=dependencies::node(dependency.at("source"));
+  const auto path=reachable.find(source_node.key());
+  if(path==reachable.end())continue;
+  if(paths.size()>=body.at("limit").get<std::size_t>()){
+   issues.insert("external-impact-result-limit");break;
+  }
+  const auto def_key=dependency.at("definition").get<std::string>()+"\n"+
+                     dependency.at("version").get<std::string>();
+  auto found=definitions.find(def_key);
+  if(found==definitions.end())continue;
+  bool path_visible=true;
+  const auto& external_path=dependency.at("path");
+  for(std::size_t index=1;index<external_path.size();++index){
+   const auto& reference=ontology_graph.get(dependencies::node(external_path[index]));
+   if(!reference.visible||reference.value.is_null()){path_visible=false;break;}
+  }
+  if(!path_visible){filtered=true;continue;}
+  const auto step=dependency.at("step").get<std::string>();
+  affected[def_key].insert(step);
+  auto nodes=dependencies::path_json(path->second);
+  for(std::size_t index=1;index<external_path.size();++index)nodes.push_back(external_path[index]);
+  nodes.push_back(J::array({"external-definition",dependency.at("version"),dependency.at("definition")}));
+  paths.push_back({{"nodes",std::move(nodes)},{"status","resolved"},{"step",step},
+                   {"definitionRevision",found->second.at("revision")},{"engine",engine},
+                   {"checkpointSequence",checkpoint.at("sequence")},{"checkpointStatus",status}});
+ }
+ if(affected.empty()){
+  if(filtered)issues.insert("external-details-policy-filtered");
+  return filtered;
+ }
+ for(const auto& external_case:details.at("cases")) {
+  if(cases.size()>=body.at("caseDepth").get<std::size_t>()){
+   issues.insert("external-impact-result-limit");break;
+  }
+  const auto key=external_case.at("definition").get<std::string>()+"\n"+
+                 external_case.at("version").get<std::string>();
+  const auto def=definitions.find(key);
+  const auto impacted=affected.find(key);
+  if(def==definitions.end()||impacted==affected.end())continue;
+  const auto& active=external_case.at("activeSteps");
+  std::vector<std::string> active_steps;
+  for(const auto& item:active)active_steps.push_back(item.get<std::string>());
+  J state={{"tenant",tenant},{"instance",external_case.at("instance")},
+           {"definition",external_case.at("definition")},{"version",external_case.at("version")},
+           {"state",active_steps.front()},{"activeSteps",active},
+           {"instanceRevision",external_case.at("instanceRevision")},
+           {"dataRevision",external_case.at("dataRevision")},{"terminal",false}};
+  const auto visible=policy.read(case_policy,state,historical);
+  if(!has_fields(visible,{"instance","definition","version","state","instanceRevision","dataRevision","terminal","activeSteps"})||
+     !visible.at("activeSteps").is_array()||visible.at("activeSteps")!=active)
+   {filtered=true;continue;}
+  std::map<std::string,std::string> per_step;
+  const auto position=external_position(def->second.at("steps"),active_steps,impacted->second,&per_step);
+  J reachability=J::array();
+  for(const auto& step:active_steps)reachability.push_back({{"element",step},{"status",per_step.at(step)}});
+  const auto migration=position=="cannot-reach-affected-step"?"safe-on-pinned-version":
+                       position=="can-reach-affected-step"?"may-reach-affected-step":
+                       position=="at-affected-step"?"waiting-at-affected-step":"unknown";
+  cases.push_back({{"engine",engine},{"engineSourceRevision",checkpoint.at("sourceRevision")},
+                   {"engineCheckpointTime",checkpoint.at("checkpointTime")},
+                   {"instance",visible.at("instance")},
+                   {"definition",{{"definition",visible.at("definition")},{"version",visible.at("version")},
+                                  {"revision",def->second.at("revision")},{"catalog",catalog},
+                                  {"ontologyVersion",def->second.at("ontologyVersion")},
+                                  {"publicationRevision",def->second.at("publicationRevision")},
+                                  {"schemaRevision",def->second.at("schemaRevision")}}},
+                   {"step",visible.at("state")},{"activeSteps",visible.at("activeSteps")},
+                   {"activeStepReachability",std::move(reachability)},{"position",position},
+                   {"migrationStatus",migration},{"reachability",position=="unknown"?"partial":"resolved"},
+                   {"instanceRevision",visible.at("instanceRevision")},{"sourceDataRevision",visible.at("dataRevision")},
+                   {"checkpointSequence",checkpoint.at("sequence")},{"checkpointStatus",status}});
+ }
+ if(filtered)issues.insert("external-details-policy-filtered");
+ return filtered;
+}
+
 static J external_checkpoints(Db& db,const J& body,const Policy& policy,I revision,I at,
-                                  bool historical,std::set<std::string>& issues) {
+ bool historical,dependencies::Graph& ontology_graph,
+ const std::map<std::string,std::vector<dependencies::Node>>& reachable,J& paths,J& cases,std::set<std::string>& issues) {
  J feeds=J::array();
  const auto tenant=body.at("tenant").get<std::string>();
  const auto catalog=body.at("catalog").get<std::string>();
@@ -281,50 +429,49 @@ static J external_checkpoints(Db& db,const J& body,const Policy& policy,I revisi
   if(registration.value("catalog",std::string())!=catalog)continue;
   registration["tenant"]=tenant;
   const auto visible_registration=policy.read("WorkflowEngineRegistration",registration,historical);
-  if(!has_fields(visible_registration,{"engine","catalog","subject","maxCheckpointAge"})){
-   continue;
-  }
-  auto checkpoint=secured_workflow::record(db,secured_workflow::engine_checkpoints,key,revision);
+  if(!has_fields(visible_registration,{"engine","catalog","subject","maxCheckpointAge"}))continue;
+  auto stored=secured_workflow::record(db,secured_workflow::engine_checkpoints,key,revision);
   J feed={{"engine",visible_registration.at("engine")},{"catalog",visible_registration.at("catalog")}};
-  if(checkpoint.is_null()){
+  if(stored.is_null()){
    feed["status"]="absent";
    issues.insert("external-engine-checkpoint-absent");
    feeds.push_back(std::move(feed));continue;
   }
-  checkpoint["tenant"]=tenant;
-  const auto visible_checkpoint=policy.read("WorkflowEngineCheckpoint",checkpoint,historical);
-  if(!has_fields(visible_checkpoint,{"sequence","checkpointTime","sourceRevision","dependenciesComplete",
-                                     "definitionsComplete","casesComplete","dependencyCount","definitionCount","caseCount","sequenceGap"})){
+  stored["tenant"]=tenant;
+  const auto visible=policy.read("WorkflowEngineCheckpoint",stored,historical);
+  if(!has_fields(visible,{"sequence","checkpointTime","sourceRevision","dependenciesComplete",
+                          "definitionsComplete","casesComplete","dependencyCount","definitionCount","caseCount",
+                          "sequenceGap","details","committedRevision"})){
    feed["status"]="unavailable";
    issues.insert("external-engine-checkpoint-policy-filtered");
    feeds.push_back(std::move(feed));continue;
   }
-  const auto checkpoint_time=visible_checkpoint.at("checkpointTime").get<I>();
+  const auto checkpoint_time=visible.at("checkpointTime").get<I>();
   const auto max_age=visible_registration.at("maxCheckpointAge").get<I>();
   const auto age=at-checkpoint_time;
   std::string status;
   if(age<0)status="incomplete";
   else if(age>max_age)status="stale";
-  else if(!visible_checkpoint.at("dependenciesComplete").get<bool>()||
-          !visible_checkpoint.at("definitionsComplete").get<bool>()||
-          !visible_checkpoint.at("casesComplete").get<bool>()||
-          visible_checkpoint.at("sequenceGap").get<bool>())
-   status="incomplete";
+  else if(!visible.at("dependenciesComplete").get<bool>()||
+          !visible.at("definitionsComplete").get<bool>()||
+          !visible.at("casesComplete").get<bool>()||
+          visible.at("sequenceGap").get<bool>())status="incomplete";
   else status="current";
   feed["status"]=status;
-  feed["sequence"]=visible_checkpoint.at("sequence");
+  feed["sequence"]=visible.at("sequence");
   feed["checkpointTime"]=checkpoint_time;
-  feed["sourceRevision"]=visible_checkpoint.at("sourceRevision");
-  feed["dependencyCount"]=visible_checkpoint.at("dependencyCount");
-  feed["definitionCount"]=visible_checkpoint.at("definitionCount");
-  feed["caseCount"]=visible_checkpoint.at("caseCount");
+  feed["sourceRevision"]=visible.at("sourceRevision");
+  feed["raftRevision"]=visible.at("committedRevision");
   feed["maxCheckpointAge"]=max_age;
   if(status=="stale")issues.insert("external-engine-checkpoint-stale");
   else if(status=="incomplete")issues.insert("external-engine-checkpoint-incomplete");
-  else if(status=="current")
-   // The feed currently advertises aggregate completeness only; individual external paths/cases
-   // are not projected until their checkpoint detail format is supported.
-   issues.insert("external-engine-impact-details-unavailable");
+  if(status=="current"){
+   J projected=visible;projected["status"]=status;
+   if(project_external_details(visible.at("details"),visible_registration.at("engine"),projected,
+                                                 body,policy,historical,ontology_graph,
+                                                 reachable,paths,cases,issues))
+    feed["status"]="incomplete";
+  }
   feeds.push_back(std::move(feed));
  }
  return feeds;
@@ -351,7 +498,7 @@ static J read(Db& db, const J& body, const std::string& actor, const Policy& pol
  }
  const auto definitions = impact_definitions(db, body, policy, revision, historical, reachable, paths, issues);
  auto cases = impact_cases(db, body, policy, revision, at, definitions, historical, issues);
- auto external_feeds = external_checkpoints(db,body,policy,revision,at,historical,issues);
+ auto external_feeds = external_checkpoints(db,body,policy,revision,at,historical,graph,reachable,paths,cases,issues);
  return {{"tenant", body.at("tenant")}, {"catalog", body.at("catalog")}, {"root", root.json()},
          {"dataRevision", revision}, {"at", at},
          {"checkpoint", {{"kind", "raft-journal"}, {"revision", fence}}},
