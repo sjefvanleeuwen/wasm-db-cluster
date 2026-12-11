@@ -918,4 +918,17 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     assert request({**query, 'at': 150})['state'] == active
     request(query, 403, outside)
     start(original_leader)
-    print('PASS: durable BPMN scope markings, boundary and correlation waits, receipts and history across snapshot catch-up and failover')
+
+    error_definition, _ = deploy('error-end-root.bpmn', 'errorEndRoot', 'error-end-package')
+    error_pin = {**error_definition, 'instance': 'root-error-case'}
+    error_query = {'op': 'workflowState', 'tenant': 'A', 'instance': error_pin['instance']}
+    error_start = {'op': 'workflowTokenStart', **error_pin, 'at': 100, 'ik': 'root-error-start', 'values': {}}
+    error_receipt = request(error_start)
+    assert request(error_start) == error_receipt
+    failed = request(error_query)['state']
+    assert failed['terminal'] and failed['state'] == 'failed' and failed['errorCode'] == 'OrderRejected', failed
+    stop(original_leader)
+    start(original_leader)
+    recovered_failure = request(error_query)['state']
+    assert recovered_failure == failed
+    print('PASS: durable BPMN scope markings, root Error End fault code, boundary and correlation waits, receipts and history across snapshot catch-up and failover')
