@@ -1410,7 +1410,8 @@ def verify_datatype_in(request, write, draft, publish):
         legacy_row("in-valid", "approved", "0.10", "9007199254740993"),
         legacy_row("in-invalid-string", "blocked", "0.10", "4"),
         legacy_row("in-invalid-decimal-lexical", "approved", "0.100", "4"),
-        legacy_row("in-invalid-integer-value", "approved", "0.10", "9007199254740994"),
+        legacy_row("in-invalid-integer-above", "approved", "0.10", "9007199254740994"),
+        legacy_row("in-invalid-integer-rounds-down", "approved", "0.10", "9007199254740992"),
     ):
         write("secWrite", changes=[legacy_change])
 
@@ -1490,7 +1491,7 @@ def verify_datatype_in(request, write, draft, publish):
                         "version": "v1", "revision": revision, "at": at, "facts": "asserted"})
 
     invalid = report(recorded, 5)
-    assert not invalid["conforms"] and len(invalid["results"]) == 3
+    assert not invalid["conforms"] and len(invalid["results"]) == 4
     issues = {issue["property"]: issue for issue in invalid["results"]}
     assert set(issues) == {"label", "score", "sequence"}
     assert issues["label"]["component"] == SH + "InConstraintComponent"
@@ -1498,7 +1499,13 @@ def verify_datatype_in(request, write, draft, publish):
     assert issues["score"]["value"] == scalar("decimal", "0.100")
     assert issues["score"]["in"][0] == scalar("decimal", "0.10")
     assert issues["sequence"]["component"] == SH + "InConstraintComponent"
-    assert issues["sequence"]["value"] == scalar("bigint", "9007199254740994")
+    sequence_issues = [issue for issue in invalid["results"] if issue["property"] == "sequence"]
+    assert {issue["value"]["$raftdb.scalar/v1"]["value"] for issue in sequence_issues} == {
+        "9007199254740992", "9007199254740994",
+    }
+    assert all(issue["component"] == SH + "InConstraintComponent" and
+               issue["in"] == [scalar("bigint", "4"), scalar("bigint", "9007199254740993")]
+               for issue in sequence_issues)
     assert issues["sequence"]["in"] == [scalar("bigint", "4"), scalar("bigint", "9007199254740993")]
     assert report(recorded, 10)["conforms"]
 
@@ -1526,7 +1533,8 @@ def verify_datatype_in(request, write, draft, publish):
 
     for key, field, kind, value in (
         ("in-invalid-decimal-write", "score", "decimal", "0.30"),
-        ("in-invalid-integer-write", "sequence", "bigint", "9007199254740994"),
+        ("in-invalid-integer-below-write", "sequence", "bigint", "9007199254740992"),
+        ("in-invalid-integer-above-write", "sequence", "bigint", "9007199254740994"),
     ):
         rejected_typed = write("ontologyGraphWrite", 409,
             **{**graph, "dataRevision": valid, "from": 30, "to": 40},
