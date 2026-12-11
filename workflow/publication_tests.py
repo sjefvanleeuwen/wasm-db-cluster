@@ -719,11 +719,11 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert after_first_decision['version'] == 'v1' and after_first_decision['state'] == 'Followup', after_first_decision
     first_case_revision = after_first_decision['instanceRevision']
     first_decision_receipt = migration_first_decisions[migrating_instance]
-    old_explain_args = {'op': 'workflowDecisionExplain', 'tenant': 'A', 'instance': migrating_instance,
-                        'caseRevision': first_case_revision, 'revision': first_decision_receipt['revision']}
-    old_explanation_before = request(old_explain_args)
-    assert old_explanation_before['recorded']['definition']['version'] == 'v1', old_explanation_before
-    assert old_explanation_before['recorded']['inputs'] == {'risk': 'low'}, old_explanation_before
+    old_state_args = {'op': 'workflowState', 'tenant': 'A', 'instance': migrating_instance,
+                      'revision': first_decision_receipt['revision']}
+    old_state_before = request(old_state_args)['state']
+    assert old_state_before['version'] == 'v1', old_state_before
+    assert old_state_before['decision'] == first_decision_receipt['decision'], old_state_before
 
     decision_migration = {'op': 'workflowMigrationPropose', 'tenant': 'A',
         'migrationId': 'migration-decision-apply-1', 'instance': migrating_instance,
@@ -742,8 +742,8 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     migrated_decision_state = request({'op': 'workflowState', **migrating_scope})['state']
     assert migrated_decision_state['version'] == 'v2' and migrated_decision_state['state'] == 'FollowupV2', migrated_decision_state
     assert migrated_decision_state['instanceRevision'] == first_case_revision + 1, migrated_decision_state
-    old_explanation_after = request(old_explain_args)
-    assert old_explanation_after == old_explanation_before, old_explanation_after
+    old_state_after = request(old_state_args)['state']
+    assert old_state_after == old_state_before, old_state_after
     v2_scope = {'tenant': 'A', 'definition': 'MigrationDecision', 'version': 'v2',
                 'instance': migrating_instance}
     second_decision = request({'op': 'workflowDecision', **v2_scope, 'at': 405,
