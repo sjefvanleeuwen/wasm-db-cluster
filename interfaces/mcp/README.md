@@ -5,7 +5,11 @@ This MCP server uses standard input and output and connects to the HTTPS RaftDB 
 | Tool | Result |
 |---|---|
 | `read_workflow_state` | Read one workflow case through the authenticated gateway, with optional valid-time and recording-revision coordinates. Returns only the gateway-visible case state and observed database revision; it does not expose workflow actions or decision evidence. |
-| `read_task` | Read the visible active task, observed checkpoint freshness and signal options. Historical or stale observations and callers without case write or definition read access receive no actions. |
+| `read_task` | Read the visible active task, checkpoint freshness, direct signal actions and governed `proposalActions` available to the caller. Historical reads never offer actions. |
+| `read_workflow_action` | Read an authorized action proposal and its review or execution revision, optionally at a historical recording revision. |
+| `propose_workflow_action` | Propose one named signal for a delegate using the exact task revision and token. |
+| `review_workflow_action` | Approve or reject a proposal as a separate reviewer. |
+| `execute_workflow_action` | Execute an approved signal as its delegate after current authorization and task-state checks. The case transition and receipt are atomic. |
 | `explain_decision` | Reproduce one exact-match workflow decision from its recorded inputs and immutable pinned decision table, with current case, history, definition and ontology authorization. |
 | `preview_decision` | Preview a pinned exact-match decision using one ontology-property value at a selected recording revision and recorded valid time. Requires current case, history, workflow-definition, ontology-operation and source-property permissions; returns matched/no-match with source coordinates and performs no workflow transition. |
 | `read_fact` | Read one entity key under a published ontology and adopted schema. Fields use stable property IDs. |
@@ -40,3 +44,6 @@ Writes require a caller-supplied idempotency key. A committed append returns its
 `read_note_history` takes the note's catalog scope and ID, a starting instant `from`, and an optional exclusive `to`. Omit `to` or pass `null` for an open interval. Each row gives the clipped `validFrom` and `validTo`, with the note's permitted fields and citation at that slice. The returned `revision` identifies the observed recording snapshot. To continue, pass `nextFrom` as `from` and reuse that `revision` and the original `to`. The default limit is 64 visible rows and the maximum is 128. A `null` continuation means there are no more visible rows. Each call checks current read and history permissions for the note and its citations.
 
 Run `python3 native-client-tests.py core-dist/raftdb-raft-local --ontology-memory --mcp` to verify writes and review controls through a real MCP client and Raft gateway.
+
+
+Governed workflow actions currently support named signals only. Proposals require `WorkflowActionProposal` write permission; reviewers need `WorkflowActionApproval` write permission and cannot be the proposer or delegate; delegates need `WorkflowActionCase` and `WorkflowActionExecution` write permissions. The server rechecks current grants and the exact task revision/token at execution. Status reads require current case and proposal access, with history permission for pinned revisions. A rejected or stale execution preserves the case state; successful execution and its receipt share one Raft commit.
