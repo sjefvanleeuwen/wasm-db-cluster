@@ -337,7 +337,7 @@ static void check_property_shape(Host& host,const J& shape,const J& classes,cons
     throw Reject{invalid_graph};
   }
   if(shape.contains("lessThanOrEqualsProperty")&&has_property_value){
-   const& other_descriptor=native_ontology_validation::property_descriptor(
+   const auto& other_descriptor=native_ontology_validation::property_descriptor(
     classes,class_id,shape.at("lessThanOrEqualsProperty").get<std::string>());
    const auto other_field=other_descriptor.at("field").get<std::string>();
    if(!row.value.contains(other_field)||row.value.at(other_field).is_null())throw Reject{invalid_graph};
