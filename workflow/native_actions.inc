@@ -1,0 +1,337 @@
+#pragma once
+
+// A governed transition and its proposal outcome use the same Raft transaction.
+namespace workflow_actions {
+using native_query::J;
+using native_query::require;
+using native_domain::Policy;
+using native_domain::sec_name;
+
+constexpr int security_operation = 35;
+constexpr const char* wire_operation = "wact";
+constexpr const char* proposals = "@workflow/action-proposals";
+constexpr const char* proposal_policy = "WorkflowActionProposal";
+constexpr const char* approval_policy = "WorkflowActionApproval";
+constexpr const char* execution_policy = "WorkflowActionExecution";
+constexpr const char* case_policy = "WorkflowActionCase";
+constexpr const char* denied = "rejected: authorization denied";
+constexpr const char* conflict = "workflow-conflict";
+
+static bool mutation(const std::string& op) {
+ return op=="workflowActionPropose" || op=="workflowActionReview" || op=="workflowActionExecute";
+}
+static bool lookup(const std::string& op) { return op=="workflowActionGet"; }
+
+static J action_body(const J& input) {
+ require(input.is_object()&&input.size()==2&&input.value("kind",std::string())=="signal",
+         "Invalid workflow signal proposal");
+ return {{"kind","signal"},{"event",sec_name(input.at("event"))}};
+}
+
+static J mutation_body(const J& input) {
+ const auto& op = input.at("op");
+ const auto ik = native_domain::client_key(input.at("ik"));
+ J body={{"op",op},{"actor",sec_name(input.at("actor"))},{"tenant",sec_name(input.at("tenant"))},{"ik",ik}};
+ native_query::instant(input.at("ts"));
+ body["expected"]=secured_workflow::positive_revision(input.at("expected"));
+ if(op=="workflowActionPropose"){
+  require(input.size()==10,"Invalid workflow action proposal");
+  body["proposal"]=ik;
+  body["instance"]=sec_name(input.at("instance"));
+  body["delegate"]=sec_name(input.at("delegate"));
+  body["stepToken"]=secured_workflow::positive_revision(input.at("stepToken"));
+  body["action"]=action_body(input.at("action"));
+ }else{
+  const bool review=op=="workflowActionReview";
+  require((review||op=="workflowActionExecute") && input.size()==7+review,"Invalid workflow action command");
+  body["proposal"]=native_domain::client_key(input.at("proposal"));
+  if(review){
+   const auto& decision=input.at("decision");
+   require(decision=="approve"||decision=="reject","Invalid workflow action review");
+   body["decision"]=decision;
+  }
+ }
+ return body;
+}
+
+static J wire_command(const J& input) {
+ const auto body=mutation_body(input);
+ const auto& op=body.at("op");
+ J data;
+ if(op=="workflowActionPropose")
+  data=J::array({0,body.at("tenant"),body.at("instance"),body.at("delegate"),
+                 body.at("expected"),body.at("stepToken"),body.at("action").at("event")});
+ else{
+  const bool review=op=="workflowActionReview";
+  data=J::array({review?1:2,body.at("tenant"),body.at("proposal"),body.at("expected")});
+  if(review)data.push_back(body.at("decision")=="approve"?1:0);
+ }
+ return {{"op",wire_operation},{"actor",body.at("actor")},{"ik",body.at("ik")},
+         {"ts",input.at("ts")},{"d",std::move(data)}};
+}
+
+static J decode_command(const J& command) {
+ const auto& data=command.at("d");
+ require(command.size()==5 && data.is_array(),"Invalid workflow action log command");
+ const auto mode=native_query::count(data.at(0),0,2);
+ J input={{"actor",command.at("actor")},{"ik",command.at("ik")},{"ts",command.at("ts")},{"tenant",data.at(1)}};
+ if(mode==0){
+  require(data.size()==7,"Invalid workflow action log proposal");
+  input.update({{"op","workflowActionPropose"},{"instance",data.at(2)},{"delegate",data.at(3)},
+                {"expected",data.at(4)},{"stepToken",data.at(5)},
+                {"action",J{{"kind","signal"},{"event",data.at(6)}}}});
+ }else{
+  require(data.size()==(mode==1?5:4),"Invalid workflow action log decision");
+  input.update({{"op",mode==1?"workflowActionReview":"workflowActionExecute"},
+                {"proposal",data.at(2)},{"expected",data.at(3)}});
+  if(mode==1)input["decision"]=native_query::count(data.at(4),0,1)==1?"approve":"reject";
+ }
+ return mutation_body(input);
+}
+
+static J lookup_body(const J& input) {
+ require(input.size()==3+input.contains("revision"),"Invalid workflow action lookup");
+ J body={{"op","workflowActionGet"},{"tenant",sec_name(input.at("tenant"))},
+         {"proposal",native_domain::client_key(input.at("proposal"))}};
+ if(input.contains("revision"))body["revision"]=native_ontology_schema::revision(input.at("revision"));
+ return body;
+}
+
+static std::string key(const J& body) {
+ return body.at("tenant").get<std::string>()+"/"+body.at("proposal").get<std::string>();
+}
+
+static bool visible_pin(const Policy& policy,const J& current,bool historical=false) {
+ if(!current.is_object())return false;
+ const auto visible=policy.read("WorkflowCase",current,historical);
+ for(const char* field:{"tenant","instance","definition","version","state","instanceRevision","dataRevision","terminal","validFrom"})
+  if(!visible.contains(field))return false;
+ return true;
+}
+
+static J view(Db& db,const J& query,const Policy& policy,I revision,I fence,I at) {
+ const auto proposal=secured_workflow::record(db,proposals,key(query),revision);
+ if(proposal.is_null() || !visible_pin(policy,secured_workflow::case_state(db,proposal,fence,at)))return nullptr;
+ const bool historical=query.contains("revision");
+ if(historical && !visible_pin(policy,secured_workflow::case_state(db,proposal,revision,at),true))return nullptr;
+ auto visible=policy.read(proposal_policy,proposal,historical);
+ for(const char* field:{"tenant","proposal","instance","definition","version","step","kind","event","delegate","proposedBy",
+                        "expected","stepToken","proposalRevision","state"})
+  if(!visible.contains(field))return nullptr;
+ return visible;
+}
+
+static J task_proposal_options(Db& db,const J& state,const Policy& policy,const std::string& actor,I revision) {
+ J actions=J::array();
+ if(!state.is_object()||!state.contains("tenant")||!state.contains("instance")||
+    !state.contains("definition")||!state.contains("version")||!state.contains("state")||
+    !state.contains("instanceRevision")||!state.contains("terminal")||state.at("terminal").get<bool>())return actions;
+ auto scope=secured_workflow::definition_scope(state);scope["instance"]=state.at("instance");
+ if(!policy.write(case_policy,scope))return actions;
+ auto model=secured_workflow::publication(db,state,revision);
+ if(model.is_null())return actions;
+ auto definition=policy.read("WorkflowDefinition",model,false);
+ if(!definition.contains("graph")||!definition.at("graph").contains("steps")||
+    !definition.at("graph").at("steps").is_object())return actions;
+ const auto step=state.at("state").get<std::string>();
+ if(!definition.at("graph").at("steps").contains(step))return actions;
+ for(auto edge=definition.at("graph").at("steps").at(step).begin();
+     edge!=definition.at("graph").at("steps").at(step).end();++edge){
+  auto row=scope;
+  row.update({{"delegate",actor},{"proposedBy",actor},{"step",state.at("state")},{"kind","signal"},
+              {"event",edge.key()},{"expected",state.at("instanceRevision")},
+              {"stepToken",state.at("instanceRevision")}});
+  if(policy.write(execution_policy,row))actions.push_back({{"kind","signal"},{"event",edge.key()}});
+ }
+ return actions;
+}
+
+static J approval_values(const J& proposal,const J& reviewer,const J& decision) {
+ J row={{"reviewer",reviewer},{"decision",decision}};
+ for(const char* field:{"tenant","proposal","instance","definition","version","step","kind","delegate","proposedBy",
+                        "proposalRevision","expected","stepToken"}){
+  row[field]=proposal.at(field);
+ }
+ if(proposal.contains("event"))row["event"]=proposal.at("event");
+ if(proposal.contains("entity"))row["entity"]=proposal.at("entity");
+ return row;
+}
+
+static bool approval_allowed(const Policy& policy,const J& proposal,const J& reviewer,const J& decision) {
+ return reviewer!=proposal.at("proposedBy") && reviewer!=proposal.at("delegate") &&
+        policy.tenant_is(proposal.at("tenant").get<std::string>()) &&
+        policy.write(approval_policy,approval_values(proposal,reviewer,decision));
+}
+
+static J action_command(const J& proposal,I at,const std::string& ik) {
+ auto command=secured_workflow::definition_scope(proposal);
+ command.update({{"op","workflowSignal"},{"instance",proposal.at("instance")},{"actor",proposal.at("delegate")},
+                 {"expected",proposal.at("expected")},{"stepToken",proposal.at("stepToken")},
+                 {"event",proposal.at("event")},{"at",at},{"ik",ik}});
+ return command;
+}
+
+static bool execution_allowed(const Policy& policy,const J& proposal,const J& current) {
+ if(!visible_pin(policy,current))return false;
+ auto scope=secured_workflow::definition_scope(current);
+ scope["instance"]=current.at("instance");
+ if(!policy.write(case_policy,scope))return false;
+ auto row=scope;
+ for(const char* field:{"proposal","step","kind","delegate","proposedBy","expected","stepToken","proposalRevision"}){
+  row[field]=proposal.at(field);
+ }
+ if(proposal.contains("event"))row["event"]=proposal.at("event");
+ if(proposal.contains("entity"))row["entity"]=proposal.at("entity");
+ return policy.write(execution_policy,row);
+}
+
+static const char* check_action(Host& host,const J& proposal,const J& current,const Policy& delegate) {
+ if(!execution_allowed(delegate,proposal,current))return "authorization-denied";
+ if(current.at("definition")!=proposal.at("definition")||current.at("version")!=proposal.at("version")||
+    current.at("state")!=proposal.at("step")||
+    current.at("instanceRevision")!=proposal.at("expected")||
+    current.at("instanceRevision")!=proposal.at("stepToken")||
+    current.at("terminal").get<bool>()||current.at("validFrom").get<I>()>host.at)return "stale-task";
+ const auto model=secured_workflow::publication(host.db,proposal,host.previous);
+ const auto visible=delegate.read("WorkflowDefinition",model,false);
+ if(!visible.contains("graph")||!visible.at("graph").contains("steps")||
+    !visible.at("graph").at("steps").contains(proposal.at("step").get_ref<const std::string&>()))
+  return "authorization-denied";
+ if(!visible.at("graph").at("steps").at(proposal.at("step").get_ref<const std::string&>())
+     .contains(proposal.at("event").get_ref<const std::string&>()))return "action-unavailable";
+ return nullptr;
+}
+
+static void record(Host& host,const J& proposal) {
+ secured_workflow::store(host,proposals,key(proposal),proposal);
+}
+
+class CommandScope {
+ Host& host;
+ J original;
+public:
+ CommandScope(Host& target,J command) : host(target),original(std::move(target.body)) { host.body=std::move(command); }
+ ~CommandScope() { host.body=std::move(original); }
+};
+
+static int transition(Host& host,const J& proposal) {
+ // Any action-level rejection rolls back before the proposal's rejected outcome is written.
+ const auto touched=host.touched;
+ host.db.exec("SAVEPOINT governed_workflow_action");
+ try{
+  CommandScope scoped(host,action_command(proposal,host.at,host.body.at("ik").get<std::string>()));
+  const auto result=secured_workflow::execute(host,case_policy);
+  if(result!=0){
+   host.db.exec("ROLLBACK TO governed_workflow_action");
+   host.touched=touched;
+  }
+  host.db.exec("RELEASE governed_workflow_action");
+  return result;
+ }catch(...){
+  host.db.exec("ROLLBACK TO governed_workflow_action");
+  host.db.exec("RELEASE governed_workflow_action");
+  throw;
+ }
+}
+
+static int execute(Host& host) {
+ const auto& body=host.body;
+ const auto actor=body.at("actor").get<std::string>();
+ const Policy policy(host.db,host.previous,host.at,actor);
+ if(!policy.tenant_is(body.at("tenant").get<std::string>()))return secured_workflow::reject(host,denied);
+ const auto& op=body.at("op");
+ auto proposal=secured_workflow::record(host.db,proposals,key(body),host.previous);
+ if(op=="workflowActionPropose"){
+  const auto current=secured_workflow::case_state(host.db,body,host.previous,host.at);
+  if(!visible_pin(policy,current))return secured_workflow::reject(host,denied);
+  J pending=secured_workflow::definition_scope(current);
+  for(const char* field:{"proposal","instance","delegate","expected","stepToken"})pending[field]=body.at(field);
+  pending.update({{"state","pending"},{"proposedBy",actor},{"proposalRevision",host.revision},
+                  {"step",current.at("state")},{"kind",body.at("action").at("kind")}});
+  if(body.at("action").contains("event"))pending["event"]=body.at("action").at("event");
+  if(body.at("action").contains("entity"))pending["entity"]=body.at("action").at("entity");
+  if(!policy.write(proposal_policy,pending))return secured_workflow::reject(host,denied);
+  if(!proposal.is_null())return secured_workflow::reject(host,conflict);
+  const Policy delegate(host.db,host.previous,host.at,pending.at("delegate").get<std::string>());
+  if(const auto problem=check_action(host,pending,current,delegate)){
+   return secured_workflow::reject(host,std::string_view(problem)=="authorization-denied"?denied:conflict);
+  }
+  record(host,pending);
+  return 0;
+ }
+
+ if(proposal.is_null() || policy.read(proposal_policy,proposal,false).is_null())return secured_workflow::reject(host,denied);
+ if(op=="workflowActionReview"){
+  const auto current=secured_workflow::case_state(host.db,proposal,host.previous,host.at);
+  const auto& decision=body.at("decision");
+  if(!visible_pin(policy,current) || !approval_allowed(policy,proposal,actor,decision))return secured_workflow::reject(host,denied);
+  if(proposal.at("state")!="pending" || proposal.at("proposalRevision")!=body.at("expected"))
+   return secured_workflow::reject(host,conflict);
+  if(decision=="approve"){
+   const Policy delegate(host.db,host.previous,host.at,proposal.at("delegate").get<std::string>());
+   if(check_action(host,proposal,current,delegate))return secured_workflow::reject(host,conflict);
+  }
+  proposal.update({{"state",decision=="approve"?"approved":"rejected"},
+                   {"reviewer",actor},{"approvalRevision",host.revision},{"reviewDecision",decision}});
+  if(decision=="reject")proposal["reason"]="review-rejected";
+  record(host,proposal);
+  return 0;
+ }
+
+ if(proposal.at("delegate")!=actor)return secured_workflow::reject(host,denied);
+ if(proposal.at("state")!="approved" || proposal.at("approvalRevision")!=body.at("expected"))
+  return secured_workflow::reject(host,conflict);
+ const Policy reviewer(host.db,host.previous,host.at,proposal.at("reviewer").get<std::string>());
+ const auto current=secured_workflow::case_state(host.db,proposal,host.previous,host.at);
+ if(!execution_allowed(policy,proposal,current))return secured_workflow::reject(host,denied);
+ const char* problem=approval_allowed(reviewer,proposal,proposal.at("reviewer"),"approve")?
+  check_action(host,proposal,current,policy):"approval-unavailable";
+ if(problem&&std::string_view(problem)=="authorization-denied")
+  return secured_workflow::reject(host,denied);
+ if(!problem&&transition(host,proposal)!=0){
+  if(host.outcome==denied)return secured_workflow::reject(host,denied);
+  problem="action-unavailable";
+ }
+ proposal.update({{"state",problem?"rejected":"committed"},{"executionRevision",host.revision}});
+ if(problem)proposal["reason"]=problem;
+ else proposal["caseRevision"]=host.revision;
+ record(host,proposal);
+ host.outcome="applied";
+ return 0;
+}
+
+static bool replay_allowed(Host& host,const Policy& policy,I original_revision) {
+ const auto& body=host.body;
+ const auto& actor=body.at("actor");
+ if(!policy.tenant_is(body.at("tenant").get<std::string>()))return false;
+ const auto proposal=secured_workflow::record(host.db,proposals,key(body),original_revision);
+ if(proposal.is_null())return false;
+ if(view(host.db,body,policy,host.previous,host.previous,host.at).is_null() ||
+    policy.read(proposal_policy,proposal,false).is_null())return false;
+ const auto& op=body.at("op");
+ if(op=="workflowActionPropose")return actor==proposal.at("proposedBy");
+ if(op=="workflowActionReview")return actor==proposal.value("reviewer",J()) &&
+  approval_allowed(policy,proposal,actor,body.at("decision"));
+ if(actor!=proposal.at("delegate"))return false;
+ const auto current=secured_workflow::case_state(host.db,proposal,host.previous,host.at);
+ return execution_allowed(policy,proposal,current);
+}
+
+static J receipt(Db& db,const J& body,const std::string& actor) {
+ Statement read(db.db,"SELECT request_id,log_index FROM local_receipts WHERE json_extract(command,'$.actor')=? "
+  "AND json_extract(command,'$.ik')=? ORDER BY log_index LIMIT 1");
+ read.text(1,actor);read.text(2,body.at("ik"));
+ require(read.row(),"Missing workflow action receipt");
+ const auto revision=read.number(1);
+ J identity={{"tenant",body.at("tenant")},{"proposal",body.value("proposal",body.at("ik"))}};
+ const auto proposal=secured_workflow::record(db,proposals,key(identity),revision);
+ require(!proposal.is_null(),"Missing workflow action receipt state");
+ J result={{"requestId",read.number(0)},{"revision",revision},{"outcome","applied"},
+           {"proposal",proposal.at("proposal")},{"state",proposal.at("state")}};
+ for(const char* field:{"approvalRevision","caseRevision","reason"}){
+  if(proposal.contains(field))result[field]=proposal.at(field);
+ }
+ return result;
+}
+}
+
