@@ -728,26 +728,40 @@ static Model compile(const Dataset& data){
     const auto* maximum=shape_parameter(graph,property_shape,iri(shacl,"maxInclusive"),field->graph);
     const auto* min_length=shape_parameter(graph,property_shape,iri(shacl,"minLength"),field->graph);
     const auto* max_length=shape_parameter(graph,property_shape,iri(shacl,"maxLength"),field->graph);
-    const bool numeric_bounds=(property_type=="decimal"||property_type=="bigint")&&(minimum||maximum)&&
-                              !min_length&&!max_length;
-    const bool string_bounds=property_type=="string"&&(min_length||max_length)&&!minimum&&!maximum;
-    if(min_length||max_length)
-     require(string_bounds,"SHACL string length bounds require an xsd:string property and only length facets");
-    else
-     require(numeric_bounds,"SHACL numeric bounds require an xsd:decimal or xsd:integer datatype property");
+    const auto* required=shape_parameter(graph,property_shape,iri(shacl,"hasValue"),field->graph);
+    const bool numeric_type=property_type=="decimal"||property_type=="bigint";
+    if(property_type=="string")
+     require(!minimum&&!maximum&&(min_length||max_length||required),
+             "SHACL xsd:string property requires hasValue or string length facets");
+    else{
+     require(numeric_type,"SHACL numeric bounds require an xsd:decimal or xsd:integer datatype property");
+     require(!min_length&&!max_length&&(minimum||maximum||required),
+             "SHACL numeric property requires hasValue or inclusive numeric bounds");
+    }
     require(graph.values(property_shape,iri(shacl,"class")).empty()&&
             graph.values(property_shape,iri(shacl,"minCount")).empty()&&
             graph.values(property_shape,iri(shacl,"maxCount")).empty()&&
-            graph.values(property_shape,iri(shacl,"hasValue")).empty()&&
             graph.values(property_shape,iri(shacl,"disjoint")).empty()&&
             graph.values(property_shape,iri(shacl,"equals")).empty()&&
             graph.values(property_shape,iri(shacl,"qualifiedValueShape")).empty()&&
             graph.values(property_shape,iri(shacl,"qualifiedMinCount")).empty()&&
             graph.values(property_shape,iri(shacl,"qualifiedMaxCount")).empty(),
-            "SHACL datatype property profile supports only inclusive numeric bounds");
+            "SHACL datatype property profile supports exact hasValue, inclusive numeric bounds or string length facets");
+    if(required){
+     require(required->literal&&required->language.empty(),
+             "SHACL datatype property hasValue must be a typed literal without a language tag");
+     if(property_type=="string"){
+      require(required->datatype==iri(xsd,"string"),
+              "SHACL xsd:string property hasValue must use xsd:string");
+      require(required->object.size()<=4096,"SHACL string hasValue exceeds supported length");
+      shape["hasValue"]=required->object;
+     }else{
+      shape["hasValue"]=numeric_bound(*required,property_type);
+     }
+    }
     shape["property"]=property_id;
     shape["propertyType"]=property_type;
-    if(numeric_bounds){
+    if(numeric_type){
      if(minimum)shape["minInclusive"]=numeric_bound(*minimum,property_type);
      if(maximum)shape["maxInclusive"]=numeric_bound(*maximum,property_type);
      if(minimum&&maximum){
@@ -786,8 +800,8 @@ static Model compile(const Dataset& data){
     require(maximum->graph==field->graph,"SHACL count must be declared in its shape graph");
     shape["maxCount"]=count_literal(*maximum);
    }
-   if(const auto* required=shape_parameter(graph,property_shape,iri(shacl,"hasValue"),field->graph)){
-    require(!required->literal,"SHACL hasValue must be a named IRI");
+   if(!numeric_property)if(const auto* required=shape_parameter(graph,property_shape,iri(shacl,"hasValue"),field->graph)){
+    require(!required->literal,"SHACL hasValue must be a named IRI on a relationship path");
     auto required_id=term_id(required->object,false);
     require(required_id.size()<=100,"SHACL hasValue exceeds relationship endpoint limit");
     shape["hasValue"]=std::move(required_id);

@@ -309,9 +309,14 @@ static void check_property_shape(Host& host,const J& shape,const J& classes,cons
  std::size_t work=0;
  for(const auto& row:rows){
   if(++work>100000)throw Reject{invalid_graph};
-  if(row.value.value("tenant",J(nullptr))!=tenant||!row.value.contains(field)||row.value.at(field).is_null())continue;
+  if(row.value.value("tenant",J(nullptr))!=tenant)continue;
+  if(!row.value.contains(field)||row.value.at(field).is_null()){
+   if(shape.contains("hasValue"))throw Reject{invalid_graph};
+   continue;
+  }
   if(shape.at("propertyType")=="string"){
    if(!row.value.at(field).is_string())throw Reject{invalid_graph};
+   if(shape.contains("hasValue")&&row.value.at(field)!=shape.at("hasValue"))throw Reject{invalid_graph};
    const auto length=native_ontology_interchange::string_codepoints(row.value.at(field).get_ref<const std::string&>());
    if(shape.contains("minLength")&&length<shape.at("minLength").get<std::size_t>())throw Reject{invalid_graph};
    if(shape.contains("maxLength")&&length>shape.at("maxLength").get<std::size_t>())throw Reject{invalid_graph};
@@ -323,6 +328,8 @@ static void check_property_shape(Host& host,const J& shape,const J& classes,cons
   if(shape.contains("minInclusive")&&typed_values::compare(scalar,typed_values::scalar(shape.at("minInclusive")))<0)
    throw Reject{invalid_graph};
   if(shape.contains("maxInclusive")&&typed_values::compare(scalar,typed_values::scalar(shape.at("maxInclusive")))>0)
+   throw Reject{invalid_graph};
+  if(shape.contains("hasValue")&&typed_values::compare(scalar,typed_values::scalar(shape.at("hasValue")))!=0)
    throw Reject{invalid_graph};
  }
 }
