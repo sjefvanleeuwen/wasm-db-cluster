@@ -1087,7 +1087,7 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
       result.focus==='bad-order'&&result.value==='party-bad'&&result.component===sh+'OrConstraintComponent'))
     throw Error('Chromium SHACL sh:or snapshot must reject a value in neither class');
 
-   const personOrWrite=write('ontologyGraphWrite',{...orGraph,
+   const personOrWrite=write('ontologyGraphWrite',{...orGraph,dataRevision:orRevision,
     edits:[['connect','or-customer','person-or-write','person-order','party-person']]});
    orRevision=personOrWrite.revision;
    const organizationOrWrite=write('ontologyGraphWrite',{...orGraph,dataRevision:orRevision,
