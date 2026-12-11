@@ -360,32 +360,61 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     submit('secPolicy', actor='root', key='migration-hide-case-state', value=None)
     request(migration_args, outside, 403)
 
-    # Exactly 24 reachable mappings are accepted, including a cycle, and
-    # traversal terminates without revisiting steps.
+    # The current graph engine caps each definition at 24 steps and 24
+    # outgoing signals per step. Preview accepts the 24-node/512-edge boundary,
+    # terminates across cycles, and fails closed at 513 edges.
     boundary_steps = [f'migration-step-{index}' for index in range(24)]
-    boundary_graph = {'id': 'MigrationBoundary', 'version': 'v1', 'initial': boundary_steps[0],
-        'steps': {source: {f'next-{index}': target} for index, (source, target)
-                  in enumerate(zip(boundary_steps[:-1], boundary_steps[1:]))}}
-    boundary_graph['steps'][boundary_steps[-1]] = {'loop': boundary_steps[-2]}
+    def edge_graph(version, extra_edge=False):
+        graph_steps = {step: {} for step in boundary_steps}
+        graph_steps[boundary_steps[0]] = {
+            f'start-{index}': target for index, target in enumerate(boundary_steps[1:])
+        }
+        edge_count = 23
+        for index in range(1, 21):
+            source = boundary_steps[index]
+            graph_steps[source] = {
+                f'edge-{index}-{offset}': boundary_steps[(index + offset) % 24]
+                for offset in range(24)
+            }
+            edge_count += 24
+        graph_steps[boundary_steps[21]] = {
+            f'tail-{offset}': boundary_steps[(22 + offset) % 24]
+            for offset in range(9 + int(extra_edge))
+        }
+        edge_count += 9 + int(extra_edge)
+        assert edge_count == (513 if extra_edge else 512)
+        return {'id': 'MigrationBoundary', 'version': version,
+                'initial': boundary_steps[0], 'steps': graph_steps}
+    boundary_graph = edge_graph('v1')
     boundary_package = {'format': 'raftdb-bpmn-bundle-v1', 'graph': boundary_graph,
                         'source': manifest['source']}
     candidate(boundary_package, 'migration-boundary-v1', deploy_status=200)
     boundary_v2 = json.loads(json.dumps(boundary_package))
     boundary_v2['graph']['version'] = 'v2'
     candidate(boundary_v2, 'migration-boundary-v2', deploy_status=200)
+    boundary_v3 = json.loads(json.dumps(boundary_package))
+    boundary_v3['graph'] = edge_graph('v3', extra_edge=True)
+    over_edge_target = candidate(boundary_v3, 'migration-boundary-v3', deploy_status=200)
+    assert over_edge_target['outcome'] == 'applied', over_edge_target
+    node_overflow = json.loads(json.dumps(boundary_package))
+    node_overflow['graph']['steps']['migration-step-24'] = {}
+    rejected_nodes = candidate(node_overflow, 'migration-boundary-25-nodes')
+    assert rejected_nodes.get('outcome') == 'workflow-invalid', rejected_nodes
     boundary_case = {'tenant': 'A', 'definition': 'MigrationBoundary', 'version': 'v1',
                      'instance': 'migration-boundary-case'}
     request({'op': 'workflowStart', **boundary_case, 'at': 300, 'ik': 'migration-boundary-start'})
     boundary_state = request({'op': 'workflowState', 'tenant': 'A', 'instance': boundary_case['instance']})
-    boundary_preview = request({
+    boundary_args = {
         'op': 'workflowMigrationPreview', 'tenant': 'A', 'instance': boundary_case['instance'],
         'definition': 'MigrationBoundary', 'fromVersion': 'v1', 'toVersion': 'v2',
         'expectedInstanceRevision': boundary_state['state']['instanceRevision'],
         'expectedDataRevision': boundary_state['asOfRevision'],
         'steps': {step: step for step in boundary_steps}
-    })
+    }
+    boundary_preview = request(boundary_args)
     assert boundary_preview['ready'] is True and len(boundary_preview['steps']) == 24, boundary_preview
-
+    over_edge_preview = request({**boundary_args, 'toVersion': 'v3'})
+    assert over_edge_preview['ready'] is False and over_edge_preview['code'] == 'incompatible-workflow-mapping', over_edge_preview
     # Reverse ontology impact reaches the exact immutable task binding and the
     # active case that is waiting at that step, under one committed read fence.
     property_impact = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'procurement',
