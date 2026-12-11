@@ -164,6 +164,22 @@ static J mutation_body(Db& db,J input){
 }
 
 static void validate_lookup(const J& input){
+ if(input.at("op")=="workflowDecisionPreview"){
+  require(input.size()==5+input.contains("revision"),"Invalid workflow decision preview");
+  sec_name(input.at("tenant"));sec_name(input.at("instance"));
+  const auto& case_revision=input.at("caseRevision");
+  require(case_revision.is_number_integer()&&case_revision.get<double>()>=1&&case_revision.get<double>()<=SAFE,
+          "Invalid workflow case revision");
+  const auto& selected=input.at("selectedRevision");
+  require(selected.is_number_integer()&&selected.get<double>()>=0&&selected.get<double>()<=SAFE,
+          "Invalid selected recording revision");
+  if(input.contains("revision")){
+   const auto& revision=input.at("revision");
+   require(revision.is_number_integer()&&revision.get<double>()>=0&&revision.get<double>()<=SAFE,
+           "Invalid workflow event revision");
+  }
+  return;
+ }
  if(input.at("op")=="workflowDecisionExplain"){
   require(input.size()==4+input.contains("revision"),"Invalid workflow decision explanation");
   sec_name(input.at("tenant"));sec_name(input.at("instance"));
@@ -893,6 +909,220 @@ static J decision_explanation(Db& db,const J& query,const native_domain::Policy&
                                       {"result",matched->at("result")}}},
                       {"inputs",decision.at("inputs")}}},
          {"reproduction","matched"}};
+}
+
+
+static J decision_preview(Db& db,const J& query,const native_domain::Policy& policy,I revision,I fence){
+ try{
+ const I case_revision=query.at("caseRevision").get<I>();
+ const I selected_revision=query.at("selectedRevision").get<I>();
+ if(revision>fence||selected_revision>fence)return nullptr;
+ const auto id=case_key(query)+":"+std::to_string(case_revision);
+ Statement event_query(db.db,"SELECT value_json,valid_from,tx_from FROM temporal_versions "
+  "WHERE relation=? AND entity_key=? AND tx_from<=? AND (tx_to IS NULL OR tx_to>?) "
+  "ORDER BY tx_from DESC LIMIT 1");
+ event_query.text(1,events);event_query.text(2,id);
+ event_query.integer(3,revision);event_query.integer(4,revision);
+ if(!event_query.row())return nullptr;
+ const auto event=J::parse(event_query.str(0));
+ const I valid_time=event_query.number(1),recording_revision=event_query.number(2);
+ if(!event.is_object()||!event.contains("decision")||!event.at("decision").is_object()||
+    !event.contains("definition")||!event.at("definition").is_string()||
+    event.at("definition").get_ref<const std::string&>().empty()||
+    !event.contains("version")||!event.at("version").is_string()||
+    event.at("version").get_ref<const std::string&>().empty()||
+    !event.contains("from")||!event.at("from").is_string()||
+    event.at("from").get_ref<const std::string&>().empty()||
+    !event.contains("to")||!event.at("to").is_string()||
+    event.at("to").get_ref<const std::string&>().empty()||
+    !event.contains("event")||!event.at("event").is_string()||
+    !event.contains("revision")||!event.at("revision").is_number_integer()||
+    event.at("revision")!=case_revision||
+    !event.contains("terminal")||!event.at("terminal").is_number_integer()||
+    (event.at("terminal")!=0&&event.at("terminal")!=1)||
+    valid_time < -TIME||valid_time > TIME||recording_revision<0)return nullptr;
+ J case_row={{"tenant",query.at("tenant")},{"instance",query.at("instance")},
+             {"definition",event.at("definition")},{"version",event.at("version")},{"state",event.at("to")},
+             {"instanceRevision",event.at("revision")},{"terminal",event.at("terminal")==1},
+             {"validFrom",valid_time},{"dataRevision",recording_revision},{"stepToken",recording_revision},
+             {"decision",event.at("decision")}};
+ if(event.contains("actor"))case_row["actor"]=event.at("actor");
+ const auto visible_case=policy.read("WorkflowCase",case_row,true);
+ if(!visible_case.is_object()||!visible_case.contains("decision"))return nullptr;
+ const auto& decision=visible_case.at("decision");
+ for(const char* field:{"operation","definition","ontology","tableSource","inputSource","validTime","event","inputs","outputs","inputEvidence","evaluator"})
+  if(!decision.contains(field))return nullptr;
+ if(!decision.at("operation").is_string()||!decision.at("definition").is_object()||
+    !decision.at("ontology").is_object()||!decision.at("tableSource").is_string()||
+    !decision.at("inputSource").is_string()||!decision.at("validTime").is_number_integer()||
+    !decision.at("event").is_string()||!decision.at("inputs").is_object()||
+    !decision.at("outputs").is_object()||!decision.at("inputEvidence").is_object()||
+    !decision.at("evaluator").is_string()||
+    decision.at("tableSource")!="workflow-definition"||decision.at("inputSource")!="ontology-property"||
+    decision.at("validTime")!=valid_time||decision.at("event")!=event.at("event")||
+    decision.at("evaluator")!=RAFTDB_WORKFLOW_PROPERTY_EVALUATOR)return nullptr;
+ const auto& decision_definition=decision.at("definition");
+ if(decision_definition.size()!=3||!decision_definition.contains("id")||
+    !decision_definition.at("id").is_string()||!decision_definition.contains("version")||
+    !decision_definition.at("version").is_string()||!decision_definition.contains("publicationRevision")||
+    !decision_definition.at("publicationRevision").is_number_integer()||
+    decision_definition.value("id",std::string())!=event.at("definition").get<std::string>()||
+    decision_definition.value("version",std::string())!=event.at("version").get<std::string>())return nullptr;
+ const I publication_revision=decision_definition.at("publicationRevision").get<I>();
+ if(publication_revision<0||publication_revision>revision)return nullptr;
+ J definition_query={{"op","workflowDefinition"},{"tenant",query.at("tenant")},
+                     {"definition",event.at("definition")},{"version",event.at("version")}};
+ const auto model=publication(db,definition_query,publication_revision);
+ if(!model.is_object()||!model.contains("revision")||!model.at("revision").is_number_integer()||
+    model.at("revision")!=publication_revision)return nullptr;
+ const auto visible_model=policy.read("WorkflowDefinition",model,true);
+ if(!visible_model.is_object()||!visible_model.contains("graph")||!visible_model.at("graph").is_object()||
+    !visible_model.contains("bindings")||!visible_model.at("bindings").is_object()||
+    !visible_model.at("bindings").contains("ontology")||!visible_model.at("bindings").at("ontology").is_object()||
+    !visible_model.at("bindings").contains("tasks")||!visible_model.at("bindings").at("tasks").is_array())return nullptr;
+ const auto& pin=visible_model.at("bindings").at("ontology");
+ if(!pin.contains("catalog")||!pin.at("catalog").is_string()||
+    !pin.contains("version")||!pin.at("version").is_string()||
+    !pin.contains("publicationRevision")||!pin.at("publicationRevision").is_number_integer()||
+    pin.at("publicationRevision").get<I>()<0||pin.at("publicationRevision").get<I>()>revision||
+    decision.at("ontology")!=pin)return nullptr;
+ J ontology_lookup={{"op","ontologyGet"},{"tenant",query.at("tenant")},
+                    {"catalog",pin.at("catalog")},{"version",pin.at("version")}};
+ if(!native_ontology::allowed(policy,ontology_lookup))return nullptr;
+ const auto ontology=native_ontology::read(db,ontology_lookup,revision);
+ if(!ontology.is_object()||!ontology.contains("publicationRevision")||
+    !ontology.at("publicationRevision").is_number_integer()||
+    ontology.at("publicationRevision")!=pin.at("publicationRevision"))return nullptr;
+ const J operation_ontology={{"tenant",query.at("tenant")},{"catalog",pin.at("catalog")},
+                             {"version",pin.at("version")}};
+ const J* binding=nullptr;
+ for(const auto& task:visible_model.at("bindings").at("tasks")){
+  if(task.is_object()&&task.contains("element")&&task.at("element").is_string()&&
+     task.at("element")==event.at("from")&&task.contains("operation")&&task.at("operation").is_object()&&
+     task.at("operation").contains("id")&&task.at("operation").at("id").is_string()&&
+     task.at("operation").at("id")==decision.at("operation")){
+   if(binding)return nullptr;
+   binding=&task;
+  }
+ }
+ if(!binding||!binding->contains("inputs")||!binding->at("inputs").is_object()||
+    decision.at("inputs").size()!=binding->at("inputs").size())return nullptr;
+ const auto& operation=binding->at("operation");
+ if(!operation.is_object()||operation.value("id",std::string())!=decision_operation_id||
+    !operation.contains("hitPolicy")||!operation.at("hitPolicy").is_string()||
+    (operation.at("hitPolicy")!="first"&&operation.at("hitPolicy")!="unique")||
+    !operation.contains("result")||!operation.at("result").is_string()||
+    !operation.contains("rules")||!operation.at("rules").is_array())return nullptr;
+ std::map<std::string,std::string> facts,original_facts;
+ J preview_inputs=J::object(),preview_evidence=J::object();
+ bool property_source=false;
+ for(auto input=binding->at("inputs").begin();input!=binding->at("inputs").end();++input){
+  const auto name=input.key();
+  if(!decision.at("inputs").contains(name)||!decision.at("inputs").at(name).is_string())return nullptr;
+  if(!input.value().is_object()||!input.value().contains("sourceOperation")){
+   const auto value=decision.at("inputs").at(name).get<std::string>();
+   facts.emplace(name,value);original_facts.emplace(name,value);preview_inputs[name]=value;continue;
+  }
+  if(!decision.at("inputEvidence").contains(name)||!decision.at("inputEvidence").at(name).is_object())return nullptr;
+  const auto& original=decision.at("inputEvidence").at(name);
+  if(!original.contains("entityKey")||!original.contains("selectedRevision")||
+     !original.at("selectedRevision").is_number_integer()||original.at("selectedRevision").get<I>()<0||
+     original.at("selectedRevision").get<I>()>=recording_revision)return nullptr;
+  const auto& source_ref=input.value().at("sourceOperation");
+  if(!source_ref.is_object()||source_ref.size()!=6||
+     !source_ref.contains("operation")||!source_ref.at("operation").is_string()||
+     !source_ref.contains("version")||!source_ref.at("version").is_string()||
+     !source_ref.contains("registryRevision")||!source_ref.at("registryRevision").is_number_integer()||
+     source_ref.at("registryRevision").get<I>()<0||
+     !source_ref.contains("evaluator")||!source_ref.at("evaluator").is_string()||
+     !source_ref.contains("publicationRevision")||!source_ref.at("publicationRevision").is_number_integer()||
+     !source_ref.contains("schemaRevision")||!source_ref.at("schemaRevision").is_number_integer())return nullptr;
+  const auto registered=workflow_operation_registry::resolve(db,source_ref,operation_ontology,revision,&policy);
+  if(registered.is_null()||registered.at("property")!=input.value().value("property",J())||
+     registered.at("type")!=input.value().value("type",J())||
+     registered.at("evaluator")!=RAFTDB_WORKFLOW_PROPERTY_EVALUATOR)return nullptr;
+  if(original.value("operation",J())!=registered.at("operation")||
+     original.value("operationVersion",J())!=registered.at("version")||
+     original.value("operationRevision",J())!=registered.at("revision")||
+     original.value("evaluator",J())!=registered.at("evaluator")||
+     original.value("property",J())!=registered.at("property")||
+     original.value("class",J())!=registered.at("inputClass")||
+     original.value("relation",J())!=registered.at("relation")||
+     original.value("field",J())!=registered.at("field"))return nullptr;
+  J original_evidence;
+  const auto original_value=workflow_operation_registry::property_value(db,policy,registered,
+       original.at("entityKey").get<std::string>(),original.at("selectedRevision").get<I>(),valid_time,
+       &original_evidence);
+  if(!original_value.is_string()||original_value!=decision.at("inputs").at(name)||
+     original_evidence!=original)return nullptr;
+  original_facts.emplace(name,original_value.get<std::string>());
+  J selected_evidence;
+  const auto value=workflow_operation_registry::property_value(db,policy,registered,
+       original.at("entityKey").get<std::string>(),selected_revision,valid_time,&selected_evidence);
+  if(!value.is_string())return nullptr;
+  facts.emplace(name,value.get<std::string>());preview_inputs[name]=value;
+  preview_evidence[name]=std::move(selected_evidence);property_source=true;
+ }
+ if(!property_source)return nullptr;
+ std::vector<raftdb::workflow::Rule> rules;
+ for(const auto& row:operation.at("rules")){
+  if(!row.is_object()||!row.contains("when")||!row.at("when").is_object()||
+     !row.contains("result")||!row.at("result").is_string())return nullptr;
+  raftdb::workflow::Rule rule;rule.result=row.at("result").get<std::string>();
+  for(auto condition=row.at("when").begin();condition!=row.at("when").end();++condition){
+   if(!condition.value().is_string())return nullptr;
+   rule.when.emplace(condition.key(),condition.value().get<std::string>());
+  }
+  rules.push_back(std::move(rule));
+ }
+ std::optional<std::string> recorded_result;
+ try{recorded_result=raftdb::workflow::decide(rules,original_facts,operation.at("hitPolicy")=="first");}
+ catch(const std::invalid_argument&){return nullptr;}
+ if(!recorded_result||!decision.at("event").is_string()||
+    *recorded_result!=decision.at("event").get<std::string>()||
+    decision.at("outputs")!=J{{operation.at("result").get<std::string>(),*recorded_result}})return nullptr;
+ const auto recorded_from=event.at("from").get<std::string>();
+ if(!visible_model.at("graph").contains("steps")||
+    !visible_model.at("graph").at("steps").contains(recorded_from)||
+    !visible_model.at("graph").at("steps").at(recorded_from).contains(*recorded_result)||
+    event.at("to")!=visible_model.at("graph").at("steps").at(recorded_from).at(*recorded_result))return nullptr;
+ std::optional<std::string> result;
+ try{result=raftdb::workflow::decide(rules,facts,operation.at("hitPolicy")=="first");}
+ catch(const std::invalid_argument&){return nullptr;}
+ J preview={{"outcome",result?"matched":"no-match"},{"selectedRevision",selected_revision},
+            {"validTime",valid_time},{"inputs",std::move(preview_inputs)},
+            {"inputEvidence",std::move(preview_evidence)}};
+ if(result){
+  const auto from=event.at("from").get<std::string>();
+  if(!visible_model.at("graph").contains("steps")||
+     !visible_model.at("graph").at("steps").contains(from)||
+     !visible_model.at("graph").at("steps").at(from).contains(*result))return nullptr;
+  const auto next=visible_model.at("graph").at("steps").at(from).at(*result);
+  std::size_t matched_index=0;const J* matched=nullptr;
+  for(const auto& row:operation.at("rules")){
+   bool match=true;
+   for(auto condition=row.at("when").begin();condition!=row.at("when").end();++condition){
+    const auto value=facts.find(condition.key());
+    if(value==facts.end()||value->second!=condition.value().get<std::string>()){match=false;break;}
+   }
+   if(match){matched=&row;break;}
+   ++matched_index;
+  }
+  if(!matched||!next.is_string())return nullptr;
+  preview["operation"]=operation.at("id");
+  preview["matchedRule"]={{"index",matched_index},{"when",matched->at("when")},{"result",matched->at("result")}};
+  preview["outputs"]={{operation.at("result").get<std::string>(),*result}};
+  preview["event"]=*result;preview["nextStep"]=next;
+ }else{
+  preview["operation"]=operation.at("id");preview["outputs"]=J::object();
+  preview["event"]=nullptr;preview["nextStep"]=nullptr;preview["matchedRule"]=nullptr;
+ }
+ return {{"kind","counterfactual-preview"},{"recorded",{{"caseRevision",case_revision},
+         {"recordingRevision",recording_revision},{"validTime",valid_time},
+         {"definition",decision.at("definition")},{"operation",decision.at("operation")},
+         {"event",decision.at("event")},{"inputs",decision.at("inputs")}}},
+         {"preview",std::move(preview)}};
+ }catch(const std::exception&){return nullptr;}
 }
 
 static J receipt(Db& db,const std::string& actor,const J& body){
