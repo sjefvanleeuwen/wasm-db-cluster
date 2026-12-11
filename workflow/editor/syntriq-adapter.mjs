@@ -1,7 +1,9 @@
 const PIN_FIELDS = ['operation', 'version', 'registryRevision', 'evaluator', 'publicationRevision', 'schemaRevision'];
+const SUPPORTED_EVALUATOR = 'raftdb-ontology-property-v1';
 
 function exactOperation(operation) {
   return operation && operation.kind === 'property' && operation.type === 'string' &&
+    operation.evaluator === SUPPORTED_EVALUATOR &&
     ['tenant', 'operation', 'version', 'catalog', 'ontologyVersion', 'property', 'inputClass', 'type', 'relation', 'field', 'evaluator']
       .every(key => typeof operation[key] === 'string' && operation[key].length > 0) &&
     ['revision', 'publicationRevision', 'schemaRevision']
@@ -66,6 +68,7 @@ export function listRegisteredOperationChoices(snapshot, ontology, expected = {}
 
 /** Draft-only checks against the same caller-authorized registry snapshot. Server publication remains authoritative. */
 export function diagnoseOperationBindings(bindings, snapshot, ontology) {
+  if (!Array.isArray(bindings) || bindings.length === 0) return [];
   const diagnostics = [];
   if (!ontology || ['tenant', 'catalog', 'version'].some(key => typeof ontology[key] !== 'string' || !ontology[key]) ||
       !Number.isSafeInteger(ontology.publicationRevision) || !Number.isSafeInteger(ontology.schemaRevision)) {
@@ -75,7 +78,7 @@ export function diagnoseOperationBindings(bindings, snapshot, ontology) {
     return [{ code: 'operation-catalog-unavailable', message: 'Load registered operations for this tenant and exact ontology publication before validating bindings.' }];
   }
   const visible = new Map(snapshot.operations.filter(exactOperation).map(operation => [operationKey(operation), operation]));
-  for (const binding of Array.isArray(bindings) ? bindings : []) {
+  for (const binding of bindings) {
     const ref = binding?.sourceOperation;
     if (!ref || typeof binding.task !== 'string' || typeof binding.input !== 'string' ||
         typeof ref.operation !== 'string' || typeof ref.version !== 'string') {
@@ -110,14 +113,15 @@ export function diagnoseOperationBindings(bindings, snapshot, ontology) {
 
 /** Compare immutable bindings when an author selects a candidate ontology publication. */
 export function compareOperationBindings(bindings, snapshot, candidateOntology) {
-  if (!validLookup(snapshot, candidateOntology)) return (bindings ?? []).map(binding => ({
+  if (!Array.isArray(bindings) || bindings.length === 0) return [];
+  if (!validLookup(snapshot, candidateOntology)) return bindings.map(binding => ({
     code: 'operation-catalog-unavailable', task: binding?.task, input: binding?.input,
     message: 'Load registered operations for the candidate tenant and ontology publication before comparing bindings.',
   }));
   const candidate = new Map(snapshot.operations.filter(exactOperation)
     .map(operation => [operationKey(operation), operation]));
   const changes = [];
-  for (const binding of Array.isArray(bindings) ? bindings : []) {
+  for (const binding of bindings) {
     const old = binding?.sourceOperation;
     if (!old || typeof old.operation !== 'string' || typeof old.version !== 'string') continue;
     const next = candidate.get(operationKey(old));

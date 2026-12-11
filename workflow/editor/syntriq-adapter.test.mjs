@@ -13,12 +13,14 @@ const stringOperation = {
   tenant: 'tenant-a', operation: 'supplier-risk', version: 'v1', kind: 'property',
   catalog: 'procurement', ontologyVersion: 'v1', publicationRevision: 31, schemaRevision: 32,
   property: 'risk', inputClass: 'supplier', type: 'string', relation: 'supplier', field: 'risk',
-  evaluator: 'property-exact-match-v1', revision: 40,
+  evaluator: 'raftdb-ontology-property-v1', revision: 40,
 };
 const unsupportedDecimalOperation = {
   ...stringOperation, operation: 'supplier-exposure', property: 'exposure', type: 'decimal', field: 'exposure',
   evaluator: 'property-decimal-v1', revision: 41,
 };
+const unsupportedEvaluatorOperation = { ...stringOperation, operation: 'supplier-risk-old-evaluator',
+  evaluator: 'property-exact-match-v1', revision: 42 };
 const registryV1 = { tenant: 'tenant-a', catalog: 'procurement', ontologyVersion: 'v1', revision: 50,
   checkpointRevision: 51, operations: [stringOperation] };
 
@@ -46,13 +48,15 @@ test('registered choices accept only the currently supported string-property pro
   const otherTenant = { ...stringOperation, tenant: 'tenant-b' };
   const stale = { ...stringOperation, ontologyVersion: 'v0' };
   const malformed = { ...stringOperation, revision: 0 };
-  const snapshot = { ...registryV1, operations: [otherTenant, stale, malformed, unsupportedDecimalOperation, stringOperation] };
+  const snapshot = { ...registryV1, operations: [otherTenant, stale, malformed, unsupportedDecimalOperation,
+    unsupportedEvaluatorOperation, stringOperation] };
   const choices = listRegisteredOperationChoices(snapshot, ontologyV1);
   assert.equal(choices.length, 1);
   assert.deepEqual(choices.find(item => item.type === 'string').value, pinWorkflowOperation(stringOperation));
   assert.match(choices[0].label, /supplier-risk@v1.*string/);
   assert.equal(listRegisteredOperationChoices(snapshot, ontologyV1, { type: 'decimal' }).length, 0);
   assert.deepEqual(listRegisteredOperationChoices({ ...snapshot, tenant: 'tenant-b' }, ontologyV1), []);
+  assert.throws(() => pinWorkflowOperation(unsupportedEvaluatorOperation), /complete registered string-property operation/);
 });
 
 test('draft diagnostics reject missing, stale, cross-tenant and type-mismatched bindings', () => {
@@ -61,15 +65,20 @@ test('draft diagnostics reject missing, stale, cross-tenant and type-mismatched 
     { task: 'Review', input: 'unknown', sourceOperation: { operation: 'missing', version: 'v1' } },
     { task: 'Review', input: 'stale', sourceOperation: { ...pinWorkflowOperation(stringOperation), registryRevision: 39 } },
     { task: 'Review', input: 'wrong-type', type: 'decimal', sourceOperation: pinWorkflowOperation(stringOperation) },
+    { task: 'Review', input: 'unsupported-evaluator', sourceOperation: { operation: 'supplier-risk-old-evaluator', version: 'v1' } },
   ];
-  assert.deepEqual(diagnoseOperationBindings(bindings, registryV1, ontologyV1).map(item => item.code), [
-    'operation-unavailable', 'operation-pin-mismatch', 'binding-type-mismatch',
+  const withUnsupportedEvaluator = { ...registryV1, operations: [...registryV1.operations, unsupportedEvaluatorOperation] };
+  assert.deepEqual(diagnoseOperationBindings(bindings, withUnsupportedEvaluator, ontologyV1).map(item => item.code), [
+    'operation-unavailable', 'operation-pin-mismatch', 'binding-type-mismatch', 'operation-unavailable',
   ]);
   assert.equal(diagnoseOperationBindings(bindings, registryV1, { ...ontologyV1, schemaRevision: 33 })[0].code,
     'ontology-pin-mismatch');
   assert.equal(diagnoseOperationBindings(bindings, registryV1, null)[0].code, 'ontology-pin-required');
   assert.equal(diagnoseOperationBindings(bindings, { ...registryV1, tenant: 'tenant-b' }, ontologyV1)[0].code,
     'operation-catalog-unavailable');
+  assert.deepEqual(diagnoseOperationBindings(null, null, null), []);
+  assert.deepEqual(diagnoseOperationBindings({}, null, ontologyV1), []);
+  assert.deepEqual(compareOperationBindings({}, null, ontologyV1), []);
 });
 
 test('v1/v2 comparison requires explicit candidate registration and reports changed semantics', () => {
