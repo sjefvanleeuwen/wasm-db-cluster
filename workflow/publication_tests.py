@@ -232,7 +232,7 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     organization_name_operation = request({'op': 'workflowOperationRegister', 'tenant': 'A',
         'operation': 'organization-name-source', 'version': 'v1', 'catalog': 'procurement',
         'ontologyVersion': 'v1', 'property': 'organization-name', 'ik': 'organization-name-register'})
-    assert 'operation' in organization_name_operation, organization_name_operation
+    assert organization_name_operation.get('outcome') == 'applied', organization_name_operation
     organization_name_row = next(item for item in request(operation_listing)['operations']
                                 if item['operation'] == 'organization-name-source')
     assert organization_name_row['property'] == 'organization-name'
