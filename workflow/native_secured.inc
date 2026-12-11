@@ -917,6 +917,50 @@ static J migration_preview(Db& db,const J& query,const native_domain::Policy& po
  }catch(const std::exception&){return nullptr;}
 }
 
+static std::string migration_key(const J& value){
+ return value.at("tenant").get<std::string>()+"/"+value.at("migrationId").get<std::string>();
+}
+static J migration_query(const J& proposal){
+ return {{"op","workflowMigrationPreview"},{"tenant",proposal.at("tenant")},
+         {"instance",proposal.at("instance")},{"definition",proposal.at("definition")},
+         {"fromVersion",proposal.at("fromVersion")},{"toVersion",proposal.at("toVersion")},
+         {"expectedInstanceRevision",proposal.at("expectedInstanceRevision")},
+         {"expectedDataRevision",proposal.at("expectedDataRevision")},{"steps",proposal.at("steps")}};
+}
+static J migration_case_scope(const J& proposal,const char* version){
+ return {{"tenant",proposal.at("tenant")},{"instance",proposal.at("instance")},
+         {"definition",proposal.at("definition")},{"version",proposal.at(version)}};
+}
+static J migration_review_scope(const J& proposal){
+ return {{"tenant",proposal.at("tenant")},{"instance",proposal.at("instance")},
+         {"migrationId",proposal.at("migrationId")},{"definition",proposal.at("definition")},
+         {"fromVersion",proposal.at("fromVersion")},{"toVersion",proposal.at("toVersion")}};
+}
+static bool migration_case_write_access(const native_domain::Policy& policy,const J& proposal){
+ return policy.write("WorkflowCase",migration_case_scope(proposal,"fromVersion"))&&
+        policy.write("WorkflowCase",migration_case_scope(proposal,"toVersion"));
+}
+static bool migration_preview_ready(Db& db,const J& proposal,const native_domain::Policy& policy,I revision,I fence){
+ const auto result=migration_preview(db,migration_query(proposal),policy,revision,fence,TIME);
+ return result.is_object()&&result.value("ready",false);
+}
+static J migration_proposal_record(const J& body,const std::string& actor,I revision){
+ return {{"tenant",body.at("tenant")},{"migrationId",body.at("migrationId")},
+         {"instance",body.at("instance")},{"definition",body.at("definition")},
+         {"fromVersion",body.at("fromVersion")},{"toVersion",body.at("toVersion")},
+         {"expectedInstanceRevision",body.at("expectedInstanceRevision")},
+         {"expectedDataRevision",body.at("expectedDataRevision")},{"steps",body.at("steps")},
+         {"author",actor},{"createdRevision",revision}};
+}
+static bool migration_write_access(const native_domain::Policy& policy,const J& proposal){
+ return migration_case_write_access(policy,proposal)&&
+        policy.write("WorkflowMigrationProposal",migration_review_scope(proposal));
+}
+static bool migration_review_access(const native_domain::Policy& policy,const J& proposal){
+ return migration_case_write_access(policy,proposal)&&
+        policy.write("WorkflowMigrationReview",migration_review_scope(proposal));
+}
+
 struct Upload {
  J draft,package,bindingLookup;
  std::string diagnostic;
