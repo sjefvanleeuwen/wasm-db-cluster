@@ -27,7 +27,7 @@ const workflowSignal = z.strictObject({ kind: z.literal('signal'), event: stable
 const workflowAdvance = z.strictObject({
   kind: z.literal('advance'), operation: z.literal('decision-table-exact-match-v1'),
   input: stableId,
-  value: z.union([z.string().min(1).max(128), z.strictObject({ entity: entityKey })]),
+  value: z.strictObject({ entity: entityKey }),
 });
 const argsWorkflowActionProposal = z.strictObject({
   tenant: stableId, instance: stableId, delegate: stableId, expected: revisionType.positive(),
