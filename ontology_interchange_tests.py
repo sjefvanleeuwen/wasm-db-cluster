@@ -2041,7 +2041,7 @@ def verify_string_lengths(request, write, draft, publish):
         return request({"op": "ontologyValidateSnapshot", **{**scope, "version": "v2"},
                         "revision": revision, "at": at, "facts": "asserted"})
 
-    below = report(data_revision, 5)
+    below = report(schema_revision, 5)
     assert not below["conforms"] and below["results"][0]["component"] == SH + "MinLengthConstraintComponent"
     assert below["results"][0]["length"] == 1 and below["results"][0]["minLength"] == 2
     valid = write("secWrite", changes=[{"op": "set", "table": table, "key": "order-1", "from": 10,
@@ -2168,12 +2168,12 @@ def verify_string_patterns(request, write, draft, publish):
         return request({"op": "ontologyValidateSnapshot", **{**scope, "version": "v2"},
                         "revision": revision, "at": at, "facts": "asserted"})
 
-    old = report(data_revision, 5)
+    old = report(schema_revision, 5)
     assert not old["conforms"]
     pattern_issues = [issue for issue in old["results"] if issue["component"] == SH + "PatternConstraintComponent"]
     assert len(pattern_issues) == 1 and pattern_issues[0]["property"] == "note"
     assert pattern_issues[0]["pattern"] == "^[A-Z]+-[0-9]+$"
-    assert report(data_revision, 5)["results"] == old["results"]
+    assert report(schema_revision, 5)["results"] == old["results"]
 
     valid = write("secWrite", changes=[{"op": "set", "table": table, "key": "pattern-order-1",
                                         "from": 10, "to": 20,
