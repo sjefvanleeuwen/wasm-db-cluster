@@ -881,6 +881,42 @@ void concurrent_subprocesses(const std::filesystem::path& fixture) {
        "the subprocess completes when its last branch reaches an end");
 }
 
+void call_activity(const std::filesystem::path& fixture) {
+ const auto program = Program::load(fixture,"v1");
+ auto execution = Execution(program);
+ const auto waiting = execution.start({},100);
+ const auto reviewer = pending(waiting,"review");
+ check(waiting.status==Status::waiting && waiting.scopes.size()==1 && reviewer.scope!=0 &&
+       waiting.scopes.at(reviewer.scope).element=="invokeReview" &&
+       waiting.scopes.at(reviewer.scope).parent==0 && event(waiting,"activity.start","invokeReview") &&
+       !event(waiting,"flow.take","callFinished"),
+       "a Call Activity executes its referenced local process in an isolated child scope");
+ auto reopened = Execution::restore(program,execution.checkpoint());
+ const auto completed = reopened.complete(reviewer.activation,{},200);
+ check(completed.status==Status::completed && completed.scopes.empty() && completed.work.empty() &&
+       event(completed,"activity.end","review") && event(completed,"activity.end","invokeReview") &&
+       event(completed,"flow.take","reviewFinished") && event(completed,"flow.take","callFinished"),
+       "the called process completes before the Call Activity returns its token to the caller");
+
+ auto non_process = program.source();
+ const std::string called = "calledElement=\"Process_Reviewer\"";
+ const auto reference = non_process.find(called);
+ check(reference!=std::string::npos,"expected Call Activity target");
+ non_process.replace(reference,called.size(),"calledElement=\"reviewTask\"");
+ const std::string global = "  </bpmn:process>\n  <bpmn:process id=\"Process_Reviewer\"";
+ const auto process = non_process.find(global);
+ check(process!=std::string::npos,"expected called process boundary");
+ non_process.replace(process,global.size(),"  </bpmn:process>\n  <bpmn:globalUserTask id=\"reviewTask\" />\n  <bpmn:process id=\"Process_Reviewer\"");
+ try {
+  Program::compile(non_process,"global-task-call");
+ } catch(const std::invalid_argument& failure) {
+  check(std::string(failure.what()).find("Call Activity to a global task requires a separate execution profile")!=std::string::npos,
+        "Call Activity to a global task remains explicitly outside this process-call profile");
+  return;
+ }
+ throw std::runtime_error("Call Activity to a global task must be rejected by the process-call profile");
+}
+
 void replace_fixture_text(std::string& xml, const std::string& original, const std::string& changed) {
  const auto start = xml.find(original);
  check(start != std::string::npos,"expected lexical data fixture element");
@@ -1092,6 +1128,7 @@ int main(int argc, char** argv) {
   receive_boundary(fixtures);
   subprocesses(fixtures/"subprocess.bpmn");
   concurrent_subprocesses(fixtures/"subprocess-concurrent.bpmn");
+  call_activity(fixtures/"call-activity.bpmn");
   scoped_data(fixtures/"subprocess-data.bpmn");
   terminate_process(fixtures/"terminate-process.bpmn");
   terminate_subprocess(fixtures/"terminate-subprocess.bpmn");

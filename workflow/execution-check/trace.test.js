@@ -72,6 +72,8 @@ const scenarios = [
     actions: [{ node: 'reply', trigger: 'replySignal' }, { node: 'human' }] },
   { name: 'interrupting embedded boundary preserves its started observation branch', model: 'subprocess',
     actions: [{ node: 'observe', fire: 2000 }, { node: 'deadline', fire: 5000 }, { node: 'observer' }] },
+  { name: 'local Call Activity executes its called process and returns', model: 'call-activity',
+    actions: [{ node: 'review' }] },
   { name: 'terminate process withdraws its embedded race and parked join', model: 'terminate-process',
     actions: [{ node: 'stage' }, { node: 'abort' }] },
   { name: 'terminate embedded review preserves the parent join and observer', model: 'terminate-subprocess',
@@ -106,6 +108,7 @@ const expressions = {
       case '$needFinance': return data.needFinance;
       case '$checkedScore >= 90': return data.checkedScore >= 90;
       case 'PT5S': return expression;
+      case 'Process_Reviewer': return expression;
       default: throw new Error(`unrecognized fixture expression ${expression}`);
     }
   },
@@ -171,10 +174,19 @@ async function* reference({ model, inputs, actions }, sourceOverride) {
   const listener = new EventEmitter();
   const events = [];
   const waits = new Set();
+  let callerCompleted = false;
   listener.on('activity.wait', ({ id }) => { waits.add(id); });
   listener.on('activity.timer', ({ id }) => { waits.add(id); });
   for (const type of monitored) {
-    listener.on(type, (api) => { events.push([type, api.id]); });
+    listener.on(type, (api) => {
+      // bpmn-engine starts every executable process directly and also starts the
+      // called process from invokeReview. Compare only the latter execution.
+      const parent = api.content?.parent;
+      if (model === 'call-activity' && parent?.id === 'Process_Reviewer' &&
+          !parent.executionId.includes('_invokeReview_')) return;
+      if (type === 'activity.end' && api.id === 'callerEnd') callerCompleted = true;
+      events.push([type, api.id]);
+    });
   }
   const execution = await engine.execute({ listener, variables: { data: { ...inputs } } });
   engine.environment.variables.data ??= { ...inputs };
@@ -188,7 +200,11 @@ async function* reference({ model, inputs, actions }, sourceOverride) {
         return pending.owner.isSubProcess ? [pending, ...walk(pending.getPostponed())] : [pending];
       });
     }
-    return walk(execution.getPostponed());
+    return walk(execution.getPostponed()).filter((pending) => {
+      if (model !== 'call-activity') return true;
+      const parent = pending.content.parent;
+      return parent?.id !== 'Process_Reviewer' || parent.executionId.includes('_invokeReview_');
+    });
   }
   const referenceId = (id) => {
     if (model === 'standard-loop' && /^review/.test(id)) return 'review';
@@ -213,7 +229,7 @@ async function* reference({ model, inputs, actions }, sourceOverride) {
       element: referenceId(id),
       inputs: Object.fromEntries((content.ioSpecification?.dataInputs ?? []).map(({ id, value }) => [id, value])),
     })).sort((a, b) => a.element.localeCompare(b.element)),
-    completed: engine.state === 'idle',
+    completed: model === 'call-activity' ? callerCompleted : engine.state === 'idle',
   });
   try {
     yield snapshot();
