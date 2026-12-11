@@ -335,7 +335,7 @@ static void check_property_shape(Host& host,const J& shape,const J& classes,cons
    throw Reject{invalid_graph};
   if(shape.contains("maxInclusive")&&typed_values::compare(scalar,typed_values::scalar(shape.at("maxInclusive")))>0)
    throw Reject{invalid_graph};
-  if(shape.contains("hasValue")&&typed_values::compare(scalar,typed_values::scalar(shape.at("hasValue")))!=0)
+  if(shape.contains("hasValue")&&scalar.text!=typed_values::scalar(shape.at("hasValue")).text)
    throw Reject{invalid_graph};
  }
 }
