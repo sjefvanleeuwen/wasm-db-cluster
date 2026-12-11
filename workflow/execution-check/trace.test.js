@@ -27,6 +27,8 @@ const scenarios = [
     ] },
   { name: 'sequential multi-instance task executes its literal cardinality in order', model: 'multi-instance-sequential',
     actions: [1, 2, 3].map((iterationResult) => ({ node: 'review', output: { iterationResult } })) },
+  { name: 'standard loop repeats an embedded subprocess three times in order', model: 'standard-loop-subprocess',
+    actions: [1, 2, 3].map(() => ({ node: 'review' })) },
   ...[['approve', 'check'], ['check', 'approve']].map((order) => ({
     name: `parallel ${order.join(' then ')}`,
     model: 'parallel',
@@ -150,9 +152,10 @@ async function* native(scenario) {
 
 async function* reference({ model, inputs, actions }) {
   const referenceModel = model === 'standard-loop' ? 'standard-loop-unrolled'
-    : model === 'multi-instance-sequential' ? 'multi-instance-sequential-unrolled' : model;
+    : model === 'multi-instance-sequential' ? 'multi-instance-sequential-unrolled'
+    : model === 'standard-loop-subprocess' ? 'standard-loop-subprocess-unrolled' : model;
   const source = await readFile(join(fixtures, `${referenceModel}.bpmn`), 'utf8');
-  const engine = new Engine(['timer', 'boundary', 'boundary-receive', 'subprocess', 'terminate-process'].includes(model)
+  const engine = new Engine(['timer', 'boundary', 'boundary-receive', 'subprocess', 'terminate-process', 'standard-loop-subprocess'].includes(model)
     ? { source } : { source, expressions });
   const listener = new EventEmitter();
   const events = [];
@@ -176,11 +179,27 @@ async function* reference({ model, inputs, actions }) {
     }
     return walk(execution.getPostponed());
   }
+  const referenceId = (id) => {
+    if (model === 'standard-loop' && /^review/.test(id)) return 'review';
+    if (model === 'multi-instance-sequential' && /^review/.test(id)) return 'review';
+    if (model === 'standard-loop-subprocess') {
+      if (/^reviewCycle[123]$/.test(id)) return 'reviewCycle';
+      if (/^review[123]$/.test(id)) return 'review';
+      if (/^cycleStart[123]$/.test(id)) return 'cycleStart';
+      if (/^cycleEnd[123]$/.test(id)) return 'cycleEnd';
+      if (/^reviewInside[123]$/.test(id)) return 'reviewInside';
+      if (/^finishInside[123]$/.test(id)) return 'finishInside';
+    }
+    return id;
+  };
   const snapshot = () => ({
-    events: events.splice(0).filter(([type, id]) => !(model === 'multi-instance-sequential' && type === 'flow.take' && /^betweenInstances/.test(id)))
-      .map(([type, id]) => [type, /^(standard-loop|multi-instance-sequential)$/.test(model) && /^review/.test(id) ? 'review' : id]).sort(),
+    events: events.splice(0).filter(([type, id]) => {
+      if (model === 'multi-instance-sequential' && type === 'flow.take' && /^betweenInstances/.test(id)) return false;
+      if (model === 'standard-loop-subprocess' && type === 'flow.take' && /^betweenCycles/.test(id)) return false;
+      return true;
+    }).map(([type, id]) => [type, referenceId(id)]).sort(),
     work: postponed().filter(({ id }) => waits.has(id)).map(({ id, content }) => ({
-      element: /^(standard-loop|multi-instance-sequential)$/.test(model) && /^review/.test(id) ? 'review' : id,
+      element: referenceId(id),
       inputs: Object.fromEntries((content.ioSpecification?.dataInputs ?? []).map(({ id, value }) => [id, value])),
     })).sort((a, b) => a.element.localeCompare(b.element)),
     completed: engine.state === 'idle',
@@ -189,12 +208,15 @@ async function* reference({ model, inputs, actions }) {
     yield snapshot();
     let standardLoopIteration = 0;
     let sequentialMultiInstanceIteration = 0;
+    let subprocessLoopIteration = 0;
     for (const action of actions) {
       const referenceNode = model === 'standard-loop'
         ? (standardLoopIteration++ === 0 ? 'reviewFirst' : 'reviewSecond')
-        : model === 'multi-instance-sequential'
+         : model === 'multi-instance-sequential'
           ? ['reviewFirst', 'reviewSecond', 'reviewThird'][sequentialMultiInstanceIteration++]
-          : action.node;
+          : model === 'standard-loop-subprocess'
+            ? ['review1', 'review2', 'review3'][subprocessLoopIteration++]
+            : action.node;
       const pending = postponed().find(({ id }) => id === referenceNode);
       assert(pending, `no reference pending work for ${referenceNode}`);
       const dataOutputs = Object.entries(action.output ?? {}).map(([id, value]) => ({ id, value }));
