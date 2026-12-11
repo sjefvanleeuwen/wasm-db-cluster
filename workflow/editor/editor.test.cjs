@@ -1873,6 +1873,26 @@ test('exchange nested lane membership and sequence flows crossing lanes', async 
   assert.equal(await page.locator('[data-bpmn-id="lane_2"] .label').textContent(), 'Intake');
 });
 
+test('reject ambiguous imported data store QNames without partially editing the reference', async t => {
+  const page = await openEditor(t, true);
+  const fixture = path.join(__dirname, 'fixtures', 'ambiguous-store');
+  await page.locator('#open-folder').setInputFiles(fixture);
+  await page.locator('#document').selectOption('process.bpmn');
+  await page.locator('[data-bpmn-id="Reference_AmbiguousLedger"]').press('Enter');
+  const store = page.locator('[name="store"]');
+  assert.equal(await store.inputValue(), 'ledger:SharedLedger');
+  const choices = await store.locator('option').allTextContents();
+  assert.deepEqual(choices, ['Unlinked data store', 'Create a data store', 'ledger:SharedLedger']);
+  assert.ok(!choices.some(value => value.includes('Ledger A') || value.includes('Ledger B')));
+  await page.locator('[name="label"]').fill('Should not be applied');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('status').filter({ hasText: 'explicitly imported BPMN document' }).waitFor();
+  const xml = await download(page);
+  assert.match(xml, /dataStoreRef="ledger:SharedLedger"/);
+  assert.match(xml, /name="Ledger reference"/);
+  assert.doesNotMatch(xml, /name="Should not be applied"/);
+});
+
 test('resolve and preserve imported data store and item definition QNames through folder editing', async t => {
   const page = await openEditor(t, true);
   const fixture = path.join(__dirname, 'fixtures', 'imported-store');
