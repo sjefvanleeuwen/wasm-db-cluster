@@ -33,7 +33,54 @@ try {
     assert.equal(tool.annotations.readOnlyHint, name === 'read_workflow_action');
   }
 
-  if (process.env.RAFTDB_ACTION_LITERAL_ONLY === '1') {
+  if (process.env.RAFTDB_ACTION_MULTI_ONLY === '1') {
+    const instance = process.env.RAFTDB_ACTION_DECISION_MULTI_INSTANCE;
+    assert.ok(instance, 'multi-input decision fixture instance');
+    const task = await action(proposer, 'read_task', { instance });
+    assert.deepEqual(task.proposalActions, [{
+      kind: 'advance', operation: 'decision-table-exact-match-v1',
+      inputNames: ['reviewStatus', 'risk'], literalInputs: ['reviewStatus', 'risk'],
+    }]);
+    const entityOnly = await proposer.callTool({ name: 'propose_workflow_action', arguments: {
+      tenant: 'A', instance, delegate: 'action-delegate',
+      expected: task.state.instanceRevision, stepToken: task.state.stepToken,
+      action: { ...task.proposalActions[0], values: {
+        risk: { entity: 'order-1' }, reviewStatus: { entity: 'order-1' },
+      }}, ik: 'mcp-multi-denied-entity-source',
+    }});
+    assert.ok(entityOnly.isError || (entityOnly.structuredContent?.state === 'rejected' &&
+      entityOnly.structuredContent?.reason === 'Authorization denied'),
+    'denied review-status source blocks entity input: ' + JSON.stringify(entityOnly));
+    const proposal = await action(proposer, 'propose_workflow_action', {
+      instance, delegate: 'action-delegate', expected: task.state.instanceRevision,
+      stepToken: task.state.stepToken,
+      action: { ...task.proposalActions[0], values: {
+        risk: { entity: 'order-1' }, reviewStatus: { literal: 'manual' },
+      }}, ik: 'mcp-multi-mixed-proposal',
+    });
+    assert.equal(proposal.state, 'pending');
+    const observed = await action(reviewer, 'read_workflow_action', { proposal: proposal.proposal });
+    assert.deepEqual(observed.values, {
+      risk: { entity: 'order-1' }, reviewStatus: { literal: 'manual' },
+    });
+    const approval = await action(reviewer, 'review_workflow_action', {
+      proposal: proposal.proposal, expected: proposal.revision, decision: 'approve',
+      ik: 'mcp-multi-mixed-review',
+    });
+    const receipt = await action(delegate, 'execute_workflow_action', {
+      proposal: proposal.proposal, expected: approval.approvalRevision,
+      ik: 'mcp-multi-mixed-execute',
+    });
+    assert.equal(receipt.state, 'committed');
+    const after = await action(delegate, 'read_task', { instance });
+    assert.equal(after.state.state, 'ManualReview');
+    assert.deepEqual(after.state.decision.inputs, { risk: 'high', reviewStatus: 'manual' });
+    assert.deepEqual(after.state.decision.inputSources, {
+      risk: 'ontology-property', reviewStatus: 'caller',
+    });
+    assert.equal(after.state.decision.inputSource, 'mixed');
+    console.log('PASS: HTTPS/MCP multi-input action independently authorizes entity and reviewed literal inputs');
+  } else if (process.env.RAFTDB_ACTION_LITERAL_ONLY === '1') {
     const instance = process.env.RAFTDB_ACTION_DECISION_LITERAL_INSTANCE;
     assert.ok(instance, 'literal-only decision fixture instance');
     const task = await action(proposer, 'read_task', { instance });
