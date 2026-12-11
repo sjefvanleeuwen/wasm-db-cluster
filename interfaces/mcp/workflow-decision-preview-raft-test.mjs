@@ -36,7 +36,22 @@ try {
   const stateArgs = { tenant: 'A', instance: 'risk-order-1' };
   const before = await client.callTool({ name: 'read_workflow_state', arguments: stateArgs });
   assert.ok(before.structuredContent, JSON.stringify(before.content));
-  if (mode === 'masked') {
+  if (mode === 'tenant-denied') {
+    // Alice's existing tenant-A candidate is known to succeed in full mode.
+    // The tenant-B caller must be denied for that same object, not a missing B object.
+    const denied = await client.callTool({
+      name: 'preview_candidate_rule',
+      arguments: {
+        tenant: 'A', instance: 'risk-order-1', caseRevision, revision, selectedRevision,
+        candidateRules: [
+          { when: { risk: 'low' }, result: 'approve' },
+          { when: { risk: 'high' }, result: 'approve' },
+        ],
+      },
+    });
+    assert.equal(denied.isError, true, JSON.stringify(denied.content));
+    console.log('PASS: tenant-B caller is denied for existing tenant-A candidate');
+  } else if (mode === 'masked') {
     const maskedCandidate = await client.callTool({
       name: 'preview_candidate_rule',
       arguments: {
