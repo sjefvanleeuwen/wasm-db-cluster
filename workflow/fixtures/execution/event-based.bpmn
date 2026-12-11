@@ -1,15 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
-                  xmlns:event="urn:raftdb:event-race"
                   id="eventRaceDefinitions" targetNamespace="urn:raftdb:event-race">
   <bpmn:signal id="readySignal"/>
   <bpmn:message id="cancelRequest"/>
-  <bpmn:messageEventDefinition id="MessageDefinition_Cancel" messageRef="event:cancelRequest" />
+  <bpmn:messageEventDefinition id="MessageDefinition_Cancel" messageRef="cancelRequest" />
   <bpmn:process id="eventRace" isExecutable="true">
     <bpmn:startEvent id="start"/>
     <bpmn:eventBasedGateway id="choose" eventGatewayType="Exclusive"/>
     <bpmn:intermediateCatchEvent id="ready">
-      <bpmn:signalEventDefinition signalRef="event:readySignal"/>
+      <bpmn:signalEventDefinition signalRef="readySignal"/>
     </bpmn:intermediateCatchEvent>
     <bpmn:intermediateCatchEvent id="cancel">
       <bpmn:eventDefinitionRef>MessageDefinition_Cancel</bpmn:eventDefinitionRef>
