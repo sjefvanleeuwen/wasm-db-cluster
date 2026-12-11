@@ -289,7 +289,7 @@ static J read(Db& db, const J& body, const std::string& actor, const Policy& pol
          {"freshness", {{"status", historical ? "historical" : "current"},
                          {"checkpointRevision", fence}, {"dataRevision", revision}}},
          {"coverage", {{"complete", issues.empty()}, {"scope", "authorized-registered-bindings"},
-                       {"subprocesses", "unregistered"}, {"externalEngines", "unregistered"},
+                       {"subprocesses", "single-start-embedded-scopes"}, {"externalEngines", "unregistered"},
                        {"issues", issues}}},
          {"paths", std::move(paths)}, {"cases", std::move(cases)}};
 }
