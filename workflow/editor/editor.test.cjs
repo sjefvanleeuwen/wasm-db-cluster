@@ -154,7 +154,7 @@ async function bpmnSchemaParticipantDescriptor() {
 }
 
 test('sequential multi-instance execution fixture imports and round-trips through bpmn-moddle', async () => {
-  const BpmnModdle = require('bpmn-moddle');
+  const { BpmnModdle } = require('bpmn-moddle');
   const moddle = new BpmnModdle();
   const fixture = path.resolve(__dirname, '../fixtures/execution/multi-instance-sequential.bpmn');
   const source = await fs.readFile(fixture, 'utf8');
