@@ -331,6 +331,24 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     assert waiting['migrationStatus'] == 'waiting-at-affected-step', waiting
     safe = next(item for item in current_feed['cases'] if item.get('instance') == 'external-case-safe')
     assert safe['migrationStatus'] == 'safe-on-pinned-version', safe
+    max_definitions = []
+    for index in range(48):
+        definition = f'D{index:03d}' + 'X' * 44
+        step = f'S{index:03d}' + 'Y' * 44
+        max_definitions.append({'definition': definition, 'version': 'v1', 'revision': 1,
+                                'catalog': 'impact-procurement', 'ontologyVersion': 'v1',
+                                'publicationRevision': 1, 'schemaRevision': 1,
+                                'steps': {step: []}})
+    max_detail = {'dependencies': [], 'definitions': max_definitions, 'cases': []}
+    max_encoded = json.dumps(max_detail, sort_keys=True, separators=(',', ':'))
+    assert len(max_encoded.encode()) == 12286, len(max_encoded.encode())
+    register_engine('impact-max-bound')
+    max_checkpoint = engine_checkpoint('impact-max-bound', 1, 200, details=max_detail)
+    assert max_checkpoint['outcome'] == 'applied', max_checkpoint
+    max_report = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
+                          'node': ['property', 'v1', 'order-total'], 'at': 200})
+    assert next(item for item in max_report['coverage']['externalCheckpoints']
+                if item['engine'] == 'impact-max-bound')['status'] == 'current'
     stale_feed_report = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
                                  'node': ['property', 'v1', 'order-total'], 'at': 301})
     assert next(item for item in stale_feed_report['coverage']['externalCheckpoints']
