@@ -1096,10 +1096,11 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
   const bool impactLookup=native_ontology_impact::lookup(op);
   const bool migrationLookup=native_ontology_migration::lookup(op);
   const bool validationLookup=native_ontology_validation::lookup(op);
+  const bool workflowOperationLookup=secured_workflow::workflow_operation_registry::lookup(op);
   const bool memoryLookup=native_ontology_memory::lookup(op);
   const bool entityLookup=native_ontology_read::lookup(op);
   bool reading=op=="query"||op=="export"||catalogLookup||schemaLookup||assertionLookup||dependencyLookup||
-               inferenceLookup||impactLookup||migrationLookup||validationLookup||memoryLookup||entityLookup||vaultLookup;
+               inferenceLookup||impactLookup||migrationLookup||validationLookup||workflowOperationLookup||memoryLookup||entityLookup||vaultLookup;
   if(b.contains("actor")||b.contains("ts")||b.contains("lc"))throw std::runtime_error("Reserved field");
   J cmd={{"actor",actor},{"ts",ts}};
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
@@ -1127,6 +1128,7 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
    else if(impactLookup)b=native_ontology_impact::lookup_body(b);
    else if(migrationLookup)b=native_ontology_migration::lookup_body(b);
    else if(validationLookup)b=native_ontology_validation::lookup_body(b);
+   else if(workflowOperationLookup)b=secured_workflow::workflow_operation_registry::lookup_body(b);
    else if(memoryLookup)b=native_ontology_memory::lookup_body(b);
    else if(entityLookup)b=native_ontology_read::lookup_body(b);
    else if(b.contains("view")){
@@ -1363,6 +1365,13 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
   bool historical=b.contains("revision")||b.contains("at")||b.contains("from")||b.contains("to");
   if(b.contains("revision")&&!b.at("revision").is_number_integer())throw std::runtime_error("Invalid revision");
   I dataRev=b.contains("revision")?b.at("revision").get<I>():rev;if(dataRev<0||dataRev>rev)throw std::runtime_error("Unavailable revision");
+  if(b.at("op")=="workflowOperations"){
+   if(!secured_workflow::workflow_operation_registry::allowed_lookup(policy,b))
+    return client_error(403,"Authorization denied");
+   auto operations=secured_workflow::workflow_operation_registry::read(node->db,b,policy,dataRev,rev,historical);
+   return operations.is_null()?client_error(404,"Workflow operation catalog unavailable"):
+                               client_result(200,std::move(operations));
+  }
   if(b.at("op")=="workflowDefinition"){
    if(!policy.tenant_is(b.at("tenant").get<std::string>()))return client_error(403,"Authorization denied");
    auto record=secured_workflow::publication(node->db,b,dataRev);

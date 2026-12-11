@@ -191,6 +191,28 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     registered_review_status_operation = request(review_status_operation)
     assert request(review_status_operation) == registered_review_status_operation
 
+    operation_listing = {'op': 'workflowOperations', 'tenant': 'A', 'catalog': 'procurement',
+                         'ontologyVersion': 'v1'}
+    listed = request(operation_listing)
+    by_name = {item['operation']: item for item in listed['operations']}
+    assert set(by_name) == {'risk-source', 'decision-result-source', 'review-status-source'}, by_name
+    assert listed['revision'] == listed['checkpointRevision']
+    assert all(item['publicationRevision'] == catalog_published['publicationRevision'] and
+               item['schemaRevision'] == schema_applied['schemaRevision'] and
+               'publisher' not in item for item in by_name.values())
+    assert by_name['risk-source']['revision'] == registered_operation['revision']
+    assert by_name['risk-source']['property'] == 'risk' and by_name['risk-source']['type'] == 'string'
+    before_registration = request({**operation_listing, 'revision': registered_operation['revision'] - 1})
+    assert before_registration['operations'] == []
+    request(operation_listing, outside, 403)
+
+    # A caller allowed to read the ontology but without WorkflowOperation row
+    # access gets an empty list; registration metadata is filtered by current policy.
+    submit('secIdentity', actor='root', subject='catalog-only',
+           value={'tenant': 'A', 'roles': ['ontology-reader']})
+    catalog_only = token('catalog-only')
+    assert request(operation_listing, catalog_only)['operations'] == []
+
     rejected_binding('missing-version', lambda bindings: bindings['ontology'].update(version='missing'),
                      'ontology-version-missing')
     rejected_binding('missing-task', lambda bindings: bindings['tasks'][0].update(element='unknown-task'),
