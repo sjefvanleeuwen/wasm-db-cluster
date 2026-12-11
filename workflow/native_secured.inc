@@ -804,8 +804,15 @@ static J decision_explanation(Db& db,const J& query,const native_domain::Policy&
  if(!event_query.row())return nullptr;
  const auto event=J::parse(event_query.str(0));
  const I valid_from=event_query.number(1),recording_revision=event_query.number(2);
- if(!event.is_object()||!event.contains("decision")||!event.contains("from")||!event.contains("to")||
-    !event.contains("event")||!event.contains("revision")||event.at("revision")!=case_revision)return nullptr;
+ if(!event.is_object()||!event.contains("decision")||!event.at("decision").is_object()||
+    !event.contains("definition")||!event.at("definition").is_string()||event.at("definition").get_ref<const std::string&>().empty()||
+    !event.contains("version")||!event.at("version").is_string()||event.at("version").get_ref<const std::string&>().empty()||
+    !event.contains("from")||!event.at("from").is_string()||event.at("from").get_ref<const std::string&>().empty()||
+    !event.contains("to")||!event.at("to").is_string()||event.at("to").get_ref<const std::string&>().empty()||
+    !event.contains("event")||!event.at("event").is_string()||
+    !event.contains("revision")||!event.at("revision").is_number_integer()||event.at("revision")!=case_revision||
+    !event.contains("terminal")||!event.at("terminal").is_number_integer()||
+    (event.at("terminal")!=0&&event.at("terminal")!=1)||valid_time < -TIME||valid_time > TIME)return nullptr;
  J case_row={{"tenant",query.at("tenant")},{"instance",query.at("instance")},
              {"definition",event.at("definition")},{"version",event.at("version")},{"state",event.at("to")},
              {"instanceRevision",event.at("revision")},{"terminal",event.at("terminal")==1},
@@ -828,11 +835,16 @@ static J decision_explanation(Db& db,const J& query,const native_domain::Policy&
  const auto model=publication(db,definition_query,publication_revision);
  if(!model.is_object()||model.value("revision",I(-1))!=publication_revision)return nullptr;
  const auto visible_model=policy.read("WorkflowDefinition",model,true);
- if(!visible_model.is_object()||!visible_model.contains("graph")||!visible_model.contains("bindings")||
-    !visible_model.at("bindings").is_object()||!visible_model.at("bindings").contains("ontology")||
-    !visible_model.at("bindings").contains("tasks"))return nullptr;
+ if(!visible_model.is_object()||!visible_model.contains("graph")||!visible_model.at("graph").is_object()||
+    !visible_model.contains("bindings")||!visible_model.at("bindings").is_object()||
+    !visible_model.at("bindings").contains("ontology")||!visible_model.at("bindings").at("ontology").is_object()||
+    !visible_model.at("bindings").contains("tasks")||!visible_model.at("bindings").at("tasks").is_array())return nullptr;
  const auto& pin=visible_model.at("bindings").at("ontology");
- if(decision.at("ontology")!=pin)return nullptr;
+ if(!pin.contains("catalog")||!pin.at("catalog").is_string()||
+    !pin.contains("version")||!pin.at("version").is_string()||
+    !pin.contains("publicationRevision")||!pin.at("publicationRevision").is_number_integer()||
+    pin.at("publicationRevision").get<I>()<0||pin.at("publicationRevision").get<I>()>revision||
+    decision.at("ontology")!=pin)return nullptr;
  J ontology_lookup={{"op","ontologyGet"},{"tenant",query.at("tenant")},
                     {"catalog",pin.at("catalog")},{"version",pin.at("version")}};
  if(!native_ontology::allowed(policy,ontology_lookup))return nullptr;
@@ -913,6 +925,7 @@ static J decision_explanation(Db& db,const J& query,const native_domain::Policy&
 
 
 static J decision_preview(Db& db,const J& query,const native_domain::Policy& policy,I revision,I fence){
+ try{
  const I case_revision=query.at("caseRevision").get<I>();
  const I selected_revision=query.at("selectedRevision").get<I>();
  if(revision>fence||selected_revision>fence)return nullptr;
@@ -938,15 +951,24 @@ static J decision_preview(Db& db,const J& query,const native_domain::Policy& pol
  const auto& decision=visible_case.at("decision");
  for(const char* field:{"operation","definition","ontology","tableSource","inputSource","validTime","event","inputs","outputs","inputEvidence","evaluator"})
   if(!decision.contains(field))return nullptr;
- if(decision.at("tableSource")!="workflow-definition"||decision.at("inputSource")!="ontology-property"||
+ if(!decision.at("operation").is_string()||!decision.at("definition").is_object()||
+    !decision.at("ontology").is_object()||!decision.at("tableSource").is_string()||
+    !decision.at("inputSource").is_string()||!decision.at("validTime").is_number_integer()||
+    !decision.at("event").is_string()||!decision.at("inputs").is_object()||
+    !decision.at("outputs").is_object()||!decision.at("inputEvidence").is_object()||
+    !decision.at("evaluator").is_string()||
+    decision.at("tableSource")!="workflow-definition"||decision.at("inputSource")!="ontology-property"||
     decision.at("validTime")!=valid_time||decision.at("event")!=event.at("event")||
-    decision.at("evaluator")!=RAFTDB_WORKFLOW_PROPERTY_EVALUATOR||
-    !decision.at("inputs").is_object()||!decision.at("inputEvidence").is_object())return nullptr;
+    decision.at("evaluator")!=RAFTDB_WORKFLOW_PROPERTY_EVALUATOR)return nullptr;
  const auto& decision_definition=decision.at("definition");
- if(!decision_definition.is_object()||decision_definition.size()!=3||
+ if(decision_definition.size()!=3||!decision_definition.contains("id")||
+    !decision_definition.at("id").is_string()||!decision_definition.contains("version")||
+    !decision_definition.at("version").is_string()||!decision_definition.contains("publicationRevision")||
+    !decision_definition.at("publicationRevision").is_number_integer()||
     decision_definition.value("id",std::string())!=event.at("definition").get<std::string>()||
     decision_definition.value("version",std::string())!=event.at("version").get<std::string>())return nullptr;
  const I publication_revision=decision_definition.at("publicationRevision").get<I>();
+ if(publication_revision<0||publication_revision>revision)return nullptr;
  J definition_query={{"op","workflowDefinition"},{"tenant",query.at("tenant")},
                      {"definition",event.at("definition")},{"version",event.at("version")}};
  const auto model=publication(db,definition_query,publication_revision);
@@ -977,8 +999,9 @@ static J decision_preview(Db& db,const J& query,const native_domain::Policy& pol
  if(!binding||!binding->contains("inputs")||!binding->at("inputs").is_object()||
     decision.at("inputs").size()!=binding->at("inputs").size())return nullptr;
  const auto& operation=binding->at("operation");
- if(operation.value("id",std::string())!=decision_operation_id||
-    !operation.contains("hitPolicy")||(operation.at("hitPolicy")!="first"&&operation.at("hitPolicy")!="unique")||
+ if(!operation.is_object()||operation.value("id",std::string())!=decision_operation_id||
+    !operation.contains("hitPolicy")||!operation.at("hitPolicy").is_string()||
+    (operation.at("hitPolicy")!="first"&&operation.at("hitPolicy")!="unique")||
     !operation.contains("result")||!operation.at("result").is_string()||
     !operation.contains("rules")||!operation.at("rules").is_array())return nullptr;
  std::map<std::string,std::string> facts,original_facts;
@@ -1084,6 +1107,7 @@ static J decision_preview(Db& db,const J& query,const native_domain::Policy& pol
          {"definition",decision.at("definition")},{"operation",decision.at("operation")},
          {"event",decision.at("event")},{"inputs",decision.at("inputs")}}},
          {"preview",std::move(preview)}};
+ }catch(const std::exception&){return nullptr;}
 }
 
 static J receipt(Db& db,const std::string& actor,const J& body){
