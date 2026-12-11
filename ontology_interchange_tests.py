@@ -1286,6 +1286,18 @@ def verify_property_has_value(request, write, draft, publish):
             change["to"] = end
         return change
 
+    lexical_mismatch = write("secWrite", changes=[
+        set_record("lexical-order", 0, 10, "priority", "3.5", "9007199254740993"),
+    ])["revision"]
+    lexical_report = report(lexical_mismatch, 5)
+    lexical_issues = [issue for issue in lexical_report["results"]
+                      if issue["component"] == SH + "HasValueConstraintComponent"
+                      and issue.get("value") == scalar("decimal", "3.5")
+                      and issue.get("expected") == scalar("decimal", "3.500")]
+    assert not lexical_report["conforms"] and len(lexical_issues) == 1
+    assert lexical_issues[0]["value"] == scalar("decimal", "3.5")
+    assert lexical_issues[0]["expected"] == scalar("decimal", "3.500")
+
     constrained = draft("property-value-constrained", "v2", property_has_value_fixture(),
                         catalog=scope["catalog"])
     assert constrained["supported"] and len(constrained["shapes"]) == 3
@@ -1324,9 +1336,9 @@ def verify_property_has_value(request, write, draft, publish):
     assert sum("value" not in issue for issue in invalid["results"]) == 3
 
     valid = write("ontologyGraphWrite", tenant="A", catalog=scope["catalog"], version="v2",
-                  schemaRevision=schema_v2_revision, dataRevision=mismatched,
+                  schemaRevision=schema_v2_revision, dataRevision=lexical_mismatch,
                   **{"from": 10, "to": 20}, edits=[["create", "order", "valid-order", {
-                      "label": "priority", "score": scalar("decimal", "3.5"),
+                      "label": "priority", "score": scalar("decimal", "3.500"),
                       "sequence": scalar("bigint", "9007199254740993")
                   }]])["revision"]
     assert report(valid, 15)["conforms"] and not report(valid, 5)["conforms"]
@@ -1334,7 +1346,7 @@ def verify_property_has_value(request, write, draft, publish):
     rejected = write("ontologyGraphWrite", 409, tenant="A", catalog=scope["catalog"], version="v2",
                      schemaRevision=schema_v2_revision, dataRevision=valid, **{"from": 20, "to": 30},
                      edits=[["create", "order", "invalid-order", {
-                         "label": "priority", "score": scalar("decimal", "3.5001"),
+                         "label": "priority", "score": scalar("decimal", "3.5"),
                          "sequence": scalar("bigint", "9007199254740993")
                      }]])
     assert rejected["outcome"] == "rejected: ontology graph constraint"
