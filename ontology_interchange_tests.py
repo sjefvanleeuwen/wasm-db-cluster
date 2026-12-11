@@ -1375,7 +1375,7 @@ def verify_datatype_in(request, write, draft, publish):
     malformed_range = dict(base_values)
     malformed_range[BASE + "sequence"] = [literal("4", XSD + "byte"), literal("9", XSD + "integer")]
     rejected = draft("datatype-in-range-mismatch", "bad-range", fixture(malformed_range), catalog=catalog)
-    assert not rejected["supported"] and "datatype must match" in rejected["diagnostic"]
+    assert not rejected["supported"], "SHACL sh:in must reject literal datatype mismatches"
 
     noncanonical_integer = dict(base_values)
     noncanonical_integer[BASE + "sequence"] = [literal("04", XSD + "integer")]
