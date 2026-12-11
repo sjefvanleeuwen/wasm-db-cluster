@@ -55,6 +55,8 @@ class BpmnBundle {
 public:
  static BpmnBundle read(const std::filesystem::path& entry, std::string version);
  static BpmnBundle from_source(const std::string& source, std::string version);
+ static BpmnBundle from_documents(const std::string& entry, std::string version,
+                                  const std::map<std::string,std::string>& documents);
  const std::string& entry() const { return entry_; }
  const std::string& version() const { return version_; }
  void set_name(const std::string& file, const std::string& id, const std::string& name);

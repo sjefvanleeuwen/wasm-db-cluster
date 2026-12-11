@@ -107,7 +107,7 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         data = json.dumps(package, separators=(',', ':')).encode()
         return [data[i:i+96].hex() for i in range(0, len(data), 96)]
 
-    def candidate(value, draft_id, actor=alice, deploy_status=409):
+    def candidate(value, draft_id, actor=alice, deploy_status=409, validation_status=200):
         candidate_graph = value['graph']
         scope = {'tenant': 'A', 'definition': candidate_graph['id'], 'version': candidate_graph['version']}
         staged = {'tenant': 'A', 'draft': draft_id}
@@ -115,11 +115,25 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         request({'op': 'workflowDraft', **scope, **staged, 'ik': draft_id + '-draft', 'parts': len(chunks)}, actor)
         for index, chunk in enumerate(chunks):
             request({'op': 'workflowPart', **staged, 'ik': f'{draft_id}-part-{index}', 'index': index, 'hex': chunk}, actor)
+        validation = request({'op': 'workflowDraftValidate', **staged}, actor, validation_status)
+        if validation_status == 200:
+            assert validation['revision'] == validation['checkpointRevision']
+            assert validation['draftRevision'] <= validation['revision']
+        if deploy_status is None:
+            return validation
         deploy_body = {'op': 'workflowDeploy', **staged, 'ik': draft_id + '-deploy'}
         result = request(deploy_body, actor, deploy_status)
         if deploy_status == 409 and result.get('diagnostic'):
             assert request(deploy_body, actor, deploy_status) == result
+        result['_draftValidation'] = validation
         return result
+
+    def assert_ready_or_inspector_unavailable(report):
+        codes = {item['code'] for item in report['diagnostics']}
+        if 'bpmn-validation-unavailable' in codes:
+            assert not report['ready'], report
+        else:
+            assert report['ready'] and not codes, report
 
     def rejected_binding(draft_id, change, diagnostic):
         invalid = json.loads(json.dumps(manifest))
@@ -129,6 +143,8 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         result = candidate(invalid, draft_id)
         assert result.get('outcome') == 'workflow-invalid', (draft_id, result)
         assert result.get('diagnostic') == diagnostic, (draft_id, result)
+        assert not result['_draftValidation']['ready'], result['_draftValidation']
+        assert diagnostic in {item['code'] for item in result['_draftValidation']['diagnostics']}, result
 
     manifest, xml, steps, transitions = package()
     graph = manifest['graph']
@@ -141,7 +157,8 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
                                {'id': 'delivery-date', 'name': 'Delivery date', 'class': 'order', 'type': 'date'},
                                {'id': 'risk', 'name': 'Risk', 'class': 'order', 'type': 'string'},
                                {'id': 'review-status', 'name': 'Review status', 'class': 'order', 'type': 'string'},
-                               {'id': 'decision-result', 'name': 'Decision result', 'class': 'order', 'type': 'string'}],
+                               {'id': 'decision-result', 'name': 'Decision result', 'class': 'order', 'type': 'string'},
+                               {'id': 'organization-name', 'name': 'Organization name', 'class': 'organization', 'type': 'string'}],
                 'relationships': [],
                 'rules': [{'id': 'supplier-is-organization', 'kind': 'subclass',
                            'child': 'order', 'parent': 'order'}]}
@@ -212,9 +229,30 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
            value={'tenant': 'A', 'roles': ['ontology-reader']})
     catalog_only = token('catalog-only')
     assert request(operation_listing, catalog_only)['operations'] == []
+    organization_name_operation = request({'op': 'workflowOperationRegister', 'tenant': 'A',
+        'operation': 'organization-name-source', 'version': 'v1', 'catalog': 'procurement',
+        'ontologyVersion': 'v1', 'property': 'organization-name', 'ik': 'organization-name-register'})
+    assert organization_name_operation.get('outcome') == 'applied', organization_name_operation
+    organization_name_row = next(item for item in request(operation_listing)['operations']
+                                if item['operation'] == 'organization-name-source')
+    assert organization_name_row['property'] == 'organization-name'
+    assert organization_name_row['inputClass'] == 'organization'
 
     rejected_binding('missing-version', lambda bindings: bindings['ontology'].update(version='missing'),
                      'ontology-version-missing')
+    malformed_bpmn = json.loads(json.dumps(manifest))
+    malformed_bpmn['source']['files']['approval.bpmn'] = base64.b64encode(b'<bpmn:definitions').decode()
+    malformed_report = candidate(malformed_bpmn, 'malformed-bpmn-draft', deploy_status=None)
+    malformed_codes = {item['code'] for item in malformed_report['diagnostics']}
+    if 'bpmn-validation-unavailable' in malformed_codes:
+        assert not malformed_report['ready'], malformed_report
+    else:
+        assert not malformed_report['ready'] and 'malformed-bpmn' in malformed_codes, malformed_report
+    wrong_property_type = json.loads(json.dumps(manifest))
+    wrong_property_type['bindings']['tasks'][0]['inputs']['orderTotal']['type'] = 'string'
+    wrong_type_report = candidate(wrong_property_type, 'property-type-mismatch-draft', deploy_status=None)
+    assert not wrong_type_report['ready'] and 'property-type-mismatch' in {
+        item['code'] for item in wrong_type_report['diagnostics']}, wrong_type_report
     rejected_binding('missing-task', lambda bindings: bindings['tasks'][0].update(element='unknown-task'),
                      'task-reference-unresolved')
     rejected_binding('missing-rule', lambda bindings: bindings['tasks'][0].update(rule='unknown-rule'),
@@ -243,11 +281,11 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     hidden = json.loads(json.dumps(manifest))
     hidden['graph']['id'] = 'HiddenCatalogWorkflow'
     hidden['graph']['version'] = 'v1'
-    hidden_status = candidate(hidden, 'hidden-catalog', colleague, 403)
+    hidden_status = candidate(hidden, 'hidden-catalog', colleague, 403, validation_status=403)
     assert hidden_status.get('outcome') == 'rejected: authorization denied', hidden_status
     hidden_invalid = json.loads(json.dumps(hidden))
     hidden_invalid['bindings']['ontology']['version'] = 'v2'
-    hidden_status = candidate(hidden_invalid, 'hidden-invalid-catalog', colleague, 403)
+    hidden_status = candidate(hidden_invalid, 'hidden-invalid-catalog', colleague, 403, validation_status=403)
     assert hidden_status.get('outcome') == 'rejected: authorization denied' and 'diagnostic' not in hidden_status, hidden_status
     scope = {'tenant': 'A', 'definition': graph['id'], 'version': graph['version']}
     read = {'op': 'workflowDefinition', **scope}
@@ -273,7 +311,30 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     for index in reversed(range(1, len(encoded_parts))):
         request({'op': 'workflowPart', **staged, 'ik': f'pkg-part-{index}', 'index': index, 'hex': encoded_parts[index]})
     request(read, status=404)
-    request(deploy, outside, 403)
+    validation = request({'op': 'workflowDraftValidate', **staged})
+    assert_ready_or_inspector_unavailable(validation)
+    assert validation['draftRevision'] > 0 and validation['revision'] == validation['checkpointRevision']
+    repeated_validation = request({'op': 'workflowDraftValidate', **staged})
+    assert repeated_validation['draftRevision'] == validation['draftRevision']
+    request(read, status=404)
+    # Authorization follows the current caller, not draft authorship.
+    submit('secIdentity', actor='root', subject='draft-reader',
+           value={'tenant': 'A', 'roles': ['writer', 'ontology-reader']})
+    draft_reader = token('draft-reader')
+    reader_validation = request({'op': 'workflowDraftValidate', **staged}, draft_reader)
+    assert_ready_or_inspector_unavailable(reader_validation)
+    request({'op': 'workflowDraftValidate', **staged}, colleague, 403)
+    submit('secPolicy', actor='root', key='draft-validation-mask-graph', value={
+        'effect': 'deny', 'action': 'read', 'subject': 'draft-reader',
+        'table': 'WorkflowDefinition', 'columns': ['graph']})
+    request({'op': 'workflowDraftValidate', **staged}, draft_reader, 404)
+    submit('secPolicy', actor='root', key='draft-validation-mask-graph', value=None)
+    request({'op': 'workflowDraftValidate', **staged}, outside, 403)
+    submit('secPolicy', actor='root', key='draft-validation-hidden', value={
+        'effect': 'deny', 'action': 'read', 'subject': 'alice',
+        'table': 'WorkflowDefinition', 'columns': '*'})
+    request({'op': 'workflowDraftValidate', **staged}, status=404)
+    submit('secPolicy', actor='root', key='draft-validation-hidden', value=None)
     elected = until(leader)
     remaining = next(i for i in range(3) if i not in (elected, lagging))
     commit = call(elected, 'status')['commit']
@@ -377,6 +438,29 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     rejected_operation = candidate(unregistered, 'unregistered-operation')
     assert rejected_operation.get('outcome') == 'workflow-invalid' and \
            rejected_operation.get('diagnostic') == 'binding-manifest-invalid', rejected_operation
+    class_mismatch = json.loads(json.dumps(decision_package))
+    class_mismatch['bindings']['tasks'][0]['inputs']['risk']['sourceOperation'] = {
+        'operation': 'organization-name-source', 'version': 'v1'}
+    class_mismatch_report = candidate(class_mismatch, 'operation-class-mismatch', deploy_status=None)
+    assert not class_mismatch_report['ready'] and 'operation-binding-mismatch' in {
+        item['code'] for item in class_mismatch_report['diagnostics']}, class_mismatch_report
+    stale_operation = json.loads(json.dumps(decision_package))
+    stale_pin = stale_operation['bindings']['tasks'][0]['inputs']['risk']['sourceOperation']
+    risk_operation = by_name['risk-source']
+    stale_pin.update({'registryRevision': risk_operation['revision'] + 1,
+                      'evaluator': risk_operation['evaluator'],
+                      'publicationRevision': risk_operation['publicationRevision'],
+                      'schemaRevision': risk_operation['schemaRevision']})
+    stale_report = candidate(stale_operation, 'stale-operation-pin', deploy_status=None)
+    assert not stale_report['ready'] and 'operation-registry-pin-stale' in {
+        item['code'] for item in stale_report['diagnostics']}, stale_report
+    submit('secPolicy', actor='root', key='draft-validation-operation-hidden', value={
+        'effect': 'deny', 'action': 'read', 'subject': 'alice',
+        'table': 'WorkflowOperation', 'columns': '*'})
+    hidden_operation = candidate(decision_package, 'hidden-operation-row', deploy_status=None)
+    assert not hidden_operation['ready'] and 'operation-reference-unavailable' in {
+        item['code'] for item in hidden_operation['diagnostics']}, hidden_operation
+    submit('secPolicy', actor='root', key='draft-validation-operation-hidden', value=None)
     wrong_operation_type = json.loads(json.dumps(decision_package))
     wrong_operation_type['bindings']['tasks'][0]['inputs']['risk'] = {
         'property': 'order-total', 'type': 'decimal'}
@@ -597,7 +681,8 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
 
     if editor_gateway:
         editor_gateway(alice, {'tenant': 'A', 'catalog': 'procurement', 'version': 'v1'},
-                       {'tenant': 'A', 'definition': graph['id'], 'version': graph['version']}, definition, outside)
+                       {'tenant': 'A', 'definition': graph['id'], 'version': graph['version']},
+                       definition, outside, 'large-approval')
     elected = until(leader)
     snapshot = call(elected, 'compact')['base']
     assert snapshot >= advanced['revision']

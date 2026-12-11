@@ -94,7 +94,7 @@ static J read(Db& db,const J& query,const Policy& policy,I revision,I checkpoint
  return {{"tenant",tenant},{"catalog",query.at("catalog")},{"ontologyVersion",query.at("ontologyVersion")},
          {"revision",revision},{"checkpointRevision",checkpoint},{"operations",std::move(operations)}};
 }
-static J resolve(Db& db,const J& raw,const J& ontology,I revision,const Policy* policy=nullptr){
+static J resolve(Db& db,const J& raw,const J& ontology,I revision,const Policy* policy,bool historical,bool* stale){
  const auto ref=reference(raw);
  J scope={{"tenant",ontology.at("tenant")},{"catalog",ontology.at("catalog")},
           {"ontologyVersion",ontology.at("version")},{"operation",ref.at("operation")},{"version",ref.at("version")}};
@@ -102,19 +102,22 @@ static J resolve(Db& db,const J& raw,const J& ontology,I revision,const Policy* 
  if(found.is_null()||found.value("kind",std::string())!="property"||
     found.at("tenant")!=scope.at("tenant")||found.at("catalog")!=scope.at("catalog")||
     found.at("ontologyVersion")!=scope.at("ontologyVersion"))return nullptr;
+ if(policy){
+  auto permitted=visible(*policy,found,historical);
+  if(permitted.is_null())return nullptr;
+ }
  if(ref.size()==6&&(ref.at("registryRevision")!=found.at("revision")||
     ref.at("evaluator")!=found.at("evaluator")||ref.at("publicationRevision")!=found.at("publicationRevision")||
-    ref.at("schemaRevision")!=found.at("schemaRevision")))return nullptr;
+    ref.at("schemaRevision")!=found.at("schemaRevision"))){
+  if(stale)*stale=true;
+  return nullptr;
+ }
  const auto pub=found.at("publicationRevision").get<I>(),schemaRev=found.at("schemaRevision").get<I>();
  const J pin={{"tenant",scope.at("tenant")},{"catalog",scope.at("catalog")},{"version",scope.at("ontologyVersion")}};
  const auto publication=native_ontology::record(db,native_ontology::versions,native_ontology::version_key(pin),pub);
  const auto schema=native_ontology::record(db,native_ontology_schema::adoptions,native_ontology::version_key(pin),schemaRev);
  if(publication.is_null()||schema.is_null()||publication.at("publicationRevision")!=pub||
     schema.at("publicationRevision")!=pub||schema.at("schemaRevision")!=schemaRev)return nullptr;
- if(policy){
-  auto permitted=visible(*policy,found);
-  if(permitted.is_null())return nullptr;
- }
  J result=found;
  result.erase("publisher");
  return result;

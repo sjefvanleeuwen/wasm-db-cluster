@@ -7,6 +7,9 @@
 #include <vector>
 #include "publication_bundle.hpp"
 #include "governance.hpp"
+#if defined(RAFTDB_BPMN_DOCUMENT)
+#include "bpmn_document.hpp"
+#endif
 #if defined(RAFTDB_BPMN_EXECUTION)
 #include "token_checkpoint.hpp"
 #endif
@@ -21,7 +24,7 @@ static bool mutation(const std::string&);
 static J mutation_body(J);
 static bool allowed(const Host&,const native_domain::Policy&);
 static int execute(Host&,const native_domain::Policy&);
-static J resolve(Db&,const J&,const J&,I,const native_domain::Policy*);
+static J resolve(Db&,const J&,const J&,I,const native_domain::Policy*,bool historical=true,bool* stale=nullptr);
 static J reference(const J&);
 static J pinned_reference(const J&);
 static J property_value(Db&,const native_domain::Policy&,const J&,const std::string&,I,I,J*);
@@ -483,6 +486,16 @@ static J mutation_body(Db& db,J input){
 }
 
 static void validate_lookup(const J& input){
+ if(input.at("op")=="workflowDraftValidate"){
+  require(input.is_object()&&(input.size()==3||input.size()==4),"Invalid workflow draft validation");
+  sec_name(input.at("tenant"));sec_name(input.at("draft"));
+  if(input.contains("revision")){
+   const auto& revision=input.at("revision");
+   require(revision.is_number_integer()&&revision.get<double>()>=0&&revision.get<double>()<=SAFE,
+           "Invalid workflow draft validation revision");
+  }
+  return;
+ }
  if(input.at("op")=="workflowMigrationPreview"){
   require(input.size()==9||input.size()==10,"Invalid workflow migration preview");
   if(input.contains("allowAdditiveFlows"))
@@ -640,7 +653,8 @@ static J task_action_options(Db& db,const J& state,const J& visible,const native
 struct BindingError {const char* category;};
 static void binding_require(bool valid,const char* category){if(!valid)throw BindingError{category};}
 
-static J ontology_bindings(Db& db,const J& raw,const J& graph,const J& draft,I revision){
+static J ontology_bindings(Db& db,const J& raw,const J& graph,const J& draft,I revision,
+                           const native_domain::Policy* operationPolicy=nullptr,bool historical=true){
  require(raw.is_object()&&raw.size()==2&&raw.at("ontology").is_object()&&raw.at("tasks").is_array(),
          "Invalid workflow ontology bindings");
  const auto& pin=raw.at("ontology");
@@ -699,8 +713,10 @@ static J ontology_bindings(Db& db,const J& raw,const J& graph,const J& draft,I r
     }
     if(has_source){
      binding_require(std::string(direction)=="inputs","operation-source-on-output");
-     auto operation=workflow_operation_registry::resolve(db,item.value().at("sourceOperation"),scope,revision,nullptr);
-     binding_require(!operation.is_null(),"operation-reference-unavailable");
+     bool stale=false;
+     auto operation=workflow_operation_registry::resolve(db,item.value().at("sourceOperation"),scope,revision,
+                                                           operationPolicy,historical,&stale);
+     binding_require(!operation.is_null(),stale?"operation-registry-pin-stale":"operation-reference-unavailable");
      binding_require(operation.at("property")==property&&operation.at("type")==type&&
                      operation.at("inputClass")==mapping.at("class"),"operation-binding-mismatch");
      mapping["sourceOperation"]=workflow_operation_registry::pinned_reference(operation);
@@ -755,7 +771,8 @@ static J ontology_bindings(Db& db,const J& raw,const J& graph,const J& draft,I r
  return canonical;
 }
 
-static J assembled(Db& db,const J& draft,I revision,J* bindingLookup=nullptr){
+static J assembled(Db& db,const J& draft,I revision,J* bindingLookup=nullptr,
+                    const native_domain::Policy* operationPolicy=nullptr,bool historical=true){
  const auto id=draft_id(draft);
  const int count=native_query::count(draft.at("parts"),1,bundle::max_parts);
  std::vector<std::string> chunks(count);
@@ -793,7 +810,7 @@ static J assembled(Db& db,const J& draft,I revision,J* bindingLookup=nullptr){
           graph.at("version")==draft.at("version"),"Workflow package does not match the draft");
   (void)workflow_replication::definition(db,graph.dump());
   if(package.contains("bindings"))
-   package["bindings"]=ontology_bindings(db,package.at("bindings"),graph,draft,revision);
+   package["bindings"]=ontology_bindings(db,package.at("bindings"),graph,draft,revision,operationPolicy,historical);
  }
  const auto& source=package.at("source");
  require(source.is_object()&&source.size()==2,"Invalid workflow source bundle");
@@ -820,12 +837,113 @@ static J assembled(Db& db,const J& draft,I revision,J* bindingLookup=nullptr){
     binding_require(program.has_element(element),"task-reference-unresolved");
     graph["steps"][element]=J::object();
    }
-   package["bindings"]=ontology_bindings(db,package.at("bindings"),graph,draft,revision);
+   package["bindings"]=ontology_bindings(db,package.at("bindings"),graph,draft,revision,operationPolicy,historical);
   }
   package["program"]={{"fingerprint",program.fingerprint()},{"sourceXml",program.source()}};
  }
 #endif
  return package;
+}
+
+static bool draft_definition_visible(const native_domain::Policy& policy,const J& scope,bool historical){
+ J projection=scope;
+ for(const char* field:{"graph","bundle","bindings"})
+  if(!projection.contains(field))projection[field]=nullptr;
+ const auto visible=policy.read("WorkflowDefinition",projection,historical);
+ for(const char* field:{"tenant","definition","version","graph","bundle","bindings"})
+  if(!visible.is_object()||!visible.contains(field))return false;
+ return true;
+}
+
+static J draft_validation(Db& db,const J& query,const native_domain::Policy& policy,
+                          I revision,I checkpoint,bool historical,bool* authorizationDenied=nullptr){
+ if(authorizationDenied)*authorizationDenied=false;
+ const auto tenant=query.at("tenant").get<std::string>();
+ if(!policy.tenant_is(tenant)){
+  if(authorizationDenied)*authorizationDenied=true;
+  return nullptr;
+ }
+ const auto draft=record(db,drafts,draft_id(query),revision);
+ if(draft.is_null())return nullptr;
+ const auto scope=definition_scope(draft);
+ if(!draft_definition_visible(policy,scope,historical))return nullptr;
+ J bindingLookup;
+ std::vector<J> diagnostics;
+ auto add=[&](const std::string& code,const std::string& message){
+  diagnostics.push_back({{"code",code},{"message",message}});
+ };
+ J package;
+ try{
+  package=assembled(db,draft,revision,&bindingLookup,&policy,historical);
+ }catch(const BindingError& error){
+  if(!bindingLookup.is_null()&&!native_ontology::allowed(policy,bindingLookup)){
+   if(authorizationDenied)*authorizationDenied=true;
+   return nullptr;
+  }
+  add(error.category,"Workflow draft binding validation failed");
+ }catch(const std::exception& error){
+  if(!bindingLookup.is_null()&&!native_ontology::allowed(policy,bindingLookup)){
+   if(authorizationDenied)*authorizationDenied=true;
+   return nullptr;
+  }
+  add("draft-package-invalid",error.what());
+ }
+ if(!bindingLookup.is_null()&&!native_ontology::allowed(policy,bindingLookup)){
+  if(authorizationDenied)*authorizationDenied=true;
+  return nullptr;
+ }
+ if(package.is_object()){
+  J inspected=scope;
+  inspected["graph"]=package.value("graph",J(nullptr));
+  inspected["bundle"]=package.value("source",J(nullptr));
+  inspected["bindings"]=package.value("bindings",J(nullptr));
+  if(!draft_definition_visible(policy,inspected,historical))return nullptr;
+ }
+ I draftRevision=0;
+ {
+  Statement stored(db.db,"SELECT tx_from FROM temporal_versions WHERE relation=? AND entity_key=? "
+                          "AND tx_from<=? AND (tx_to IS NULL OR tx_to>?) ORDER BY tx_from DESC LIMIT 1");
+  stored.text(1,drafts);stored.text(2,draft_id(query));stored.integer(3,revision);stored.integer(4,revision);
+  if(stored.row())draftRevision=stored.number(0);
+ }
+#if defined(RAFTDB_BPMN_DOCUMENT)
+ if(package.is_object()){
+  try{
+   std::map<std::string,std::string> sources;
+   const auto& source=package.at("source");
+   for(auto item=source.at("files").begin();item!=source.at("files").end();++item)
+    sources.emplace(item.key(),bundle::decode_base64(item.value().get<std::string>()));
+   const auto model=raftdb::workflow::xml::BpmnBundle::from_documents(
+     source.at("entry").get<std::string>(),draft.at("version").get<std::string>(),sources);
+   if(!package.contains("program")){
+    const auto deployment=model.deployment();
+    for(const auto& item:deployment.diagnostics)
+     diagnostics.push_back({{"code",item.code},{"file",item.element.file},{"element",item.element.id},
+                            {"type",item.element.type},{"message",item.reason}});
+    if(!deployment.definition)
+     add("bpmn-deployment-unavailable","The BPMN source cannot produce the package's event-graph profile");
+    else if(native_query::parse(raftdb::workflow::xml::json(*deployment.definition))!=package.at("graph"))
+     add("bpmn-graph-mismatch","The BPMN deployment graph does not match the staged graph");
+   }else{
+    const auto inspection=model.inspect();
+    for(const auto& item:inspection.diagnostics)
+     diagnostics.push_back({{"code",item.code},{"file",item.element.file},{"element",item.element.id},
+                            {"type",item.element.type},{"message",item.reason}});
+   }
+  }catch(const std::exception& error){
+   add("malformed-bpmn",error.what());
+  }
+ }
+#else
+ if(package.is_object())add("bpmn-validation-unavailable","This build does not include the BPMN document inspector");
+#endif
+ const bool ready=package.is_object()&&diagnostics.empty();
+ return {{"kind","workflow-draft-validation"},{"tenant",tenant},{"draft",query.at("draft")},
+         {"definition",scope.at("definition")},{"version",scope.at("version")},
+         {"revision",revision},{"checkpointRevision",checkpoint},{"draftRevision",draftRevision},
+         {"freshness",historical?"historical":revision<checkpoint?"stale":"current"},
+         {"ready",ready},{"diagnostics",std::move(diagnostics)},
+         {"sideEffects",{{"published",false},{"workflowRecordsWritten",false}}}};
 }
 
 static J case_state(Db& db,const J& body,I revision,I at){

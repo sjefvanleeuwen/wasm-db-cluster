@@ -182,6 +182,45 @@ BpmnBundle BpmnBundle::from_source(const std::string& source, std::string versio
  return result;
 }
 
+BpmnBundle BpmnBundle::from_documents(const std::string& entry, std::string version,
+                                      const std::map<std::string,std::string>& documents) {
+ if (documents.empty() || documents.size()>64 || !documents.count(entry))
+  throw std::invalid_argument("Invalid BPMN source bundle");
+ BpmnBundle result(entry,std::move(version));
+ for (const auto& source:documents) {
+  const auto path=fs::u8path(source.first).lexically_normal();
+  if (!inside(path) || path.generic_u8string()!=source.first)
+   throw std::invalid_argument("Invalid BPMN source path");
+  result.add_document(source.first,source.second);
+ }
+ for (auto& entry_file:result.files_) {
+  const auto& file=entry_file.first;
+  auto& current=entry_file.second;
+  auto* root=xmlDocGetRootElement(current.document.get());
+  for (auto* node=root->children; node; node=node->next) {
+   if (!semantic(node,"import")) continue;
+   const auto location=property(node,"location"), ns=property(node,"namespace");
+   if (property(node,"importType")!=model_namespace) {
+    result.import_diagnostics_.push_back({address(file,node),"unsupported-import-type",
+                                          "Only local BPMN model imports can be resolved"});
+    continue;
+   }
+   try {
+    const auto imported=import_path(file,location);
+    const auto found=result.files_.find(imported);
+    if (found==result.files_.end()) throw std::invalid_argument("Imported document is not in the source bundle");
+    if (ns.empty() || found->second.target_namespace!=ns)
+     throw std::invalid_argument("Declared import namespace does not match definitions targetNamespace");
+    if (std::find(current.imports.begin(),current.imports.end(),imported)==current.imports.end())
+     current.imports.push_back(imported);
+   } catch (const std::exception& e) {
+    result.import_diagnostics_.push_back({address(file,node),"unresolved-import",location+": "+e.what()});
+   }
+  }
+ }
+ return result;
+}
+
 BpmnBundle::File& BpmnBundle::add_document(const std::string& file, std::string xml) {
  if (files_.size()>=64) throw std::invalid_argument("BPMN bundle exceeds 64 documents");
  auto document=parse(xml);

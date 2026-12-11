@@ -73,6 +73,7 @@ Upload the JSON bytes in parts of up to 96 bytes. The entire package can use up 
 | `workflowPart` | Send `tenant`, `draft`, `index` and lowercase `hex`. Parts can arrive in any order. An identical part is safe to retry. |
 | `workflowDeploy` | Send `tenant` and `draft`. The owner's authorized command checks the assembled manifest, graph and source file envelope, then atomically publishes the version. An exact repeat returns its `publicationRevision`. A conflicting version is rejected. |
 | `workflowDefinition` | Send `tenant`, `definition` and `version`. Optional `revision` selects a published version at an earlier recording revision and applies history access. Current `WorkflowDefinition` read policy governs the returned graph, bundle, profile and provenance fields. |
+| `workflowDraftValidate` | Send `tenant`, `draft` and optional recording `revision`. Returns read-only BPMN and ontology-binding diagnostics at that authenticated revision fence; it never deploys the draft. |
 
 The native BPMN compiler checks executable document semantics before producing the graph. The replicated commit validates the uploaded graph and source manifest, preserving the compiler's input archive as supplied by the authorized publisher. Partial packages cannot start cases or appear as published definitions.
 
@@ -184,3 +185,12 @@ This is a read-only catalog query: it does not register operations or change bus
 ## Live workflow migration
 
 The bounded migration preview and reviewed apply path are described in [MIGRATION-PROPOSAL.md](MIGRATION-PROPOSAL.md). Proposals bind a migration ID, case checkpoint, exact source/target versions and step mapping. A different authorized reviewer must approve; the apply actor must be that reviewer. Apply rechecks the proposal, both current grants, compatibility and the live case checkpoint at the Raft commit fence, then commits one migration transition and audit receipt atomically. Retries return that receipt. The supported event-graph profile can preserve all existing mapped behavior and explicitly adopt reviewed new signal paths into a separate target-only branch. Token BPMN programs, relationship transformations, dynamic bindings and arbitrary ontology changes remain unsupported.
+
+
+## Authenticated workflow draft validation
+
+The authenticated `workflowDraftValidate` query inspects a staged package without publishing or changing workflow data. It returns the selected data `revision`, the Raft `checkpointRevision`, the stored `draftRevision`, a `ready` flag, and structured diagnostics. It reuses the workflow package, ontology-binding, operation-registry, and BPMN document inspection logic. For the event-graph package profile it also checks that the graph derived from the BPMN source matches the staged graph. In-memory local BPMN imports are resolved from the package's source files.
+
+The caller must match the tenant and pass the current `WorkflowDefinition` read policy for the staged definition. The pinned ontology must be readable by the current identity; registered `sourceOperation` bindings are resolved at the selected revision through the current `WorkflowOperation` row policy. A stale registry pin, missing ontology version, type/class mismatch, malformed XML, unresolved BPMN reference, or graph mismatch makes `ready` false. Hidden draft or operation rows are not disclosed.
+
+Validation does not deploy, register operations, or write workflow records. Like other authenticated reads, it uses a quorum read fence; therefore the Raft checkpoint can advance while `draftRevision` and application data remain unchanged. The workflow editor HTTPS gateway forwards the operation for the Syntriq designer adapter. Builds that do not link the BPMN document inspector return the `bpmn-validation-unavailable` diagnostic and keep `ready` false rather than treating an unchecked draft as valid.
