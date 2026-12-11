@@ -424,6 +424,52 @@ def expand_qname(document, value):
     return namespaces.get(prefix, ''), name
 
 
+def check_intermediate_message_throw(mapper, fixture, work):
+    model = (fixture / 'intake.bpmn').read_text(encoding='utf-8')
+    first = model.index('<bpmn:sendTask id="complete"')
+    last = model.index('</bpmn:sendTask>', first) + len('</bpmn:sendTask>')
+    throwing = '''<bpmn:intermediateThrowEvent id="complete">
+      <bpmn:dataInput id="completePayload" itemSubjectRef="tns:PayloadItem"/>
+      <bpmn:dataInputAssociation><bpmn:sourceRef>localPayload</bpmn:sourceRef><bpmn:targetRef>completePayload</bpmn:targetRef></bpmn:dataInputAssociation>
+      <bpmn:inputSet><bpmn:dataInputRefs>completePayload</bpmn:dataInputRefs></bpmn:inputSet>
+      <bpmn:messageEventDefinition id="normalFlowMessage" messageRef="tns:IntakeMessage">
+        <bpmn:operationRef>tns:finishOperation</bpmn:operationRef>
+      </bpmn:messageEventDefinition>
+    </bpmn:intermediateThrowEvent>'''
+    variant = model[:first] + throwing + model[last:]
+    directory = work / 'intermediate-message-throw'
+    directory.mkdir()
+    shutil.copyfile(fixture / 'contract.wsdl', directory / 'contract.wsdl')
+    source = directory / 'intake.bpmn'
+    source.write_text(variant, encoding='utf-8')
+    mapped = convert(mapper, source)
+    root = ET.fromstring(mapped)
+    invoke = root.find(f'.//{BPEL}invoke[@name="complete"]')
+    assert invoke is not None
+    assert invoke.attrib == {'name': 'complete', 'partnerLink': 'Audit_AuditPortType',
+                             'portType': 'ns1:AuditPortType', 'operation': 'finish', 'inputVariable': 'complete_message'}
+    assignments = root.findall(f'.//{BPEL}assign')
+    assert any(copy.find(f'{BPEL}from').get('variable') == 'ReceivedPayload' and
+               copy.find(f'{BPEL}to').attrib == {'variable': 'complete_message', 'part': 'payload'}
+               for assign in assignments for copy in assign.findall(f'{BPEL}copy'))
+    reject_models(mapper, directory, [
+        (variant.replace('id="normalFlowMessage" messageRef="tns:IntakeMessage"', 'id="normalFlowMessage"'),
+         'Expected an XML qualified name'),
+        (variant.replace('<bpmn:operationRef>tns:finishOperation</bpmn:operationRef>',
+                         '<bpmn:operationRef>tns:missing</bpmn:operationRef>'), 'Unresolved operation'),
+        (variant.replace('<bpmn:messageFlow id="finishMessage" sourceRef="tns:complete" targetRef="tns:Audit"',
+                         '<bpmn:messageFlow id="finishMessage" sourceRef="tns:complete" targetRef="tns:Customer"'),
+         'participant must declare the operation interface'),
+        (variant.replace('<bpmn:sourceRef>localPayload</bpmn:sourceRef><bpmn:targetRef>completePayload',
+                         '<bpmn:sourceRef>unknownPayload</bpmn:sourceRef><bpmn:targetRef>completePayload'),
+         'Unresolved whole-message data object'),
+    ])
+    artifact = directory / 'intake.bpel'
+    artifact.write_bytes(mapped)
+    print('PASS: normal-flow Message Intermediate Throw maps to a typed one-way BPEL invoke')
+    return source, artifact
+
+
 def check_error_end(mapper, fixture, work):
     model = (fixture / 'intake.bpmn').read_text(encoding='utf-8')
     first = model.index('<bpmn:sendTask id="complete"')
@@ -1304,6 +1350,7 @@ def main():
         timer_source, timer_output = check_timers(args.mapper, args.fixture, work)
         service_source, service_output = check_service(args.mapper, args.fixture, work)
         message_end_source, message_end_output = check_message_end(args.mapper, args.fixture, work)
+        throw_source, throw_output = check_intermediate_message_throw(args.mapper, args.fixture, work)
         error_end_source, error_end_output = check_error_end(args.mapper, args.fixture, work)
         typed_error_source, typed_error_output = check_typed_error_end(args.mapper, error_end_source, args.fixture, work)
         fault_observer_output = fault_observer(typed_error_output, work) if args.schema or args.ode else None
@@ -1320,6 +1367,7 @@ def main():
             validate_schema(timer_source, args.bpmn_schema)
             validate_schema(service_source, args.bpmn_schema)
             validate_schema(message_end_source, args.bpmn_schema)
+            validate_schema(throw_source, args.bpmn_schema)
             validate_schema(error_end_source, args.bpmn_schema)
             validate_schema(typed_error_source, args.bpmn_schema)
             validate_schema(terminate_source, args.bpmn_schema)
@@ -1338,6 +1386,7 @@ def main():
             validate_schema(timer_output, local)
             validate_schema(service_output, local)
             validate_schema(message_end_output, local)
+            validate_schema(throw_output, local)
             validate_schema(error_end_output, local)
             validate_schema(typed_error_output, local)
             validate_schema(fault_observer_output, local)
@@ -1382,6 +1431,9 @@ def main():
                 (SAMPLE, ['sendWest', 'sendEast', 'enrich', 'finish'], ['west', 'east', 'enrich']),
             ], service=True)
             verify_ode(args.ode, args.catalina_home, args.fixture, message_end_output, work / 'terminal-message', [
+                (SAMPLE, ['sendWest', 'sendEast', 'finish'], ['west', 'east']),
+            ])
+            verify_ode(args.ode, args.catalina_home, args.fixture, throw_output, work / 'intermediate-message-throw', [
                 (SAMPLE, ['sendWest', 'sendEast', 'finish'], ['west', 'east']),
             ])
             verify_ode(args.ode, args.catalina_home, args.fixture, correlated_output, work / 'correlated-receive', [], bindings=bindings)

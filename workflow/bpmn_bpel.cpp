@@ -248,7 +248,7 @@ class Translator {
     if(none)++none_ends;
    }
    else if(!is(element,"task")&&!is(element,"sendTask")&&!is(element,"receiveTask")&&!is(element,"serviceTask")&&
-           !is(element,"intermediateCatchEvent")&&!gateway(element))
+           !is(element,"intermediateCatchEvent")&&!is(element,"intermediateThrowEvent")&&!gateway(element))
     unsupported(element,"Flow node is outside this BPEL profile");
    if(!graph_.emplace(id,Node{element,{},{}}).second)unsupported(element,"Duplicate flow node");
   }
@@ -706,6 +706,10 @@ class Translator {
    emit_message(node,parent,receive_event(node),true);
   }else if(is(node,"endEvent")&&one(node,model,"messageEventDefinition",false)){
    element_kinds(node,model,{"documentation","incoming","messageEventDefinition",
+                              "dataInput","dataInputAssociation","inputSet"});
+   emit_message(node,parent,one(node,model,"messageEventDefinition"),false);
+  }else if(is(node,"intermediateThrowEvent")&&one(node,model,"messageEventDefinition",false)){
+   element_kinds(node,model,{"documentation","incoming","outgoing","messageEventDefinition",
                               "dataInput","dataInputAssociation","inputSet"});
    emit_message(node,parent,one(node,model,"messageEventDefinition"),false);
   }else if(auto* error=is(node,"endEvent")?one(node,model,"errorEventDefinition",false):nullptr){

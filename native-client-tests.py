@@ -82,11 +82,20 @@ with tempfile.TemporaryDirectory() as d:
         for i in range(3):start(i)
         l=until(leader);seq=0
         def submit(op,**kw):
-            global seq
+            global seq,l
             seq+=1
-            r=call(l,'submit '+str(seq)+' '+json.dumps({'op':op,'ts':1000+seq,**kw},separators=(',',':')))
-            assert r=={'accepted':seq},r
-            receipt=until(lambda:call(l,f'receipt {seq}'));assert receipt['outcome']=='applied',receipt
+            request='submit '+str(seq)+' '+json.dumps({'op':op,'ts':1000+seq,**kw},separators=(',',':'))
+            last=None
+            for _ in range(10):
+                l=until(leader)
+                last=call(l,request)
+                if last=={'accepted':seq}:break
+                if last!={'error':'Not leader'}:assert last=={'accepted':seq},last
+                time.sleep(.05)
+            else:
+                raise AssertionError(f'leader changed during write sequence {seq}: {last!r}')
+            accepted_leader=l
+            receipt=until(lambda:call(accepted_leader,f'receipt {seq}'));assert receipt['outcome']=='applied',receipt
             return receipt['revision']
         submit('secBootstrap',subject='root',tenant='A')
         submit('secIdentity',actor='root',subject='alice',value={'tenant':'A','roles':['writer']})

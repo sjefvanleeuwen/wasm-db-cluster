@@ -1442,7 +1442,14 @@ static void command_line(const std::string& line){
  try{
   std::istringstream input(line);std::string op;input>>op;
   if(op=="status"){
-   std::cout<<"{\"id\":"<<node->id<<",\"role\":"<<get(1,0)<<",\"term\":"<<get(2,0)<<",\"last\":"<<get(4,0)<<",\"commit\":"<<get(5,0)<<",\"applied\":"<<get(6,0)<<",\"base\":"<<get(16,0)<<",\"snapshotBytes\":"<<host_snapshot_size()<<",\"transport\":"<<quote(node->transport_name())<<",\"tlsReceived\":"<<node->tls_received()<<",\"tlsRejected\":"<<node->tls_rejected()<<",\"tlsDropped\":"<<node->tls_dropped()<<",\"revision\":"<<node->db.scalar("SELECT COALESCE(MAX(tx),0) FROM temporal_transactions")<<"}\n";
+   std::cout<<"{\"id\":"<<node->id<<",\"role\":"<<get(1,0)<<",\"term\":"<<get(2,0)<<",\"last\":"<<get(4,0)<<",\"commit\":"<<get(5,0)<<",\"applied\":"<<get(6,0)<<",\"base\":"<<get(16,0)<<",\"snapshotBytes\":"<<host_snapshot_size()
+            <<",\"snapshotReceive\":{\"sender\":"<<node->stage.sender<<",\"term\":"<<node->stage.leaderTerm<<",\"index\":"<<node->stage.index<<",\"bytes\":"<<node->stage.bytes.size()<<",\"total\":"<<node->stage.total<<"}"
+            <<",\"transport\":"<<quote(node->transport_name())<<",\"tlsReceived\":"<<node->tls_received()<<",\"tlsRejected\":"<<node->tls_rejected()<<",\"tlsDropped\":"<<node->tls_dropped()<<",\"revision\":"<<node->db.scalar("SELECT COALESCE(MAX(tx),0) FROM temporal_transactions")<<",\"peers\":[";
+   for(int peer=0;peer<node->n;++peer){
+    if(peer)std::cout<<",";
+    std::cout<<"{\"id\":"<<peer<<",\"next\":"<<get(15,peer)<<",\"match\":"<<get(14,peer)<<",\"snapshotOffset\":"<<get(30,peer)<<"}";
+   }
+   std::cout<<"]}\n";
   }
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
   else if(op=="membership"){
