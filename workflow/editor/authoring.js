@@ -2,7 +2,7 @@
 
 const BpmnEditorAuthoring = (() => {
   const { MODEL, BPMNDI, DI, DC, XSI, attribute, bounds, child, children, create, parse, resolve, resolveImported,
-    reindex, setNumbers, isDataAssociation, routeEndpoints } = BpmnEditorDocument;
+    reindex, setNumbers, isDataAssociation, routeEndpoints, importPath } = BpmnEditorDocument;
   const choreography = BpmnEditorChoreography;
   const types = {
     startEvent: ['Start event', 36, 36],
@@ -1363,6 +1363,39 @@ const BpmnEditorAuthoring = (() => {
     return rootNodes(document, 'dataStore');
   }
 
+  function dataStoreChoices(document, documents, scope) {
+    const choices = dataStores(document).map(node => {
+      const id = indexId(node);
+      return { node, value: id, label: `${attribute(node, 'name') || id} (${id})` };
+    });
+    const root = document.xml.documentElement;
+    for (const item of children(root, MODEL, 'import')) {
+      const namespace = attribute(item, 'namespace');
+      if (attribute(item, 'importType') !== MODEL || !namespace) continue;
+      let foreign;
+      try { foreign = documents.get(importPath(document.path, attribute(item, 'location'))); }
+      catch (error) { if (error instanceof URIError) continue; throw error; }
+      if (foreign?.kind !== 'bpmn' || attribute(foreign.xml.documentElement, 'targetNamespace') !== namespace) continue;
+      const prefix = (scope ?? root).lookupPrefix(namespace);
+      if (!prefix) continue;
+      for (const node of dataStores(foreign)) {
+        const id = indexId(node);
+        const value = `${prefix}:${id}`;
+        if (resolveImported(document, documents, scope ?? root, value) !== node || choices.some(choice => choice.value === value)) continue;
+        choices.push({ node, value, label: `${attribute(node, 'name') || id} (${value})` });
+      }
+    }
+    return choices;
+  }
+
+  function verifyDataStore(document, documents, reference, value) {
+    if (!value || value === '?new') return value;
+    const local = document.index.get(value);
+    if (local?.localName === 'dataStore') return value;
+    if (resolveImported(document, documents, reference, value)?.localName === 'dataStore') return value;
+    throw new Error('Choose a data store declared in this BPMN document or an explicitly imported BPMN document.');
+  }
+
   function setDataStore(document, reference, value, name) {
     if (value === '?new') value = indexId(addModel(document, document.xml.documentElement, 'dataStore', { name }));
     if (value) reference.setAttribute('dataStoreRef', value);
@@ -1495,5 +1528,6 @@ const BpmnEditorAuthoring = (() => {
       choreography.applyCall(entry, roster, values, target, { addModel, addDi });
       setCallExpansion(entry, oldTarget, oldReference, target, values, diagramIndex, entries);
     },
-    makeId, isSubProcess, isEventSubProcess, setSubProcessExpanded, laneChoices, selectedLanes, laneBoundsFor, setLaneMembership };
+    makeId, isSubProcess, isEventSubProcess, setSubProcessExpanded, laneChoices, selectedLanes, laneBoundsFor, setLaneMembership,
+    dataStoreChoices, verifyDataStore };
 })();

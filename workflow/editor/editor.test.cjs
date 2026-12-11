@@ -1873,6 +1873,69 @@ test('exchange nested lane membership and sequence flows crossing lanes', async 
   assert.equal(await page.locator('[data-bpmn-id="lane_2"] .label').textContent(), 'Intake');
 });
 
+test('resolve and preserve an imported data store QName through folder editing', async t => {
+  const page = await openEditor(t, true);
+  const fixture = path.join(__dirname, 'fixtures', 'imported-store');
+  await page.locator('#open-folder').setInputFiles(fixture);
+  await page.locator('#document').selectOption('process.bpmn');
+  const reference = page.locator('[data-bpmn-id="Reference_Ledger"]');
+  await reference.press('Enter');
+  const store = page.locator('[name="store"]');
+  assert.equal(await store.inputValue(), 'ledger:SharedLedger');
+  assert.ok((await store.locator('option').allTextContents()).includes('Shared ledger (ledger:SharedLedger)'));
+
+  await store.evaluate(element => { element.add(new Option('Unknown store', 'missing:UnknownStore')); element.value = 'missing:UnknownStore'; });
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('status').filter({ hasText: 'explicitly imported BPMN document' }).waitFor();
+  await store.selectOption('ledger:SharedLedger');
+  await page.locator('[name="label"]').fill('Shared ledger reference');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('status').filter({ hasText: 'Edited process.bpmn.' }).waitFor();
+
+  await page.getByRole('button', { name: 'Export folder' }).click();
+  await page.getByRole('status').filter({ hasText: 'Exported 2 BPMN documents.' }).waitFor();
+  const exported = await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const read = async (directory, name) => (await (await directory.getFileHandle(name)).getFile()).text();
+    return { process: await read(root, 'process.bpmn'), ledger: await read(await root.getDirectoryHandle('library'), 'ledger.bpmn') };
+  });
+  assert.match(exported.process, /dataStoreRef="ledger:SharedLedger"/);
+  assert.match(exported.process, /name="Shared ledger reference"/);
+  assert.match(exported.ledger, /<bpmn:dataStore[^>]*id="SharedLedger"[^>]*name="Shared ledger"/);
+
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent`);
+  const evidence = await independent.evaluate(async xml => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      const { warnings } = await viewer.importXML(xml);
+      const element = viewer.get('elementRegistry').get('Reference_Ledger');
+      const result = await viewer.saveXML();
+      return {
+        warnings: warnings.map(warning => warning.message),
+        type: element.businessObject.$type,
+        bounds: [element.x, element.y, element.width, element.height],
+        exportedShape: /bpmnElement="Reference_Ledger"/.test(result.xml),
+        exportedBounds: /x="220" y="90" width="62" height="54"/.test(result.xml)
+      };
+    } finally { viewer.destroy(); }
+  }, exported.process);
+  assert.equal(evidence.type, 'bpmn:DataStoreReference');
+  assert.deepEqual(evidence.bounds, [220, 90, 62, 54]);
+  assert.equal(evidence.exportedShape, true);
+  assert.equal(evidence.exportedBounds, true);
+
+  const reopened = await page.context().newPage();
+  await reopened.goto(`${origin}/editor.html`);
+  await reopened.locator('#open-file').setInputFiles({
+    name: 'process.bpmn', mimeType: 'application/xml', buffer: Buffer.from(exported.process)
+  });
+  await reopened.locator('[data-bpmn-id="Reference_Ledger"]').waitFor();
+  await reopened.locator('[data-bpmn-id="Reference_Ledger"]').press('Enter');
+  assert.equal(await reopened.locator('[name="store"]').inputValue(), 'ledger:SharedLedger');
+  assert.equal(await reopened.locator('[name="label"]').inputValue(), 'Shared ledger reference');
+});
+
 test('exchange data associations with explicit activity input and output structures', async t => {
   const page = await openEditor(t);
   await page.getByRole('button', { name: 'Create BPMN' }).click();

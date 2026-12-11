@@ -23,6 +23,8 @@ Select an embedded Sub-Process and use **Show contents in this diagram** to move
 
 Set a pool or lane's orientation in **Properties**. New lanes inherit their containing pool's orientation. Assign an existing flow node to a different lane using **Lane membership**. The same panel controls the optional exclusive gateway marker.
 
+A Data Store Reference can select a store declared in the current BPMN file or a uniquely resolved DataStore in an explicitly imported BPMN file. The editor retains the imported QName through folder export.
+
 The Analytic palette adds send and receive tasks, inclusive and event-based gateways, event triggers, boundary attachments, groups, loop markers, and conditional and default gateway flows. To add a boundary event, choose its type and select an activity under **Attach to**. Select a message flow to create or link its named message definition. Selected diagram elements can carry BPMN documentation. These controls author model data and notation. [Analytic modeling coverage](MODELING-COVERAGE.md#w84-analytic-modeling)
 
 For transaction cancellation, add a **Cancel end event** inside a **Transaction subprocess**. Add a **Boundary cancel event** and select that transaction under **Attach to**. Connect the cancellation path from the boundary event and the normal completion path from the transaction. [BPMN transaction subprocesses](https://www.omg.org/spec/BPMN/2.0.2/PDF#page=208)

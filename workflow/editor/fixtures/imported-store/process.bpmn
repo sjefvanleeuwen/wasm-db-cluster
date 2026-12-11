@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  id="Definitions_StoreConsumer" targetNamespace="urn:raftdb:fixture:store-consumer">
+  <bpmn:import namespace="urn:raftdb:fixture:ledger" location="library/ledger.bpmn" importType="http://www.omg.org/spec/BPMN/20100524/MODEL"/>
+  <bpmn:process id="Process_StoreConsumer" isExecutable="false">
+    <bpmn:startEvent id="Start_StoreConsumer"/>
+    <bpmn:dataStoreReference xmlns:ledger="urn:raftdb:fixture:ledger" id="Reference_Ledger" name="Ledger reference" dataStoreRef="ledger:SharedLedger"/>
+    <bpmn:endEvent id="End_StoreConsumer"/>
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="Diagram_StoreConsumer">
+    <bpmndi:BPMNPlane id="Plane_StoreConsumer" bpmnElement="Process_StoreConsumer">
+      <bpmndi:BPMNShape id="Shape_Start_StoreConsumer" bpmnElement="Start_StoreConsumer"><dc:Bounds x="100" y="100" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Reference_Ledger" bpmnElement="Reference_Ledger"><dc:Bounds x="220" y="90" width="62" height="54"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_End_StoreConsumer" bpmnElement="End_StoreConsumer"><dc:Bounds x="360" y="100" width="36" height="36"/></bpmndi:BPMNShape>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

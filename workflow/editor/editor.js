@@ -642,10 +642,7 @@
       control('store-link').hidden = !store;
       if (store) {
         const currentRef = documentModel.attribute(entry.model, 'dataStoreRef');
-        const choices = authoring.dataStores(current).map(node => {
-          const id = documentModel.attribute(node, 'id');
-          return option(id, `${documentModel.attribute(node, 'name') || id} (${id})`);
-        });
+        const choices = authoring.dataStoreChoices(current, documents, entry.model).map(choice => option(choice.value, choice.label));
         if (currentRef && !choices.some(choice => choice.value === currentRef)) choices.push(option(currentRef, currentRef));
         field('store').replaceChildren(option('', 'Unlinked data store'), option('?new', 'Create a data store'), ...choices);
         field('store').value = currentRef;
@@ -1718,7 +1715,7 @@
           object.setAttribute('name', field('object-name').value);
       }
       if (entry.model.localName === 'dataStoreReference') authoring.setDataStore(current, entry.model,
-        field('store').value, field('label').value);
+        authoring.verifyDataStore(current, documents, entry.model, field('store').value), field('label').value);
       if (entry.model.localName === 'messageFlow') authoring.setMessage(current, entry.model,
         field('message').value, field('message-name').value);
       if (entry.model.localName === 'association') {
