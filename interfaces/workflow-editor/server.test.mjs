@@ -43,6 +43,12 @@ test('serves same-origin editor assets and proxies only authenticated read/publi
   });
   assert.equal(allowed.status, 200);
   assert.deepEqual(await allowed.json(), { outcome: 'applied', op: 'ontologyGet' });
+  const operations = await fetch(`${base}/v1/execute`, {
+    method: 'POST', headers: { origin: base, authorization: 'Bearer transient-token', 'content-type': 'application/json' },
+    body: JSON.stringify({ op: 'workflowOperations', tenant: 'A', catalog: 'procurement', ontologyVersion: 'v1' })
+  });
+  assert.equal(operations.status, 200);
+  assert.deepEqual(await operations.json(), { outcome: 'applied', op: 'workflowOperations' });
   const denied = await fetch(`${base}/v1/execute`, {
     method: 'POST', headers: { origin: base, authorization: 'Bearer transient-token', 'content-type': 'application/json' },
     body: JSON.stringify({ op: 'arbitraryAdminOperation' })
@@ -59,11 +65,13 @@ test('serves same-origin editor assets and proxies only authenticated read/publi
   });
   assert.equal(publish.status, 200);
   assert.deepEqual(await publish.json(), { publication: { publicationRevision: 9 } });
-  assert.equal(seen.length, 2);
+  assert.equal(seen.length, 3);
   assert.equal(seen[0].authorization, 'Bearer transient-token');
   assert.equal(seen[0].command.op, 'ontologyGet');
-  assert.equal(seen[1].authorization, 'Bearer transient-publish');
-  assert.equal(seen[1].publish, true);
+  assert.equal(seen[1].authorization, 'Bearer transient-token');
+  assert.equal(seen[1].command.op, 'workflowOperations');
+  assert.equal(seen[2].authorization, 'Bearer transient-publish');
+  assert.equal(seen[2].publish, true);
 });
 
 test('rejects non-HTTPS and credential-bearing upstream origins', () => {
