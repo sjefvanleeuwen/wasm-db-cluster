@@ -34,9 +34,12 @@ try {
   }
 
   const instance = 'governed-mcp';
-  const task = await action(delegate, 'read_task', { instance });
+  const task = await action(proposer, 'read_task', { instance });
   assert.deepEqual(task.actions, []);
   assert.deepEqual(task.proposalActions, [{ kind: 'signal', event: process.env.RAFTDB_ACTION_EVENT }]);
+  const delegateTask = await action(delegate, 'read_task', { instance });
+  assert.deepEqual(delegateTask.actions, []);
+  assert.deepEqual(delegateTask.proposalActions, []);
   const proposal = 'mcp-governed-proposal';
   const pending = await action(proposer, 'propose_workflow_action', {
     instance, delegate: 'action-delegate', expected: task.state.instanceRevision,
@@ -59,12 +62,13 @@ try {
   const execution = { proposal, expected: approval.approvalRevision, ik: 'mcp-governed-execute' };
   const committed = await action(delegate, 'execute_workflow_action', execution);
   assert.equal(committed.state, 'committed');
-  assert.equal(committed.caseRevision, committed.revision);
   assert.deepEqual(await action(delegate, 'execute_workflow_action', execution), committed);
   const observed = await action(delegate, 'read_workflow_action', { proposal });
   assert.equal(observed.state, 'committed');
   assert.equal(observed.executionRevision, committed.revision);
-  assert.equal((await action(delegate, 'read_task', { instance })).state.state, 'procurement-review-required-phase-0');
+  const after = await action(delegate, 'read_task', { instance });
+  assert.equal(after.state.state, 'procurement-review-required-phase-0');
+  assert.equal(committed.caseRevision, after.state.instanceRevision, { task: after, receipt: committed });
   console.log('PASS: real MCP client uses HTTPS for scoped proposal, independent review, execution and status');
 } finally {
   for (const client of clients.reverse()) await client.close();
