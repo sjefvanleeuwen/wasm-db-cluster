@@ -218,7 +218,16 @@ for (const scenario of scenarios) {
     let count = 0;
     for await (const step of native(scenario)) {
       const timerNodes = new Set(step.work.filter(({ due }) => due !== undefined).map(({ element }) => element));
-      const eventTypes = scenario.model === 'standard-loop' ? new Set(['activity.wait','activity.end']) : monitored;
+      const eventTypes = scenario.model === 'standard-loop' ? new Set(['activity.wait','activity.end'])
+        : scenario.model === 'multi-instance-sequential' ? new Set([...monitored].filter(type => type !== 'activity.wait' && type !== 'activity.end'))
+        : monitored;
+      if (scenario.model === 'multi-instance-sequential') {
+        const taskLifecycle = step.trace.filter(({ type, element }) =>
+          (type === 'activity.wait' || type === 'activity.end') && element === 'review').map(({ type }) => type).sort();
+        const expectedLifecycle = count === 0 ? ['activity.wait']
+          : count < scenario.actions.length ? ['activity.end', 'activity.wait'] : ['activity.end'];
+        assert.deepEqual(taskLifecycle, expectedLifecycle, `native MI lifecycle at marking ${count}`);
+      }
       assert.deepEqual({
         events: step.trace.filter(({ type, element }) => eventTypes.has(type) &&
           (type !== 'activity.wait' || !timerNodes.has(element))).map(({ type, element }) => [type, element]).sort(),
