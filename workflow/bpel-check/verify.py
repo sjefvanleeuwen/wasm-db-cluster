@@ -198,8 +198,6 @@ def check_standard_loop(mapper, fixture, work):
     artifact.write_bytes(mapped)
 
     invalid = [
-        (model.replace('testBefore="true"', 'testBefore="false"'),
-         'Post-test standard loops with loopMaximum are not supported by this profile'),
         (model.replace(' loopMaximum="3"', ''), 'loopMaximum'),
         (model.replace('loopMaximum="3"', 'loopMaximum="1001"'), 'loopMaximum'),
         (model.replace('<bpmn:loopCondition xsi:type="bpmn:tFormalExpression" language="http://www.w3.org/1999/XPath">getDataObject(\'Received Payload\') = \'north &amp; west &lt;A17&gt;\'</bpmn:loopCondition>', ''), 'Expected one loopCondition'),
@@ -230,11 +228,11 @@ def check_standard_loop(mapper, fixture, work):
     post_artifact.write_bytes(post_mapped)
     reject_models(mapper, post_directory, [
         (post_model.replace('<bpmn:standardLoopCharacteristics>',
-                            '<bpmn:standardLoopCharacteristics loopMaximum="3">'),
-         'Post-test standard loops with loopMaximum are not supported by this profile'),
+                            '<bpmn:standardLoopCharacteristics loopMaximum="0">'),
+         'A post-test standard loop maximum must be from 1 through 1000'),
         (post_model.replace('<bpmn:standardLoopCharacteristics>',
                             '<bpmn:standardLoopCharacteristics loopMaximum="">'),
-         'Post-test standard loops with loopMaximum are not supported by this profile'),
+         'Expected a non-negative literal loopMaximum no greater than 1000'),
         (post_model.replace('<bpmn:standardLoopCharacteristics>',
                             '<bpmn:standardLoopCharacteristics testBefore="bogus">'),
          'Expected testBefore to be true or false'),
@@ -242,8 +240,28 @@ def check_standard_loop(mapper, fixture, work):
                             '<bpmn:standardLoopCharacteristics testBefore="">'),
          'Expected testBefore to be true or false'),
     ])
-    print('PASS: BPMN post-test standard loop maps to BPEL repeatUntil with an end-tested XPath condition')
-    return source, artifact, post_source, post_artifact
+
+    limited_model = post_model.replace('<bpmn:standardLoopCharacteristics>',
+                                       '<bpmn:standardLoopCharacteristics loopMaximum="2">')
+    limited_directory = work / 'post-test-standard-loop-limited'
+    limited_directory.mkdir()
+    post_source = limited_directory / 'intake.bpmn'
+    post_source.write_text(limited_model, encoding='utf-8')
+    (limited_directory / 'contract.wsdl').write_text(contract, encoding='utf-8')
+    limited_mapped = convert(mapper, post_source)
+    limited_process = ET.fromstring(limited_mapped)
+    limited_repeat = limited_process.find(f'.//{BPEL}repeatUntil')
+    assert limited_repeat is not None
+    assert [child.tag for child in list(limited_repeat)] == [BPEL + 'sequence', BPEL + 'condition']
+    assert limited_repeat.findtext(BPEL + 'condition') == (
+        "not ($ReceivedPayload = 'north & west <A17>') or $finalizeLoopCounter >= 2")
+    assert limited_repeat.find(f'{BPEL}sequence/{BPEL}invoke').get('name') == 'finalize'
+    assert limited_repeat.find(f'{BPEL}sequence/{BPEL}assign/{BPEL}copy/{BPEL}from').text == '$finalizeLoopCounter + 1'
+    assert limited_process.find(f'{BPEL}variables/{BPEL}variable[@name="finalizeLoopCounter"]') is not None
+    limited_artifact = limited_directory / 'intake.bpel'
+    limited_artifact.write_bytes(limited_mapped)
+    print('PASS: BPMN post-test standard loop maps to a capped BPEL repeatUntil with initialized counter')
+    return source, artifact, post_source, limited_artifact
 
 
 def check_timers(mapper, fixture, work):
