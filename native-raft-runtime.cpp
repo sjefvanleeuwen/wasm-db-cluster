@@ -1114,7 +1114,7 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
 #endif
   if(op=="workflowActionGet"){
    b=workflow_actions::lookup_body(b);reading=true;cmd["op"]="secFence";
-  }else if(op=="workflowState"||op=="workflowTask"||op=="workflowDefinition"||op=="workflowDecisionExplain"||op=="workflowDecisionPreview"){
+  }else if(op=="workflowState"||op=="workflowTask"||op=="workflowDefinition"||op=="workflowDecisionExplain"||op=="workflowDecisionPreview"||op=="workflowMigrationPreview"){
    secured_workflow::validate_lookup(b);reading=true;cmd["op"]="secFence";
   }else if(reading){
    cmd["op"]="secFence";
@@ -1386,7 +1386,13 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
    return explanation.is_null()?client_error(404,"Workflow decision unavailable"):
                                 client_result(200,std::move(explanation));
   }
-  if(b.at("op")=="workflowDecisionPreview"){
+  if(b.at("op")=="workflowMigrationPreview"){
+    if(!policy.tenant_is(b.at("tenant").get<std::string>()))return client_error(403,"Authorization denied");
+    auto preview=secured_workflow::migration_preview(node->db,b,policy,dataRev,rev);
+    return preview.is_null()?client_error(404,"Workflow migration preview unavailable"):
+                             client_result(200,std::move(preview));
+   }
+   if(b.at("op")=="workflowDecisionPreview"){
    if(!policy.tenant_is(b.at("tenant").get<std::string>()))return client_error(403,"Authorization denied");
    const I selectedRevision=b.at("selectedRevision").get<I>();
    if(selectedRevision<0||selectedRevision>rev)return client_error(400,"Unavailable revision");
