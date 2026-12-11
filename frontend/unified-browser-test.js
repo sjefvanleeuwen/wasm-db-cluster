@@ -838,6 +838,60 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    if(typedEqualsRejected.outcome!=='rejected: ontology graph constraint'||
       client(c,{op:'query',at:25,plan:{op:'scan',table:typedEqualsTable,key:'typed-equals-rejected'}}).rows.length)
     throw Error('Chromium typed-property sh:equals atomic rejection failed');
+   const typedLessModel=iri('typed-less-model'),typedLessShapes=iri('typed-less-shapes');
+   const typedLessTerms=[
+    [iri('typed-less-invoice'),type,'<'+owl+'Class>',typedLessModel],
+    [iri('typed-less-subtotal'),type,'<'+owl+'DatatypeProperty>',typedLessModel],
+    [iri('typed-less-subtotal'),'<'+rdfs+'domain>',iri('typed-less-invoice'),typedLessModel],
+    [iri('typed-less-subtotal'),'<'+rdfs+'range>','<'+xs+'decimal>',typedLessModel],
+    [iri('typed-less-total'),type,'<'+owl+'DatatypeProperty>',typedLessModel],
+    [iri('typed-less-total'),'<'+rdfs+'domain>',iri('typed-less-invoice'),typedLessModel],
+    [iri('typed-less-total'),'<'+rdfs+'range>','<'+xs+'decimal>',typedLessModel],
+    [iri('typed-less-shape'),type,'<'+sh+'NodeShape>',typedLessShapes],
+    [iri('typed-less-shape'),'<'+sh+'targetClass>',iri('typed-less-invoice'),typedLessShapes],
+    [iri('typed-less-shape'),'<'+sh+'property>','_:typed-less-property',typedLessShapes],
+    ['_:typed-less-property','<'+sh+'path>',iri('typed-less-subtotal'),typedLessShapes],
+    ['_:typed-less-property','<'+sh+'datatype>','<'+xs+'decimal>',typedLessShapes],
+    ['_:typed-less-property','<'+sh+'lessThan>',iri('typed-less-total'),typedLessShapes]
+   ].map(line=>line.join(' ')+' .').join('\n');
+   const typedLessScope={tenant:'A',catalog:'browser-typed-less',version:'v1'};
+   const typedLessPreview=stageTypedShape('typed-less','browser-typed-less',typedLessTerms);
+   if(!typedLessPreview.supported||
+      typedLessPreview.shapes.find(shape=>shape.property==='typed-less-subtotal')?.lessThanProperty!=='typed-less-total')
+    throw Error('Chromium typed-property sh:lessThan must compile to a same-range adopted property');
+   const typedLessDraft={tenant:'A',draft:'typed-less'};
+   for(const op of ['ontologyValidate','ontologyReview','ontologyPublish'])write(op,typedLessDraft);
+   const typedLessSchemaDraft={tenant:'A',draft:'typed-less-schema'};
+   write('ontologySchemaDraft',{...typedLessScope,...typedLessSchemaDraft,parts:0});
+   const typedLessPlan=client(c,{op:'ontologySchemaPreview',...typedLessSchemaDraft});
+   const typedLessAdoption=write('ontologySchemaApply',{...typedLessSchemaDraft,base:typedLessPlan.base});
+   const typedLessClass=typedLessPlan.classes['typed-less-invoice'];
+   const typedLessTable=typedLessClass.relation;
+   const typedLessFields=Object.fromEntries(typedLessClass.properties.map(property=>[property.id,property.field]));
+   const typedLessScalar=value=>({'$raftdb.scalar/v1':{type:'decimal',value}});
+   const typedLessSeed=write('secWrite',{changes:[{op:'set',table:typedLessTable,key:'typed-less-equal',
+    from:0,to:10,value:{tenant:'A',[typedLessFields['typed-less-subtotal']]:typedLessScalar('1.20'),
+     [typedLessFields['typed-less-total']]:typedLessScalar('1.200')}}]});
+   const typedLessReport=(revision,at=5)=>client(c,{op:'ontologyValidateSnapshot',...typedLessScope,
+    revision,at,facts:'asserted'});
+   const typedLessInvalid=typedLessReport(typedLessSeed.revision);
+   if(typedLessInvalid.conforms||
+      !typedLessInvalid.results.some(issue=>issue.component===sh+'LessThanConstraintComponent'))
+    throw Error('Chromium numeric sh:lessThan must reject equal decimal values despite different scale');
+   const typedLessGraph={...typedLessScope,schemaRevision:typedLessAdoption.schemaRevision,
+    dataRevision:typedLessSeed.revision,from:10,to:20};
+   const typedLessGood=write('ontologyGraphWrite',{...typedLessGraph,edits:[
+    ['create','typed-less-invoice','typed-less-valid',{
+     'typed-less-subtotal':typedLessScalar('1.00'),'typed-less-total':typedLessScalar('2.00')}]
+   ]});
+   if(!typedLessReport(typedLessGood.revision,15).conforms)
+    throw Error('Chromium numeric sh:lessThan should accept a strictly smaller decimal value');
+   const typedLessRejected=write('ontologyGraphWrite',{...typedLessGraph,dataRevision:typedLessGood.revision,
+    from:20,to:30,edits:[['create','typed-less-invoice','typed-less-rejected',{
+     'typed-less-subtotal':typedLessScalar('2.0'),'typed-less-total':typedLessScalar('2.00')}]]},409);
+   if(typedLessRejected.outcome!=='rejected: ontology graph constraint'||
+      client(c,{op:'query',at:25,plan:{op:'scan',table:typedLessTable,key:'typed-less-rejected'}}).rows.length)
+    throw Error('Chromium numeric sh:lessThan atomic rejection failed');
    const equalsModel=iri('equals-model'),equalsShapes=iri('equals-shapes');
    const equalsTerms=[
     [iri('equals-order'),type,'<'+owl+'Class>',equalsModel],

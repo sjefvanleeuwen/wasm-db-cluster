@@ -253,6 +253,26 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
      add_issue("MaxInclusiveConstraintComponent","maxInclusive");
     if(shape.contains("hasValue")&&scalar.text!=typed_values::scalar(shape.at("hasValue")).text)
      add_has_value_issue();
+    if(shape.contains("lessThanProperty")){
+     const auto& other_descriptor=property_descriptor(classes,target,shape.at("lessThanProperty"));
+     const auto other_field=other_descriptor.at("field").get<std::string>();
+     const bool has_other_value=row.contains(other_field)&&!row.at(other_field).is_null();
+     bool violates=!has_other_value;
+     if(has_other_value){
+      const auto other=typed_values::scalar(row.at(other_field));
+      violates=!other||other.kind!=expected_kind||typed_values::compare(scalar,other)>=0;
+     }
+     if(violates){
+      require(results.size()<4000,"Ontology validation result limit");
+      J issue={{"shape",shape.at("id")},{"shapeIri",shape.at("shapeIri")},{"focus",subject},
+               {"property",shape.at("property")},{"value",row.at(field)},
+               {"component",native_ontology_interchange::iri(native_ontology_interchange::shacl,"LessThanConstraintComponent")},
+               {"severity",shape.value("severity",native_ontology_interchange::iri(native_ontology_interchange::shacl,"Violation"))},
+               {"lessThan",shape.at("lessThanProperty")}};
+      if(shape.contains("messages"))issue["messages"]=shape.at("messages");
+      results.push_back(std::move(issue));
+     }
+    }
    }
    continue;
   }
