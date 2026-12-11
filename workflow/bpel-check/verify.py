@@ -1647,7 +1647,8 @@ def main():
             verify_ode(args.ode, args.catalina_home, args.fixture, throw_output, work / 'intermediate-message-throw', [
                 (SAMPLE, ['sendWest', 'sendEast', 'finish'], ['west', 'east']),
             ])
-            verify_ode(args.ode, args.catalina_home, args.fixture, correlated_output, work / 'correlated-receive', [], bindings=bindings)
+            verify_ode(args.ode, args.catalina_home, args.fixture, correlated_output, work / 'correlated-receive', [],
+                       bindings=bindings, scenario=verify_correlated_cases)
             verify_ode(args.ode, args.catalina_home, args.fixture, event_output, work / 'event-pick-first-timer', [],
                        bindings=event_bindings, scenario=verify_event_pick)
             verify_ode(args.ode, args.catalina_home, args.fixture, second_timer_output, work / 'event-pick-second-timer', [],
