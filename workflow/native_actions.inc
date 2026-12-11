@@ -38,23 +38,65 @@ static J action_body(const J& input) {
  require(kind=="advance"&&
          input.value("operation",std::string())==secured_workflow::decision_operation_id,
          "Invalid workflow decision action");
- require(input.size()==(input.contains("literalAllowed")?5u:4u),
+ if(input.contains("input")||input.contains("value")){
+  require(input.size()==(input.contains("literalAllowed")?5u:4u),
+          "Invalid workflow decision action");
+  if(input.contains("literalAllowed"))
+   require(input.at("literalAllowed")==true,"Invalid workflow literal option");
+  const auto input_name=sec_name(input.at("input"));
+  const auto& value=input.at("value");
+  require(value.is_object()&&value.size()==1&&(value.contains("entity")||value.contains("literal")),
+          "Invalid workflow decision input");
+  if(value.contains("entity"))sec_name(value.at("entity"));
+  else {
+   const auto& literal=value.at("literal");
+   require(literal.is_string()&&!literal.get_ref<const std::string&>().empty()&&
+           J(literal).dump().size()<=256,"Invalid workflow literal input");
+  }
+  return {{"kind","advance"},{"operation",secured_workflow::decision_operation_id},
+          {"input",input_name},{"value",value}};
+ }
+ require(input.size()==5&&input.contains("inputNames")&&input.contains("literalInputs")&&
+         input.contains("values")&&!input.contains("literalAllowed"),
          "Invalid workflow decision action");
- if(input.contains("literalAllowed"))
-  require(input.at("literalAllowed")==true,"Invalid workflow literal option");
- const auto input_name=sec_name(input.at("input"));
- const auto& value=input.at("value");
- require(value.is_object()&&value.size()==1&&(value.contains("entity")||value.contains("literal")),
-         "Invalid workflow decision input");
- if(value.contains("entity"))sec_name(value.at("entity"));
- else {
-  require(value.at("literal").is_string()&&!value.at("literal").get_ref<const std::string&>().empty()&&
-          J(value.at("literal")).dump().size()<=256,"Invalid workflow literal input");
+ const auto& inputNames=input.at("inputNames");
+ const auto& literalInputs=input.at("literalInputs");
+ const auto& values=input.at("values");
+ require(inputNames.is_array()&&inputNames.size()>=2&&inputNames.size()<=32&&
+         literalInputs.is_array()&&literalInputs.size()<=inputNames.size()&&
+         values.is_object()&&values.size()==inputNames.size(),
+         "Invalid workflow decision inputs");
+ std::string previous;
+ for(const auto& rawName:inputNames){
+  const auto name=sec_name(rawName);
+  require(previous.empty()||previous<name,"Invalid workflow decision input names");
+  previous=name;
+  require(values.contains(name),"Invalid workflow decision inputs");
+ }
+ previous.clear();
+ for(const auto& rawName:literalInputs){
+  const auto name=sec_name(rawName);
+  require(previous.empty()||previous<name,"Invalid workflow literal input names");
+  previous=name;
+  require(std::find(inputNames.begin(),inputNames.end(),rawName)!=inputNames.end(),
+          "Invalid workflow literal input names");
+ }
+ for(const auto& item:values.items()){
+  sec_name(item.key());
+  const auto& value=item.value();
+  require(value.is_object()&&value.size()==1&&(value.contains("entity")||value.contains("literal")),
+          "Invalid workflow decision input");
+  if(value.contains("entity"))sec_name(value.at("entity"));
+  else{
+   const auto& literal=value.at("literal");
+   require(std::find(literalInputs.begin(),literalInputs.end(),item.key())!=literalInputs.end()&&
+           literal.is_string()&&!literal.get_ref<const std::string&>().empty()&&
+           J(literal).dump().size()<=256,"Invalid workflow literal input");
+  }
  }
  return {{"kind","advance"},{"operation",secured_workflow::decision_operation_id},
-         {"input",input_name},{"value",value}};
+         {"inputNames",inputNames},{"literalInputs",literalInputs},{"values",values}};
 }
-
 static J mutation_body(const J& input) {
  const auto& op = input.at("op");
  const auto ik = native_domain::client_key(input.at("ik"));
@@ -89,7 +131,8 @@ static J wire_command(const J& input) {
   const auto& action=body.at("action");
   const auto encoded=action.at("kind")=="signal"?
    action.at("event"):
-   J::array({1,action.at("input"),action.at("value")});
+   action.contains("input")?J::array({1,action.at("input"),action.at("value")}):
+    J::array({2,action.at("inputNames"),action.at("literalInputs"),action.at("values")});
   data=J::array({0,body.at("tenant"),body.at("instance"),body.at("delegate"),
                  body.at("expected"),body.at("stepToken"),encoded});
  }else{
@@ -115,10 +158,17 @@ static J decode_command(const J& command) {
    decoded={{"kind","signal"},{"event",data.at(6)}};
   }else{
    const auto& action=data.at(6);
-   require(action.is_array()&&action.size()==3&&native_query::count(action.at(0),1,1)==1,
-           "Invalid workflow action log coordinates");
-   decoded={{"kind","advance"},{"operation",secured_workflow::decision_operation_id},
-            {"input",action.at(1)},{"value",action.at(2)}};
+   require(action.is_array(),"Invalid workflow action log coordinates");
+   const auto format=native_query::count(action.at(0),1,2);
+   if(format==1){
+    require(action.size()==3,"Invalid workflow action log coordinates");
+    decoded={{"kind","advance"},{"operation",secured_workflow::decision_operation_id},
+             {"input",action.at(1)},{"value",action.at(2)}};
+   }else{
+    require(action.size()==4,"Invalid workflow action log coordinates");
+    decoded={{"kind","advance"},{"operation",secured_workflow::decision_operation_id},
+             {"inputNames",action.at(1)},{"literalInputs",action.at(2)},{"values",action.at(3)}};
+   }
   }
   input.update({{"op","workflowActionPropose"},{"instance",data.at(2)},{"delegate",data.at(3)},
                 {"expected",data.at(4)},{"stepToken",data.at(5)},{"action",std::move(decoded)}});
@@ -161,8 +211,12 @@ static J view(Db& db,const J& query,const Policy& policy,I revision,I fence,I at
                         "expected","stepToken","proposalRevision","state"})
   if(!visible.contains(field))return nullptr;
  if(visible.at("kind")=="signal")return visible.contains("event")?visible:J();
- if(visible.at("kind")=="advance")
-  return visible.contains("operation")&&visible.contains("input")&&visible.contains("value")?visible:J();
+ if(visible.at("kind")=="advance"){
+  if(visible.contains("operation")&&visible.contains("input")&&visible.contains("value"))return visible;
+  if(visible.contains("operation")&&visible.contains("inputNames")&&
+     visible.contains("literalInputs")&&visible.contains("values"))return visible;
+  return J();
+ }
  return nullptr;
 }
 
@@ -196,22 +250,33 @@ static J task_proposal_options(Db& db,const J& state,const Policy& policy,const 
  if(binding){
   if(!binding->at("operation").is_object()||
      binding->at("operation").value("id",std::string())!=secured_workflow::decision_operation_id||
-     !binding->contains("inputs")||!binding->at("inputs").is_object()||binding->at("inputs").size()!=1)return actions;
-  const auto input=binding->at("inputs").begin().key();
-  const auto& mapped=binding->at("inputs").at(input);
-  const bool literal=mapped.value("allowProposedLiteral",false);
-  if(mapped.value("type",std::string())!="string"||
-     (!mapped.contains("sourceOperation")&&!literal))return actions;
+     !binding->contains("inputs")||!binding->at("inputs").is_object()||
+     binding->at("inputs").empty()||binding->at("inputs").size()>32)return actions;
+  J inputNames=J::array(),literalInputs=J::array();
+  for(auto item=binding->at("inputs").begin();item!=binding->at("inputs").end();++item){
+   const auto& mapped=item.value();
+   const bool literal=mapped.value("allowProposedLiteral",false);
+   if(mapped.value("type",std::string())!="string"||
+      (!mapped.contains("sourceOperation")&&!literal))return actions;
+   inputNames.push_back(item.key());
+   if(literal)literalInputs.push_back(item.key());
+  }
   auto row=scope;
   row.update({{"proposal","@proposal-options"},{"delegate",actor},{"proposedBy",actor},
               {"step",state.at("state")},{"kind","advance"},
-              {"operation",secured_workflow::decision_operation_id},{"input",input},
+              {"operation",secured_workflow::decision_operation_id},
               {"expected",state.at("instanceRevision")},{"stepToken",state.at("instanceRevision")}});
-  if(policy.write(proposal_policy,row)){
-   J action={{"kind","advance"},{"operation",secured_workflow::decision_operation_id},{"input",input}};
-   if(literal)action["literalAllowed"]=true;
-   actions.push_back(std::move(action));
+  J action={{"kind","advance"},{"operation",secured_workflow::decision_operation_id}};
+  if(inputNames.size()==1){
+   const auto input=inputNames.at(0).get<std::string>();
+   row["input"]=input;
+   action["input"]=input;
+   if(!literalInputs.empty())action["literalAllowed"]=true;
+  }else{
+   row["inputNames"]=inputNames;row["literalInputs"]=literalInputs;
+   action["inputNames"]=inputNames;action["literalInputs"]=literalInputs;
   }
+  if(policy.write(proposal_policy,row))actions.push_back(std::move(action));
   return actions;
  }
  for(auto edge=definition.at("graph").at("steps").at(step).begin();
@@ -228,7 +293,8 @@ static J task_proposal_options(Db& db,const J& state,const Policy& policy,const 
 static J approval_values(const J& proposal,const J& reviewer,const J& decision) {
  J row={{"reviewer",reviewer},{"decision",decision}};
  for(const char* field:{"tenant","proposal","instance","definition","version","step","kind","delegate","proposedBy",
-                        "proposalRevision","expected","stepToken","operation","input","value"}){
+                        "proposalRevision","expected","stepToken","operation","input","value",
+                        "inputNames","literalInputs","values"}){
   if(proposal.contains(field))row[field]=proposal.at(field);
  }
  if(proposal.contains("event"))row["event"]=proposal.at("event");
@@ -250,10 +316,18 @@ static J action_command(const J& proposal,I at,const std::string& ik) {
   command.update({{"op","workflowSignal"},{"stepToken",proposal.at("stepToken")},
                   {"event",proposal.at("event")}});
  }else{
-  const auto& value=proposal.at("value");
-  const auto input=value.contains("literal")?value.at("literal"):value;
-  command.update({{"op","workflowDecision"},
-                  {"values",J{{proposal.at("input").get<std::string>(),input}}}});
+  J values=J::object();
+  if(proposal.contains("input")){
+   const auto& value=proposal.at("value");
+   const auto input=value.contains("literal")?value.at("literal"):value;
+   values[proposal.at("input").get<std::string>()]=input;
+  }else{
+   for(auto item=proposal.at("values").begin();item!=proposal.at("values").end();++item){
+    const auto& value=item.value();
+    values[item.key()]=value.contains("literal")?value.at("literal"):value;
+   }
+  }
+  command.update({{"op","workflowDecision"},{"values",std::move(values)}});
  }
  return command;
 }
@@ -265,7 +339,7 @@ static bool execution_allowed(const Policy& policy,const J& proposal,const J& cu
  if(!policy.write(case_policy,scope))return false;
  auto row=scope;
  for(const char* field:{"proposal","step","kind","delegate","proposedBy","expected","stepToken","proposalRevision",
-                        "operation","input","value"}){
+                        "operation","input","value","inputNames","literalInputs","values"}){
   if(proposal.contains(field))row[field]=proposal.at(field);
  }
  if(proposal.contains("event"))row["event"]=proposal.at("event");
@@ -307,31 +381,63 @@ static const char* check_action(Host& host,const J& proposal,const J& current,co
  if(!binding||!binding->at("operation").is_object()||
     binding->at("operation").value("id",std::string())!=secured_workflow::decision_operation_id||
     !binding->contains("inputs")||!binding->at("inputs").is_object()||
-    binding->at("inputs").size()!=1||!binding->at("inputs").contains(proposal.at("input").get_ref<const std::string&>()))
-  return "action-unavailable";
- const auto& mapped=binding->at("inputs").at(proposal.at("input").get_ref<const std::string&>());
- if(mapped.value("type",std::string())!="string"||
-    !proposal.at("value").is_object()||proposal.at("value").size()!=1)return "action-unavailable";
- const auto& value=proposal.at("value");
- if(value.contains("literal")){
-  const auto& literal=value.at("literal");
-  if(!mapped.value("allowProposedLiteral",false)||!literal.is_string()||
-     literal.get_ref<const std::string&>().empty()||J(literal).dump().size()>256)
-   return "action-unavailable";
-  return nullptr;
- }
- if(!value.contains("entity")||!mapped.contains("sourceOperation"))return "action-unavailable";
- sec_name(value.at("entity"));
+    binding->at("inputs").empty()||binding->at("inputs").size()>32)return "action-unavailable";
+ const auto& input_map=binding->at("inputs");
  const auto& pin=visible.at("bindings").at("ontology");
  J ontology=pin;ontology["tenant"]=proposal.at("tenant");
- const auto registered=secured_workflow::workflow_operation_registry::resolve(
-  host.db,mapped.at("sourceOperation"),ontology,host.previous,&delegate);
- if(registered.is_null())return "authorization-denied";
- // Entity inputs continue to resolve their pinned property under the delegate's current policy.
- const auto relation=registered.at("relation").get<std::string>();
- const auto field=registered.at("field").get<std::string>();
- const auto visible_source=delegate.read(relation,J{{"tenant",proposal.at("tenant")},{field,""}},true);
- if(!visible_source.is_object()||!visible_source.contains(field))return "authorization-denied";
+ auto check_entity=[&](const J& mapped,const J& value)->const char*{
+  if(!value.is_object()||value.size()!=1||!value.contains("entity")||
+     !mapped.contains("sourceOperation"))return "action-unavailable";
+  sec_name(value.at("entity"));
+  const auto registered=secured_workflow::workflow_operation_registry::resolve(
+   host.db,mapped.at("sourceOperation"),ontology,host.previous,&delegate);
+  if(registered.is_null())return "authorization-denied";
+  const auto relation=registered.at("relation").get<std::string>();
+  const auto field=registered.at("field").get<std::string>();
+  const auto visible_source=delegate.read(relation,J{{"tenant",proposal.at("tenant")},{field,""}},true);
+  if(!visible_source.is_object()||!visible_source.contains(field))return "authorization-denied";
+  return nullptr;
+ };
+ auto check_value=[&](const J& mapped,const J& value,bool literal_declared)->const char*{
+  if(mapped.value("type",std::string())!="string"||!value.is_object()||value.size()!=1)
+   return "action-unavailable";
+  if(value.contains("literal")){
+   const auto& literal=value.at("literal");
+   if(!literal_declared||!mapped.value("allowProposedLiteral",false)||!literal.is_string()||
+      literal.get_ref<const std::string&>().empty()||J(literal).dump().size()>256)
+    return "action-unavailable";
+   return nullptr;
+  }
+  return check_entity(mapped,value);
+ };
+ if(proposal.contains("input")){
+  if(input_map.size()!=1||!input_map.contains(proposal.at("input").get_ref<const std::string&>())||
+     !proposal.contains("value"))return "action-unavailable";
+  const auto& mapped=input_map.at(proposal.at("input").get_ref<const std::string&>());
+  if(mapped.value("type",std::string())!="string")return "action-unavailable";
+  const auto& value=proposal.at("value");
+  if(value.is_object()&&value.contains("literal"))
+   return check_value(mapped,value,true);
+  return check_entity(mapped,value);
+ }
+ if(!proposal.contains("inputNames")||!proposal.contains("literalInputs")||
+    !proposal.contains("values")||!proposal.at("inputNames").is_array()||
+    !proposal.at("literalInputs").is_array()||!proposal.at("values").is_object())
+  return "action-unavailable";
+ J expected_names=J::array(),expected_literals=J::array();
+ for(auto item=input_map.begin();item!=input_map.end();++item){
+  expected_names.push_back(item.key());
+  if(item.value().value("allowProposedLiteral",false))expected_literals.push_back(item.key());
+ }
+ if(input_map.size()<2||proposal.at("inputNames")!=expected_names||
+    proposal.at("literalInputs")!=expected_literals||
+    proposal.at("values").size()!=input_map.size())return "action-unavailable";
+ for(auto item=input_map.begin();item!=input_map.end();++item){
+  if(!proposal.at("values").contains(item.key()))return "action-unavailable";
+  const auto& value=proposal.at("values").at(item.key());
+  const bool literal_declared=std::find(expected_literals.begin(),expected_literals.end(),item.key())!=expected_literals.end();
+  if(const auto problem=check_value(item.value(),value,literal_declared))return problem;
+ }
  return nullptr;
 }
 
@@ -390,7 +496,7 @@ static int execute(Host& host) {
   pending.update({{"state","pending"},{"proposedBy",actor},{"proposalRevision",host.revision},
                   {"step",current.at("state")},{"kind",body.at("action").at("kind")}});
   if(body.at("action").contains("event"))pending["event"]=body.at("action").at("event");
-  for(const char* field:{"operation","input","value"})
+  for(const char* field:{"operation","input","value","inputNames","literalInputs","values"})
    if(body.at("action").contains(field))pending[field]=body.at("action").at(field);
   if(!policy.write(proposal_policy,pending))return secured_workflow::reject(host,denied);
   if(!proposal.is_null())return secured_workflow::reject(host,conflict);
