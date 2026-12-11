@@ -8,6 +8,7 @@ import { gateway, GatewayError } from '../raftdb-https.mjs';
 const stableId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/);
 const entityKey = z.string().min(1).refine(key => Buffer.byteLength(key) <= 100 && !key.includes('\0'));
 const revisionType = z.number().int().safe().nonnegative();
+const idempotencyKey = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/);
 const validTime = z.number().int().min(-8640000000000000).max(8640000000000000);
 const scopeShape = { tenant: stableId, catalog: stableId, version: stableId };
 const pointShape = { at: validTime.optional(), revision: revisionType.optional() };
@@ -49,7 +50,6 @@ const argsImpact = z.object({
   mapping: z.record(stableId, z.array(stableId).min(1).max(16)).optional(),
   limit: z.number().int().min(1).max(128).optional(),
 });
-const idempotencyKey = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/);
 const boundedText = limit => z.string().min(1).refine(value => Buffer.byteLength(value) <= limit);
 const noteShape = {
   ...scopeShape, note: stableId, text: boundedText(160), source: boundedText(96),
