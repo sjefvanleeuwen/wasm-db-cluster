@@ -1841,10 +1841,10 @@ def verify_multi_instance_case(endpoint, management, traffic, log):
     expected.extend(['urn:raftdb:bpel:sendLoop'] * 3)
     expected.append('urn:raftdb:bpel:finish')
     received = [traffic.get(timeout=15) for _ in expected]
-    wait_until(lambda: instance_states(management) == ['COMPLETED'])
     assert sorted(entry[1] for entry in received) == sorted(expected), received
     assert all(entry[0] == '/audit' and entry[2] == f'{{{CONTRACT}}}Order' and entry[3] == payload
                for entry in received), received
+    wait_until(lambda: instance_states(management) == ['COMPLETED'])
     events = activity_trace(log)
     complete_index, instance = next((index, owner) for index, (event, name, owner) in enumerate(events)
                                     if (event, name) == ('ActivityExecStartEvent', 'complete'))
@@ -1871,10 +1871,10 @@ def verify_multi_instance_completion_case(endpoint, management, traffic, log):
     expected.extend(['urn:raftdb:bpel:sendLoop'] * 2)
     expected.append('urn:raftdb:bpel:finish')
     received = [traffic.get(timeout=15) for _ in expected]
+    wait_until(lambda: instance_states(management) == ['COMPLETED'])
     assert sorted(entry[1] for entry in received) == sorted(expected), received
     assert all(entry[0] == '/audit' and entry[2] == f'{{{CONTRACT}}}Order' and entry[3] == payload
                for entry in received), received
-    wait_until(lambda: instance_states(management) == ['COMPLETED'])
     events = activity_trace(log)
     complete_index, instance = next((index, owner) for index, (event, name, owner) in enumerate(events)
                                     if (event, name) == ('ActivityExecStartEvent', 'complete'))
