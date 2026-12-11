@@ -1,4 +1,4 @@
-#include "engine.hpp"
+#include "governance.hpp"
 #include <iostream>
 #include <cstdlib>
 using namespace raftdb::workflow;
@@ -52,5 +52,27 @@ int main() {
     bool rejected = false;
     try { Engine invalid(d,store); } catch(const std::invalid_argument&) { rejected = true; }
     check(rejected);
-    std::cout << "workflow kernel: all 18 checks passed\n";
+    check(feel_decimal_test_matches(">= 10.00","10"));
+    check(feel_decimal_test_matches("!= 10.0","10.01"));
+    check(!feel_decimal_test_matches("!= 10.0","10.00"));
+    check(feel_decimal_test_matches("[10.00..20)","10"));
+    check(!feel_decimal_test_matches("[10.00..20)","20"));
+    check(feel_decimal_test_matches("( -2 .. -1 ]","-1.0"));
+    check(feel_decimal_test_matches("> 9007199254740992","9007199254740993"));
+    check(!feel_decimal_test_matches("> 9007199254740992","9007199254740992"));
+    bool bad_feel=false;
+    try{(void)feel_decimal_test("[2..1]");}catch(const std::invalid_argument&){bad_feel=true;}
+    check(bad_feel);
+    bad_feel=false;
+    try{(void)feel_decimal_test("in (1, 2)");}catch(const std::invalid_argument&){bad_feel=true;}
+    check(bad_feel);
+    std::vector<Rule> feel_rules={{{{"amount","> 10"}}, "high"},
+                                  {{{"amount","[0..10]"}}, "low"}};
+    check(decide_feel_decimal(feel_rules,{{"amount","10.000"}})=="low");
+    check(decide_feel_decimal(feel_rules,{{"amount","10.001"}})=="high");
+    bad_feel=false;
+    try{(void)decide_feel_decimal(feel_rules,{{"amount","not-a-number"}});}
+    catch(const std::invalid_argument&){bad_feel=true;}
+    check(bad_feel);
+    std::cout << "workflow kernel: all 31 checks passed\n";
 }
