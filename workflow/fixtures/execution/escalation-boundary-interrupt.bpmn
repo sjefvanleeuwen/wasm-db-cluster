@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
   id="Definitions_Escalation" targetNamespace="urn:raftdb:w8:escalation">
-  <bpmn:escalation id="Escalation_Notice" name="Review escalation" escalationCode="review_required" />
+  <bpmn:escalation id="Escalation_Notice" escalationCode="review_required" />
   <bpmn:process id="Process_Escalation" isExecutable="true">
     <bpmn:startEvent id="start" />
     <bpmn:sequenceFlow id="startFork" sourceRef="start" targetRef="fork" />
