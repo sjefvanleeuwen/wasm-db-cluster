@@ -151,6 +151,42 @@ def check_exclusive(mapper, fixture, work):
     return source, artifact
 
 
+def check_inclusive(mapper, exclusive_source, fixture, work):
+    model = exclusive_source.read_text(encoding='utf-8').replace('exclusiveGateway', 'inclusiveGateway')
+    directory = work / 'inclusive'
+    directory.mkdir()
+    shutil.copyfile(fixture / 'contract.wsdl', directory / 'contract.wsdl')
+    source = directory / 'intake.bpmn'
+    source.write_text(model, encoding='utf-8')
+    mapped = convert(mapper, source)
+    process = ET.fromstring(mapped)
+    flow = process.find(f'.//{BPEL}flow')
+    assert flow is not None and flow.get('name') == 'fork'
+    branches = flow.findall(BPEL + 'if')
+    assert len(branches) == 3
+    assert branches[0].findtext(BPEL + 'condition') == f"$ReceivedPayload = '{SAMPLE}'"
+    assert branches[1].findtext(BPEL + 'condition') == "$ReceivedPayload != 'fallback'"
+    assert branches[2].findtext(BPEL + 'condition') == (
+        f"not ($ReceivedPayload = '{SAMPLE}' or $ReceivedPayload != 'fallback')")
+    assert branches[0].find(f'{BPEL}sequence/{BPEL}invoke').get('operation') == 'sendWest'
+    assert branches[1].find(f'{BPEL}sequence/{BPEL}empty').get('name') == 'central'
+    assert branches[2].find(f'{BPEL}sequence/{BPEL}invoke').get('operation') == 'sendEast'
+    artifact = directory / 'intake.bpel'
+    artifact.write_bytes(mapped)
+    mismatch = model.replace('<bpmn:inclusiveGateway id="merge"',
+                             '<bpmn:exclusiveGateway id="merge"')
+    reject_models(mapper, directory, [
+        (model.replace(' default="chooseEast"', ''), 'The inclusive split requires an explicit default flow'),
+        (model.replace('default="chooseEast"', 'default="missingFlow"'),
+         'The inclusive default must reference an outgoing sequence flow'),
+        (model.replace("getDataObject('Received Payload')", 'unknownFunction()'),
+         'Expected getDataObject with one literal name compared to one string literal'),
+        (mismatch, 'Gateway branches need a matching merge'),
+    ])
+    print('PASS: inclusive split maps all matching conditions, default fallback and matched merge')
+    return source, artifact
+
+
 def check_standard_loop(mapper, fixture, work):
     model = (fixture / 'intake.bpmn').read_text(encoding='utf-8')
     model = model.replace('xmlns:tns=', 'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:tns=', 1)
@@ -1824,6 +1860,34 @@ def verify_dated_event_pick(endpoint, management, traffic, log, *, deadline):
     print('PASS: Apache ODE honored the absolute BPMN timeDate, selected its timer branch before the later duration, and rejoined once')
 
 
+def verify_inclusive_case(endpoint, management, traffic, log):
+    inputs = [
+        (SAMPLE, ['urn:raftdb:bpel:sendWest', 'urn:raftdb:bpel:finish'], ('west', 'central')),
+        ('central-only', ['urn:raftdb:bpel:finish'], ('central',)),
+        ('fallback', ['urn:raftdb:bpel:sendEast', 'urn:raftdb:bpel:finish'], ('east',)),
+    ]
+    completed = 0
+    for payload, expected, active in inputs:
+        body = f'<m:Order xmlns:m="{CONTRACT}">{escape(payload)}</m:Order>'
+        with soap(endpoint, body, 'urn:raftdb:bpel:submit') as accepted:
+            assert accepted.status in (200, 202)
+        received = [traffic.get(timeout=15) for _ in expected]
+        assert sorted(entry[1] for entry in received) == sorted(expected), received
+        assert all(entry[0] == '/audit' and entry[2] == f'{{{CONTRACT}}}Order' and entry[3] == payload
+                   for entry in received), received
+        completed += 1
+        wait_until(lambda: instance_states(management).count('COMPLETED') == completed)
+        events = activity_trace(log)
+        owner = next(owner for event, name, owner in reversed(events)
+                     if (event, name) == ('ActivityExecStartEvent', 'complete'))
+        names = {name for event, name, event_owner in events if event_owner == owner and
+                 event in ('ActivityExecStartEvent', 'ActivityExecEndEvent')}
+        for branch in ('west', 'central', 'east'):
+            assert (branch in names) == (branch in active), events
+    assert traffic.empty()
+    print('PASS: Apache ODE runs zero/one/multiple inclusive branches and joins active paths once')
+
+
 def verify_standard_loop_case(endpoint, management, traffic, log):
     inputs = [(SAMPLE, 3), ('no loop', 0)]
     for count, (payload, expected_loops) in enumerate(inputs, 1):
@@ -2177,6 +2241,7 @@ def main():
         work = Path(scratch)
         output = check_structure(args.mapper, args.fixture, work)
         exclusive_source, exclusive_output = check_exclusive(args.mapper, args.fixture, work)
+        inclusive_source, inclusive_output = check_inclusive(args.mapper, exclusive_source, args.fixture, work)
         standard_loop_source, standard_loop_output, post_loop_source, post_loop_output = check_standard_loop(args.mapper, args.fixture, work)
         (multi_instance_source, multi_instance_output, multi_completion_source, multi_completion_output,
          parallel_instance_source, parallel_instance_output) = check_multi_instance(args.mapper, standard_loop_source, work)
@@ -2201,6 +2266,7 @@ def main():
         if args.bpmn_schema:
             validate_schema(args.fixture / 'intake.bpmn', args.bpmn_schema)
             validate_schema(exclusive_source, args.bpmn_schema)
+            validate_schema(inclusive_source, args.bpmn_schema)
             validate_schema(standard_loop_source, args.bpmn_schema)
             validate_schema(post_loop_source, args.bpmn_schema)
             validate_schema(multi_instance_source, args.bpmn_schema)
@@ -2229,6 +2295,7 @@ def main():
             local = local_schema(args.schema, XSD_SHA256, args.xml_schema, work)
             validate_schema(output, local)
             validate_schema(exclusive_output, local)
+            validate_schema(inclusive_output, local)
             validate_schema(standard_loop_output, local)
             validate_schema(post_loop_output, local)
             validate_schema(multi_instance_output, local)
@@ -2296,6 +2363,8 @@ def main():
                 ('central', ['finish'], ['central']),
                 ('fallback', ['sendEast', 'finish'], ['east']),
             ])
+            verify_ode(args.ode, args.catalina_home, args.fixture, inclusive_output, work / 'inclusive-routing', [],
+                       scenario=verify_inclusive_case)
             verify_ode(args.ode, args.catalina_home, args.fixture, timer_output, work / 'one-shot-timers', [
                 (SAMPLE, ['sendWest', 'sendEast', 'finish'], ['west', 'east', 'durationTimer', 'deadlineTimer']),
             ], final_delay=0.95)
