@@ -317,6 +317,9 @@ static void check_property_shape(Host& host,const J& shape,const J& classes,cons
   if(shape.contains("datatype")&&
      !native_ontology_interchange::value_matches_datatype(row.value.at(field),shape.at("datatype").get<std::string>()))
    throw Reject{invalid_graph};
+  if(shape.contains("allowedValues")&&
+     std::find(shape.at("allowedValues").begin(),shape.at("allowedValues").end(),row.value.at(field))==
+     shape.at("allowedValues").end())throw Reject{invalid_graph};
   if(shape.at("propertyType")=="string"){
    if(!row.value.at(field).is_string())throw Reject{invalid_graph};
    if(shape.contains("hasValue")&&row.value.at(field)!=shape.at("hasValue"))throw Reject{invalid_graph};
