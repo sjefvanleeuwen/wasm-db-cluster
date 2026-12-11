@@ -1518,7 +1518,8 @@ def verify_multi_message_timer_pick(endpoint, management, traffic, log):
         notice = [('customer', account), ('reference', order[1][1]), ('notes', label)]
         send_fields(endpoint, operation, 'Notice', notice)
 
-    actual = {traffic.get(timeout=15)[:4] for _ in range(5)}
+    observed = [traffic.get(timeout=15) for _ in range(5)]
+    actual = {item[:4] for item in observed}
     expected = {
         ('/audit', 'urn:raftdb:bpel:observeOriginal', f'{{{CONTRACT}}}Order', typed_fields(inputs['north'])),
         ('/audit', 'urn:raftdb:bpel:finish', f'{{{CONTRACT}}}Notice',
@@ -1529,7 +1530,7 @@ def verify_multi_message_timer_pick(endpoint, management, traffic, log):
         ('/audit', 'urn:raftdb:bpel:observeOriginal', f'{{{CONTRACT}}}Order', typed_fields(inputs['timer'])),
     }
     assert actual == expected, actual
-    timer_observation = next(item for item in traffic.queue
+    timer_observation = next(item for item in observed
                              if item[1] == 'urn:raftdb:bpel:observeOriginal' and
                              item[3] == typed_fields(inputs['timer']))
     assert timer_observation[-1] - submitted['timer'] >= 1.8, timer_observation
