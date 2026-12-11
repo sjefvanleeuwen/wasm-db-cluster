@@ -1,29 +1,41 @@
 const PIN_FIELDS = ['operation', 'version', 'registryRevision', 'evaluator', 'publicationRevision', 'schemaRevision'];
+const SUPPORTED_EVALUATOR = 'raftdb-ontology-property-v1';
 
-function exactPin(operation) {
+function exactOperation(operation) {
   return operation && operation.kind === 'property' && operation.type === 'string' &&
-    ['operation', 'version', 'evaluator', 'catalog', 'ontologyVersion', 'property', 'inputClass', 'relation', 'field']
+    operation.evaluator === SUPPORTED_EVALUATOR &&
+    ['tenant', 'operation', 'version', 'catalog', 'ontologyVersion', 'property', 'inputClass', 'type', 'relation', 'field', 'evaluator']
       .every(key => typeof operation[key] === 'string' && operation[key].length > 0) &&
-    Number.isSafeInteger(operation.revision) && operation.revision > 0 &&
-    Number.isSafeInteger(operation.publicationRevision) && operation.publicationRevision > 0 &&
-    Number.isSafeInteger(operation.schemaRevision) && operation.schemaRevision > 0;
+    ['revision', 'publicationRevision', 'schemaRevision']
+      .every(key => Number.isSafeInteger(operation[key]) && operation[key] > 0);
 }
 
 function sameOntology(operation, ontology) {
-  return operation.catalog === ontology?.catalog && operation.ontologyVersion === ontology?.version &&
+  return operation.tenant === ontology?.tenant && operation.catalog === ontology?.catalog &&
+    operation.ontologyVersion === ontology?.version &&
     operation.publicationRevision === ontology?.publicationRevision &&
     operation.schemaRevision === ontology?.schemaRevision;
 }
 
-function reference(operation) {
-  return Object.fromEntries(PIN_FIELDS.map(field => [field, field === 'registryRevision' ? operation.revision : operation[field]]));
+function validLookup(snapshot, ontology) {
+  return snapshot && snapshot.tenant === ontology?.tenant && snapshot.catalog === ontology?.catalog &&
+    snapshot.ontologyVersion === ontology?.version && Number.isSafeInteger(snapshot.revision) &&
+    Number.isSafeInteger(snapshot.checkpointRevision) && Array.isArray(snapshot.operations);
 }
 
-/** Host props for @syntriq/bpmn-designer. Save persists only the host's draft. */
+function reference(operation) {
+  return Object.fromEntries(PIN_FIELDS.map(field => [field,
+    field === 'registryRevision' ? operation.revision : operation[field]]));
+}
+
+function operationKey(operation) {
+  return `${operation.operation}\0${operation.version}`;
+}
+
+/** Props for @syntriq/bpmn-designer. Save persists only the host's local BPMN draft. */
 export function createSyntriqDesignerProps({ xml, fileName, onDraftChange, saveDraft, onSnapshot }) {
-  if (typeof onDraftChange !== 'function' || typeof saveDraft !== 'function') {
+  if (typeof onDraftChange !== 'function' || typeof saveDraft !== 'function')
     throw new TypeError('onDraftChange and saveDraft callbacks are required');
-  }
   return {
     initialXml: xml,
     initialFileName: fileName,
@@ -33,39 +45,40 @@ export function createSyntriqDesignerProps({ xml, fileName, onDraftChange, saveD
       onDraftChange({ xml: nextXml, dirty: true });
     },
     async onSave(nextXml, nextFileName) {
-      if (typeof nextXml !== 'string' || typeof nextFileName !== 'string') {
+      if (typeof nextXml !== 'string' || typeof nextFileName !== 'string')
         throw new TypeError('Designer save requires XML and a file name');
-      }
       return await saveDraft({ xml: nextXml, fileName: nextFileName });
     },
   };
 }
 
-/** Only show registered property operations visible for this exact ontology pin. */
-export function listRegisteredOperationChoices(records, ontology, expected = {}) {
-  if (!Array.isArray(records)) return [];
-  return records.filter(operation => exactPin(operation) && sameOntology(operation, ontology) &&
-    (expected.type === undefined || operation.type === expected.type) &&
-    (expected.inputClass === undefined || operation.inputClass === expected.inputClass))
+/** Operation choices from a caller-authorized workflowOperations response at one exact ontology pin. */
+export function listRegisteredOperationChoices(snapshot, ontology, expected = {}) {
+  if (!validLookup(snapshot, ontology)) return [];
+  return snapshot.operations.filter(operation => exactOperation(operation) && sameOntology(operation, ontology) &&
+      (expected.type === undefined || operation.type === expected.type) &&
+      (expected.inputClass === undefined || operation.inputClass === expected.inputClass))
     .map(operation => ({
-      label: `${operation.operation}@${operation.version} · ${operation.inputClass}.${operation.property}`,
+      label: `${operation.operation}@${operation.version} · ${operation.inputClass}.${operation.property} (${operation.type})`,
       value: reference(operation),
       type: operation.type,
     }))
     .sort((a, b) => a.label.localeCompare(b.label));
 }
 
-/** Validate selected bindings against the authorized registry snapshot already loaded by the host. */
-export function diagnoseOperationBindings(bindings, records, ontology) {
+/** Draft-only checks against the same caller-authorized registry snapshot. Server publication remains authoritative. */
+export function diagnoseOperationBindings(bindings, snapshot, ontology) {
+  if (!Array.isArray(bindings) || bindings.length === 0) return [];
   const diagnostics = [];
-  const visible = new Map((Array.isArray(records) ? records : [])
-    .filter(exactPin).map(operation => [`${operation.operation}\0${operation.version}`, operation]));
-  if (!ontology || typeof ontology.catalog !== 'string' || typeof ontology.version !== 'string' ||
+  if (!ontology || ['tenant', 'catalog', 'version'].some(key => typeof ontology[key] !== 'string' || !ontology[key]) ||
       !Number.isSafeInteger(ontology.publicationRevision) || !Number.isSafeInteger(ontology.schemaRevision)) {
-    diagnostics.push({ code: 'ontology-pin-required', message: 'Select an adopted, published ontology version before validating operations.' });
-    return diagnostics;
+    return [{ code: 'ontology-pin-required', message: 'Select an adopted, published ontology version before validating operations.' }];
   }
-  for (const binding of Array.isArray(bindings) ? bindings : []) {
+  if (!validLookup(snapshot, ontology)) {
+    return [{ code: 'operation-catalog-unavailable', message: 'Load registered operations for this tenant and exact ontology publication before validating bindings.' }];
+  }
+  const visible = new Map(snapshot.operations.filter(exactOperation).map(operation => [operationKey(operation), operation]));
+  for (const binding of bindings) {
     const ref = binding?.sourceOperation;
     if (!ref || typeof binding.task !== 'string' || typeof binding.input !== 'string' ||
         typeof ref.operation !== 'string' || typeof ref.version !== 'string') {
@@ -73,25 +86,24 @@ export function diagnoseOperationBindings(bindings, records, ontology) {
         message: 'An operation binding must identify a BPMN task, input, operation, and version.' });
       continue;
     }
-    const key = `${ref.operation}\0${ref.version}`;
-    const registered = visible.get(key);
-    if (!registered) {
+    const operation = visible.get(operationKey(ref));
+    if (!operation) {
       diagnostics.push({ code: 'operation-unavailable', task: binding.task, input: binding.input,
-        message: `Registered operation ${ref.operation}@${ref.version} is unavailable to this caller.` });
+        message: `Registered operation ${ref.operation}@${ref.version} is unavailable to this caller or ontology version.` });
       continue;
     }
-    if (!sameOntology(registered, ontology)) {
+    if (!sameOntology(operation, ontology)) {
       diagnostics.push({ code: 'ontology-pin-mismatch', task: binding.task, input: binding.input,
         message: `Operation ${ref.operation}@${ref.version} is registered against a different ontology publication or adopted schema.` });
       continue;
     }
-    if ((binding.type !== undefined && binding.type !== registered.type) ||
-        (binding.inputClass !== undefined && binding.inputClass !== registered.inputClass)) {
+    if ((binding.type !== undefined && binding.type !== operation.type) ||
+        (binding.inputClass !== undefined && binding.inputClass !== operation.inputClass)) {
       diagnostics.push({ code: 'binding-type-mismatch', task: binding.task, input: binding.input,
         message: `Operation ${ref.operation}@${ref.version} does not match the BPMN input's declared type or class.` });
       continue;
     }
-    if (PIN_FIELDS.some(field => ref[field] !== reference(registered)[field])) {
+    if (PIN_FIELDS.some(field => ref[field] !== reference(operation)[field])) {
       diagnostics.push({ code: 'operation-pin-mismatch', task: binding.task, input: binding.input,
         message: `Binding ${ref.operation}@${ref.version} does not match the immutable registry revision.` });
     }
@@ -99,35 +111,38 @@ export function diagnoseOperationBindings(bindings, records, ontology) {
   return diagnostics;
 }
 
-/** Compare existing selected operations with operations explicitly registered for a candidate ontology version. */
-export function compareOperationBindings(bindings, candidateOperations, candidateOntology) {
-  const candidate = new Map((Array.isArray(candidateOperations) ? candidateOperations : [])
-    .filter(exactPin).map(operation => [`${operation.operation}\0${operation.version}`, operation]));
+/** Compare immutable bindings when an author selects a candidate ontology publication. */
+export function compareOperationBindings(bindings, snapshot, candidateOntology) {
+  if (!Array.isArray(bindings) || bindings.length === 0) return [];
+  if (!validLookup(snapshot, candidateOntology)) return bindings.map(binding => ({
+    code: 'operation-catalog-unavailable', task: binding?.task, input: binding?.input,
+    message: 'Load registered operations for the candidate tenant and ontology publication before comparing bindings.',
+  }));
+  const candidate = new Map(snapshot.operations.filter(exactOperation)
+    .map(operation => [operationKey(operation), operation]));
   const changes = [];
-  for (const binding of Array.isArray(bindings) ? bindings : []) {
+  for (const binding of bindings) {
     const old = binding?.sourceOperation;
     if (!old || typeof old.operation !== 'string' || typeof old.version !== 'string') continue;
-    const next = candidate.get(`${old.operation}\0${old.version}`);
-    if (!next || next.catalog !== candidateOntology?.catalog || next.ontologyVersion !== candidateOntology?.version ||
-        next.publicationRevision !== candidateOntology?.publicationRevision ||
-        next.schemaRevision !== candidateOntology?.schemaRevision) {
+    const next = candidate.get(operationKey(old));
+    if (!next || !sameOntology(next, candidateOntology)) {
       changes.push({ code: 'operation-requires-rebinding', task: binding.task, input: binding.input,
-        operation: `${old.operation}@${old.version}`, message: `No matching registered operation is available in ontology ${candidateOntology?.version ?? '(unselected)'}.` });
+        operation: `${old.operation}@${old.version}`,
+        message: `No matching registered operation is available in ontology ${candidateOntology.version}.` });
       continue;
     }
-    const source = binding.operationSnapshot;
-    if (source && (source.property !== next.property || source.inputClass !== next.inputClass ||
-        source.type !== next.type || source.relation !== next.relation || source.field !== next.field ||
-        source.evaluator !== next.evaluator)) {
+    const saved = binding.operationSnapshot;
+    if (saved && ['kind', 'type', 'property', 'inputClass', 'relation', 'field', 'evaluator'].some(key => saved[key] !== next[key])) {
       changes.push({ code: 'operation-semantics-changed', task: binding.task, input: binding.input,
-        operation: `${old.operation}@${old.version}`, message: `Operation ${old.operation}@${old.version} changed its property, class, type, storage mapping, or evaluator.` });
+        operation: `${old.operation}@${old.version}`,
+        message: `Operation ${old.operation}@${old.version} changed its property, class, type, storage mapping, or evaluator.` });
     }
   }
   return changes;
 }
 
 export function pinWorkflowOperation(operation) {
-  if (!exactPin(operation)) throw new TypeError('Expected a complete registered string-property operation');
+  if (!exactOperation(operation)) throw new TypeError('Expected a complete registered string-property operation');
   return reference(operation);
 }
 
