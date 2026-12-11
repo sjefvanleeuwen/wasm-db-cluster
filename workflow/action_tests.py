@@ -168,6 +168,13 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
     assert mixed_after['state']['decision']['inputSources'] == {
         'risk': 'ontology-property', 'reviewStatus': 'caller'}
     assert mixed_after['state']['decision']['inputSource'] == 'mixed'
+    mixed_decision = mixed_after['state']['decision']
+    mixed_preview = invoke('workflowDecisionPreview', delegate, instance=multi_instance,
+        caseRevision=mixed_after['state']['instanceRevision'], revision=mixed_execution['revision'],
+        selectedRevision=mixed_decision['inputEvidence']['risk']['selectedRevision'])
+    assert mixed_preview['kind'] == 'counterfactual-preview', mixed_preview
+    assert mixed_preview['preview']['inputs'] == {'risk': 'high', 'reviewStatus': 'manual'}, mixed_preview
+    assert set(mixed_preview['preview']['inputEvidence']) == {'risk'}, mixed_preview
     for mode in ('read', 'history'):
         admin('secPolicy', key=f'action-source-review-status-operation-{mode}', value=None)
         policy(f'action-source-WorkflowOperation-{mode}', delegate, mode, 'WorkflowOperation')
