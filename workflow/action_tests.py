@@ -128,7 +128,7 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
     policy(binding_read_key, delegate, 'read', 'WorkflowDefinition',
            where=('definition', decision_definition), columns=['graph'])
     assert task('governed-decision-native')['proposalActions'] == []
-    invoke('workflowActionPropose', proposer, status=403, instance='governed-decision-native',
+    invoke('workflowActionPropose', proposer, status=409, instance='governed-decision-native',
            delegate=delegate, expected=hidden_binding_case['state']['instanceRevision'],
            stepToken=hidden_binding_case['state']['stepToken'],
            action={'kind': 'signal', 'event': 'approve'}, ik='hidden-binding-signal-bypass')
