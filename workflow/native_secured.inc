@@ -1390,6 +1390,7 @@ static int execute(Host& host,const char* case_policy="WorkflowCase"){
  auto rejected=[&](const char* reason){host.outcome=reason;return 1;};
  if(!allowed(host,policy,case_policy))return rejected("rejected: authorization denied");
  if(engine_feed_mutation(body.at("op").get<std::string>()))return execute_engine_feed(host,policy);
+ if(migration_mutation(body.at("op").get<std::string>()))return execute_migration(host,policy);
  const auto scope=definition_scope(body);
  const auto id=definition_id(scope);
  const auto prior=record(host.db,definitions,id,host.previous);
@@ -1849,6 +1850,12 @@ static J receipt(Db& db,const std::string& actor,const J& body){
   const auto state=case_state(db,body,s.number(1),native_query::instant(body.at("at")));
   if(state.contains("decision"))receipt["decision"]=state.at("decision");
  }
+ if(body.at("op")=="workflowMigrationReview"&&
+    (receipt.at("outcome")=="applied"||receipt.at("outcome")=="workflow-duplicate"))
+  receipt["review"]=record(db,migration_reviews,migration_key(body),s.number(1));
+ if(body.at("op")=="workflowMigrationApply"&&
+    (receipt.at("outcome")=="applied"||receipt.at("outcome")=="workflow-duplicate"))
+  receipt["migration"]=record(db,migration_audit,migration_key(body),s.number(1));
  return receipt;
 }
 }
