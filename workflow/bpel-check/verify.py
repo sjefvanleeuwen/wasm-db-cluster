@@ -1871,7 +1871,17 @@ def verify_multi_instance_completion_case(endpoint, management, traffic, log):
     expected.extend(['urn:raftdb:bpel:sendLoop'] * 2)
     expected.append('urn:raftdb:bpel:finish')
     received = [traffic.get(timeout=15) for _ in expected]
-    wait_until(lambda: instance_states(management) == ['COMPLETED'])
+    deadline = time.monotonic() + 30
+    states = instance_states(management)
+    while states != ['COMPLETED'] and time.monotonic() < deadline:
+        time.sleep(0.1)
+        states = instance_states(management)
+    if states != ['COMPLETED']:
+        endpoint_file = log.parent / 'tomcat' / 'webapps' / 'ode' / 'WEB-INF' / 'processes' / 'intake' / 'audit.axis2'
+        endpoint_config = endpoint_file.read_text(encoding='utf-8', errors='replace') if endpoint_file.is_file() else '<missing>'
+        raise AssertionError(
+            f'ODE completion-condition instance states={states}; callbacks={received}; '
+            f'activity trace={activity_trace(log)}; audit endpoint={endpoint_config}')
     assert sorted(entry[1] for entry in received) == sorted(expected), received
     assert all(entry[0] == '/audit' and entry[2] == f'{{{CONTRACT}}}Order' and entry[3] == payload
                for entry in received), received
