@@ -333,7 +333,29 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     assert snapshot >= second_request_receipt['revision'] > score_receipt['revision']
     assert score_receipt['revision'] > embedded_receipt['revision'] > partial_receipt['revision']
     start(lagging)
-    until(lambda: True if call(lagging, 'status')['base'] >= snapshot else None)
+    recovery = {'follower': None, 'poll_error': None}
+
+    def follower_caught_up():
+        try:
+            recovery['follower'] = call(lagging, 'status')
+            return True if recovery['follower']['base'] >= snapshot else None
+        except Exception as error:
+            recovery['poll_error'] = repr(error)
+            return None
+
+    try:
+        until(follower_caught_up)
+    except AssertionError as error:
+        try:
+            leader_status = call(original_leader, 'status')
+        except Exception as leader_error:
+            leader_status = {'error': repr(leader_error)}
+        raise AssertionError(
+            f"Follower {lagging} did not reach compacted base {snapshot}; "
+            f"last follower status={recovery['follower']!r}; "
+            f"leader {original_leader} status={leader_status!r}; "
+            f"last follower poll error={recovery['poll_error']!r}"
+        ) from error
     stop(original_leader)
     assert request(query)['state'] == marked
     assert request(race_query)['state'] == armed
