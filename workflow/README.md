@@ -120,18 +120,23 @@ Snapshots and retained-log recovery preserve pending and final timer records. Th
 
 This is a durable timer protocol, not yet an automatic production timer service. Discovery is a local diagnostic query, not quorum-fenced. A stale read may propose unnecessary commands but the committed application validates them. The external scheduler, activity leasing, retries/backoff, timeout policies, transactional outbox and worker fencing remain W3b/W3c. No external effects execute inside the Raft callback. Browser/WASI and production authentication remain outstanding.
 
-### Governed workflow signal actions
+### Governed workflow actions
 
-A governed action is a proposal to emit one named signal from the exact active task. Read `workflowTask` or MCP `read_task` first; current authorized delegates receive `proposalActions` with signal names and a `stepToken` equal to the observed `instanceRevision`. Historical task reads never advertise proposal actions.
+A governed action is proposed against the exact active task. Read `workflowTask` or MCP `read_task` first; current authorized callers receive proposal templates and a `stepToken` equal to the observed `instanceRevision`. Historical task reads never advertise proposal actions.
+
+| Action | Supported profile |
+|---|---|
+| `{kind: "signal", event}` | One named outgoing signal on an unbound task. |
+| `{kind: "advance", operation: "decision-table-exact-match-v1", input, value}` | One exact-match decision operation already pinned to the active task, with exactly one input bound to an authorized ontology property source; the value is an entity reference resolved under current policy. Literal string values are not accepted by this governed-action profile. A bound decision task cannot be advanced by proposing a signal. No other registered operation, activity or external call is enabled by this action profile. |
 
 | Operation | Fields and result |
 |---|---|
-| `workflowActionPropose` | `tenant`, `instance`, `delegate`, exact `expected` revision and `stepToken`, `action: {kind: "signal", event}`, and `ik`. Creates a pending proposal keyed by the idempotency key. |
+| `workflowActionPropose` | `tenant`, `instance`, `delegate`, exact `expected` revision and `stepToken`, a supported action, and `ik`. Creates a pending proposal keyed by the idempotency key. |
 | `workflowActionReview` | `tenant`, `proposal`, `expected` proposal revision, `decision` (`approve` or `reject`) and `ik`. The reviewer must differ from both proposer and delegate. |
 | `workflowActionExecute` | `tenant`, `proposal`, `expected` approval revision and `ik`. The named delegate presents their own credential. |
 | `workflowActionGet` | `tenant`, `proposal`, and optional recording `revision`. Returns the authorized proposal status. |
 
-Grant `WorkflowActionProposal` write to proposers, `WorkflowActionApproval` write to reviewers, and `WorkflowActionCase` plus `WorkflowActionExecution` write to delegates. Case reads, workflow-definition reads, proposal reads and historical reads remain separately authorized. At proposal, review and execution, RaftDB verifies the tenant, pinned workflow definition, current case revision, exact task token, outgoing signal and current grants. Execution rechecks the reviewer's approval grant. Revoked or stale actions are recorded as rejected without changing the case. A successful signal transition and its committed proposal receipt are written in one Raft command; retrying the same key returns the original receipt. This profile supports named signals only; it does not execute arbitrary commands, typed task advances, activities or external calls.
+Grant `WorkflowActionProposal` write to proposers, `WorkflowActionApproval` write to reviewers, and `WorkflowActionCase` plus `WorkflowActionExecution` write to delegates. Case reads, workflow-definition reads, proposal reads and historical reads remain separately authorized. At proposal, review and execution, RaftDB verifies the tenant, pinned workflow definition, current case revision, exact task token, active operation binding and current grants. Execution rechecks the reviewer's approval grant and the operation's source access. The exact-match rule and its authorized input evidence are evaluated by the existing workflow decision command in the same Raft transaction; a no-match or denied source rolls back the transition before recording the proposal outcome. Revoked or stale actions are recorded as rejected without changing the case. A successful transition, decision evidence when present and proposal receipt are written in one Raft command; retrying the same key returns the original receipt. This profile supports named signals and one registered exact-match decision; other registered operations, activities and external calls remain open.
 ## W3b — durable activity queue
 
 A workflow start or signal can optionally include activity {id,kind,success,failure,attempts,backoff}; success and failure must be outgoing events of the newly reached state. Creation is atomic with the workflow transition; invalid specifications roll back the transition. The queue is an append-only temporal journal in workflow_activities, with a record key instance:id:Raft-index. It is protected from generic cluster writes. Discovery via ready-activities NOW LIMIT is local diagnostic only.
