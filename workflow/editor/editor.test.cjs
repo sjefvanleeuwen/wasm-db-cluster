@@ -2793,3 +2793,4 @@ test('exchange edited and authored vertical lanes with independent modeling evid
   assert.deepEqual(shapes.map(drawing => [drawing.bpmnElement.id, drawing.isHorizontal]),
     [['participant_1', false], ['lane_1', false]]);
 });
+
