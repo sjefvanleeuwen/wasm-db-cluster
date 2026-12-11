@@ -319,10 +319,10 @@ def check_multi_instance(mapper, source, work):
         (loop.replace(' loopMaximum="3"', ''),
          'Standard Loop and Multi-Instance characteristics cannot be combined'),
     ]
-    combined = loop.replace('</bpmn:multiInstanceLoopCharacteristics>',
-                            '</bpmn:multiInstanceLoopCharacteristics><bpmn:standardLoopCharacteristics>')
-    combined = combined.replace('</bpmn:standardLoopCharacteristics>',
-                                '<bpmn:loopCondition>true()</bpmn:loopCondition></bpmn:standardLoopCharacteristics>')
+    combined = loop.replace(
+        '</bpmn:multiInstanceLoopCharacteristics>',
+        '<bpmn:standardLoopCharacteristics><bpmn:loopCondition>true()</bpmn:loopCondition>'
+        '</bpmn:standardLoopCharacteristics></bpmn:multiInstanceLoopCharacteristics>')
     invalid[-1] = (combined, 'Standard Loop and Multi-Instance characteristics cannot be combined')
     reject_models(mapper, directory, invalid)
     artifact = directory / 'intake.bpel'
