@@ -120,6 +120,7 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
 
     start_decision_case('governed-decision-native')
     start_decision_case('governed-decision-mcp')
+    start_decision_case('governed-decision-mcp-no-match')
 
     # A delegate whose policy masks bindings must never see or submit a signal
     # fallback for a decision-bound task.
@@ -314,6 +315,7 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
             'RAFTDB_ACTION_DELEGATE': token(delegate),
             'RAFTDB_ACTION_EVENT': action['event'],
             'RAFTDB_ACTION_DECISION_INSTANCE': 'governed-decision-mcp',
+            'RAFTDB_ACTION_DECISION_NOMATCH_INSTANCE': 'governed-decision-mcp-no-match',
         })
 
     return {
