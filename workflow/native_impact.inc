@@ -282,7 +282,7 @@ static J external_checkpoints(Db& db,const J& body,const Policy& policy,I revisi
   registration["tenant"]=tenant;
   const auto visible_registration=policy.read("WorkflowEngineRegistration",registration,historical);
   if(!has_fields(visible_registration,{"engine","catalog","subject","maxCheckpointAge"})){
-   issues.insert("external-engine-visibility-limited");continue;
+   continue;
   }
   auto checkpoint=secured_workflow::record(db,secured_workflow::engine_checkpoints,key,revision);
   J feed={{"engine",visible_registration.at("engine")},{"catalog",visible_registration.at("catalog")}};
@@ -359,7 +359,7 @@ static J read(Db& db, const J& body, const std::string& actor, const Policy& pol
                          {"checkpointRevision", fence}, {"dataRevision", revision}}},
          {"coverage", {{"complete", issues.empty()}, {"scope", "authorized-registered-bindings"},
                        {"subprocesses", "single-start-embedded-scopes"},
-                       {"externalEngines", external_feeds.empty() ? "unregistered" : "registered"},
+                       {"externalEngines", external_feeds.empty() ? "none-visible" : "visible-registered"},
                        {"externalCheckpoints", std::move(external_feeds)}, {"issues", issues}}},
          {"paths", std::move(paths)}, {"cases", std::move(cases)}};
 }
