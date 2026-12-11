@@ -111,8 +111,9 @@ function variableArguments(values = {}) {
 
 async function* native(scenario) {
   const { model, inputs, actions } = scenario;
+  const nativeModel = model === 'multi-instance-subprocess' ? 'multi-instance-sequential-subprocess' : model;
   const [command, ...prefix] = executable;
-  const path = `${nativeFixtures.replace(/[\\/]$/, '')}/${model}.bpmn`;
+  const path = `${nativeFixtures.replace(/[\\/]$/, '')}/${nativeModel}.bpmn`;
   const child = spawn(command, [...prefix, path, 'reference-v1', ...variableArguments(inputs)], {
     stdio: ['pipe', 'pipe', 'pipe'],
     signal: AbortSignal.timeout(15000),
