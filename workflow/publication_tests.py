@@ -598,7 +598,9 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     hidden_candidate = request({**candidate_args, 'selectedRevision': no_match_correction['revision']}, status=404)
     assert 'candidate' not in hidden_candidate and 'baseline' not in hidden_candidate
     submit('secPolicy', actor='root', key='preview-hide-property-history', value=None)
-    stop(elected)
+    # This is a durability restart, not the separate crash-stop coverage.
+    # Let the Wasmer guest close SQLite cleanly before reopening its file.
+    stop(elected, graceful=True)
     assert request(read) == definition and request(signal) == advanced
     assert request(governed_action['execute'], governed_action['actor']) == governed_action['receipt']
     assert request(governed_action['read'], governed_action['actor'])['state'] == 'committed'

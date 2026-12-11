@@ -74,15 +74,32 @@ with tempfile.TemporaryDirectory() as d:
         assert read(q)=={'ready':i}
     def call(i,line):
         q=nodes[i];q.stdin.write(line+'\n');q.stdin.flush();return read(q)
-    def stop(i):
+    def stop(i, graceful=False):
         q=nodes.pop(i)
-        # A Wasmer sidecar also owns the guest process. Stop both before
-        # restarting the voter or removing its SQLite storage.
-        try:
-            os.killpg(q.pid,signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        q.wait(timeout=5);q.stdin.close();q.stdout.close();q.stderr.close()
+        if graceful:
+            # Close the operator pipe so the sidecar's Child destructor stops
+            # and reaps a Wasmer guest before its SQLite file is reopened.
+            try:
+                q.stdin.close()
+            except (BrokenPipeError, OSError):
+                pass
+            try:
+                q.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(q.pid,signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                q.wait(timeout=5)
+        else:
+            # Crash tests deliberately kill both the sidecar and guest.
+            try:
+                os.killpg(q.pid,signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            q.wait(timeout=5)
+            q.stdin.close()
+        q.stdout.close();q.stderr.close()
         for n in (i,3+i):reservations[n]=reserve_port(port+n)
     def until(f,seconds=12):
         end=time.monotonic()+seconds
