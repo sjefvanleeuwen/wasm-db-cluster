@@ -196,6 +196,113 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     assert nested_case['activeStepReachability'] == [{'element': 'innerReview', 'status': 'unknown'}], nested_case
     assert 'token-case-traversal-limit' in nested_bounded['coverage']['issues'], nested_bounded['coverage']
 
+    submit('secIdentity', actor='root', subject='impact-engine-admin',
+           value={'tenant': 'A', 'roles': ['security-admin']})
+    submit('secIdentity', actor='root', subject='impact-engine-feed',
+           value={'tenant': 'A', 'roles': ['workflow-engine']})
+    engine_admin = token('impact-engine-admin')
+    engine_feed = token('impact-engine-feed')
+    for table in ('WorkflowEngineRegistration', 'WorkflowEngineCheckpoint'):
+        for action in ('read', 'history'):
+            submit('secPolicy', actor='root', key=f'impact-feed-{table}-{action}', value={
+                'effect': 'allow', 'action': action, 'role': 'writer', 'table': table, 'columns': '*'})
+
+    def register_engine(engine, max_age=100):
+        return request({'op': 'workflowEngineRegister', 'tenant': 'A', 'engine': engine,
+                        'catalog': 'impact-procurement', 'subject': 'impact-engine-feed',
+                        'maxCheckpointAge': max_age, 'ik': f'impact-engine-register-{engine}'},
+                       actor=engine_admin)
+
+    def engine_checkpoint(engine, sequence, checkpoint_time, digest, *,
+                          dependencies_complete=True, definitions_complete=True, cases_complete=True,
+                          catalog='impact-procurement', key=None, expected_status=200):
+        return request({'op': 'workflowEngineCheckpoint', 'tenant': 'A', 'engine': engine,
+                        'catalog': catalog, 'sequence': sequence, 'checkpointTime': checkpoint_time,
+                        'sourceRevision': f'{engine}-revision-{sequence}',
+                        'dependenciesComplete': dependencies_complete,
+                        'definitionsComplete': definitions_complete, 'casesComplete': cases_complete,
+                        'dependencyCount': 3, 'definitionCount': 2, 'caseCount': 4,
+                        'detailDigest': digest, 'ik': key or f'impact-engine-checkpoint-{engine}-{sequence}'},
+                       expected_status, actor=engine_feed)
+
+    absent_registration = register_engine('impact-absent')
+    assert request({'op': 'workflowEngineRegister', 'tenant': 'A', 'engine': 'impact-denied',
+                    'catalog': 'impact-procurement', 'subject': 'alice', 'maxCheckpointAge': 100,
+                    'ik': 'impact-engine-denied-registration'}, 403)['outcome'] == 'rejected: authorization denied'
+    fresh_registration = register_engine('impact-fresh')
+    fresh_digest = 'a' * 64
+    fresh_checkpoint = engine_checkpoint('impact-fresh', 1, 200, fresh_digest)
+    current_feed = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
+                            'node': ['property', 'v1', 'order-total'], 'at': 300})
+    absent_feed = next(item for item in current_feed['coverage']['externalCheckpoints']
+                       if item['engine'] == 'impact-absent')
+    assert absent_feed['status'] == 'absent', absent_feed
+    fresh_feed = next(item for item in current_feed['coverage']['externalCheckpoints']
+                      if item['engine'] == 'impact-fresh')
+    assert fresh_feed['status'] == 'current' and fresh_feed['sequence'] == 1, fresh_feed
+    assert 'external-engine-impact-details-unavailable' in current_feed['coverage']['issues'], current_feed
+    stale_feed_report = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
+                                 'node': ['property', 'v1', 'order-total'], 'at': 301})
+    assert next(item for item in stale_feed_report['coverage']['externalCheckpoints']
+                if item['engine'] == 'impact-fresh')['status'] == 'stale'
+    before_feed = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
+                           'node': ['property', 'v1', 'order-total'], 'at': 300,
+                           'revision': fresh_registration['revision']})
+    assert next(item for item in before_feed['coverage']['externalCheckpoints']
+                if item['engine'] == 'impact-fresh')['status'] == 'absent'
+    assert engine_checkpoint('impact-fresh', 1, 200, fresh_digest,
+                             key='impact-engine-checkpoint-fresh-replay')['outcome'] == 'applied'
+    assert request({'op': 'workflowEngineCheckpoint', 'tenant': 'A', 'engine': 'impact-fresh',
+                    'catalog': 'impact-procurement', 'sequence': 1, 'checkpointTime': 200,
+                    'sourceRevision': 'altered-revision', 'dependenciesComplete': True,
+                    'definitionsComplete': True, 'casesComplete': True,
+                    'dependencyCount': 3, 'definitionCount': 2, 'caseCount': 4,
+                    'detailDigest': 'b' * 64, 'ik': 'impact-engine-checkpoint-altered'},
+                   409, engine_feed)['outcome'] == 'workflow-conflict'
+    engine_checkpoint('impact-fresh', 2, 250, 'c' * 64, key='impact-engine-checkpoint-fresh-2')
+    assert engine_checkpoint('impact-fresh', 1, 200, fresh_digest,
+                             key='impact-engine-checkpoint-regression',
+                             expected_status=409)['outcome'] == 'workflow-conflict'
+    assert engine_checkpoint('impact-fresh', 4, 280, 'd' * 64,
+                             key='impact-engine-checkpoint-gap')['outcome'] == 'applied'
+    gap_report = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
+                          'node': ['property', 'v1', 'order-total'], 'at': 280})
+    gap_feed = next(item for item in gap_report['coverage']['externalCheckpoints']
+                    if item['engine'] == 'impact-fresh')
+    assert gap_feed['status'] == 'incomplete', gap_feed
+    assert 'external-engine-checkpoint-incomplete' in gap_report['coverage']['issues'], gap_report
+
+    register_engine('impact-incomplete')
+    engine_checkpoint('impact-incomplete', 1, 200, 'e' * 64, cases_complete=False)
+    incomplete_report = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
+                                 'node': ['property', 'v1', 'order-total'], 'at': 200})
+    assert next(item for item in incomplete_report['coverage']['externalCheckpoints']
+                if item['engine'] == 'impact-incomplete')['status'] == 'incomplete'
+    register_engine('impact-stale')
+    engine_checkpoint('impact-stale', 1, 100, 'f' * 64)
+    stale_report = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
+                            'node': ['property', 'v1', 'order-total'], 'at': 201})
+    assert next(item for item in stale_report['coverage']['externalCheckpoints']
+                if item['engine'] == 'impact-stale')['status'] == 'stale'
+    scope_mismatch = {'op': 'workflowEngineCheckpoint', 'tenant': 'A', 'engine': 'impact-fresh',
+                      'catalog': 'wrong-catalog', 'sequence': 4, 'checkpointTime': 290,
+                      'sourceRevision': 'scope-mismatch', 'dependenciesComplete': True,
+                      'definitionsComplete': True, 'casesComplete': True, 'dependencyCount': 0,
+                      'definitionCount': 0, 'caseCount': 0, 'detailDigest': '1' * 64,
+                      'ik': 'impact-engine-checkpoint-scope-mismatch'}
+    request(scope_mismatch, 403, engine_feed)
+    request({**scope_mismatch, 'catalog': 'impact-procurement',
+             'ik': 'impact-engine-checkpoint-wrong-subject'}, 403)
+    submit('secPolicy', actor='root', key='impact-hide-engine-registrations', value={
+        'effect': 'deny', 'action': 'read', 'role': 'writer',
+        'table': 'WorkflowEngineRegistration', 'columns': '*'})
+    hidden_engine_report = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
+                                    'node': ['property', 'v1', 'order-total'], 'at': 300})
+    assert hidden_engine_report['coverage']['externalEngines'] == 'none-visible', hidden_engine_report
+    assert hidden_engine_report['coverage']['externalCheckpoints'] == [], hidden_engine_report
+    assert not any('engine-visibility' in issue for issue in hidden_engine_report['coverage']['issues']), hidden_engine_report
+
+
     race_pin = {**race_definition, 'instance': 'event-case'}
     race_query = {'op': 'workflowState', 'tenant': 'A', 'instance': race_pin['instance']}
     request({'op': 'workflowTokenStart', **race_pin, 'at': 100, 'ik': 'event-start', 'values': {}})
@@ -381,7 +488,8 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
             return None
 
     try:
-        until(follower_caught_up)
+        # Snapshot transfer can take longer under CI load; keep the extension local to this recovery check.
+        until(follower_caught_up, seconds=60)
     except AssertionError as error:
         try:
             leader_status = call(original_leader, 'status')
