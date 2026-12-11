@@ -64,7 +64,7 @@ static bool visit_catalog_edges(const J& publication,Visit&& visit){
   const Node rule{"rule",version,term.at("id")};
   std::set<std::string> targets;
   for(const auto* field:{"child","parent","relationship","inverse","left","right","result"})
-   if(term.contains(field))targets.insert(term.at(field).get<std::string>());
+   if(term.contains(field))targets.insert(term.at(field).template get<std::string>());
   for(const auto& target:targets)
    if(!add(rule,Node{dependency_kind,version,target}))return false;
  }
