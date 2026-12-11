@@ -323,7 +323,9 @@ void sequential_subprocess_multi_instance(const std::filesystem::path& fixture) 
  starts+=count(step,"activity.start","reviewCycle");
  ends+=count(step,"activity.end","reviewCycle");
  const auto second_loop=loop_activation(step);
- check(second_loop!=first_loop && restored.checkpoint().work.at(second_loop).loop_counter==2,
+ check(second_loop!=first_loop && restored.checkpoint().scopes.count(second_loop)==1 &&
+       restored.checkpoint().work.at(second_loop).loop_counter==2 &&
+       restored.checkpoint().scopes.count(first_loop)==0,
        "second Sub-Process activation has a fresh scope and checkpointed counter");
  restored=Execution::restore(program,restored.checkpoint());
  previous=step.work[0].activation;
