@@ -431,10 +431,13 @@ static J external_checkpoints(Db& db,const J& body,const Policy& policy,I revisi
   const auto visible_registration=policy.read("WorkflowEngineRegistration",registration,historical);
   if(!has_fields(visible_registration,{"engine","catalog","subject","maxCheckpointAge"}))continue;
   auto stored=secured_workflow::record(db,secured_workflow::engine_checkpoints,key,revision);
+  const auto pending=secured_workflow::record(db,secured_workflow::engine_uploads,key,revision);
+  const bool newer_upload=!pending.is_null()&&
+      (stored.is_null()||pending.value("sequence",I(0))>stored.at("sequence").get<I>());
   J feed={{"engine",visible_registration.at("engine")},{"catalog",visible_registration.at("catalog")}};
   if(stored.is_null()){
-   feed["status"]="absent";
-   issues.insert("external-engine-checkpoint-absent");
+   feed["status"]=newer_upload?"incomplete":"absent";
+   issues.insert(newer_upload?"external-engine-checkpoint-incomplete":"external-engine-checkpoint-absent");
    feeds.push_back(std::move(feed));continue;
   }
   stored["tenant"]=tenant;
@@ -455,7 +458,7 @@ static J external_checkpoints(Db& db,const J& body,const Policy& policy,I revisi
   else if(!visible.at("dependenciesComplete").get<bool>()||
           !visible.at("definitionsComplete").get<bool>()||
           !visible.at("casesComplete").get<bool>()||
-          visible.at("sequenceGap").get<bool>())status="incomplete";
+          visible.at("sequenceGap").get<bool>()||newer_upload)status="incomplete";
   else status="current";
   feed["status"]=status;
   feed["sequence"]=visible.at("sequence");
