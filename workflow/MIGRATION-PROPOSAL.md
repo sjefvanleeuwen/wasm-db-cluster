@@ -22,7 +22,6 @@ workflowMigrationPreview is a read operation with this bounded body:
   "toVersion": "v2",
   "expectedInstanceRevision": 18,
   "expectedDataRevision": 420,
-  "at": 1796947200000,
   "steps": {
     "CheckSupplier": "CheckVendor",
     "Approve": "Approve"
@@ -34,7 +33,7 @@ The implementation should allow at most 24 mappings and a bounded graph traversa
 
 ## Preview rules
 
-1. Read the current case at one selected Raft data revision and the requested valid time. Require the caller to have complete read access to the case fields used by the preview.
+1. Read the current case at the gateway's current valid time and one selected Raft data revision. The caller cannot select a historical valid time for a live migration preview. Require complete read access to the case fields used by the preview.
 2. Compare the current case's definition, version, instance revision, and data revision with the request. Any mismatch returns ready=false with the generic code stale-case-checkpoint; it must not return a partial mapping or protected current values.
 3. Require both immutable workflow versions to be published and fully visible under current policy. Denied or masked fields yield a generic unavailable/incomplete result without definition IDs, case counts, or dependency details.
 4. Support only the current linear-event-graph-v1 profile for this increment. Reject token-program and unknown profiles as unsupported.
@@ -58,7 +57,7 @@ The current native integration acceptance covers:
 - Masked workflow definition or case fields make the preview unavailable without exposing mappings; a different tenant is denied.
 - A ready preview remains read-only.
 
-The implementation also has visited-set cycle termination and hard traversal bounds (256 nodes, 512 edges). Exact boundary graph fixtures, unsupported token profiles, and changed task/ontology binding rejection should be added before claiming complete Phase 6.10 preflight coverage. The eventual apply acceptance must separately prove author/reviewer separation, stale recheck at commit, one atomic migration event, idempotent retry, and unchanged earlier decision evidence.
+The implementation also has visited-set cycle termination and hard traversal bounds (256 nodes, 512 edges). The native acceptance covers a 24-node cyclic graph, the 24-mapping maximum, and rejects an over-limit mapping. Exact traversal-edge/node boundary fixtures, unsupported token profiles, and changed task/ontology binding rejection should be added before claiming complete Phase 6.10 preflight coverage. The eventual apply acceptance must separately prove author/reviewer separation, stale recheck at commit, one atomic migration event, idempotent retry, and unchanged earlier decision evidence.
 
 ## Implementation boundary
 
