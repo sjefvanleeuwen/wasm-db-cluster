@@ -126,8 +126,8 @@ static J task_proposal_options(Db& db,const J& state,const Policy& policy,const 
  if(!state.is_object()||!state.contains("tenant")||!state.contains("instance")||
     !state.contains("definition")||!state.contains("version")||!state.contains("state")||
     !state.contains("instanceRevision")||!state.contains("terminal")||state.at("terminal").get<bool>())return actions;
+ if(!visible_pin(policy,state))return actions;
  auto scope=secured_workflow::definition_scope(state);scope["instance"]=state.at("instance");
- if(!policy.write(case_policy,scope))return actions;
  auto model=secured_workflow::publication(db,state,revision);
  if(model.is_null())return actions;
  auto definition=policy.read("WorkflowDefinition",model,false);
