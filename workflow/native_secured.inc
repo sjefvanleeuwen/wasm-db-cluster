@@ -1285,6 +1285,98 @@ static int execute_engine_feed(Host& host,const native_domain::Policy& policy){
  return 0;
 }
 
+static int execute_migration(Host& host,const native_domain::Policy& policy){
+ const auto& body=host.body;const auto op=body.at("op").get<std::string>();
+ const auto actor=body.at("actor").get<std::string>();const auto key=migration_key(body);
+ if(op=="workflowMigrationPropose"){
+  const auto proposal=migration_proposal_record(body,actor,host.revision);
+  const auto previous=record(host.db,migration_proposals,key,host.previous);
+  if(!previous.is_null()){
+   J a=previous,b=proposal;a.erase("createdRevision");b.erase("createdRevision");
+   if(a==b){host.outcome="workflow-duplicate";return 1;}
+   return reject(host,"workflow-conflict");
+  }
+  const auto preview=migration_preview(host.db,migration_query(proposal),policy,host.previous,host.revision,TIME);
+  if(!preview.is_object()||!preview.value("ready",false)){
+   const auto stale=preview.is_object()&&preview.value("code",std::string())=="stale-case-checkpoint";
+   return reject(host,stale?"workflow-conflict":"workflow-invalid");
+  }
+  store(host,migration_proposals,key,proposal);return 0;
+ }
+ const auto proposal=record(host.db,migration_proposals,key,host.previous);
+ if(proposal.is_null())return reject(host,"workflow-missing");
+ if(proposal.value("author",std::string())==actor)return reject(host,"rejected: authorization denied");
+ const auto review=record(host.db,migration_reviews,key,host.previous);
+ if(op=="workflowMigrationReview"){
+  const auto decision=body.at("decision").get<std::string>();
+  if(!migration_preview_ready(host.db,proposal,policy,host.previous,host.revision))
+   return reject(host,"workflow-conflict");
+  if(!review.is_null()){
+   if(review.value("proposal",J())==proposal&&review.value("reviewer",std::string())==actor&&
+      review.value("decision",std::string())==decision){host.outcome="workflow-duplicate";return 1;}
+   return reject(host,"workflow-conflict");
+  }
+  const J receipt={{"tenant",proposal.at("tenant")},{"migrationId",proposal.at("migrationId")},
+                   {"proposal",proposal},{"reviewer",actor},{"decision",decision},
+                   {"reviewRevision",host.revision}};
+  store(host,migration_reviews,key,receipt);
+  if(decision=="reject")return reject(host,"workflow-migration-rejected");
+  return 0;
+ }
+ if(op!="workflowMigrationApply")return reject(host,"workflow-invalid");
+ if(review.is_null()||review.value("decision",std::string())!="approve")
+  return reject(host,"workflow-migration-unreviewed");
+ if(review.value("reviewer",std::string())!=actor||review.value("proposal",J())!=proposal)
+  return reject(host,"workflow-conflict");
+ const auto old_audit=record(host.db,migration_audit,key,host.previous);
+ if(!old_audit.is_null()){
+  if(old_audit.value("proposal",J())==proposal&&old_audit.value("reviewer",std::string())==actor){
+   host.outcome="workflow-duplicate";return 1;
+  }
+  return reject(host,"workflow-conflict");
+ }
+ const native_domain::Policy author_policy(host.db,host.previous,host.at,proposal.at("author").get<std::string>());
+ if(!author_policy.tenant_is(proposal.at("tenant").get<std::string>())||
+    !migration_write_access(author_policy,proposal))
+  return reject(host,"rejected: authorization denied");
+ const auto preview=migration_preview(host.db,migration_query(proposal),policy,host.previous,host.revision,TIME);
+ if(!preview.is_object()||!preview.value("ready",false))
+  return reject(host,preview.is_object()&&preview.value("code",std::string())=="stale-case-checkpoint"?
+                     "workflow-conflict":"workflow-invalid");
+ if(!migration_preview_ready(host.db,proposal,author_policy,host.previous,host.revision))
+  return reject(host,"rejected: authorization denied");
+ const auto state=case_state(host.db,migration_query(proposal),host.previous,TIME);
+ if(state.is_null())return reject(host,"workflow-conflict");
+ const auto visible=policy.read("WorkflowCase",state,false);
+ if(!migration_visible_case(visible))return reject(host,"rejected: authorization denied");
+ const auto instance=proposal.at("instance").get<std::string>();
+ const auto expected=proposal.at("expectedInstanceRevision").get<std::uint64_t>();
+ const auto targetVersion=proposal.at("toVersion").get<std::string>();
+ const auto targetQuery=J{{"tenant",proposal.at("tenant")},{"definition",proposal.at("definition")},
+                          {"version",proposal.at("toVersion")}};
+ const auto target=publication(host.db,targetQuery,host.previous);
+ if(!target.is_object()||!target.contains("graph")||!target.contains("revision"))
+  return reject(host,"workflow-invalid");
+ const I effective=visible.at("validFrom").get<I>();
+ workflow_replication::Command command{host.proposed,effective,static_cast<I>(expected),
+  case_key(proposal),"migration",target.at("graph").dump()};
+ workflow_replication::Journal journal(host.db,command,host.revision,events,actor);
+ workflow_replication::Record migrated{instance,proposal.at("definition").get<std::string>(),
+  targetVersion,std::to_string(host.request),"migration",
+  visible.at("state").get<std::string>(),preview.at("targetActiveStep").get<std::string>(),
+  expected+1,false};
+ const auto status=journal.commit(migrated,expected);
+ if(status!=workflow_replication::Status::applied)
+  return reject(host,status==workflow_replication::Status::conflict?"workflow-conflict":"workflow-invalid");
+ const J audit={{"tenant",proposal.at("tenant")},{"migrationId",proposal.at("migrationId")},
+  {"instance",proposal.at("instance")},{"author",proposal.at("author")},{"reviewer",actor},
+  {"proposal",proposal},{"review",review},{"source",preview.at("source")},{"target",preview.at("target")},
+  {"mapping",proposal.at("steps")},{"sourceActiveStep",visible.at("state")},
+  {"targetActiveStep",preview.at("targetActiveStep")},{"caseRevision",expected+1},
+  {"dataRevision",host.revision},{"validTime",effective},{"migrationRevision",host.revision}};
+ store(host,migration_audit,key,audit);return 0;
+}
+
 #if defined(RAFTDB_BPMN_EXECUTION)
 #include "native_token_journal.inc"
 #endif
