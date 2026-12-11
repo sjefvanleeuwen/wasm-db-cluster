@@ -126,7 +126,7 @@ jobs:
           npm --prefix interfaces/mcp ci --ignore-scripts --no-audit --no-fund
           RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-raft-tests.py wasi-dist/raftdb-wasi-sidecar ./wasmer-local.sh --tls
           RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar
-          RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar --workflow-publication
+          RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar --workflow-publication --mcp
           RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar --workflow-mcp
           RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar --ontology-catalog
           RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar --ontology-schema

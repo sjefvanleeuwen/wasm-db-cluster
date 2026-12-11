@@ -106,6 +106,19 @@ static J mutation_body(Db& db,J input){
 }
 
 static void validate_lookup(const J& input){
+ if(input.at("op")=="workflowDecisionExplain"){
+  require(input.size()==4+input.contains("revision"),"Invalid workflow decision explanation");
+  sec_name(input.at("tenant"));sec_name(input.at("instance"));
+  const auto& case_revision=input.at("caseRevision");
+  require(case_revision.is_number_integer()&&case_revision.get<double>()>=1&&case_revision.get<double>()<=SAFE,
+          "Invalid workflow case revision");
+  if(input.contains("revision")){
+   const auto& revision=input.at("revision");
+   require(revision.is_number_integer()&&revision.get<double>()>=0&&revision.get<double>()<=SAFE,
+           "Invalid workflow decision revision");
+  }
+  return;
+ }
  if(input.at("op")=="workflowDefinition"){
   require(input.size()==4+input.contains("revision"),"Invalid workflow definition lookup");
   sec_name(input.at("tenant"));sec_name(input.at("definition"));sec_name(input.at("version"));
@@ -588,6 +601,124 @@ static int execute(Host& host){
  }
  host.outcome=workflow_replication::outcome(result.status);
  return result.status==raftdb::workflow::Status::applied?0:1;
+}
+
+static J decision_explanation(Db& db,const J& query,const native_domain::Policy& policy,I revision,I fence){
+ const auto case_revision=query.at("caseRevision").get<I>();
+ if(revision>fence)return nullptr;
+ const auto id=case_key(query)+":"+std::to_string(case_revision);
+ Statement event_query(db.db,"SELECT value_json,valid_from,tx_from FROM temporal_versions "
+  "WHERE relation=? AND entity_key=? AND tx_from<=? AND (tx_to IS NULL OR tx_to>?) "
+  "ORDER BY tx_from DESC LIMIT 1");
+ event_query.text(1,events);event_query.text(2,id);event_query.integer(3,revision);event_query.integer(4,revision);
+ if(!event_query.row())return nullptr;
+ const auto event=J::parse(event_query.str(0));
+ const I valid_from=event_query.number(1),recording_revision=event_query.number(2);
+ if(!event.is_object()||!event.contains("decision")||!event.contains("from")||!event.contains("to")||
+    !event.contains("event")||!event.contains("revision")||event.at("revision")!=case_revision)return nullptr;
+ J case_row={{"tenant",query.at("tenant")},{"instance",query.at("instance")},
+             {"definition",event.at("definition")},{"version",event.at("version")},{"state",event.at("to")},
+             {"instanceRevision",event.at("revision")},{"terminal",event.at("terminal")==1},
+             {"validFrom",valid_from},{"dataRevision",recording_revision},{"stepToken",recording_revision}};
+ if(event.contains("actor"))case_row["actor"]=event.at("actor");
+ case_row["decision"]=event.at("decision");
+ const auto visible_case=policy.read("WorkflowCase",case_row,true);
+ if(!visible_case.is_object()||!visible_case.contains("decision"))return nullptr;
+ const auto& decision=visible_case.at("decision");
+ for(const char* field:{"operation","definition","ontology","tableSource","inputSource","validTime","event","inputs","outputs"})
+  if(!decision.contains(field))return nullptr;
+ if(decision.at("tableSource")!="workflow-definition"||decision.at("inputSource")!="caller"||
+    decision.at("validTime")!=valid_from||decision.at("event")!=event.at("event"))return nullptr;
+ if(!decision.at("definition").is_object()||decision.at("definition").size()!=3||
+    decision.at("definition").value("id",std::string())!=event.at("definition").get<std::string>()||
+    decision.at("definition").value("version",std::string())!=event.at("version").get<std::string>())return nullptr;
+ const I publication_revision=decision.at("definition").at("publicationRevision").get<I>();
+ J definition_query={{"op","workflowDefinition"},{"tenant",query.at("tenant")},
+                     {"definition",event.at("definition")},{"version",event.at("version")}};
+ const auto model=publication(db,definition_query,publication_revision);
+ if(!model.is_object()||model.value("revision",I(-1))!=publication_revision)return nullptr;
+ const auto visible_model=policy.read("WorkflowDefinition",model,true);
+ if(!visible_model.is_object()||!visible_model.contains("graph")||!visible_model.contains("bindings")||
+    !visible_model.at("bindings").is_object()||!visible_model.at("bindings").contains("ontology")||
+    !visible_model.at("bindings").contains("tasks"))return nullptr;
+ const auto& pin=visible_model.at("bindings").at("ontology");
+ if(decision.at("ontology")!=pin)return nullptr;
+ J ontology_lookup={{"op","ontologyGet"},{"tenant",query.at("tenant")},
+                    {"catalog",pin.at("catalog")},{"version",pin.at("version")}};
+ if(!native_ontology::allowed(policy,ontology_lookup))return nullptr;
+ const auto ontology=native_ontology::read(db,ontology_lookup,revision);
+ if(!ontology.is_object()||!ontology.contains("publicationRevision")||
+    ontology.at("publicationRevision")!=pin.at("publicationRevision"))return nullptr;
+
+ const J* binding=nullptr;
+ for(const auto& task:visible_model.at("bindings").at("tasks")){
+  if(task.is_object()&&task.contains("element")&&task.at("element")==event.at("from")&&
+     task.contains("operation")&&task.at("operation").is_object()&&
+     task.at("operation").value("id",std::string())==decision.at("operation").get<std::string>()){
+   if(binding)return nullptr;
+   binding=&task;
+  }
+ }
+ if(!binding||!binding->contains("inputs"))return nullptr;
+ const auto& operation=binding->at("operation");
+ if(operation.value("id",std::string())!=decision_operation_id||
+    !operation.contains("hitPolicy")||
+    (operation.at("hitPolicy")!="first"&&operation.at("hitPolicy")!="unique")||
+    !operation.contains("result")||!operation.at("result").is_string()||!operation.contains("rules")||
+    !operation.at("rules").is_array()||!binding->at("inputs").is_object()||
+    !decision.at("inputs").is_object()||decision.at("inputs").size()!=binding->at("inputs").size())return nullptr;
+ std::map<std::string,std::string> facts;
+ for(auto input=binding->at("inputs").begin();input!=binding->at("inputs").end();++input){
+  const auto name=input.key();
+  if(!decision.at("inputs").contains(name)||!decision.at("inputs").at(name).is_string())return nullptr;
+  facts.emplace(name,decision.at("inputs").at(name).get<std::string>());
+ }
+ std::vector<raftdb::workflow::Rule> rules;
+ for(const auto& row:operation.at("rules")){
+  if(!row.is_object()||!row.contains("when")||!row.at("when").is_object()||
+     !row.contains("result")||!row.at("result").is_string())return nullptr;
+  raftdb::workflow::Rule rule;rule.result=row.at("result").get<std::string>();
+  for(auto condition=row.at("when").begin();condition!=row.at("when").end();++condition){
+   if(!condition.value().is_string())return nullptr;
+   rule.when.emplace(condition.key(),condition.value().get<std::string>());
+  }
+  rules.push_back(std::move(rule));
+ }
+ std::optional<std::string> result;
+ try{
+  result=raftdb::workflow::decide(rules,facts,operation.at("hitPolicy")=="first");
+ }catch(const std::invalid_argument&){return nullptr;}
+ const auto from=event.at("from").get<std::string>();
+ if(!result||event.at("event")!=*result||!visible_model.at("graph").at("steps").contains(from)||
+    !visible_model.at("graph").at("steps").at(from).contains(*result)||
+    event.at("to")!=visible_model.at("graph").at("steps").at(from).at(*result)||
+    decision.at("outputs")!=J{{operation.at("result").get<std::string>(),*result}})return nullptr;
+ std::size_t matched_index=0;
+ const J* matched=nullptr;
+ for(const auto& row:operation.at("rules")){
+  bool match=true;
+  for(auto condition=row.at("when").begin();condition!=row.at("when").end();++condition){
+   auto value=facts.find(condition.key());
+   if(value==facts.end()||value->second!=condition.value().get<std::string>()){match=false;break;}
+  }
+  if(match){matched=&row;break;}
+  ++matched_index;
+ }
+ if(!matched)return nullptr;
+ J recorded={{"tenant",query.at("tenant")},{"instance",query.at("instance")},
+             {"caseRevision",case_revision},{"recordingRevision",recording_revision},
+             {"validTime",valid_from},{"definition",decision.at("definition")},
+             {"ontology",pin},{"operation",decision.at("operation")},
+             {"inputSource","caller"},{"inputs",decision.at("inputs")},
+             {"event",decision.at("event")},{"outputs",decision.at("outputs")},
+             {"nextStep",event.at("to")}};
+ if(visible_case.contains("actor"))recorded["actor"]=visible_case.at("actor");
+ return {{"recorded",std::move(recorded)},
+         {"evidence",{{"tableSource","workflow-definition"},
+                      {"matchedRule",{{"index",matched_index},{"when",matched->at("when")},
+                                      {"result",matched->at("result")}}},
+                      {"inputs",decision.at("inputs")}}},
+         {"reproduction","matched"}};
 }
 
 static J receipt(Db& db,const std::string& actor,const J& body){

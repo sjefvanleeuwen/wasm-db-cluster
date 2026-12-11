@@ -2,6 +2,7 @@
 
 import base64
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -39,7 +40,7 @@ def package():
     return payload, xml, steps, transitions
 
 
-def verify_publication(api, submit, token, leader, until, call, start, stop, editor_gateway=None):
+def verify_publication(api, submit, token, leader, until, call, start, stop, editor_gateway=None, decision_mcp=None):
     alice = token('alice')
     submit('secIdentity', actor='root', subject='outside', value={'tenant': 'B', 'roles': ['writer']})
     outside = token('outside')
@@ -63,6 +64,21 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
             assert actual == status, (body['op'], actual, status, result)
             return result
         return until(once)
+
+    def verify_decision_mcp(mode, case_revision, recording_revision, actor=alice):
+        if decision_mcp is None:
+            return
+        ca, gateway_base = decision_mcp
+        node = until(leader)
+        fixture = Path(__file__).parent.parent / 'interfaces/mcp/workflow-decision-explain-raft-test.mjs'
+        subprocess.run(['node', fixture, mode], check=True, timeout=30, env={
+            **os.environ,
+            'RAFTDB_HTTPS_ORIGIN': f'https://127.0.0.1:{gateway_base + node}',
+            'RAFTDB_HTTPS_CA': str(ca),
+            'RAFTDB_ACCESS_TOKEN': actor,
+            'RAFTDB_TEST_CASE_REVISION': str(case_revision),
+            'RAFTDB_TEST_RECORDING_REVISION': str(recording_revision),
+        })
 
     catalog_sequence = 0
 
@@ -315,6 +331,41 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert request(decision_command) == decided
     decision_state = request({'op': 'workflowState', 'tenant': 'A', 'instance': decision_scope['instance']})['state']
     assert decision_state['state'] == 'ManualReview' and decision_state['decision'] == decided['decision']
+    explain_args = {'op': 'workflowDecisionExplain', 'tenant': 'A', 'instance': decision_scope['instance'],
+                    'caseRevision': decision_state['instanceRevision'], 'revision': decided['revision']}
+    explanation = request(explain_args)
+    assert explanation['reproduction'] == 'matched'
+    assert explanation['recorded']['recordingRevision'] == decided['revision']
+    assert explanation['recorded']['inputs'] == {'risk': 'high'}
+    assert explanation['recorded']['outputs'] == {'decisionResult': 'manual'}
+    assert explanation['evidence']['matchedRule']['index'] == 1
+    assert explanation['evidence']['matchedRule']['when'] == {'risk': 'high'}
+    assert request(explain_args) == explanation
+    request({**explain_args, 'caseRevision': decision_state['instanceRevision'] + 500}, status=404)
+    request({**explain_args, 'revision': decided['revision'] - 1}, status=404)
+    request(explain_args, outside, 403)
+    if decision_mcp is not None:
+        case_revision = decision_state['instanceRevision']
+        recording_revision = decided['revision']
+        verify_decision_mcp('visible', case_revision, recording_revision)
+        verify_decision_mcp('missing', case_revision, recording_revision)
+        verify_decision_mcp('tenant-denied', case_revision, recording_revision, outside)
+        submit('secIdentity', actor='root', subject='alice', value={'tenant': 'A', 'roles': ['writer']})
+        verify_decision_mcp('ontology-denied', case_revision, recording_revision)
+        submit('secIdentity', actor='root', subject='alice', value={
+            'tenant': 'A', 'roles': ['writer', 'ontology-author', 'ontology-reviewer', 'ontology-publisher']})
+        submit('secPolicy', actor='root', key='decision-hide-recorded-evidence', value={
+            'effect': 'deny', 'action': 'read', 'subject': 'alice', 'table': 'WorkflowCase', 'columns': ['decision']})
+        verify_decision_mcp('evidence-hidden', case_revision, recording_revision)
+        submit('secPolicy', actor='root', key='decision-hide-recorded-evidence', value=None)
+        submit('secPolicy', actor='root', key='publication-WorkflowCase-history', value=None)
+        verify_decision_mcp('history-denied', case_revision, recording_revision)
+        submit('secPolicy', actor='root', key='publication-WorkflowCase-history', value={
+            'effect': 'allow', 'action': 'history', 'role': 'writer', 'table': 'WorkflowCase', 'columns': '*'})
+        submit('secPolicy', actor='root', key='publication-WorkflowDefinition-read', value=None)
+        verify_decision_mcp('definition-hidden', case_revision, recording_revision)
+        submit('secPolicy', actor='root', key='publication-WorkflowDefinition-read', value={
+            'effect': 'allow', 'action': 'read', 'role': 'writer', 'table': 'WorkflowDefinition', 'columns': '*'})
     assert decision_deploy['publicationRevision'] > catalog_published['publicationRevision']
 
     if editor_gateway:

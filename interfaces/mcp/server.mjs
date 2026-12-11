@@ -22,6 +22,9 @@ const argsTraverse = z.object({
 });
 const argsRecall = z.object({ ...entityShape, ...pointShape, evidencePredicate: stableId });
 const argsWorkflowState = z.object({ tenant: stableId, instance: stableId, ...pointShape });
+const argsDecisionExplain = z.strictObject({
+  tenant: stableId, instance: stableId, caseRevision: revisionType.positive(), revision: revisionType.optional(),
+});
 const argsImpact = z.object({
   tenant: stableId, draft: stableId, revision: revisionType, at: validTime,
   mapping: z.record(stableId, z.array(stableId).min(1).max(16)).optional(),
@@ -82,7 +85,7 @@ function toolResult(value) {
 
 export function createMcpServer(createExecutor) {
   const server = new McpServer({ name: 'raftdb-ontology', version: '0.1.0' });
-  function readTool(name, description, inputSchema, read) {
+  function readTool(name, description, inputSchema, read, options = {}) {
     server.registerTool(name, {
       description, inputSchema, annotations: { readOnlyHint: true, openWorldHint: false },
     }, async args => {
@@ -90,7 +93,8 @@ export function createMcpServer(createExecutor) {
         return toolResult(await read(args, createExecutor()));
       } catch (error) {
         const status = error instanceof GatewayError ? error.status : 502;
-        const message = status === 503 ? 'RaftDB quorum unavailable' : 'Requested fact or catalog unavailable';
+        const message = status === 503 ? 'RaftDB quorum unavailable' :
+          options.unavailable || 'Requested fact or catalog unavailable';
         return { isError: true, content: [{ type: 'text', text: message }] };
       }
     });
@@ -120,6 +124,12 @@ export function createMcpServer(createExecutor) {
       return { tenant: args.tenant, instance: args.instance,
         state: result.state, asOfRevision: result.asOfRevision };
     });
+  readTool('explain_decision',
+    'Reproduce one recorded exact-match workflow decision from its committed case event and immutable definition.',
+    argsDecisionExplain, async (args, run) => ({
+      kind: 'recorded-decision', reproduction: 'matched',
+      decision: await run({ op: 'workflowDecisionExplain', ...args }),
+    }), { unavailable: 'Requested decision or its authorized original evidence is unavailable' });
   readTool('read_task', 'Read the active task and signal actions available to this caller at the current workflow checkpoint. Historical reads never offer actions.',
     argsWorkflowState, async (args, run) => run({
       op: 'workflowTask', tenant: args.tenant, instance: args.instance, ...coordinatesOf(args),

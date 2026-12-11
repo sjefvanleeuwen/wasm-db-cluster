@@ -6,6 +6,7 @@ This MCP server uses standard input and output and connects to the HTTPS RaftDB 
 |---|---|
 | `read_workflow_state` | Read one workflow case through the authenticated gateway, with optional valid-time and recording-revision coordinates. Returns only the gateway-visible case state and observed database revision; it does not expose workflow actions or decision evidence. |
 | `read_task` | Read the visible active task, observed checkpoint freshness and signal options. Historical or stale observations and callers without case write or definition read access receive no actions. |
+| `explain_decision` | Reproduce one exact-match workflow decision from its recorded inputs and immutable pinned decision table, with current case, history, definition and ontology authorization. |
 | `read_fact` | Read one entity key under a published ontology and adopted schema. Fields use stable property IDs. |
 | `read_history` | Read the visible portions of a half-open validity interval at one recording revision. |
 | `traverse` | Follow a named relationship in either direction and return authorized assertion sources and recording revisions. |
@@ -22,6 +23,8 @@ Ontology-memory requests use tenant, catalog and exact version. Workflow-state r
 Workflow-state reads delegate to `workflowState`. The gateway enforces the caller's current tenant and `WorkflowCase` permissions. Supplying `at` or `revision` makes the read historical and requires current history permission. The MCP wrapper returns the gateway's state and `asOfRevision` without deriving permitted actions or replaying decisions.
 
 `read_task` delegates to the single-fence `workflowTask` gateway operation. For the event-graph workflow profile, the gateway returns outgoing signal names only when the caller can currently write the case and read its pinned definition. Historical and stale observations are descriptive and include no actions. The command endpoint rechecks permissions and expected case revision when a caller later signals the workflow; the task read is not an authorization token. BPMN token activities and ontology-bound task execution have separate capability profiles.
+
+`explain_decision` takes `tenant`, `instance`, `caseRevision` and an optional recording `revision`. It locates the committed case event under one current-policy Raft fence, requires current read and history access to the case, its pinned workflow definition, and the pinned ontology catalog, then re-runs only the registered `decision-table-exact-match-v1` matcher over the recorded caller inputs. Any missing, masked, unauthorized or mismatched evidence returns one unavailable result. The read does not execute workflow activities or call external systems. This bounded explanation does not provide a counterfactual preview: current decision inputs come from the caller, so a knowledge revision cannot change them. A preview requires a future immutable evaluator that reads version-pinned ontology or business evidence.
 
 The tools return structured content along with a text representation for clients that use text responses. Source references are returned as data from RaftDB. Date, decimal, wide integer and other exact values retain the engine's tagged scalar representation. [RaftDB typed values](../../TYPED-VALUES.md) · [MCP tools](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)
 
