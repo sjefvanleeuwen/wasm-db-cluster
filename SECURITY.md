@@ -46,7 +46,7 @@ KeyRingController accepts an asynchronous trusted key-ring provider and applies 
 
 ## Experimental distributed certificate staging (R4b.3)
 
-The opt-in identity experiment supports three administrative operations through the existing authenticated HTTPS execute API. The native host and WASI sidecar share the same OpenSSL proof service. The trusted database process/guest performs the committed security fence, current security-admin policy check and identity-state proposal. The sidecar has no independent authority to apply membership or identity state.
+The opt-in identity experiment exposes authenticated challenge, proof-verification, enrollment and staged-credential operations through the existing HTTPS execute API. The native host and WASI sidecar share the same OpenSSL proof service. The trusted database process/guest performs the committed security fence, current security-admin policy check and identity-state proposal. The sidecar has no independent authority to apply membership or identity state.
 
 - `identityChallenge`: supply slot, expectedEpoch (canonical decimal string), action (stage or enroll) and certificateFingerprint (64 lowercase hexadecimal characters). Sign the returned message bytes with the candidate private key. The challenge is single-use, actor-bound and short-lived.
 - `identityVerify`: supply nonce, certificateDer and signature as lowercase hexadecimal bytes. Successful proof verification does not reserve the credential, enroll a node or authorize TLS.
