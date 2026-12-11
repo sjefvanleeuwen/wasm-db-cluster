@@ -45,7 +45,7 @@ The integration acceptance covers:
 - Stale case transition after approval; apply conflicts and leaves the target version unapplied.
 - Atomic target-version transition and migration receipt; identical retry and second-key duplicate return the same receipt.
 - v1/v2 coexistence: prior v1 decision evidence is unchanged in a pinned historical case-state read after migrating one case; subsequent decisions for it use v2, while another running case and new instances use their selected version.
-- A new v2 signal path is rejected without opt-in and accepted with `allowAdditiveFlows: true`; the preview and audit list the target-only branch, apply preserves all old mapped transitions, and the migrated instance can take the new v2 signal.
+- A new v2 signal path is rejected without opt-in and accepted with `allowAdditiveFlows: true`; the preview and audit list the target-only branch. A target-only path that reconnects to a mapped step is rejected even with opt-in. Separate migrated cases prove both the original mapped signal and the new v2 signal still work.
 - Read-fence movement without a case checkpoint change remains fresh; a committed case transition stales the older preview.
 
 Boundary, privacy, masking, cycle and traversal-limit cases for preview are specified above and covered by the preview acceptance in `workflow/publication_tests.py`. Exact-head CI is required to verify this implementation across the required targets.

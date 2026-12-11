@@ -748,6 +748,17 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     additive_target_package = {'format': 'raftdb-bpmn-bundle-v1',
         'graph': additive_target_graph, 'source': migration_source}
     candidate(additive_target_package, 'migration-additive-v2', deploy_status=200)
+    # Even with explicit opt-in, an additive path cannot reconnect to mapped behavior.
+    additive_rejoin_graph = {'id': 'MigrationAdditive', 'version': 'v3',
+        'initial': 'add-start', 'steps': {
+            'add-start': {'submit': 'add-review-v2'},
+            'add-review-v2': {'approve': 'add-approved', 'escalate': 'add-escalated'},
+            'add-approved': {},
+            'add-escalated': {'retry': 'add-approved'}
+        }}
+    additive_rejoin_package = {'format': 'raftdb-bpmn-bundle-v1',
+        'graph': additive_rejoin_graph, 'source': migration_source}
+    candidate(additive_rejoin_package, 'migration-additive-v3-rejoin', deploy_status=200)
     additive_case = {'tenant': 'A', 'definition': 'MigrationAdditive', 'version': 'v1',
                      'instance': 'migration-additive-case'}
     request({'op': 'workflowStart', **additive_case, 'at': 175, 'ik': 'migration-additive-start'})
@@ -766,6 +777,10 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     additive_preview = request({**additive_preview_args, 'allowAdditiveFlows': True})
     assert additive_preview['ready'] is True, additive_preview
     assert additive_preview['additiveSteps'] == ['add-escalated'], additive_preview
+    rejected_rejoin = request({**additive_preview_args, 'toVersion': 'v3', 'allowAdditiveFlows': True})
+    assert rejected_rejoin['ready'] is False
+    assert rejected_rejoin['code'] == 'incompatible-workflow-mapping', rejected_rejoin
+
     additive_proposal = {'op': 'workflowMigrationPropose', 'tenant': 'A',
         'migrationId': 'migration-additive-1', 'instance': additive_case['instance'],
         'definition': 'MigrationAdditive', 'fromVersion': 'v1', 'toVersion': 'v2',
@@ -792,6 +807,38 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     additive_after = request({'op': 'workflowState', 'tenant': 'A',
                               'instance': additive_case['instance']})['state']
     assert additive_after['version'] == 'v2' and additive_after['state'] == 'add-escalated'
+
+    # A separate migrated case retains the source's original mapped signal route.
+    additive_mapped_case = {'tenant': 'A', 'definition': 'MigrationAdditive', 'version': 'v1',
+                            'instance': 'migration-additive-mapped-case'}
+    request({'op': 'workflowStart', **additive_mapped_case, 'at': 178,
+             'ik': 'migration-additive-mapped-start'})
+    request({'op': 'workflowSignal', **additive_mapped_case, 'at': 179, 'event': 'submit',
+        'expected': 1, 'ik': 'migration-additive-mapped-enter'})
+    additive_mapped_state = request({'op': 'workflowState', 'tenant': 'A',
+        'instance': additive_mapped_case['instance']})['state']
+    additive_mapped_proposal = {'op': 'workflowMigrationPropose', 'tenant': 'A',
+        'migrationId': 'migration-additive-mapped-1', 'instance': additive_mapped_case['instance'],
+        'definition': 'MigrationAdditive', 'fromVersion': 'v1', 'toVersion': 'v2',
+        'expectedInstanceRevision': additive_mapped_state['instanceRevision'],
+        'expectedDataRevision': additive_mapped_state['dataRevision'], 'steps': additive_mapping,
+        'allowAdditiveFlows': True, 'ik': 'migration-additive-mapped-propose'}
+    request(additive_mapped_proposal)
+    request({'op': 'workflowMigrationReview', 'tenant': 'A',
+        'migrationId': 'migration-additive-mapped-1', 'decision': 'approve',
+        'ik': 'migration-additive-mapped-review'}, colleague)
+    mapped_apply = request({'op': 'workflowMigrationApply', 'tenant': 'A',
+        'migrationId': 'migration-additive-mapped-1', 'ik': 'migration-additive-mapped-apply'}, colleague)
+    assert mapped_apply['outcome'] == 'applied', mapped_apply
+    mapped_state = request({'op': 'workflowState', 'tenant': 'A',
+        'instance': additive_mapped_case['instance']})['state']
+    request({'op': 'workflowSignal', 'tenant': 'A', 'definition': 'MigrationAdditive',
+        'version': 'v2', 'instance': additive_mapped_case['instance'], 'at': 180,
+        'event': 'approve', 'expected': mapped_state['instanceRevision'],
+        'ik': 'migration-additive-mapped-approve'})
+    mapped_after = request({'op': 'workflowState', 'tenant': 'A',
+        'instance': additive_mapped_case['instance']})['state']
+    assert mapped_after['version'] == 'v2' and mapped_after['state'] == 'add-approved', mapped_after
 
     migration_decision_steps = {
         'Start': {'enter': 'Eligibility'},
