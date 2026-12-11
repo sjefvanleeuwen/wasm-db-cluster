@@ -86,7 +86,73 @@ try {
     assert.equal(preview.kind, 'counterfactual-preview');
     assert.deepEqual(preview.preview.inputs, { risk: 'high', reviewStatus: 'manual' });
     assert.deepEqual(Object.keys(preview.preview.inputEvidence), ['risk']);
-    console.log('PASS: HTTPS/MCP mixed-source preview preserves the caller literal without reading its denied property');
+
+    const defaultInstance = process.env.RAFTDB_ACTION_DECISION_DEFAULT_INSTANCE;
+    assert.ok(defaultInstance, 'default-profile decision fixture instance');
+    const defaultTask = await action(proposer, 'read_task', { instance: defaultInstance });
+    assert.equal(defaultTask.proposalActions[0].operation, 'decision-table-default-v1');
+    const defaultProposal = await action(proposer, 'propose_workflow_action', {
+      instance: defaultInstance, delegate: 'action-delegate',
+      expected: defaultTask.state.instanceRevision, stepToken: defaultTask.state.stepToken,
+      action: { ...defaultTask.proposalActions[0], values: {
+        risk: { entity: 'order-1' }, reviewStatus: { literal: 'pending' },
+      }}, ik: 'mcp-default-profile-proposal',
+    });
+    const defaultApproval = await action(reviewer, 'review_workflow_action', {
+      proposal: defaultProposal.proposal, expected: defaultProposal.revision,
+      decision: 'approve', ik: 'mcp-default-profile-review',
+    });
+    const defaultExecuteArgs = {
+      proposal: defaultProposal.proposal, expected: defaultApproval.approvalRevision,
+      ik: 'mcp-default-profile-execute',
+    };
+    const defaultReceipt = await action(delegate, 'execute_workflow_action', defaultExecuteArgs);
+    assert.equal(defaultReceipt.state, 'committed');
+    assert.deepEqual(await action(delegate, 'execute_workflow_action', defaultExecuteArgs), defaultReceipt);
+    const defaultAfter = await action(delegate, 'read_task', { instance: defaultInstance });
+    assert.equal(defaultAfter.state.state, 'ManualReview');
+    assert.equal(defaultAfter.state.decision.event, 'manual');
+    assert.equal(defaultAfter.state.decision.inputSource, 'mixed');
+    assert.deepEqual(defaultAfter.state.decision.inputSources, {
+      risk: 'ontology-property', reviewStatus: 'caller',
+    });
+    const defaultPreview = await action(delegate, 'preview_decision', {
+      instance: defaultInstance, caseRevision: defaultAfter.state.instanceRevision,
+      revision: defaultReceipt.revision,
+      selectedRevision: defaultAfter.state.decision.inputEvidence.risk.selectedRevision,
+    });
+    assert.equal(defaultPreview.preview.outcome, 'defaulted');
+    assert.equal(defaultPreview.preview.defaultTransition, 'manual');
+    assert.equal(defaultPreview.preview.event, 'manual');
+    assert.deepEqual(Object.keys(defaultPreview.preview.inputEvidence), ['risk']);
+
+    const literalDefaultInstance = process.env.RAFTDB_ACTION_DECISION_DEFAULT_LITERAL_INSTANCE;
+    assert.ok(literalDefaultInstance, 'default-profile caller-only fixture instance');
+    const literalDefaultTask = await action(proposer, 'read_task', { instance: literalDefaultInstance });
+    const literalDefaultProposal = await action(proposer, 'propose_workflow_action', {
+      instance: literalDefaultInstance, delegate: 'action-delegate',
+      expected: literalDefaultTask.state.instanceRevision, stepToken: literalDefaultTask.state.stepToken,
+      action: { ...literalDefaultTask.proposalActions[0], values: {
+        risk: { literal: 'high' }, reviewStatus: { literal: 'pending' },
+      }}, ik: 'mcp-default-literal-proposal',
+    });
+    const literalDefaultApproval = await action(reviewer, 'review_workflow_action', {
+      proposal: literalDefaultProposal.proposal, expected: literalDefaultProposal.revision,
+      decision: 'approve', ik: 'mcp-default-literal-review',
+    });
+    const literalDefaultReceipt = await action(delegate, 'execute_workflow_action', {
+      proposal: literalDefaultProposal.proposal, expected: literalDefaultApproval.approvalRevision,
+      ik: 'mcp-default-literal-execute',
+    });
+    assert.equal(literalDefaultReceipt.state, 'committed');
+    const literalDefaultAfter = await action(delegate, 'read_task', { instance: literalDefaultInstance });
+    const explanation = await action(delegate, 'explain_decision', {
+      instance: literalDefaultInstance, caseRevision: literalDefaultAfter.state.instanceRevision,
+      revision: literalDefaultReceipt.revision,
+    });
+    assert.equal(explanation.reproduction, 'defaulted');
+    assert.equal(explanation.decision.evidence.defaultTransition, 'manual');
+    console.log('PASS: HTTPS/MCP mixed preview, explicit default routing, and defaulted-decision replay');
   } else if (process.env.RAFTDB_ACTION_LITERAL_ONLY === '1') {
     const instance = process.env.RAFTDB_ACTION_DECISION_LITERAL_INSTANCE;
     assert.ok(instance, 'literal-only decision fixture instance');
