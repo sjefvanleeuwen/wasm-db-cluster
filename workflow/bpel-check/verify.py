@@ -833,6 +833,135 @@ def check_receive_task(mapper, fixture, work, process, bindings):
     return source
 
 
+def check_multiple_message_pick(mapper, fixture, work):
+    model = (fixture / 'intake.bpmn').read_text(encoding='utf-8')
+    contract = (fixture / 'contract.wsdl').read_text(encoding='utf-8')
+    model = model.replace(
+        '<bpmn:message id="Notice" itemRef="tns:NoticeItem"/>',
+        '<bpmn:message id="Notice" itemRef="tns:NoticeItem"/>\n'
+        '  <bpmn:message id="Withdraw" itemRef="tns:NoticeItem"/>')
+    model = model.replace(
+        '<bpmn:correlationPropertyRetrievalExpression messageRef="tns:Notice"><bpmn:messagePath>service:customer</bpmn:messagePath></bpmn:correlationPropertyRetrievalExpression>',
+        '<bpmn:correlationPropertyRetrievalExpression messageRef="tns:Notice"><bpmn:messagePath>service:customer</bpmn:messagePath></bpmn:correlationPropertyRetrievalExpression>\n'
+        '    <bpmn:correlationPropertyRetrievalExpression messageRef="tns:Withdraw"><bpmn:messagePath>service:customer</bpmn:messagePath></bpmn:correlationPropertyRetrievalExpression>')
+    model = model.replace(
+        '<bpmn:correlationPropertyRetrievalExpression messageRef="tns:Notice"><bpmn:messagePath>service:reference</bpmn:messagePath></bpmn:correlationPropertyRetrievalExpression>',
+        '<bpmn:correlationPropertyRetrievalExpression messageRef="tns:Notice"><bpmn:messagePath>service:reference</bpmn:messagePath></bpmn:correlationPropertyRetrievalExpression>\n'
+        '    <bpmn:correlationPropertyRetrievalExpression messageRef="tns:Withdraw"><bpmn:messagePath>service:reference</bpmn:messagePath></bpmn:correlationPropertyRetrievalExpression>')
+    model = model.replace(
+        '<bpmn:operation id="followUpOperation" name="followUp"><bpmn:inMessageRef>tns:Notice</bpmn:inMessageRef></bpmn:operation>',
+        '<bpmn:operation id="followUpOperation" name="followUp"><bpmn:inMessageRef>tns:Notice</bpmn:inMessageRef></bpmn:operation>\n'
+        '    <bpmn:operation id="withdrawOperation" name="withdraw"><bpmn:inMessageRef>tns:Withdraw</bpmn:inMessageRef></bpmn:operation>')
+    model = model.replace(
+        '<bpmn:messageFlow id="noticeFlow" sourceRef="tns:Customer" targetRef="tns:catchNotice" messageRef="tns:Notice"/>',
+        '<bpmn:messageFlow id="noticeFlow" sourceRef="tns:Customer" targetRef="tns:catchNotice" messageRef="tns:Notice"/>\n'
+        '    <bpmn:messageFlow id="withdrawFlow" sourceRef="tns:Customer" targetRef="tns:catchWithdraw" messageRef="tns:Withdraw"/>')
+    model = model.replace(
+        '<bpmn:messageFlowRef>tns:noticeFlow</bpmn:messageFlowRef>',
+        '<bpmn:messageFlowRef>tns:noticeFlow</bpmn:messageFlowRef>\n'
+        '      <bpmn:messageFlowRef>tns:withdrawFlow</bpmn:messageFlowRef>')
+    catch_end = '    </bpmn:intermediateCatchEvent>\n    <bpmn:sendTask id="observeOriginal"'
+    if model.count(catch_end) != 1:
+        raise AssertionError('Expected the correlated fixture catch followed by observeOriginal')
+    withdrawal_catch = '''    </bpmn:intermediateCatchEvent>
+    <bpmn:intermediateCatchEvent id="catchWithdraw">
+      <bpmn:dataOutput id="withdrawOut" itemSubjectRef="tns:NoticeItem"/>
+      <bpmn:dataOutputAssociation><bpmn:sourceRef>withdrawOut</bpmn:sourceRef><bpmn:targetRef>noticeData</bpmn:targetRef></bpmn:dataOutputAssociation>
+      <bpmn:outputSet><bpmn:dataOutputRefs>withdrawOut</bpmn:dataOutputRefs></bpmn:outputSet>
+      <bpmn:messageEventDefinition id="withdrawCatch" messageRef="tns:Withdraw"><bpmn:operationRef>tns:withdrawOperation</bpmn:operationRef></bpmn:messageEventDefinition>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:sendTask id="observeOriginal"'''
+    model = model.replace(catch_end, withdrawal_catch)
+    model = model.replace(
+        '<bpmn:process id="IntakeProcess" name="Mapped Intake" isExecutable="true">',
+        '<bpmn:process id="IntakeProcess" name="Mapped Intake" isExecutable="true">\n'
+        '    <bpmn:eventBasedGateway id="waitForEither" gatewayDirection="Diverging"/>\n'
+        '    <bpmn:exclusiveGateway id="mergeEither" gatewayDirection="Converging"/>')
+    model = model.replace(
+        '<bpmn:sendTask id="complete" operationRef="tns:finishOperation" messageRef="tns:Notice">',
+        '<bpmn:sendTask id="complete" operationRef="tns:finishOperation" messageRef="tns:Notice">')
+    finish_end = '    </bpmn:sendTask>\n    <bpmn:endEvent id="end"/>'
+    if model.count(finish_end) != 1:
+        raise AssertionError('Expected the Notice send task before the end event')
+    finish_withdraw = '''    </bpmn:sendTask>
+    <bpmn:sendTask id="completeWithdraw" operationRef="tns:finishOperation" messageRef="tns:Notice">
+      <bpmn:ioSpecification>
+        <bpmn:dataInput id="finishWithdrawIn" itemSubjectRef="tns:NoticeItem"/>
+        <bpmn:inputSet><bpmn:dataInputRefs>finishWithdrawIn</bpmn:dataInputRefs></bpmn:inputSet><bpmn:outputSet/>
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation><bpmn:sourceRef>noticeData</bpmn:sourceRef><bpmn:targetRef>finishWithdrawIn</bpmn:targetRef></bpmn:dataInputAssociation>
+    </bpmn:sendTask>
+    <bpmn:endEvent id="end"/>'''
+    model = model.replace(finish_end, finish_withdraw)
+    model = model.replace(
+        '<bpmn:sequenceFlow id="startToCatch" sourceRef="start" targetRef="catchNotice"/>',
+        '<bpmn:sequenceFlow id="startToWait" sourceRef="start" targetRef="waitForEither"/>')
+    model = model.replace(
+        '<bpmn:sequenceFlow id="catchToObserve" sourceRef="catchNotice" targetRef="observeOriginal"/>',
+        '<bpmn:sequenceFlow id="catchNoticeToFinish" sourceRef="catchNotice" targetRef="complete"/>')
+    model = model.replace(
+        '<bpmn:sequenceFlow id="observeToFinish" sourceRef="observeOriginal" targetRef="complete"/>',
+        '<bpmn:sequenceFlow id="observeToEnd" sourceRef="observeOriginal" targetRef="end"/>')
+    model = model.replace(
+        '<bpmn:sequenceFlow id="finishToEnd" sourceRef="complete" targetRef="end"/>',
+        '<bpmn:sequenceFlow id="finishToMerge" sourceRef="complete" targetRef="mergeEither"/>')
+    model = model.replace(
+        '  </bpmn:process>',
+        '    <bpmn:sequenceFlow id="waitNotice" sourceRef="waitForEither" targetRef="catchNotice"/>\n'
+        '    <bpmn:sequenceFlow id="waitWithdraw" sourceRef="waitForEither" targetRef="catchWithdraw"/>\n'
+        '    <bpmn:sequenceFlow id="withdrawToFinish" sourceRef="catchWithdraw" targetRef="completeWithdraw"/>\n'
+        '    <bpmn:sequenceFlow id="finishWithdrawToMerge" sourceRef="completeWithdraw" targetRef="mergeEither"/>\n'
+        '    <bpmn:sequenceFlow id="mergeToObserve" sourceRef="mergeEither" targetRef="observeOriginal"/>\n'
+        '  </bpmn:process>')
+    wsdl_message = '<wsdl:message name="NoticeMessage"><wsdl:part name="followup" element="tns:Notice"/></wsdl:message>'
+    if contract.count(wsdl_message) != 1:
+        raise AssertionError('Expected one Notice WSDL message')
+    contract = contract.replace(wsdl_message, wsdl_message + '\n'
+        '  <wsdl:message name="WithdrawMessage"><wsdl:part name="withdraw" element="tns:Notice"/></wsdl:message>')
+    intake_ops = '<wsdl:operation name="followUp"><wsdl:input message="tns:NoticeMessage"/></wsdl:operation>'
+    if contract.count(intake_ops) != 1:
+        raise AssertionError('Expected one followUp input operation')
+    contract = contract.replace(intake_ops, intake_ops + '\n'
+        '    <wsdl:operation name="withdraw"><wsdl:input message="tns:WithdrawMessage"/></wsdl:operation>')
+    binding_op = '<wsdl:operation name="followUp"><soap:operation soapAction="urn:raftdb:bpel:followUp"/><wsdl:input><soap:body use="literal"/></wsdl:input></wsdl:operation>'
+    if contract.count(binding_op) != 1:
+        raise AssertionError('Expected one followUp SOAP binding')
+    contract = contract.replace(binding_op, binding_op + '\n'
+        '    <wsdl:operation name="withdraw"><soap:operation soapAction="urn:raftdb:bpel:withdraw"/><wsdl:input><soap:body use="literal"/></wsdl:input></wsdl:operation>')
+    directory = work / 'multiple-message-pick'
+    directory.mkdir()
+    source = directory / 'intake.bpmn'
+    source.write_text(model, encoding='utf-8')
+    (directory / 'contract.wsdl').write_text(contract, encoding='utf-8')
+    bindings = directory / 'correlation.wsdl'
+    mapped = convert(mapper, source, '--bindings', bindings)
+    root = ET.fromstring(mapped)
+    pick = root.find(f'.//{BPEL}pick')
+    assert pick is not None and pick.get('name') == 'waitForEither'
+    message_branches = pick.findall(BPEL + 'onMessage')
+    assert len(message_branches) == 2 and not pick.findall(BPEL + 'onAlarm')
+    by_operation = {item.get('operation'): item for item in message_branches}
+    assert set(by_operation) == {'followUp', 'withdraw'}
+    assert by_operation['followUp'].find(f'{BPEL}correlations/{BPEL}correlation').attrib == {
+        'set': 'intakeKey', 'initiate': 'no'}
+    assert by_operation['withdraw'].find(f'{BPEL}correlations/{BPEL}correlation').attrib == {
+        'set': 'intakeKey', 'initiate': 'no'}
+    assert by_operation['followUp'].find(f'{BPEL}sequence/{BPEL}sequence/{BPEL}invoke').get('name') == 'complete'
+    assert by_operation['withdraw'].find(f'{BPEL}sequence/{BPEL}sequence/{BPEL}invoke').get('name') == 'completeWithdraw'
+    assert root.find(f'.//{BPEL}correlationSets/{BPEL}correlationSet').get('name') == 'intakeKey'
+    artifact = directory / 'intake.bpel'
+    artifact.write_bytes(mapped)
+    missing_ref = model.replace('      <bpmn:messageFlowRef>tns:withdrawFlow</bpmn:messageFlowRef>\n', '')
+    missing_path = model.replace(
+        '    <bpmn:correlationPropertyRetrievalExpression messageRef="tns:Withdraw"><bpmn:messagePath>service:customer</bpmn:messagePath></bpmn:correlationPropertyRetrievalExpression>\n', '')
+    reject_models(mapper, directory, [
+        (missing_ref, 'An event split Message Catch requires the mapped BPMN correlation conversation'),
+        (missing_path, 'Missing correlation path for a conversation message'),
+    ], '--bindings', directory / 'invalid.wsdl')
+    print('PASS: two distinct correlated Message Catch alternatives map to two BPEL onMessage branches')
+    return source, artifact, bindings
+
+
 def check_event_pick(mapper, fixture, work, existing_bindings):
     directory = work / 'event-pick'
     directory.mkdir()
