@@ -549,6 +549,53 @@ def check_error_end(mapper, fixture, work):
     return source, artifact
 
 
+
+def check_intermediate_error_throw(mapper, fixture, work):
+    model = (fixture / 'intake.bpmn').read_text(encoding='utf-8')
+    first = model.index('<bpmn:sendTask id="complete"')
+    close = '</bpmn:sendTask>'
+    last = model.index(close, first) + len(close)
+    error = f'<bpmn:error id="rejection" name="Rejected order" errorCode="{ERROR_END}"/>'
+    throwing = '''<bpmn:intermediateThrowEvent id="raiseFault" name="raiseFault">
+      <bpmn:errorEventDefinition id="raisedError" errorRef="tns:rejection"/>
+    </bpmn:intermediateThrowEvent>'''
+    variant = (model[:first] + throwing + model[last:]).replace('<bpmn:message id="IntakeMessage"',
+                                                               f'{error}\\n  <bpmn:message id="IntakeMessage"')
+    variant = variant.replace('sourceRef="finalize" targetRef="complete"',
+                              'sourceRef="finalize" targetRef="raiseFault"')
+    variant = variant.replace('sourceRef="complete" targetRef="done"',
+                              'sourceRef="raiseFault" targetRef="done"')
+    variant = variant.replace('<bpmn:messageFlow id="finishMessage" sourceRef="tns:complete" targetRef="tns:Audit" messageRef="tns:IntakeMessage"/>', '')
+    directory = work / 'intermediate-error-throw'
+    directory.mkdir()
+    shutil.copyfile(fixture / 'contract.wsdl', directory / 'contract.wsdl')
+    source = directory / 'intake.bpmn'
+    source.write_text(variant, encoding='utf-8')
+    mapped = convert(mapper, source)
+    process = ET.fromstring(mapped)
+    activity = process.find(f'.//{BPEL}throw[@name="raiseFault"]')
+    assert activity is not None
+    assert expand_qname(mapped, activity.get('faultName')) == (PROCESS, ERROR_END)
+    assert 'faultVariable' not in activity.attrib and not list(activity)
+
+    reject_models(mapper, directory, [
+        (variant.replace(' errorRef="tns:rejection"', ''), 'Error Intermediate Throw requires an explicit Error reference'),
+        (variant.replace(error, error.replace(f'errorCode="{ERROR_END}"', 'errorCode="bad code"')),
+         'Error Intermediate Throw requires an Error code that is an XML NCName'),
+        (variant.replace('</bpmn:collaboration>',
+                         '<bpmn:messageFlow id="invalid" sourceRef="tns:raiseFault" targetRef="tns:Audit" messageRef="tns:IntakeMessage"/>'
+                         '</bpmn:collaboration>'),
+         'An Error Intermediate Throw cannot send or receive a message'),
+        (variant.replace('<bpmn:errorEventDefinition id="raisedError"',
+                         '<bpmn:signalEventDefinition/><bpmn:errorEventDefinition id="raisedError"'),
+         'Unsupported content in intermediateThrowEvent'),
+    ])
+    artifact = directory / 'intake.bpel'
+    artifact.write_bytes(mapped)
+    print('PASS: normal-flow Error Intermediate Throw maps to a qualified BPEL fault and refuses unsupported profiles')
+    return source, artifact
+
+
 def check_typed_error_end(mapper, untyped_source, fixture, work):
     directory = work / 'typed-error-end'
     directory.mkdir()
@@ -977,7 +1024,7 @@ def instance_states(management):
     return states
 
 
-def verify_error_case(endpoint, management, traffic, log, *, observe_payload=False):
+def verify_error_case(endpoint, management, traffic, log, *, observe_payload=False, throw_activity='Rejectorder'):
     body = f'<m:Order xmlns:m="{CONTRACT}">{escape(SAMPLE)}</m:Order>'
     with soap(endpoint, body, 'urn:raftdb:bpel:submit') as accepted:
         assert accepted.status in (200, 202)
@@ -999,7 +1046,7 @@ def verify_error_case(endpoint, management, traffic, log, *, observe_payload=Fal
     fault_name = fault.findtext('{*}name')
     assert fault_name and expand_qname(response, fault_name) == (PROCESS, ERROR_END), response
     events = activity_trace(log)
-    throw = events.index(('ActivityExecStartEvent', 'Rejectorder', ident))
+    throw = events.index(('ActivityExecStartEvent', throw_activity, ident))
     for branch in ('west', 'east'):
         assert events.index(('ActivityExecEndEvent', branch, ident)) < throw, events
     assert traffic.empty()
@@ -1390,6 +1437,7 @@ def main():
         message_end_source, message_end_output = check_message_end(args.mapper, args.fixture, work)
         throw_source, throw_output = check_intermediate_message_throw(args.mapper, args.fixture, work)
         error_end_source, error_end_output = check_error_end(args.mapper, args.fixture, work)
+        error_throw_source, error_throw_output = check_intermediate_error_throw(args.mapper, args.fixture, work)
         typed_error_source, typed_error_output = check_typed_error_end(args.mapper, error_end_source, args.fixture, work)
         fault_observer_output = fault_observer(typed_error_output, work) if args.schema or args.ode else None
         terminate_source, sole_terminate_source, terminate_output = check_terminate_end(args.mapper, args.fixture, work)
@@ -1408,6 +1456,7 @@ def main():
             validate_schema(message_end_source, args.bpmn_schema)
             validate_schema(throw_source, args.bpmn_schema)
             validate_schema(error_end_source, args.bpmn_schema)
+            validate_schema(error_throw_source, args.bpmn_schema)
             validate_schema(typed_error_source, args.bpmn_schema)
             validate_schema(terminate_source, args.bpmn_schema)
             validate_schema(sole_terminate_source, args.bpmn_schema)
@@ -1428,6 +1477,7 @@ def main():
             validate_schema(message_end_output, local)
             validate_schema(throw_output, local)
             validate_schema(error_end_output, local)
+            validate_schema(error_throw_output, local)
             validate_schema(typed_error_output, local)
             validate_schema(fault_observer_output, local)
             validate_schema(terminate_output, local)
@@ -1448,7 +1498,7 @@ def main():
             assert args.catalina_home
             verify_ode(args.ode, args.catalina_home, args.fixture, terminate_output, work / 'terminal-exit', [], scenario=verify_terminate_case)
             verify_ode(args.ode, args.catalina_home, args.fixture, error_end_output, work / 'terminal-error', [], scenario=verify_error_case)
-            verify_ode(args.ode, args.catalina_home, args.fixture, typed_error_output, work / 'typed-terminal-error', [],
+            verify_ode(args.ode, args.catalina_home, args.fixture, error_throw_output, work / 'intermediate-error-throw', [],\n                       scenario=lambda *case: verify_error_case(*case, throw_activity='raiseFault'))\n            verify_ode(args.ode, args.catalina_home, args.fixture, typed_error_output, work / 'typed-terminal-error', [],
                        scenario=verify_error_case)
             verify_ode(args.ode, args.catalina_home, args.fixture, fault_observer_output, work / 'observed-terminal-error', [],
                        scenario=lambda *case: verify_error_case(*case, observe_payload=True))
