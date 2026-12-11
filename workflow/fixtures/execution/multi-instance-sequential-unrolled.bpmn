@@ -7,9 +7,9 @@
     <bpmn:userTask id="reviewSecond"/>
     <bpmn:userTask id="reviewThird"/>
     <bpmn:endEvent id="finished"/>
-    <bpmn:sequenceFlow id="toFirst" sourceRef="start" targetRef="reviewFirst"/>
-    <bpmn:sequenceFlow id="toSecond" sourceRef="reviewFirst" targetRef="reviewSecond"/>
-    <bpmn:sequenceFlow id="toThird" sourceRef="reviewSecond" targetRef="reviewThird"/>
+    <bpmn:sequenceFlow id="toReview" sourceRef="start" targetRef="reviewFirst"/>
+    <bpmn:sequenceFlow id="betweenInstances2" sourceRef="reviewFirst" targetRef="reviewSecond"/>
+    <bpmn:sequenceFlow id="betweenInstances3" sourceRef="reviewSecond" targetRef="reviewThird"/>
     <bpmn:sequenceFlow id="complete" sourceRef="reviewThird" targetRef="finished"/>
   </bpmn:process>
 </bpmn:definitions>
