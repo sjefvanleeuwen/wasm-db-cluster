@@ -385,12 +385,35 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     assert pending_newer_feed['status'] == 'incomplete', pending_newer_feed
     assert not any(item.get('instance', '').startswith('external-case-')
                    for item in pending_newer_report['cases']), pending_newer_report
-    engine_checkpoint('impact-fresh', 2, 250, details=external_details,
-                      key='impact-engine-checkpoint-fresh-2')
+    pending_replacement = engine_checkpoint('impact-fresh', 4, 270, details=external_details,
+                                            omit_part=len(detail_chunks) - 1,
+                                            expected_status=400)
+    stale_finalize = request({'op': 'workflowEngineCheckpointFinalize', 'tenant': 'A',
+                              'engine': 'impact-fresh', 'catalog': 'impact-procurement',
+                              'sequence': 2, 'checkpointTime': 250,
+                              'sourceRevision': 'impact-fresh-revision-2',
+                              'dependenciesComplete': True, 'definitionsComplete': True,
+                              'casesComplete': True, 'dependencyCount': 1,
+                              'definitionCount': 1, 'caseCount': 3,
+                              'detailDigest': hashlib.sha256(
+                                  encoded_details.encode()).hexdigest(),
+                              'ik': 'impact-engine-stale-finalize'}, 400, actor=engine_feed)
+    stale_part_retry = engine_checkpoint('impact-fresh', 2, 250, details=external_details,
+                                         expected_status=409)
+    assert stale_part_retry['outcome'] == 'workflow-conflict', stale_part_retry
+    still_pending = request({'op': 'workflowImpact', 'tenant': 'A',
+                             'catalog': 'impact-procurement',
+                             'node': ['property', 'v1', 'order-total'], 'at': 269})
+    assert next(item for item in still_pending['coverage']['externalCheckpoints']
+                if item['engine'] == 'impact-fresh')['status'] == 'incomplete'
+    replacement_checkpoint = engine_checkpoint('impact-fresh', 4, 270,
+                                               details=external_details,
+                                               key='impact-engine-checkpoint-fresh-4')
+    assert replacement_checkpoint['outcome'] == 'applied', replacement_checkpoint
     assert engine_checkpoint('impact-fresh', 1, 200,
                              key='impact-engine-checkpoint-regression',
                              expected_status=409)['outcome'] == 'workflow-conflict'
-    assert engine_checkpoint('impact-fresh', 4, 280,
+    assert engine_checkpoint('impact-fresh', 6, 280,
                              key='impact-engine-checkpoint-gap')['outcome'] == 'applied'
     gap_report = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
                           'node': ['property', 'v1', 'order-total'], 'at': 280})
