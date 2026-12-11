@@ -137,9 +137,10 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
     stale, _, _ = propose('governed-stale', 'propose-stale')
     stale_approval = review(stale)
     stale_case = task('governed-stale')['state']
-    admin('workflowSignal', tenant=tenant, definition=definition, version=version,
-          instance='governed-stale', event=action['event'], expected=stale_case['instanceRevision'],
-          at=20, ik='advance-stale-case')
+    advanced = invoke('workflowSignal', proposer, definition=definition, version=version,
+                      instance='governed-stale', event=action['event'],
+                      expected=stale_case['instanceRevision'], at=20, ik='advance-stale-case')
+    assert advanced['outcome'] == 'applied', advanced
     moved = task('governed-stale')['state']
     stale_result = execute(stale_approval, 'execute-stale')
     assert stale_result['state'] == 'rejected' and stale_result['reason'] == 'stale-task', stale_result
