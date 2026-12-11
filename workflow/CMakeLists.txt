@@ -83,6 +83,12 @@ if(WORKFLOW_XML)
     find_package(Python3 QUIET COMPONENTS Interpreter)
   endif()
   if(Python3_Interpreter_FOUND)
+    if(TARGET workflow_raftdb_cluster)
+      add_test(NAME workflow_operation_listing_http COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/../native-client-tests.py $<TARGET_FILE:workflow_raftdb_cluster>
+        --workflow-publication)
+      set_tests_properties(workflow_operation_listing_http PROPERTIES TIMEOUT 600)
+    endif()
     add_test(NAME workflow_bpmn_bpel_mapping COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/bpel-check/verify.py $<TARGET_FILE:workflow_bpmn_bpel>
       ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/bpel)
