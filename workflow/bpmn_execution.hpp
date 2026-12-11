@@ -60,7 +60,7 @@ struct Work {
  std::uint64_t loop_counter = 0;
 };
 
-enum class Status { ready, waiting, blocked, completed, terminated };
+enum class Status { ready, waiting, blocked, completed, terminated, failed };
 
 struct ScopeMarking {
  std::map<std::string,std::size_t> tokens;
@@ -82,6 +82,7 @@ struct ExecutionStep {
  Values data;
  std::map<std::string,std::vector<std::string>> complex_waiting_for_reset;
  std::map<std::uint64_t,SubprocessScope> scopes;
+ std::string error_code;
 };
 
 struct CheckpointWork {
@@ -113,6 +114,8 @@ struct Checkpoint {
  std::map<std::uint64_t,CheckpointRace> races;
  std::map<std::uint64_t,SubprocessScope> scopes;
  bool terminated = false;
+ bool failed = false;
+ std::string error_code;
 };
 
 // Actions advance a process to its next stable marking. An unsuccessful action

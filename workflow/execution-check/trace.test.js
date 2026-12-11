@@ -342,3 +342,37 @@ test('W8.11 unbound BPMN survives independent round-trip and keeps its execution
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test('data-free root Error End matches an independent BPMN engine throw trace', { timeout: 20000 }, async () => {
+  const scenario = { model: 'error-end-root', actions: [{ node: 'approve' }] };
+  const nativeSteps = [];
+  for await (const step of native(scenario)) nativeSteps.push(step);
+  const terminal = nativeSteps.at(-1);
+  assert.equal(terminal.state, 'failed');
+  assert.equal(terminal.errorCode, 'OrderRejected');
+  assert.deepEqual(terminal.trace.filter(({ type }) => type === 'activity.throw')
+    .map(({ element }) => element), ['reject']);
+
+  const source = await readFile(join(fixtures, 'error-end-root.bpmn'), 'utf8');
+  const moddle = new BpmnModdle();
+  const imported = await moddle.fromXML(source);
+  assert.deepEqual(imported.warnings, []);
+  const engine = new Engine({ source });
+  const listener = new EventEmitter();
+  const referenceTrace = [];
+  listener.on('activity.wait', ({ id }) => referenceTrace.push(['activity.wait', id]));
+  const thrown = new Promise((resolve) => listener.once('activity.throw', resolve));
+  listener.on('activity.throw', (api) => referenceTrace.push(['activity.throw', api.id]));
+  const execution = await engine.execute({ listener });
+  const approve = execution.getPostponed().find(({ id }) => id === 'approve');
+  const observe = execution.getPostponed().find(({ id }) => id === 'observe');
+  assert(approve && observe, 'reference engine parks both root branches');
+  approve.signal();
+  const thrownApi = await thrown;
+  assert.equal(String(thrownApi.content.message.code), 'OrderRejected');
+  assert.deepEqual(referenceTrace.sort((left, right) => left.join('/').localeCompare(right.join('/'))), [
+    ['activity.throw','reject'],
+    ['activity.wait','approve'],
+    ['activity.wait','observe'],
+  ]);
+});
