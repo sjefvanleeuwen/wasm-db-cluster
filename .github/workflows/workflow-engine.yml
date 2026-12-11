@@ -96,10 +96,11 @@ jobs:
       - run: cmake -S workflow -B build/workflow -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build/workflow --parallel
       - run: build/workflow/workflow_benchmark
+      - run: tar -czf build/workflow-native-build.tar.gz -C build workflow
       - uses: actions/upload-artifact@v4
         with:
           name: workflow-native-build
-          path: build/workflow/
+          path: build/workflow-native-build.tar.gz
           if-no-files-found: error
           retention-days: 1
 
@@ -115,7 +116,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: workflow-native-build
-          path: build/workflow
+          path: build/artifact
+      - run: tar -xzf build/artifact/workflow-native-build.tar.gz -C build
       - run: ctest --test-dir build/workflow --output-on-failure
 
   native-ode-tests:
@@ -131,7 +133,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: workflow-native-build
-          path: build/workflow
+          path: build/artifact
+      - run: tar -xzf build/artifact/workflow-native-build.tar.gz -C build
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -191,7 +194,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: workflow-native-build
-          path: build/workflow
+          path: build/artifact
+      - run: tar -xzf build/artifact/workflow-native-build.tar.gz -C build
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
