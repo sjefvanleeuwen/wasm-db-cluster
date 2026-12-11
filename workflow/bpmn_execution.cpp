@@ -886,26 +886,55 @@ ReachabilityResult Program::reachability_after(const std::string& element,
  const auto& model = data_->model;
  const auto source = model.node_ids.find(element);
  if (source == model.node_ids.end() || max_depth == 0) return {Reachability::unknown, true};
- const auto supported = [&](const Node& node) {
-  return node.container == process_scope && node.boundaries.empty() && node.kind != Kind::subprocess &&
+ const auto valid_scope = [&](std::size_t scope_id) {
+  const auto found = model.scopes.find(scope_id);
+  if (found == model.scopes.end() || found->second.nodes.empty()) return false;
+  const auto initial = found->second.initial;
+  if (initial >= model.nodes.size() || model.nodes[initial].kind != Kind::start ||
+      std::find(found->second.nodes.begin(),found->second.nodes.end(),initial) == found->second.nodes.end())
+   return false;
+  return std::count_if(found->second.nodes.begin(),found->second.nodes.end(),
+                       [&](std::size_t node) { return model.nodes[node].kind == Kind::start; }) == 1;
+ };
+ const auto supported = [&](std::size_t index) {
+  const auto& node = model.nodes[index];
+  return node.boundaries.empty() &&
+         (node.container == process_scope || valid_scope(node.container)) &&
+         (node.kind != Kind::subprocess || valid_scope(index)) &&
          node.kind != Kind::catch_event && node.kind != Kind::boundary &&
          node.kind != Kind::receive && node.kind != Kind::choreography_task &&
          node.kind != Kind::inclusive && node.kind != Kind::event_based &&
          node.kind != Kind::complex && node.loop_condition.empty();
  };
+ const auto fallback_depends_on_conditions = [&](std::size_t node_index,std::size_t flow_index) {
+  const auto& node = model.nodes[node_index];
+  return node.kind == Kind::exclusive && node.fallback && *node.fallback == flow_index &&
+         std::any_of(node.outgoing.begin(),node.outgoing.end(),[&](std::size_t sibling) {
+          return sibling != flow_index && !model.flows[sibling].condition.empty();
+         });
+ };
  struct Visit { std::size_t node, depth; bool uncertain; };
  std::vector<Visit> queue;
  std::map<std::pair<std::size_t,bool>,std::size_t> visited;
- bool unresolved = !supported(model.nodes[source->second]);
+ bool unresolved = !supported(source->second);
  bool truncated = false;
  bool uncertain_target = false;
- for (const auto flow_index : model.nodes[source->second].outgoing) {
-  const auto& flow = model.flows[flow_index];
-  const bool uncertain = unresolved || !flow.condition.empty();
-  const auto state = std::make_pair(flow.target, uncertain);
-  if (!visited.count(state)) {
-   visited[state] = 1;
-   queue.push_back({flow.target,1,uncertain});
+ const auto enqueue = [&](std::size_t node,std::size_t depth,bool uncertain) {
+  if (depth > max_depth) { truncated = true; return; }
+  const auto state = std::make_pair(node,uncertain);
+  const auto previous = visited.find(state);
+  if (previous != visited.end() && previous->second <= depth) return;
+  visited[state] = depth;
+  queue.push_back({node,depth,uncertain});
+ };
+ if (model.nodes[source->second].kind == Kind::subprocess) {
+  const auto scope = model.scopes.find(source->second);
+  if (scope == model.scopes.end() || !valid_scope(source->second)) unresolved = true;
+  else enqueue(scope->second.initial,1,unresolved);
+ } else {
+  for (const auto flow_index : model.nodes[source->second].outgoing) {
+   const auto& flow = model.flows[flow_index];
+   enqueue(flow.target,1,unresolved || !flow.condition.empty());
   }
  }
  for (std::size_t cursor = 0; cursor < queue.size(); ++cursor) {
@@ -916,23 +945,33 @@ ReachabilityResult Program::reachability_after(const std::string& element,
    uncertain_target = true;
    continue;
   }
-  const bool node_uncertain = visit.uncertain || !supported(node);
-  if (!supported(node)) unresolved = true;
+  const bool node_uncertain = visit.uncertain || !supported(visit.node);
+  if (!supported(visit.node)) unresolved = true;
+  if (node.kind == Kind::subprocess) {
+   const auto scope = model.scopes.find(visit.node);
+   if (scope == model.scopes.end() || !valid_scope(visit.node)) unresolved = true;
+   else enqueue(scope->second.initial,visit.depth+1,node_uncertain);
+   continue;
+  }
+  if (node.kind == Kind::end && node.container != process_scope) {
+   const auto parent = node.container;
+   if (parent >= model.nodes.size() || model.nodes[parent].kind != Kind::subprocess) {
+    unresolved = true;
+    continue;
+   }
+   const bool parent_uncertain = node_uncertain || !supported(parent);
+   if (!supported(parent)) unresolved = true;
+   for (const auto flow_index : model.nodes[parent].outgoing) {
+    const auto& flow = model.flows[flow_index];
+    enqueue(flow.target,visit.depth+1,parent_uncertain || !flow.condition.empty() ||
+            fallback_depends_on_conditions(parent,flow_index));
+   }
+   continue;
+  }
   for (const auto flow_index : node.outgoing) {
    const auto& flow = model.flows[flow_index];
-   const auto depth = visit.depth + 1;
-   if (depth > max_depth) { truncated = true; continue; }
-   const bool fallback_depends_on_conditions =
-       node.kind == Kind::exclusive && node.fallback && *node.fallback == flow_index &&
-       std::any_of(node.outgoing.begin(),node.outgoing.end(),[&](std::size_t sibling) {
-        return sibling != flow_index && !model.flows[sibling].condition.empty();
-       });
-   const bool uncertain = node_uncertain || !flow.condition.empty() || fallback_depends_on_conditions;
-   const auto state = std::make_pair(flow.target, uncertain);
-   const auto previous = visited.find(state);
-   if (previous != visited.end() && previous->second <= depth) continue;
-   visited[state] = depth;
-   queue.push_back({flow.target,depth,uncertain});
+   enqueue(flow.target,visit.depth+1,node_uncertain || !flow.condition.empty() ||
+           fallback_depends_on_conditions(visit.node,flow_index));
   }
  }
  if (uncertain_target || unresolved || truncated)

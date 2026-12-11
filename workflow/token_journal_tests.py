@@ -84,6 +84,13 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
         'tasks': [{'element': 'approve', 'rule': 'supplier-rule',
                    'inputs': {'orderTotal': {'property': 'order-total', 'type': 'decimal'}},
                    'outputs': {}}]})
+    subprocess_definition, _ = deploy('impact-subprocess.bpmn', 'impactSubprocess',
+                                       'impact-subprocess-package', {
+        'ontology': {'catalog': 'impact-procurement', 'version': 'v1'},
+        'tasks': [{'element': 'innerReview', 'rule': 'supplier-rule', 'inputs': {}, 'outputs': {}},
+                  {'element': 'approve', 'rule': 'supplier-rule',
+                   'inputs': {'orderTotal': {'property': 'order-total', 'type': 'decimal'}},
+                   'outputs': {}}]})
     race_definition, _ = deploy('event-based.bpmn', 'eventRace', 'event-package')
     timer_definition, _ = deploy('timer.bpmn', 'timerRace', 'timer-package')
     correlation_definition, _ = deploy('correlation.bpmn', 'correlatedOrder', 'correlation-package')
@@ -158,6 +165,36 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     cycle_case = next(item for item in bounded['cases'] if item['instance'] == cycle_pin['instance'])
     assert cycle_case['activeStepReachability'] == [{'element': 'review', 'status': 'unknown'}], cycle_case
     assert 'token-case-traversal-limit' in bounded['coverage']['issues'], bounded['coverage']
+
+    subprocess_pin = {**subprocess_definition, 'instance': 'impact-subprocess-case'}
+    subprocess_started = request({'op': 'workflowTokenStart', **subprocess_pin,
+                                  'at': 100, 'ik': 'impact-subprocess-start', 'values': {}})
+    subprocess_query = {'op': 'workflowState', 'tenant': 'A', 'instance': subprocess_pin['instance']}
+    parent_wait = request(subprocess_query)['state']
+    assert [task['element'] for task in parent_wait['work']] == ['screen'], parent_wait
+    parent_impact = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
+                             'node': ['rule', 'v1', 'supplier-rule']})
+    parent_case = next(item for item in parent_impact['cases'] if item['instance'] == subprocess_pin['instance'])
+    assert parent_case['activeStepReachability'] == [
+        {'element': 'screen', 'status': 'can-reach-affected-step'}], parent_case
+    screen = parent_wait['work'][0]
+    # Token mutations use the case instanceRevision, not its global dataRevision fence.
+    parent_checkpoint = request(subprocess_query)['state']
+    request({'op': 'workflowTokenComplete', **subprocess_pin, 'at': 200, 'expected': parent_checkpoint['instanceRevision'],
+             'activation': screen['activation'], 'ik': 'impact-subprocess-enter', 'values': {}})
+    child_wait = request(subprocess_query)['state']
+    assert [task['element'] for task in child_wait['work']] == ['innerReview'], child_wait
+    child_impact = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
+                            'node': ['property', 'v1', 'order-total']})
+    child_case = next(item for item in child_impact['cases'] if item['instance'] == subprocess_pin['instance'])
+    assert child_case['activeStepReachability'] == [
+        {'element': 'innerReview', 'status': 'can-reach-affected-step'}], child_case
+    nested_bounded = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
+                              'node': ['property', 'v1', 'order-total'], 'caseDepth': 1})
+    nested_case = next(item for item in nested_bounded['cases']
+                       if item['instance'] == subprocess_pin['instance'])
+    assert nested_case['activeStepReachability'] == [{'element': 'innerReview', 'status': 'unknown'}], nested_case
+    assert 'token-case-traversal-limit' in nested_bounded['coverage']['issues'], nested_bounded['coverage']
 
     race_pin = {**race_definition, 'instance': 'event-case'}
     race_query = {'op': 'workflowState', 'tenant': 'A', 'instance': race_pin['instance']}
