@@ -42,13 +42,57 @@ static J pinned_reference(const J& operation){
 static J record(Db& db,const J& ref,I revision){
  return native_ontology::record(db,relation,operation_key(ref),revision);
 }
-static J visible(const Policy& policy,const J& value){
- auto row=policy.read("WorkflowOperation",value,true);
+static bool lookup(const std::string& op){return op=="workflowOperations";}
+static J lookup_body(const J& input){
+ require(input.is_object()&&input.size()==4+input.contains("revision")&&lookup(input.at("op")),
+         "Invalid workflow operation lookup");
+ J body={{"op","workflowOperations"},{"tenant",sec_name(input.at("tenant"))},
+         {"catalog",sec_name(input.at("catalog"))},{"ontologyVersion",sec_name(input.at("ontologyVersion"))}};
+ if(input.contains("revision")){
+  const auto& revision=input.at("revision");
+  require(revision.is_number_integer()&&revision.get<double>()>=0&&revision.get<double>()<=native_query::SAFE,
+          "Invalid workflow operation revision");
+  body["revision"]=revision.get<I>();
+ }
+ return body;
+}
+static bool allowed_lookup(const Policy& policy,const J& query){
+ if(!policy.tenant_is(query.at("tenant").get<std::string>()))return false;
+ J ontology={{"op","ontologyGet"},{"tenant",query.at("tenant")},
+             {"catalog",query.at("catalog")},{"version",query.at("ontologyVersion")}};
+ return native_ontology::allowed(policy,ontology);
+}
+static J visible(const Policy& policy,const J& value,bool historical=false){
+ auto row=policy.read("WorkflowOperation",value,historical);
  for(const char* field:{"tenant","operation","version","catalog","ontologyVersion","kind","property",
                         "inputClass","type","relation","field","publicationRevision","schemaRevision",
                         "evaluator","revision"})
   if(!row.is_object()||!row.contains(field))return nullptr;
+ row.erase("publisher");
  return row;
+}
+static J read(Db& db,const J& query,const Policy& policy,I revision,I checkpoint,bool historical){
+ const J pin={{"tenant",query.at("tenant")},{"catalog",query.at("catalog")},{"version",query.at("ontologyVersion")}};
+ const auto publication=native_ontology::record(db,native_ontology::versions,native_ontology::version_key(pin),revision);
+ const auto schema=native_ontology::record(db,native_ontology_schema::adoptions,native_ontology::version_key(pin),revision);
+ if(publication.is_null()||schema.is_null()||
+    publication.value("publicationRevision",I(-1))!=schema.value("publicationRevision",I(-2)))return nullptr;
+ const auto tenant=query.at("tenant").get<std::string>();
+ const auto prefix=tenant+":";
+ Statement rows(db.db,"SELECT value_json FROM temporal_versions WHERE relation=? AND entity_key>=? AND entity_key<? "
+                       "AND tx_from<=? AND (tx_to IS NULL OR tx_to>?) ORDER BY entity_key");
+ rows.text(1,relation);rows.text(2,prefix);rows.text(3,tenant+";");rows.integer(4,revision);rows.integer(5,revision);
+ J operations=J::array();
+ while(rows.row()){
+  const auto stored=J::parse(rows.str(0));
+  if(!stored.is_object()||stored.value("tenant",std::string())!=tenant||
+     stored.value("catalog",std::string())!=query.at("catalog").get<std::string>()||
+     stored.value("ontologyVersion",std::string())!=query.at("ontologyVersion").get<std::string>())continue;
+  auto row=visible(policy,stored,historical);
+  if(!row.is_null())operations.push_back(std::move(row));
+ }
+ return {{"tenant",tenant},{"catalog",query.at("catalog")},{"ontologyVersion",query.at("ontologyVersion")},
+         {"revision",revision},{"checkpointRevision",checkpoint},{"operations",std::move(operations)}};
 }
 static J resolve(Db& db,const J& raw,const J& ontology,I revision,const Policy* policy=nullptr){
  const auto ref=reference(raw);
