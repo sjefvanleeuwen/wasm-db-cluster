@@ -63,7 +63,7 @@ try {
   assert.notEqual(candidateResult.isError, true, JSON.stringify(candidateResult.content));
   assert.ok(candidateResult.structuredContent, JSON.stringify(candidateResult.content));
   assert.equal(candidateResult.structuredContent.kind, 'candidate-rule-preview');
-  assert.equal(candidateResult.structuredContent.recorded.recordingRevision, recordingRevision);
+  assert.equal(candidateResult.structuredContent.recorded.recordingRevision, revision);
   assert.equal(candidateResult.structuredContent.baseline.event, 'manual');
   assert.equal(candidateResult.structuredContent.baseline.nextStep, 'ManualReview');
   assert.equal(candidateResult.structuredContent.candidate.event, 'approve');
