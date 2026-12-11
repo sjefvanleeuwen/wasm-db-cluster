@@ -847,7 +847,8 @@ static J assembled(Db& db,const J& draft,I revision,J* bindingLookup=nullptr,
 
 static bool draft_definition_visible(const native_domain::Policy& policy,const J& scope,bool historical){
  J projection=scope;
- for(const char* field:{"graph","bundle","bindings"})projection[field]=nullptr;
+ for(const char* field:{"graph","bundle","bindings"})
+  if(!projection.contains(field))projection[field]=nullptr;
  const auto visible=policy.read("WorkflowDefinition",projection,historical);
  for(const char* field:{"tenant","definition","version","graph","bundle","bindings"})
   if(!visible.is_object()||!visible.contains(field))return false;
