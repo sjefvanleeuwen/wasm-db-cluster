@@ -25,6 +25,10 @@ const argsWorkflowState = z.object({ tenant: stableId, instance: stableId, ...po
 const argsDecisionExplain = z.strictObject({
   tenant: stableId, instance: stableId, caseRevision: revisionType.positive(), revision: revisionType.optional(),
 });
+const argsDecisionPreview = z.strictObject({
+  tenant: stableId, instance: stableId, caseRevision: revisionType.positive(),
+  revision: revisionType.optional(), selectedRevision: revisionType,
+});
 const argsImpact = z.object({
   tenant: stableId, draft: stableId, revision: revisionType, at: validTime,
   mapping: z.record(stableId, z.array(stableId).min(1).max(16)).optional(),
@@ -130,6 +134,10 @@ export function createMcpServer(createExecutor) {
       kind: 'recorded-decision', reproduction: 'matched',
       decision: await run({ op: 'workflowDecisionExplain', ...args }),
     }), { unavailable: 'Requested decision or its authorized original evidence is unavailable' });
+  readTool('preview_decision',
+    'Preview the pinned exact-match decision using one ontology property value at a selected recording revision; this is counterfactual and never advances the workflow.',
+    argsDecisionPreview, (args, run) => run({ op: 'workflowDecisionPreview', ...args }),
+    { unavailable: 'Decision preview or its authorized source evidence is unavailable' });
   readTool('read_task', 'Read the active task and signal actions available to this caller at the current workflow checkpoint. Historical reads never offer actions.',
     argsWorkflowState, async (args, run) => run({
       op: 'workflowTask', tenant: args.tenant, instance: args.instance, ...coordinatesOf(args),
