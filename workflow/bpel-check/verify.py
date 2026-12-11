@@ -324,7 +324,12 @@ def check_multi_instance(mapper, source, work):
     assert zero_mapped.find(f'.//{BPEL}forEach') is None
     assert zero_mapped.find(f'.//{BPEL}empty[@name="finalize"]') is not None
 
+    boundary_error = loop.replace(
+        '</bpmn:process>',
+        '<bpmn:boundaryEvent id="finalizeFailure" attachedToRef="finalize">'
+        '<bpmn:errorEventDefinition/></bpmn:boundaryEvent></bpmn:process>')
     invalid = [
+        (boundary_error, 'Flow node is outside this BPEL profile'),
         (loop.replace('isSequential="true"', 'isSequential="false"'),
          'Only explicitly sequential multi-instance activities are supported'),
         (loop.replace('>3</bpmn:loopCardinality>', '>$count</bpmn:loopCardinality>'),
