@@ -1854,6 +1854,37 @@ def verify_multi_instance_case(endpoint, management, traffic, log):
     print('PASS: Apache ODE executes sequential BPMN Multi-Instance three times in counter order')
 
 
+
+def verify_multi_instance_completion_case(endpoint, management, traffic, log):
+    payload = SAMPLE
+    body = f'<m:Order xmlns:m="{CONTRACT}">{escape(payload)}</m:Order>'
+    with soap(endpoint, body, 'urn:raftdb:bpel:submit') as accepted:
+        assert accepted.status in (200, 202)
+    expected = ['urn:raftdb:bpel:sendWest', 'urn:raftdb:bpel:sendEast']
+    expected.extend(['urn:raftdb:bpel:sendLoop'] * 2)
+    expected.append('urn:raftdb:bpel:finish')
+    received = [traffic.get(timeout=15) for _ in expected]
+    assert sorted(entry[1] for entry in received) == sorted(expected), received
+    assert all(entry[0] == '/audit' and entry[2] == f'{{{CONTRACT}}}Order' and entry[3] == payload
+               for entry in received), received
+    wait_until(lambda: instance_states(management) == ['COMPLETED'])
+    events = activity_trace(log)
+    complete_index, instance = next((index, owner) for index, (event, name, owner) in enumerate(events)
+                                    if (event, name) == ('ActivityExecStartEvent', 'complete'))
+    starts = [(index, name) for index, (event, name, owner) in enumerate(events)
+              if owner == instance and event == 'ActivityExecStartEvent' and name == 'finalize']
+    ends = [(index, name) for index, (event, name, owner) in enumerate(events)
+            if owner == instance and event == 'ActivityExecEndEvent' and name == 'finalize']
+    assert len(starts) == len(ends) == 2, events
+    branch_ends = [index for index, (event, name, owner) in enumerate(events)
+                   if owner == instance and event == 'ActivityExecEndEvent' and name in ('west', 'east')]
+    assert len(branch_ends) == 2 and max(branch_ends) < starts[0][0], events
+    assert starts[0][0] < ends[0][0] < starts[1][0] < ends[1][0] < complete_index, events
+    assert traffic.empty()
+    print('PASS: Apache ODE stops sequential BPMN Multi-Instance after two of three completed branches')
+
+
+
 def verify_post_test_loop_case(endpoint, management, traffic, log):
     inputs = [('no loop', 1), (SAMPLE, 2)]
     for completed_instances, (payload, expected_loops) in enumerate(inputs, 1):
@@ -2043,7 +2074,7 @@ def main():
         output = check_structure(args.mapper, args.fixture, work)
         exclusive_source, exclusive_output = check_exclusive(args.mapper, args.fixture, work)
         standard_loop_source, standard_loop_output, post_loop_source, post_loop_output = check_standard_loop(args.mapper, args.fixture, work)
-        multi_instance_source, multi_instance_output = check_multi_instance(args.mapper, standard_loop_source, work)
+        multi_instance_source, multi_instance_output, multi_completion_source, multi_completion_output = check_multi_instance(args.mapper, standard_loop_source, work)
         timer_source, timer_output = check_timers(args.mapper, args.fixture, work)
         cycle_source, cycle_output = check_timecycle(args.mapper, args.fixture, work)
         service_source, service_output = check_service(args.mapper, args.fixture, work)
@@ -2068,6 +2099,7 @@ def main():
             validate_schema(standard_loop_source, args.bpmn_schema)
             validate_schema(post_loop_source, args.bpmn_schema)
             validate_schema(multi_instance_source, args.bpmn_schema)
+            validate_schema(multi_completion_source, args.bpmn_schema)
             validate_schema(timer_source, args.bpmn_schema)
             validate_schema(cycle_source, args.bpmn_schema)
             validate_schema(service_source, args.bpmn_schema)
@@ -2094,6 +2126,7 @@ def main():
             validate_schema(standard_loop_output, local)
             validate_schema(post_loop_output, local)
             validate_schema(multi_instance_output, local)
+            validate_schema(multi_completion_output, local)
             validate_schema(timer_output, local)
             validate_schema(cycle_output, local)
             validate_schema(service_output, local)
@@ -2144,6 +2177,8 @@ def main():
                        scenario=verify_post_test_loop_case, contract_local=True)
             verify_ode(args.ode, args.catalina_home, args.fixture, multi_instance_output, work / 'sequential-multi-instance', [],
                        scenario=verify_multi_instance_case, contract_local=True)
+            verify_ode(args.ode, args.catalina_home, args.fixture, multi_completion_output, work / 'sequential-multi-instance-completion', [],
+                       scenario=verify_multi_instance_completion_case, contract_local=True)
             verify_ode(args.ode, args.catalina_home, args.fixture, output, work / 'parallel', [
                 (SAMPLE, ['sendWest', 'sendEast', 'finish'], ['west', 'east']),
             ])
