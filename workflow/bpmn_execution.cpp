@@ -1464,7 +1464,7 @@ struct Execution::Impl {
   if (node.terminate) {
    trace.push_back({"scope.terminate",node.id,activation});
    withdraw_scope_contents(current,trace,scope);
-   if (scope) finish_subprocess(current,trace,scope,effective);
+   if (scope) finish_subprocess(current,trace,scope,effective,true);
    else current.terminated = true;
    return;
   }
@@ -1494,7 +1494,7 @@ struct Execution::Impl {
  }
 
  void finish_subprocess(State& current, std::vector<TraceEvent>& trace, std::uint64_t id,
-                       Instant effective) const {
+                       Instant effective, bool terminated = false) const {
   const auto owner = current.work.find(id);
   const auto node_index = owner->second.node;
   const auto& node = model.nodes[node_index];
@@ -1502,7 +1502,7 @@ struct Execution::Impl {
   const auto loop_counter = owner->second.loop_counter;
   bool repeat_loop = false;
   std::uint64_t next_loop_counter = 0;
-  if (!node.loop_condition.empty() &&
+  if (!terminated && !node.loop_condition.empty() &&
       (!node.loop_maximum || loop_counter < *node.loop_maximum)) {
    if (loop_counter == std::numeric_limits<std::uint64_t>::max() || loop_counter >= max_loop_iterations)
     throw std::invalid_argument("BPMN subprocess loop exceeded the execution profile iteration limit");
