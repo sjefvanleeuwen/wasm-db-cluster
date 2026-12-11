@@ -354,6 +354,32 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     submit('secPolicy', actor='root', key='migration-hide-case-state', value=None)
     request(migration_args, outside, 403)
 
+    # Exactly 24 reachable mappings are accepted, including a cycle, and
+    # traversal terminates without revisiting steps.
+    boundary_steps = [f'migration-step-{index}' for index in range(24)]
+    boundary_graph = {'id': 'MigrationBoundary', 'version': 'v1', 'initial': boundary_steps[0],
+        'steps': {source: {f'next-{index}': target} for index, (source, target)
+                  in enumerate(zip(boundary_steps[:-1], boundary_steps[1:]))}}
+    boundary_graph['steps'][boundary_steps[-1]] = {'loop': boundary_steps[-2]}
+    boundary_package = {'format': 'raftdb-bpmn-bundle-v1', 'graph': boundary_graph,
+                        'source': manifest['source']}
+    candidate(boundary_package, 'migration-boundary-v1', deploy_status=200)
+    boundary_v2 = json.loads(json.dumps(boundary_package))
+    boundary_v2['graph']['version'] = 'v2'
+    candidate(boundary_v2, 'migration-boundary-v2', deploy_status=200)
+    boundary_case = {'tenant': 'A', 'definition': 'MigrationBoundary', 'version': 'v1',
+                     'instance': 'migration-boundary-case'}
+    request({'op': 'workflowStart', **boundary_case, 'at': 300, 'ik': 'migration-boundary-start'})
+    boundary_state = request({'op': 'workflowState', 'tenant': 'A', 'instance': boundary_case['instance']})
+    boundary_preview = request({
+        'op': 'workflowMigrationPreview', 'tenant': 'A', 'instance': boundary_case['instance'],
+        'definition': 'MigrationBoundary', 'fromVersion': 'v1', 'toVersion': 'v2',
+        'expectedInstanceRevision': boundary_state['state']['instanceRevision'],
+        'expectedDataRevision': boundary_state['asOfRevision'], 'at': 300,
+        'steps': {step: step for step in boundary_steps}
+    })
+    assert boundary_preview['ready'] is True and len(boundary_preview['steps']) == 24, boundary_preview
+
     # Reverse ontology impact reaches the exact immutable task binding and the
     # active case that is waiting at that step, under one committed read fence.
     property_impact = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'procurement',
