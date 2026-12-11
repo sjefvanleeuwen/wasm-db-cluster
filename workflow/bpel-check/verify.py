@@ -2075,6 +2075,13 @@ def verify_ode(archive, catalina, fixture, artifact, work, cases, final_delay=0,
             print(f'PASS: Apache ODE completed {len(cases)} {work.name} case(s) with exact SOAP payloads and activity traces')
         except Exception:
             print(log_path.read_text(encoding='utf-8', errors='replace')[-16000:])
+            if artifact.is_file():
+                print(f'BPEL artifact under test: {artifact}')
+                print(artifact.read_text(encoding='utf-8', errors='replace'))
+            endpoint_file = process / 'audit.axis2'
+            if endpoint_file.is_file():
+                print(f'ODE resolved audit endpoint configuration: {endpoint_file}')
+                print(endpoint_file.read_text(encoding='utf-8', errors='replace'))
             if application_log.is_file():
                 print(application_log.read_text(encoding='utf-8', errors='replace')[-16000:])
             raise
