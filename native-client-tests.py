@@ -144,9 +144,10 @@ with tempfile.TemporaryDirectory() as d:
         submit('secPolicy',actor='root',key='deny-secret',value={'effect':'deny','action':'read','role':'writer','table':'records','columns':['secret']})
         if '--workflow-publication' in sys.argv[2:]:
             from workflow.publication_tests import verify_publication
-            def verify_editor_gateway(alice, ontology_scope, workflow_scope, definition, denied):
+            def verify_editor_gateway(alice, ontology_scope, workflow_scope, definition, denied, draft_id=None):
                 from workflow.editor.https_tests import verify_gateway
-                verify_gateway(port+3+until(leader),p/'ca.pem',alice,ontology_scope,workflow_scope,definition,denied)
+                verify_gateway(port+3+until(leader),p/'ca.pem',alice,ontology_scope,workflow_scope,
+                               definition,denied,draft_id)
             verify_publication(api,submit,token,leader,until,call,start,stop,verify_editor_gateway,
                               decision_mcp=(p/'ca.pem', port+3) if workflow_publication_mcp else None)
             sys.exit(0)
