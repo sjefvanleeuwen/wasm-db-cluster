@@ -35,8 +35,10 @@ static J action_body(const J& input) {
   require(input.size()==2,"Invalid workflow signal proposal");
   return {{"kind","signal"},{"event",sec_name(input.at("event"))}};
  }
- require(kind=="advance"&&(input.size()==4||input.size()==5)&&
+ require(kind=="advance"&&
          input.value("operation",std::string())==secured_workflow::decision_operation_id,
+         "Invalid workflow decision action");
+ require(input.size()==(input.contains("literalAllowed")?5u:4u),
          "Invalid workflow decision action");
  if(input.contains("literalAllowed"))
   require(input.at("literalAllowed")==true,"Invalid workflow literal option");
@@ -47,7 +49,7 @@ static J action_body(const J& input) {
  if(value.contains("entity"))sec_name(value.at("entity"));
  else {
   require(value.at("literal").is_string()&&!value.at("literal").get_ref<const std::string&>().empty()&&
-          value.at("literal").get_ref<const std::string&>().size()<=256,"Invalid workflow literal input");
+          J(value.at("literal")).dump().size()<=256,"Invalid workflow literal input");
  }
  return {{"kind","advance"},{"operation",secured_workflow::decision_operation_id},
          {"input",input_name},{"value",value}};
