@@ -32,7 +32,7 @@ The receipt records the author, reviewer, apply actor, source and target version
 
 The migration event becomes the first case event pinned to the target version. Earlier event and decision records retain their original workflow, ontology, operation and evidence pins. New signals and decisions use the target workflow version. Other cases remain on their existing versions, while new cases may start on the newly published version.
 
-This increment migrates the bounded deterministic event-graph profile with an explicit one-to-one mapping for all previously reachable steps. It can also adopt explicitly reviewed additive signal paths under the rules above. It does not provide conversions for changed existing task contracts, relationship splits, dynamic bindings, token execution, subprocesses or arbitrary ontology evolution. Phase 6.10 stays open until those profiles have defined compatibility/mapping semantics and acceptance coverage.
+This increment migrates the bounded deterministic event-graph profile with an explicit one-to-one mapping for all previously reachable steps. It can also adopt explicitly reviewed additive signal paths under the rules above. A changed mapped task contract is detected and rejected during preview with a generic incompatibility code; this increment does not define a conversion for changed task semantics. Relationship splits, dynamic bindings, token execution, subprocesses and arbitrary ontology evolution remain unsupported. Phase 6.10 stays open until those profiles have defined compatibility/mapping semantics and acceptance coverage.
 
 ## Native acceptance
 
@@ -46,6 +46,7 @@ The integration acceptance covers:
 - Atomic target-version transition and migration receipt; identical retry and second-key duplicate return the same receipt.
 - v1/v2 coexistence: prior v1 decision evidence is unchanged in a pinned historical case-state read after migrating one case; subsequent decisions for it use v2, while another running case and new instances use their selected version.
 - A new v2 signal path is rejected without opt-in and accepted with `allowAdditiveFlows: true`; the preview and audit list the target-only branch. A target-only path that reconnects to a mapped step is rejected even with opt-in. Separate migrated cases prove both the original mapped signal and the new v2 signal still work.
+- A changed operation rule on a mapped task is rejected during migration preview with `incompatible-workflow-binding`; the running case remains on its original version, active step and checkpoint.
 - Read-fence movement without a case checkpoint change remains fresh; a committed case transition stales the older preview.
 
 Boundary, privacy, masking, cycle and traversal-limit cases for preview are specified above and covered by the preview acceptance in `workflow/publication_tests.py`. Exact-head CI is required to verify this implementation across the required targets.
