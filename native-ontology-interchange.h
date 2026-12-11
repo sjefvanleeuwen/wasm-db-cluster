@@ -870,7 +870,7 @@ static Model compile(const Dataset& data){
             shape.contains("equals")||
             shape.contains("allowedValues")||
             shape.contains("minInclusive")||shape.contains("maxInclusive")||
-            shape.contains("minLength")||shape.contains("maxLength"))&&shape.value("minCount",0)<=shape.value("maxCount",64),
+            shape.contains("minLength")||shape.contains("maxLength")||shape.contains("datatype"))&&shape.value("minCount",0)<=shape.value("maxCount",64),
            "Invalid SHACL relationship constraints");
    metadata(graph,property_shape);
    (void)display_label(graph,property_shape,"");
