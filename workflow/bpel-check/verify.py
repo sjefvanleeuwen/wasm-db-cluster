@@ -998,7 +998,7 @@ def check_event_pick(mapper, fixture, work, existing_bindings):
 
     print('PASS: correlated message/timer alternatives and timer-only multi-alarm picks map to BPEL')
     return (source, artifact, bindings, swapped_source, swapped_artifact, swapped_bindings,
-            timer_only_source, timer_only_output)
+            timer_only_source, timer_only_artifact)
 
 
 def validate_schema(document, schema_path):
