@@ -326,6 +326,8 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
                     '<bpmn:sequenceFlow id="approve" sourceRef="Eligibility" targetRef="Approved"/>'
                     '<bpmn:sequenceFlow id="manual" sourceRef="Eligibility" targetRef="ManualReview"/>'
                     '</bpmn:process></bpmn:definitions>').encode()
+    assert b'<bpmn:extensionElements' not in decision_xml
+    assert b'urn:raftdb:' not in decision_xml and b'sintri' not in decision_xml.lower()
     decision_package = {'format': 'raftdb-bpmn-bundle-v1', 'graph': decision_graph,
         'source': {'entry': 'risk.bpmn', 'files': {'risk.bpmn': base64.b64encode(decision_xml).decode()}},
         'bindings': {'ontology': {'catalog': 'procurement', 'version': 'v1'}, 'tasks': [{
@@ -335,6 +337,9 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
             'operation': {'id': 'decision-table-exact-match-v1', 'hitPolicy': 'unique', 'result': 'decisionResult',
                 'rules': [{'when': {'risk': 'low'}, 'result': 'approve'},
                           {'when': {'risk': 'high'}, 'result': 'manual'}]}}]}}
+    assert set(decision_package['bindings']) == {'ontology', 'tasks'}
+    assert decision_package['bindings']['ontology'] == {'catalog': 'procurement', 'version': 'v1'}
+    assert decision_package['bindings']['tasks'][0]['element'] == 'Eligibility'
     unregistered = json.loads(json.dumps(decision_package))
     unregistered['bindings']['tasks'][0]['operation']['id'] = 'user-script-v1'
     rejected_operation = candidate(unregistered, 'unregistered-operation')
