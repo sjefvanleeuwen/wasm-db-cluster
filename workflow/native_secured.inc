@@ -1081,6 +1081,22 @@ static bool allowed(Host& host,const native_domain::Policy& policy,const char* c
          (!body.contains("catalog")||registration.value("catalog",std::string())==body.at("catalog"))&&
          registration.value("subject",std::string())==body.at("actor");
  }
+ const auto op=body.at("op").get<std::string>();
+ if(op=="workflowMigrationPropose"){
+  const auto proposal=migration_proposal_record(body,body.at("actor").get<std::string>(),host.revision);
+  return migration_write_access(policy,proposal);
+ }
+ if(op=="workflowMigrationReview"||op=="workflowMigrationApply"){
+  const auto proposal=record(host.db,migration_proposals,migration_key(body),host.previous);
+  if(proposal.is_null()||proposal.value("author",std::string())==body.at("actor"))return false;
+  if(!migration_review_access(policy,proposal))return false;
+  if(op=="workflowMigrationApply"){
+   const native_domain::Policy author_policy(host.db,host.previous,host.at,proposal.at("author").get<std::string>());
+   if(!author_policy.tenant_is(body.at("tenant").get<std::string>())||
+      !migration_write_access(author_policy,proposal))return false;
+  }
+  return true;
+ }
  auto scope=definition_scope(body);
  if(body.at("op")=="workflowPublish"){
   scope["graph"]=body.at("graph");
