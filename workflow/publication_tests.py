@@ -259,97 +259,6 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     request(read, status=404)
     encoded_parts = encoded(manifest)
     initial = until(leader)
-    lagging = next(i for i in range(3) if i != initial)
-    stop(lagging)
-    draft = {'op': 'workflowDraft', **scope, **staged, 'ik': 'pkg-draft-1', 'parts': len(encoded_parts)}
-    request(draft)
-    first = {'op': 'workflowPart', **staged, 'ik': 'pkg-part-0', 'index': 0, 'hex': encoded_parts[0]}
-    request(first, colleague, 403)
-    saved_part = request(first)
-    assert request(first) == saved_part
-    assert request({**first, 'ik': 'pkg-part-overwrite', 'hex': '00'}, status=409)['outcome'] == 'workflow-conflict'
-    assert request({**deploy, 'ik': 'pkg-incomplete'}, status=409)['outcome'] == 'workflow-invalid'
-    request(case_begin, status=409)
-    for index in reversed(range(1, len(encoded_parts))):
-        request({'op': 'workflowPart', **staged, 'ik': f'pkg-part-{index}', 'index': index, 'hex': encoded_parts[index]})
-    request(read, status=404)
-    request(deploy, outside, 403)
-    elected = until(leader)
-    remaining = next(i for i in range(3) if i not in (elected, lagging))
-    commit = call(elected, 'status')['commit']
-    stop(remaining)
-    status, result = api(elected, deploy, alice)
-    assert status == 503 and call(elected, 'status')['commit'] == commit, (status, result)
-    start(remaining)
-    deployed = request(deploy)
-    assert request(deploy) == deployed and deployed['publicationRevision'] > commit
-    assert request({**deploy, 'ik': 'pkg-repeat-ready'})['publicationRevision'] == deployed['publicationRevision']
-    definition = request(read)
-    assert definition['graph'] == graph and definition['publisher'] == 'alice'
-    assert definition['bundle'] == manifest['source']
-    assert definition['bindings']['ontology'] == {'catalog': 'procurement', 'version': 'v1',
-                                                   'publicationRevision': catalog_published['publicationRevision']}
-    assert definition['bindings']['tasks'] == [{
-        'element': steps[1], 'rule': 'supplier-is-organization',
-        'inputs': {'orderTotal': {'property': 'order-total', 'class': 'order', 'type': 'decimal'}},
-        'outputs': {'deliveryDate': {'property': 'delivery-date', 'class': 'order', 'type': 'date'}}}]
-    changed_bindings = json.loads(json.dumps(manifest))
-    changed_bindings['bindings']['tasks'][0]['inputs'] = {}
-    assert candidate(changed_bindings, 'binding-immutable', deploy_status=409).get('outcome') == 'workflow-conflict'
-    assert base64.b64decode(definition['bundle']['files']['approval.bpmn'], validate=True) == xml
-    request({**read, 'revision': deployed['publicationRevision'] - 1}, status=404)
-    assert request({**read, 'revision': deployed['publicationRevision']}) == definition
-    request(read, outside, 403)
-
-    started = request({**case_begin, 'ik': 'pkg-start-under-definition'})
-    signal = {'op': 'workflowSignal', **case, 'ik': 'pkg-first-step', 'at': 101, 'event': transitions[0], 'expected': 1}
-    advanced = request(signal)
-    state = {'op': 'workflowState', 'tenant': 'A', 'instance': case['instance']}
-    current_state = request(state)
-    assert current_state['state']['state'] == steps[1]
-    assert current_state['checkpoint']['kind'] == 'raft-journal'
-    assert current_state['checkpoint']['revision'] == current_state['freshness']['checkpointRevision']
-    assert current_state['freshness'] == {'status': 'current',
-                                          'checkpointRevision': current_state['asOfRevision'],
-                                          'dataRevision': current_state['asOfRevision']}
-    assert current_state['coverage'] == {'complete': True, 'scope': 'authorized-single-instance', 'issues': []}
-    historical_state = request({**state, 'revision': started['revision']})
-    assert historical_state['state']['state'] == steps[0]
-    assert historical_state['freshness']['status'] == 'historical'
-    assert historical_state['freshness']['dataRevision'] == started['revision']
-    assert historical_state['checkpoint']['revision'] >= historical_state['freshness']['dataRevision']
-
-    # Reverse ontology impact reaches the exact immutable task binding and the
-    # active case that is waiting at that step, under one committed read fence.
-    property_impact = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'procurement',
-                               'node': ['property', 'v1', 'order-total']})
-    assert property_impact['freshness']['status'] == 'current', property_impact
-    assert property_impact['checkpoint']['revision'] == property_impact['freshness']['checkpointRevision']
-    assert property_impact['coverage']['complete'], property_impact
-    assert any(path.get('step') == steps[1] and path['nodes'][-1] ==
-               ['definition', 'v1', 'SupplierApproval'] for path in property_impact['paths']), property_impact
-    affected_case = next(item for item in property_impact['cases'] if item['instance'] == case['instance'])
-    assert affected_case['step'] == steps[1] and affected_case['position'] == 'at-affected-step', affected_case
-    assert affected_case['eventRevision'] == advanced['revision'], (affected_case, advanced)
-    rule_impact = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'procurement',
-                           'node': ['rule', 'v1', 'supplier-is-organization']})
-    assert any(path.get('step') == steps[1] for path in rule_impact['paths']), rule_impact
-    assert any(item['instance'] == case['instance'] for item in rule_impact['cases']), rule_impact
-    submit('secPolicy', actor='root', key='impact-hide-case-state', value={
-        'effect': 'deny', 'action': 'read', 'subject': 'alice', 'table': 'WorkflowCase', 'columns': ['state']})
-    masked_impact = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'procurement',
-                             'node': ['property', 'v1', 'order-total']})
-    assert not any(item['instance'] == case['instance'] for item in masked_impact['cases']), masked_impact
-    submit('secPolicy', actor='root', key='impact-hide-case-state', value=None)
-    before_start = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'procurement',
-                            'node': ['property', 'v1', 'order-total'], 'revision': started['revision'],
-                            'at': 101})
-    assert before_start['freshness']['status'] == 'historical', before_start
-    prior_case = next(item for item in before_start['cases'] if item['instance'] == case['instance'])
-    assert prior_case['step'] == 'start' and prior_case['position'] == 'can-reach-affected-step', prior_case
-    request({'op': 'workflowImpact', 'tenant': 'B', 'catalog': 'procurement',
-             'node': ['property', 'v1', 'order-total']}, outside, 403)
-
     # A registered deterministic DMN-style operation selects and journals a
     # transition in the same committed workflow command.
     decision_graph = {'id': 'RiskReview', 'version': 'v1', 'initial': 'Start', 'steps': {
@@ -552,6 +461,183 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         'revision': loop_second['revision']})
     assert loop_explanation['recorded']['activityId'] == 'Eligibility'
     assert loop_explanation['recorded']['activityOccurrenceId'] == 'A/risk-order-loop:5'
+
+    # Inject a leader crash while this fixture is still small. Require the
+    # surviving voters to be current already, so this test isolates decision
+    # receipt replay and does not enter the large-history snapshot catch-up path.
+    def current_small_cluster():
+        elected = leader()
+        if elected is None:
+            return None
+        states = {index: call(index, 'status') for index in range(3)}
+        leader_state = states[elected]
+        target = leader_state['commit']
+        if leader_state['role'] != 2 or any(state['term'] != leader_state['term'] for state in states.values()):
+            return None
+        if any(state['snapshotReceive']['total'] != 0 for state in states.values()):
+            return None
+        if any(state['base'] != leader_state['base'] or state['last'] < target for state in states.values()):
+            return None
+        if target - min(state['commit'] for state in states.values()) > 1:
+            return None
+        if all(state['commit'] == target and state['applied'] == target for state in states.values()):
+            return elected, states
+        return None
+
+    try:
+        decision_leader, before_failover = until(current_small_cluster, 5)
+    except AssertionError as error:
+        statuses = {index: call(index, 'status') for index in range(3)}
+        raise AssertionError(f'pre-failover voters did not apply the same small-log commit; statuses={statuses}') from error
+    stop(decision_leader)
+
+    observed_leader = None
+    observed_term = None
+    stable_observations = 0
+
+    def synchronized_replacement():
+        nonlocal observed_leader, observed_term, stable_observations
+        elected = leader()
+        if elected is None:
+            observed_leader = observed_term = None
+            stable_observations = 0
+            return None
+        status = call(elected, 'status')
+        if status['role'] != 2 or status['applied'] != status['commit']:
+            observed_leader = observed_term = None
+            stable_observations = 0
+            return None
+        if elected == observed_leader and status['term'] == observed_term:
+            stable_observations += 1
+        else:
+            observed_leader, observed_term = elected, status['term']
+            stable_observations = 1
+        return elected if stable_observations >= 3 else None
+
+    replacement = until(synchronized_replacement, 30)
+    assert replacement != decision_leader
+    try:
+        recovered_receipt = request(loop_second_command)
+    except AssertionError as error:
+        survivors = {index: call(index, 'status') for index in range(3) if index != decision_leader}
+        raise AssertionError(f'bound decision retry after leader loss timed out; statuses={survivors}') from error
+    assert recovered_receipt == loop_second
+    recovered_state = request({'op': 'workflowState', 'tenant': 'A',
+                               'instance': loop_scope['instance']})['state']
+    assert recovered_state['state'] == 'Review' and recovered_state['instanceRevision'] == 5
+    recovered_explanation = request({'op': 'workflowDecisionExplain', 'tenant': 'A',
+        'instance': loop_scope['instance'], 'caseRevision': recovered_state['instanceRevision'],
+        'revision': loop_second['revision']})
+    assert recovered_explanation['recorded']['activityOccurrenceId'] == 'A/risk-order-loop:5'
+
+    start(decision_leader)
+
+    def synchronized_restored_cluster():
+        elected = leader()
+        if elected is None:
+            return None
+        states = {index: call(index, 'status') for index in range(3)}
+        committed = states[elected]['commit']
+        if states[elected]['role'] != 2:
+            return None
+        if all(state['commit'] == committed and state['applied'] == committed
+               for state in states.values()):
+            return elected
+        return None
+
+    assert until(synchronized_restored_cluster, 30) is not None
+
+    lagging = next(i for i in range(3) if i != decision_leader)
+    stop(lagging)
+    draft = {'op': 'workflowDraft', **scope, **staged, 'ik': 'pkg-draft-1', 'parts': len(encoded_parts)}
+    request(draft)
+    first = {'op': 'workflowPart', **staged, 'ik': 'pkg-part-0', 'index': 0, 'hex': encoded_parts[0]}
+    request(first, colleague, 403)
+    saved_part = request(first)
+    assert request(first) == saved_part
+    assert request({**first, 'ik': 'pkg-part-overwrite', 'hex': '00'}, status=409)['outcome'] == 'workflow-conflict'
+    assert request({**deploy, 'ik': 'pkg-incomplete'}, status=409)['outcome'] == 'workflow-invalid'
+    request(case_begin, status=409)
+    for index in reversed(range(1, len(encoded_parts))):
+        request({'op': 'workflowPart', **staged, 'ik': f'pkg-part-{index}', 'index': index, 'hex': encoded_parts[index]})
+    request(read, status=404)
+    request(deploy, outside, 403)
+    elected = until(leader)
+    remaining = next(i for i in range(3) if i not in (elected, lagging))
+    commit = call(elected, 'status')['commit']
+    stop(remaining)
+    status, result = api(elected, deploy, alice)
+    assert status == 503 and call(elected, 'status')['commit'] == commit, (status, result)
+    start(remaining)
+    deployed = request(deploy)
+    assert request(deploy) == deployed and deployed['publicationRevision'] > commit
+    assert request({**deploy, 'ik': 'pkg-repeat-ready'})['publicationRevision'] == deployed['publicationRevision']
+    definition = request(read)
+    assert definition['graph'] == graph and definition['publisher'] == 'alice'
+    assert definition['bundle'] == manifest['source']
+    assert definition['bindings']['ontology'] == {'catalog': 'procurement', 'version': 'v1',
+                                                   'publicationRevision': catalog_published['publicationRevision']}
+    assert definition['bindings']['tasks'] == [{
+        'element': steps[1], 'rule': 'supplier-is-organization',
+        'inputs': {'orderTotal': {'property': 'order-total', 'class': 'order', 'type': 'decimal'}},
+        'outputs': {'deliveryDate': {'property': 'delivery-date', 'class': 'order', 'type': 'date'}}}]
+    changed_bindings = json.loads(json.dumps(manifest))
+    changed_bindings['bindings']['tasks'][0]['inputs'] = {}
+    assert candidate(changed_bindings, 'binding-immutable', deploy_status=409).get('outcome') == 'workflow-conflict'
+    assert base64.b64decode(definition['bundle']['files']['approval.bpmn'], validate=True) == xml
+    request({**read, 'revision': deployed['publicationRevision'] - 1}, status=404)
+    assert request({**read, 'revision': deployed['publicationRevision']}) == definition
+    request(read, outside, 403)
+
+    started = request({**case_begin, 'ik': 'pkg-start-under-definition'})
+    signal = {'op': 'workflowSignal', **case, 'ik': 'pkg-first-step', 'at': 101, 'event': transitions[0], 'expected': 1}
+    advanced = request(signal)
+    state = {'op': 'workflowState', 'tenant': 'A', 'instance': case['instance']}
+    current_state = request(state)
+    assert current_state['state']['state'] == steps[1]
+    assert current_state['checkpoint']['kind'] == 'raft-journal'
+    assert current_state['checkpoint']['revision'] == current_state['freshness']['checkpointRevision']
+    assert current_state['freshness'] == {'status': 'current',
+                                          'checkpointRevision': current_state['asOfRevision'],
+                                          'dataRevision': current_state['asOfRevision']}
+    assert current_state['coverage'] == {'complete': True, 'scope': 'authorized-single-instance', 'issues': []}
+    historical_state = request({**state, 'revision': started['revision']})
+    assert historical_state['state']['state'] == steps[0]
+    assert historical_state['freshness']['status'] == 'historical'
+    assert historical_state['freshness']['dataRevision'] == started['revision']
+    assert historical_state['checkpoint']['revision'] >= historical_state['freshness']['dataRevision']
+
+    # Reverse ontology impact reaches the exact immutable task binding and the
+    # active case that is waiting at that step, under one committed read fence.
+    property_impact = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'procurement',
+                               'node': ['property', 'v1', 'order-total']})
+    assert property_impact['freshness']['status'] == 'current', property_impact
+    assert property_impact['checkpoint']['revision'] == property_impact['freshness']['checkpointRevision']
+    assert property_impact['coverage']['complete'], property_impact
+    assert any(path.get('step') == steps[1] and path['nodes'][-1] ==
+               ['definition', 'v1', 'SupplierApproval'] for path in property_impact['paths']), property_impact
+    affected_case = next(item for item in property_impact['cases'] if item['instance'] == case['instance'])
+    assert affected_case['step'] == steps[1] and affected_case['position'] == 'at-affected-step', affected_case
+    assert affected_case['eventRevision'] == advanced['revision'], (affected_case, advanced)
+    rule_impact = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'procurement',
+                           'node': ['rule', 'v1', 'supplier-is-organization']})
+    assert any(path.get('step') == steps[1] for path in rule_impact['paths']), rule_impact
+    assert any(item['instance'] == case['instance'] for item in rule_impact['cases']), rule_impact
+    submit('secPolicy', actor='root', key='impact-hide-case-state', value={
+        'effect': 'deny', 'action': 'read', 'subject': 'alice', 'table': 'WorkflowCase', 'columns': ['state']})
+    masked_impact = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'procurement',
+                             'node': ['property', 'v1', 'order-total']})
+    assert not any(item['instance'] == case['instance'] for item in masked_impact['cases']), masked_impact
+    submit('secPolicy', actor='root', key='impact-hide-case-state', value=None)
+    before_start = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'procurement',
+                            'node': ['property', 'v1', 'order-total'], 'revision': started['revision'],
+                            'at': 101})
+    assert before_start['freshness']['status'] == 'historical', before_start
+    prior_case = next(item for item in before_start['cases'] if item['instance'] == case['instance'])
+    assert prior_case['step'] == 'start' and prior_case['position'] == 'can-reach-affected-step', prior_case
+    request({'op': 'workflowImpact', 'tenant': 'B', 'catalog': 'procurement',
+             'node': ['property', 'v1', 'order-total']}, outside, 403)
+
 
     after_explanation = request({'op': 'workflowState', 'tenant': 'A',
                                  'instance': decision_scope['instance']})['state']
@@ -1212,6 +1298,7 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
                               'code': 'stale-case-checkpoint'}, stale_boundary
 
     print('PASS: large immutable BPMN publication, exact source and graph, minority retry and snapshot recovery')
+    print('PASS: bound decision occurrence identity, same-key retry after leader loss, and receipt recovery')
 
 
 if __name__ == '__main__':
