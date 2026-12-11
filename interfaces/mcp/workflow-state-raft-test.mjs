@@ -25,12 +25,16 @@ const alice = await connect(process.env.RAFTDB_ACCESS_TOKEN);
 try {
   const args = { tenant: 'A', instance };
   const current = await alice.callTool({ name: 'read_workflow_state', arguments: args });
-  assert.ok(current.structuredContent, JSON.stringify(current.content));
-  assert.deepEqual(Object.keys(current.structuredContent).sort(), ['actions', 'activeStep', 'asOfRevision', 'caseRevision', 'checkpoint', 'freshness', 'instance', 'processVersion', 'proposalActions', 'state', 'tenant']);
-  assert.equal(current.structuredContent.tenant, 'A');
-  assert.equal(current.structuredContent.instance, instance);
+  if (mode === 'external-hidden') {
+    assert.equal(current.isError, true);
+    assert.equal(current.structuredContent, undefined);
+  } else {
+    assert.ok(current.structuredContent, JSON.stringify(current.content));
+    assert.deepEqual(Object.keys(current.structuredContent).sort(), ['actions', 'activeStep', 'asOfRevision', 'caseRevision', 'checkpoint', 'freshness', 'instance', 'processVersion', 'proposalActions', 'state', 'tenant']);
+    assert.equal(current.structuredContent.tenant, 'A');
+    assert.equal(current.structuredContent.instance, instance);
 
-  if (externalMode) {
+  if (externalMode && mode !== 'external-hidden') {
     const expected = mode.slice('external-'.length);
     assert.ok(['current', 'stale', 'incomplete'].includes(expected));
     const observation = current.structuredContent;
@@ -155,6 +159,7 @@ try {
     assert.deepEqual(task.structuredContent.actions, []);
   } else {
     throw new Error(`Unknown test mode: ${mode}`);
+  }
   }
 } finally {
   await alice.close();
