@@ -1220,7 +1220,7 @@ def verify_property_has_value(request, write, draft, publish):
     fields = {prop["id"]: prop["field"] for prop in schema_v1["classes"]["order"]["properties"]}
 
     publish("property-value-datatype-only")
-    datatype_scope = {"tenant": "A", "catalog": scope["catalog"], "version": "datatype-only"}
+    datatype_scope = {"tenant": "A", "catalog": datatype_catalog, "version": "datatype-only"}
     datatype_schema_key = {"tenant": "A", "draft": "property-value-datatype-schema"}
     write("ontologySchemaDraft", **{**datatype_scope, **datatype_schema_key}, parts=0)
     datatype_schema = request({"op": "ontologySchemaPreview", **datatype_schema_key})
@@ -1228,39 +1228,37 @@ def verify_property_has_value(request, write, draft, publish):
         "ontologySchemaApply", **datatype_schema_key, base=datatype_schema["base"]
     )["schemaRevision"]
     datatype_table = datatype_schema["classes"]["order"]["relation"]
-    datatype_fields = {prop["id"]: prop["field"]
-                       for prop in datatype_schema["classes"]["order"]["properties"]}
     optional_row = write("secWrite", changes=[{
         "op": "set", "table": datatype_table, "key": "datatype-optional-missing",
         "from": 0, "to": 50, "value": {"tenant": "A"},
     }])["revision"]
 
     def datatype_report(revision, at):
-        return request({"op": "ontologyValidateSnapshot", "tenant": "A", "catalog": scope["catalog"],
+        return request({"op": "ontologyValidateSnapshot", "tenant": "A", "catalog": datatype_catalog,
                         "version": "datatype-only", "revision": revision, "at": at, "facts": "asserted"})
 
     assert datatype_report(optional_row, 5)["conforms"]
-    valid_datatype_row = write("ontologyGraphWrite", tenant="A", catalog=scope["catalog"],
+    valid_datatype_row = write("ontologyGraphWrite", tenant="A", catalog=datatype_catalog,
         version="datatype-only", schemaRevision=datatype_schema_revision, dataRevision=optional_row,
         **{"from": 10, "to": 20}, edits=[["create", "order", "datatype-valid", {
-            datatype_fields["label"]: "typed string",
-            datatype_fields["score"]: {"$raftdb.scalar/v1": {"type": "decimal", "value": "0.10"}},
-            datatype_fields["sequence"]: {"$raftdb.scalar/v1": {"type": "bigint", "value": "9007199254740993"}},
+            "label": "typed string",
+            "score": {"$raftdb.scalar/v1": {"type": "decimal", "value": "0.10"}},
+            "sequence": {"$raftdb.scalar/v1": {"type": "bigint", "value": "9007199254740993"}},
         }]])["revision"]
     assert datatype_report(valid_datatype_row, 15)["conforms"]
     assert datatype_report(valid_datatype_row, 5)["conforms"]
-    rejected_datatype_batch = write("ontologyGraphWrite", 409, tenant="A", catalog=scope["catalog"],
+    rejected_datatype_batch = write("ontologyGraphWrite", 409, tenant="A", catalog=datatype_catalog,
         version="datatype-only", schemaRevision=datatype_schema_revision, dataRevision=valid_datatype_row,
         **{"from": 20, "to": 30}, edits=[
             ["create", "order", "datatype-batch-good", {
-                datatype_fields["label"]: "atomic",
-                datatype_fields["score"]: {"$raftdb.scalar/v1": {"type": "decimal", "value": "1.25"}},
-                datatype_fields["sequence"]: {"$raftdb.scalar/v1": {"type": "bigint", "value": "9007199254740994"}},
+                "label": "atomic",
+                "score": {"$raftdb.scalar/v1": {"type": "decimal", "value": "1.25"}},
+                "sequence": {"$raftdb.scalar/v1": {"type": "bigint", "value": "9007199254740994"}},
             }],
             ["create", "order", "datatype-batch-wrong-type", {
-                datatype_fields["label"]: "wrong",
-                datatype_fields["score"]: {"$raftdb.scalar/v1": {"type": "bigint", "value": "1"}},
-                datatype_fields["sequence"]: {"$raftdb.scalar/v1": {"type": "bigint", "value": "9007199254740994"}},
+                "label": "wrong",
+                "score": {"$raftdb.scalar/v1": {"type": "bigint", "value": "1"}},
+                "sequence": {"$raftdb.scalar/v1": {"type": "bigint", "value": "9007199254740994"}},
             }],
         ])
     assert rejected_datatype_batch["outcome"] == "rejected: ontology graph constraint"
