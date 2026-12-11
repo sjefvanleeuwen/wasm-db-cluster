@@ -34,8 +34,11 @@ try {
   assert.ok(tools.some(candidate => candidate.name === 'read_workflow_state'));
 
   const stateArgs = { tenant: 'A', instance: 'risk-order-1' };
-  const before = await client.callTool({ name: 'read_workflow_state', arguments: stateArgs });
-  assert.ok(before.structuredContent, JSON.stringify(before.content));
+  let before;
+  if (mode !== 'tenant-denied') {
+    before = await client.callTool({ name: 'read_workflow_state', arguments: stateArgs });
+    assert.ok(before.structuredContent, JSON.stringify(before.content));
+  }
   if (mode === 'tenant-denied') {
     // Alice's existing tenant-A candidate is known to succeed in full mode.
     // The tenant-B caller must be denied for that same object, not a missing B object.
