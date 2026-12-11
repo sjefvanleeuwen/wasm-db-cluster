@@ -119,13 +119,20 @@ static int execute(Host& host,const Policy& policy){
 }
 static J property_value(Db& db,const Policy& policy,const J& operation,const std::string& entity,
                         I revision,I at,J* evidence){
- const auto rows=native_domain::facts(db,operation.at("relation").get<std::string>(),revision,
-                                     static_cast<double>(at),static_cast<double>(at)+1,entity);
- if(rows.size()!=1)return nullptr;
- const auto visibleRow=policy.read(operation.at("relation").get<std::string>(),rows.front().value,true);
+ Statement rows(db.db,"SELECT value_json,tx_from,valid_from,valid_to FROM temporal_versions WHERE relation=? "
+  "AND entity_key=? AND tx_from<=? AND (tx_to IS NULL OR tx_to>?) "
+  "AND valid_from<=? AND (valid_to IS NULL OR valid_to>?) ORDER BY tx_from DESC");
+ rows.text(1,operation.at("relation").get<std::string>());rows.text(2,entity);
+ rows.integer(3,revision);rows.integer(4,revision);rows.integer(5,at);rows.integer(6,at);
+ if(!rows.row())return nullptr;
+ const auto sourceRevision=rows.number(1),validFrom=rows.number(2);
+ const auto validTo=rows.null(3)?INF:static_cast<double>(rows.number(3));
+ const auto raw=J::parse(rows.str(0));
+ if(rows.row()||!raw.is_object()||raw.value("tenant",std::string())!=operation.at("tenant"))return nullptr;
+ const auto visibleRow=policy.read(operation.at("relation").get<std::string>(),raw,true);
  const auto field=operation.at("field").get<std::string>();
- if(!visibleRow.is_object()||!visibleRow.contains(field)||!native_ontology_schema::value_type(visibleRow.at(field),"string"))
-  return nullptr;
+ if(!visibleRow.is_object()||!visibleRow.contains(field)||
+    !native_ontology_schema::value_type(visibleRow.at(field),"string"))return nullptr;
  if(evidence)*evidence={{"operation",operation.at("operation")},{"operationVersion",operation.at("version")},
                         {"operationRevision",operation.at("revision")},{"evaluator",operation.at("evaluator")},
                         {"ontology",{{"tenant",operation.at("tenant")},{"catalog",operation.at("catalog")},
@@ -134,8 +141,8 @@ static J property_value(Db& db,const Policy& policy,const J& operation,const std
                                      {"schemaRevision",operation.at("schemaRevision")}}},
                         {"property",operation.at("property")},{"class",operation.at("inputClass")},
                         {"relation",operation.at("relation")},{"entityKey",entity},{"field",field},
-                        {"recordingRevision",revision},{"validFrom",static_cast<I>(rows.front().from)},
-                        {"validTo",rows.front().to==INF?J(nullptr):J(static_cast<I>(rows.front().to))}};
+                        {"recordingRevision",sourceRevision},{"selectedRevision",revision},
+                        {"validFrom",validFrom},{"validTo",validTo==INF?J(nullptr):J(static_cast<I>(validTo))}};
  return visibleRow.at(field);
 }
 }
