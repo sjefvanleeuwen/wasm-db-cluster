@@ -449,8 +449,8 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     request(scope_mismatch, 403, engine_feed)
     request({**scope_mismatch, 'catalog': 'impact-procurement',
              'ik': 'impact-engine-detail-wrong-subject'}, 403)
-    register_engine('impact-policy-filtered')
-    engine_checkpoint('impact-policy-filtered', 1, 200, details=external_details)
+    register_engine('impact-mask')
+    engine_checkpoint('impact-mask', 1, 200, details=external_details)
     submit('secPolicy', actor='root', key='impact-mask-external-case-steps', value={
         'effect': 'deny', 'action': 'history', 'subject': 'alice',
         'table': 'WorkflowCase', 'columns': ['activeSteps']})
@@ -459,11 +459,11 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     masked_text = json.dumps(masked_external, sort_keys=True)
     assert 'external-case-1' not in masked_text and 'external-case-waiting' not in masked_text
     assert 'external-case-safe' not in masked_text, masked_external
-    assert not any(case.get('engine') == 'impact-policy-filtered' for case in masked_external['cases']), masked_external
-    assert any(path.get('engine') == 'impact-policy-filtered' for path in masked_external['paths']), masked_external
+    assert not any(case.get('engine') == 'impact-mask' for case in masked_external['cases']), masked_external
+    assert any(path.get('engine') == 'impact-mask' for path in masked_external['paths']), masked_external
     assert 'external-details-policy-filtered' in masked_external['coverage']['issues'], masked_external
     masked_feed = next(item for item in masked_external['coverage']['externalCheckpoints']
-                       if item['engine'] == 'impact-policy-filtered')
+                       if item['engine'] == 'impact-mask')
     assert masked_feed['status'] == 'incomplete', masked_external
     assert not {'dependencyCount', 'definitionCount', 'caseCount'} & set(masked_feed), masked_external
     submit('secPolicy', actor='root', key='impact-mask-external-case-steps', value=None)
