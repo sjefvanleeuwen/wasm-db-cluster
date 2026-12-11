@@ -302,7 +302,12 @@ static int execute(Host& host) {
  }
  proposal.update({{"state",problem?"rejected":"committed"},{"executionRevision",host.revision}});
  if(problem)proposal["reason"]=problem;
- else proposal["caseRevision"]=host.revision;
+ else {
+  const transitioned=secured_workflow::case_state(host.db,proposal,host.revision,host.at);
+  require(!transitioned.is_null()&&transitioned.contains("instanceRevision"),
+          "Missing committed workflow action transition");
+  proposal["caseRevision"]=transitioned.at("instanceRevision");
+ }
  record(host,proposal);
  host.outcome="applied";
  return 0;
