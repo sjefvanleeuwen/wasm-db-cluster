@@ -797,7 +797,7 @@ static J migration_preview(Db& db,const J& query,const native_domain::Policy& po
   if(!migration_visible_case(visible))return nullptr;
   if(visible.at("definition")!=query.at("definition")||visible.at("version")!=query.at("fromVersion")||
      visible.at("instanceRevision")!=query.at("expectedInstanceRevision")||
-     data_revision!=query.at("expectedDataRevision"))
+     visible.at("dataRevision")!=query.at("expectedDataRevision"))
    return {{"kind","workflow-migration-preview"},{"ready",false},{"code","stale-case-checkpoint"}};
   if(visible.at("terminal").get<bool>())
    return {{"kind","workflow-migration-preview"},{"ready",false},{"code","case-terminal"}};
@@ -880,7 +880,7 @@ static J migration_preview(Db& db,const J& query,const native_domain::Policy& po
   }
   J output=J::object();for(const auto& item:mapping)output[item.first]=item.second;
   return {{"kind","workflow-migration-preview"},{"ready",true},{"observedRevision",data_revision},
-   {"checkpoint",{{"instanceRevision",visible.at("instanceRevision")},{"dataRevision",data_revision},{"fenceRevision",fence}}},
+   {"checkpoint",{{"instanceRevision",visible.at("instanceRevision")},{"dataRevision",visible.at("dataRevision")},{"fenceRevision",fence}}},
    {"source",{{"definition",visible.at("definition")},{"version",visible.at("version")},{"revision",old_model.at("revision")}}},
    {"target",{{"definition",new_model.at("definition")},{"version",new_model.at("version")},{"revision",new_model.at("revision")}}},
    {"activeStep",active},{"targetActiveStep",active_target->second},{"steps",std::move(output)}};
