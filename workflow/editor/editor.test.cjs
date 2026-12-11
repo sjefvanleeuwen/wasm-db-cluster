@@ -1756,6 +1756,58 @@ test('exchange nested subprocess diagrams, call targets and text associations', 
   assert.equal(await page.locator('[data-bpmn-id="task_1"] .label').textContent(), 'Task');
 });
 
+test('expand a nested collapsed subprocess within expanded ancestor bounds', async t => {
+  const page = await openEditor(t);
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await addElement(page, 'expandedSubProcess', 'Process_1');
+  await addElement(page, 'collapsedSubProcess', 'subProcess_1');
+  await page.locator('#diagram').selectOption({ label: 'Collapsed subprocess' });
+  await addElement(page, 'task', 'subProcess_2');
+  await page.locator('#diagram').selectOption('0');
+  await page.locator('[data-bpmn-id="task_1"]').waitFor({ state: 'detached' });
+  await page.locator('[data-bpmn-id="subProcess_2"]').press('Enter');
+  await page.locator('[name="subprocess-expanded"]').check();
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  assert.equal(await page.locator('[data-bpmn-id="task_1"]').count(), 1);
+  const expandedXml = await download(page);
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent`);
+  const evidence = await independent.evaluate(async xml => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      const { warnings } = await viewer.importXML(xml);
+      const definitions = viewer.getDefinitions();
+      const process = definitions.rootElements[0];
+      const outer = process.flowElements.find(element => element.id === 'subProcess_1');
+      const inner = outer.flowElements.find(element => element.id === 'subProcess_2');
+      const plane = definitions.diagrams[0].plane.planeElement;
+      const shape = model => plane.find(element => element.bpmnElement === model);
+      const outerBounds = shape(outer).bounds;
+      const innerBounds = shape(inner).bounds;
+      return {
+        warnings: warnings.map(warning => warning.message),
+        expanded: [shape(outer).isExpanded, shape(inner).isExpanded],
+        contained: innerBounds.x >= outerBounds.x && innerBounds.y >= outerBounds.y &&
+          innerBounds.x + innerBounds.width <= outerBounds.x + outerBounds.width &&
+          innerBounds.y + innerBounds.height <= outerBounds.y + outerBounds.height,
+        taskOnParent: plane.some(element => element.bpmnElement.id === 'task_1'),
+        taskOnChild: definitions.diagrams[1].plane.planeElement.some(element => element.bpmnElement.id === 'task_1')
+      };
+    } finally { viewer.destroy(); }
+  }, expandedXml);
+  assert.deepEqual(evidence.warnings, []);
+  assert.deepEqual(evidence.expanded, [true, true]);
+  assert.equal(evidence.contained, true);
+  assert.deepEqual([evidence.taskOnParent, evidence.taskOnChild], [true, false]);
+
+  await page.locator('[data-bpmn-id="subProcess_2"]').press('Enter');
+  await page.locator('[name="subprocess-expanded"]').uncheck();
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  assert.equal(await page.locator('[data-bpmn-id="task_1"]').count(), 0);
+  await page.locator('#diagram').selectOption('1');
+  assert.equal(await page.locator('[data-bpmn-id="task_1"]').count(), 1);
+});
+
 test('exchange nested lane membership and sequence flows crossing lanes', async t => {
   const page = await openEditor(t);
   await page.getByRole('button', { name: 'Create BPMN' }).click();
