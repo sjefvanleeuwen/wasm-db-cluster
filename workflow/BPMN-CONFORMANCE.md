@@ -55,7 +55,7 @@ The local Chromium test opens the OMG BPMN MIWG A.1.0 reference diagram in both 
 
 ## W8.7 token execution
 
-`workflow_bpmn_execute` loads a versioned BPMN document with one executable process, a None start, and one or more None or inline Terminate End Events. The CLI emits JSON Lines with lifecycle events, tokens parked on sequence flows, pending work, and scalar process data. Generic tasks advance automatically. User, manual, and unbound service tasks hold a token until the host completes their activation ID. An invalid completion leaves the marking and data intact.
+`workflow_bpmn_execute` loads a versioned BPMN document with one executable process, a None start, and one or more None, inline Terminate, or one explicitly declared data-free root Error End Event. The CLI emits JSON Lines with lifecycle events, tokens parked on sequence flows, pending work, scalar process data, and for this Error End profile a terminal `failed` status with its `errorCode`. Generic tasks advance automatically. User, manual, and unbound service tasks hold a token until the host completes their activation ID. An invalid completion leaves the marking and data intact.
 
 ```sh
 cmake -S workflow -B build/workflow
@@ -74,6 +74,7 @@ For an in-process message or signal catch, send `trigger ACTIVATION REF` using t
 | 13.4.3 inclusive split and join | All four combinations of branch conditions are checked. The join waits for the other branch if it has live work and proceeds if the other branch was skipped. |
 | 13.4.4 in-process exclusive event choice | Signal and message catches both wait, either can win, and the losing activation is withdrawn. An unrelated or withdrawn trigger cannot route a token. |
 | 13.4.5 complex activation and reset | A two-of-three gateway holds its first token and activates on its second. The third arrival resets it, evaluating phase-specific routing. A second token on an already consumed input survives reset. |
+| Root Error End | One data-free root Error End references the one local Error definition; an NCName errorCode is reported on failed terminal state. An unhandled failure withdraws active sibling work. Payload, boundary-caught, nested, imported, or multiple-error variants are rejected or remain outside the profile. |
 
 `workflow_bpmn_execution` checks internal token markings, activity lifecycle order, data mapping, and failed actions. The independent suite compares traces with bpmn-engine 26.0.6 through taken flows, external waits, I/O values and completion. A reference expression adapter evaluates the fixture conditions. The native tests cover XPath and precise token markings. The execution fixtures also pass XML Schema validation with the BPMN schemas distributed by bpmn-moddle. [Native tests](bpmn_execution_tests.cpp) · [Trace comparison](execution-check/trace.test.js) · [bpmn-engine API](https://github.com/paed01/bpmn-engine/blob/master/docs/API.md) · [Schema source](https://github.com/bpmn-io/bpmn-moddle/tree/main/resources/bpmn/xsd)
 
@@ -91,7 +92,7 @@ The execution profile reports an error for unsupported executable constructs suc
 
 A compiled `Program` is immutable. It can be opened from a BPMN file or compiled from stored XML text without reading local imports. Its fingerprint binds the execution format, workflow version, and UTF-8 source. Instances opened from the same program have separate state.
 
-The versioned checkpoint carries active sequence-flow tokens, captured task inputs, pending activation IDs, event races, process data and complex gateway reset state. Reopening checks the program fingerprint and the validity of the stable marking. The native regression recreates the executor between activities, during an event race, and on both sides of complex gateway activation. [Program and checkpoint API](bpmn_execution.hpp) · [Restart tests](bpmn_execution_tests.cpp)
+The versioned checkpoint carries active sequence-flow tokens, captured task inputs, pending activation IDs, event races, process data and complex gateway reset state. A terminal Error End checkpoint also records `failed` and its `errorCode`; reopening checks the program fingerprint and that the failure code matches the pinned Error End profile. The native regression recreates the executor between activities, during an event race, and on both sides of complex gateway activation. [Program and checkpoint API](bpmn_execution.hpp) · [Restart tests](bpmn_execution_tests.cpp)
 
 The CMake native workflow build accepts single-file token programs through the existing authenticated `workflowDraft`, `workflowPart`, and `workflowDeploy` commands. Generate an upload body with `workflow_bpmn_execute --package BPMN_FILE VERSION`. This package format is `raftdb-bpmn-token-bundle-v1`. Deployment compiles the source in the Raft apply transaction and pins the fingerprint to the tenant, definition, and version.
 
