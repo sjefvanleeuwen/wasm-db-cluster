@@ -333,7 +333,7 @@ with tempfile.TemporaryDirectory() as d:
         typed('instant','2024-02-29T00:00:00.1234567890Z'), typed('zone','../Europe/Amsterdam'),
     ],start=40):
         write_typed(i,set_('typedValues','invalid',{'value':bad}),expected=1)
-    assert run('latest')==typed_rev
+    assert run('latest')==calendar_rev
     print('PASS: lossless typed scalar histories, SELECT, temporal comparisons and bounds')
 
     def compute(alias,op,left,right):
