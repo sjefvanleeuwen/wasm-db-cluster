@@ -1028,14 +1028,20 @@ static J decision_preview(Db& db,const J& query,const native_domain::Policy& pol
   if(!original.contains("entityKey")||!original.contains("selectedRevision")||
      !original.at("selectedRevision").is_number_integer()||original.at("selectedRevision").get<I>()<0||
      original.at("selectedRevision").get<I>()>=recording_revision)return nullptr;
-  const auto registered=workflow_operation_registry::resolve(db,input.value().at("sourceOperation"),
-                                                               operation_ontology,revision,&policy);
+  const auto& source_ref=input.value().at("sourceOperation");
+  if(!source_ref.is_object()||source_ref.size()!=6||
+     !source_ref.contains("operation")||!source_ref.at("operation").is_string()||
+     !source_ref.contains("version")||!source_ref.at("version").is_string()||
+     !source_ref.contains("registryRevision")||!source_ref.at("registryRevision").is_number_integer()||
+     source_ref.at("registryRevision").get<I>()<0||
+     !source_ref.contains("evaluator")||!source_ref.at("evaluator").is_string()||
+     !source_ref.contains("publicationRevision")||!source_ref.at("publicationRevision").is_number_integer()||
+     !source_ref.contains("schemaRevision")||!source_ref.at("schemaRevision").is_number_integer())return nullptr;
+  const auto registered=workflow_operation_registry::resolve(db,source_ref,operation_ontology,revision,&policy);
   if(registered.is_null()||registered.at("property")!=input.value().value("property",J())||
      registered.at("type")!=input.value().value("type",J())||
      registered.at("evaluator")!=RAFTDB_WORKFLOW_PROPERTY_EVALUATOR)return nullptr;
-  const auto& source_ref=input.value().at("sourceOperation");
-  if(!source_ref.is_object()||!source_ref.contains("registryRevision")||
-     original.value("operation",J())!=registered.at("operation")||
+  if(original.value("operation",J())!=registered.at("operation")||
      original.value("operationVersion",J())!=registered.at("version")||
      original.value("operationRevision",J())!=registered.at("revision")||
      original.value("evaluator",J())!=registered.at("evaluator")||
