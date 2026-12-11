@@ -24,7 +24,7 @@ constexpr std::uint64_t max_loop_iterations = 1000000;
 constexpr std::size_t process_scope = max_nodes, max_scope_depth = 16;
 constexpr std::size_t max_dispatches = 4096;
 
-enum class Kind { start, end, task, work, subprocess, catch_event, boundary, receive, choreography_task,
+enum class Kind { start, end, task, work, subprocess, call, catch_event, boundary, receive, choreography_task,
                   exclusive, parallel, inclusive, event_based, complex };
 enum class Trigger { message, signal };
 enum class ScalarType { boolean, number, string };
@@ -319,6 +319,7 @@ Kind node_kind(xmlNode* node) {
  if (is(node,"task")) return Kind::task;
  if (is(node,"userTask") || is(node,"manualTask") || is(node,"serviceTask")) return Kind::work;
  if (is(node,"subProcess")) return Kind::subprocess;
+ if (is(node,"callActivity")) return Kind::call;
  if (is(node,"intermediateCatchEvent")) return Kind::catch_event;
  if (is(node,"boundaryEvent")) return Kind::boundary;
  if (is(node,"receiveTask")) return Kind::receive;
@@ -341,7 +342,8 @@ bool external(Kind kind) {
 }
 
 bool boundary_owner(Kind kind) {
- return kind == Kind::work || kind == Kind::receive || kind == Kind::subprocess || kind == Kind::choreography_task;
+ return kind == Kind::work || kind == Kind::receive || kind == Kind::subprocess || kind == Kind::call ||
+        kind == Kind::choreography_task;
 }
 
 std::pair<std::string,std::string> qname(xmlNode* node, const std::string& value) {
@@ -485,6 +487,12 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
  }
  if (!attr(element,"operationRef").empty())
   reject(element,"bound services require an operation runtime");
+ if (node.kind == Kind::call) {
+  for (auto* child : elements(element))
+   if (!is(child,"incoming") && !is(child,"outgoing"))
+    reject(child,"Call Activity data ports, loops, and extensions require a separate execution profile");
+  return;
+ }
  if (node.kind == Kind::subprocess) {
   bool has_loop = false;
   bool has_multi_instance = false;
@@ -668,7 +676,9 @@ void load_correlation(Process& model, xmlNode* subscription, xmlNode* collaborat
 
 void load_scope(Process& model, xmlNode* element, std::size_t container, std::size_t depth,
                 std::vector<xmlNode*>& nodes, std::vector<std::pair<xmlNode*,std::size_t>>& flows,
-                std::vector<std::pair<xmlNode*,std::size_t>>& aliases, xmlNode*& subscription) {
+                std::vector<std::pair<xmlNode*,std::size_t>>& aliases, xmlNode*& subscription,
+                const std::map<std::string,xmlNode*>& process_definitions,
+                const std::set<std::string>& global_task_ids, std::set<std::string>& called_processes) {
  if (depth > max_scope_depth) reject(element,"embedded subprocess nesting limit exceeded");
  auto& scope = model.scopes[container];
  const bool choreography = is(element,"choreography");
@@ -718,7 +728,25 @@ void load_scope(Process& model, xmlNode* element, std::size_t container, std::si
   node.id = id;
   node.kind = kind;
   node.container = container;
-  if (kind == Kind::subprocess) load_scope(model,child,index,depth+1,nodes,flows,aliases,subscription);
+  if (kind == Kind::subprocess)
+   load_scope(model,child,index,depth+1,nodes,flows,aliases,subscription,
+              process_definitions,global_task_ids,called_processes);
+  if (kind == Kind::call) {
+   const auto target_id = local_reference(child,attr(child,"calledElement"));
+   const auto target = process_definitions.find(target_id);
+   if (target == process_definitions.end()) {
+    if (global_task_ids.count(target_id))
+     reject(child,"Call Activity to a global task requires a separate execution profile");
+    reject(child,"calledElement must resolve to a local executable process");
+   }
+   if (called_processes.size() >= 2 || !called_processes.insert(target_id).second)
+    reject(child,"the execution profile supports one non-recursive local process Call Activity");
+   const auto executable = attr(target->second,"isExecutable");
+   if (executable != "true" && executable != "1")
+    reject(child,"called process must declare isExecutable=true");
+   load_scope(model,target->second,index,depth+1,nodes,flows,aliases,subscription,
+              process_definitions,global_task_ids,called_processes);
+  }
  }
  if (starts != 1 || ends == 0) reject(element,"one None start and at least one end event per scope are required");
 }
@@ -751,9 +779,18 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
  auto* definitions = xmlDocGetRootElement(doc.get());
  xmlNode *process = nullptr, *collaboration = nullptr, *subscription = nullptr;
  std::map<std::string,xmlNode*> properties;
+ std::map<std::string,xmlNode*> process_definitions;
+ std::set<std::string> global_task_ids;
  Process result;
  for (auto* child : elements(definitions)) {
-  if ((is(child,"process") || is(child,"choreography")) && !process) process = child;
+  if (is(child,"process")) {
+   const auto id = required_id(child);
+   process_definitions.emplace(id,child);
+   if (!process) process = child;
+  } else if (is(child,"choreography") && !process) process = child;
+  else if (is(child,"globalTask") || is(child,"globalUserTask") || is(child,"globalManualTask") ||
+          is(child,"globalScriptTask") || is(child,"globalBusinessRuleTask"))
+   global_task_ids.insert(required_id(child));
   else if (is(child,"collaboration") && !collaboration) collaboration = child;
   else if (is(child,"correlationProperty")) properties.emplace(required_id(child),child);
   else if (is(child,"extension")) {
@@ -793,7 +830,13 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
  std::vector<std::pair<xmlNode*,std::size_t>> flows, aliases;
  auto& node_ids = result.node_ids;
  auto& flow_ids = result.flow_ids;
- load_scope(result,process,process_scope,0,nodes,flows,aliases,subscription);
+ std::set<std::string> called_processes{result.id};
+ load_scope(result,process,process_scope,0,nodes,flows,aliases,subscription,
+            process_definitions,global_task_ids,called_processes);
+ if (!choreography && process_definitions.size() != called_processes.size())
+  reject(definitions,"only the entry process and its single called process are supported");
+ if (choreography && !process_definitions.empty())
+  reject(definitions,"standalone choreography cannot contain executable process definitions");
  if (result.data_refs.size()+aliases.size() > max_nodes)
   reject(process,"executable model exceeds its data-object limit");
  for (const auto& [alias,container] : aliases) {
@@ -998,7 +1041,7 @@ ReachabilityResult Program::reachability_after(const std::string& element,
   }
   const bool node_uncertain = visit.uncertain || !supported(visit.node);
   if (!supported(visit.node)) unresolved = true;
-  if (node.kind == Kind::subprocess) {
+  if (node.kind == Kind::subprocess || node.kind == Kind::call) {
    const auto scope = model.scopes.find(visit.node);
    if (scope == model.scopes.end() || !valid_scope(visit.node)) unresolved = true;
    else enqueue(scope->second.initial,visit.depth+1,node_uncertain);
@@ -1153,7 +1196,7 @@ struct Execution::Impl {
    const auto node = model.node_ids.find(scope.element);
    const auto owner = saved.work.find(id);
    if (id < 2 || id >= loaded.next || node == model.node_ids.end() ||
-       model.nodes[node->second].kind != Kind::subprocess ||
+       (model.nodes[node->second].kind != Kind::subprocess && model.nodes[node->second].kind != Kind::call) ||
        !in_scope(loaded,scope.parent,id,model.nodes[node->second]) ||
        owner == saved.work.end() || owner->second.element != scope.element || owner->second.scope != scope.parent)
     throw std::invalid_argument("invalid embedded subprocess in BPMN checkpoint");
@@ -1179,8 +1222,8 @@ struct Execution::Impl {
     throw std::invalid_argument("invalid work activation in BPMN checkpoint");
    const auto& node = model.nodes[at->second];
    if (!in_scope(loaded,work.scope,activation,node) ||
-       (!external(node.kind) && node.kind != Kind::subprocess) ||
-       (node.kind == Kind::subprocess && !saved.scopes.count(activation)) ||
+       (!external(node.kind) && node.kind != Kind::subprocess && node.kind != Kind::call) ||
+       ((node.kind == Kind::subprocess || node.kind == Kind::call) && !saved.scopes.count(activation)) ||
        (work.awaiting_reply && node.kind != Kind::choreography_task) ||
        ((!node.loop_condition.empty() || node.multi_instance_cardinality.has_value()) != (work.loop_counter != 0)) ||
        work.loop_counter > max_loop_iterations ||
