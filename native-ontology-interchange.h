@@ -533,6 +533,12 @@ static bool value_matches_datatype(const J& value,const std::string& identifier)
  if(identifier==iri(xsd,"integer"))return scalar&&scalar.kind==typed_values::Kind::bigint;
  return false;
 }
+static bool same_literal_term(const J& left,const J& right,const std::string& identifier){
+ if(!value_matches_datatype(left,identifier)||!value_matches_datatype(right,identifier))return false;
+ if(identifier==iri(xsd,"string"))return left==right;
+ const auto a=typed_values::scalar(left),b=typed_values::scalar(right);
+ return a.kind==b.kind&&a.text==b.text;
+}
 static std::size_t string_length_bound(const Quad& bound){
  require(bound.literal&&bound.datatype==iri(xsd,"integer"),
          "SHACL string length bounds require xsd:integer literals");
@@ -759,6 +765,7 @@ static Model compile(const Dataset& data){
     const auto* required=shape_parameter(graph,property_shape,iri(shacl,"hasValue"),field->graph);
     const auto* declared_datatype=shape_parameter(graph,property_shape,iri(shacl,"datatype"),field->graph);
     const auto* allowed_values=shape_parameter(graph,property_shape,iri(shacl,"in"),field->graph);
+    const auto* equals_property=shape_parameter(graph,property_shape,iri(shacl,"equals"),field->graph);
     const bool numeric_type=property_type=="decimal"||property_type=="bigint";
     std::string expected_datatype=property_type=="string"?iri(xsd,"string"):
                                   property_type=="decimal"?iri(xsd,"decimal"):
@@ -786,26 +793,36 @@ static Model compile(const Dataset& data){
      }
      shape["allowedValues"]=std::move(allowed);
     }
+    if(equals_property){
+     require(!equals_property->literal,"SHACL datatype-property sh:equals must name an adopted property IRI");
+     const auto term=term_id(equals_property->object,false);
+     require(properties.count(term)!=0,"SHACL datatype-property sh:equals must name an adopted datatype property");
+     const auto other_id=properties.at(term);
+     require(property_classes.at(other_id)==focus_class,
+             "SHACL datatype-property sh:equals must share the focus class");
+     require(property_types.at(other_id)==property_type,
+             "SHACL datatype-property sh:equals properties must have the same XSD datatype");
+     shape["equalsProperty"]=other_id;
+    }
     if(min_length||max_length)
      require(property_type=="string"&&!minimum&&!maximum,
              "SHACL string length bounds require an xsd:string property and no numeric bounds");
     else if(property_type=="string")
-     require(!minimum&&!maximum&&(required||declared_datatype||allowed_values),
-             "SHACL xsd:string property requires hasValue, datatype, sh:in or string length facets");
+     require(!minimum&&!maximum&&(required||declared_datatype||allowed_values||equals_property),
+             "SHACL xsd:string property requires hasValue, datatype, sh:in, sh:equals or string length facets");
     else{
      require(numeric_type,"SHACL datatype supports only xsd:string, xsd:decimal or xsd:integer properties");
-     require(minimum||maximum||required||declared_datatype||allowed_values,
-             "SHACL numeric property requires datatype, hasValue, sh:in or inclusive numeric bounds");
+     require(minimum||maximum||required||declared_datatype||allowed_values||equals_property,
+             "SHACL numeric property requires datatype, hasValue, sh:in, sh:equals or inclusive numeric bounds");
     }
     require(graph.values(property_shape,iri(shacl,"class")).empty()&&
             graph.values(property_shape,iri(shacl,"minCount")).empty()&&
             graph.values(property_shape,iri(shacl,"maxCount")).empty()&&
             graph.values(property_shape,iri(shacl,"disjoint")).empty()&&
-            graph.values(property_shape,iri(shacl,"equals")).empty()&&
             graph.values(property_shape,iri(shacl,"qualifiedValueShape")).empty()&&
             graph.values(property_shape,iri(shacl,"qualifiedMinCount")).empty()&&
             graph.values(property_shape,iri(shacl,"qualifiedMaxCount")).empty(),
-            "SHACL datatype property profile supports exact datatype, hasValue, sh:in, inclusive numeric bounds or string length facets");
+            "SHACL datatype property profile supports exact datatype, hasValue, sh:in, sh:equals between same-range properties, inclusive numeric bounds or string length facets");
     if(required){
      require(required->literal&&required->language.empty(),
              "SHACL datatype property hasValue must be a typed literal without a language tag");
@@ -876,7 +893,7 @@ static Model compile(const Dataset& data){
             "SHACL disjoint path must share the focus class's declared source class");
     shape["disjoint"]=other_id;
    }
-   if(const auto* other=shape_parameter(graph,property_shape,iri(shacl,"equals"),field->graph)){
+   if(!numeric_property)if(const auto* other=shape_parameter(graph,property_shape,iri(shacl,"equals"),field->graph)){
     require(!other->literal,"SHACL equals path must be a named IRI");
     const auto term=term_id(other->object,false);
     require(relationships.count(term),"SHACL equals path must name a declared relationship");
@@ -907,7 +924,7 @@ static Model compile(const Dataset& data){
    require((shape.contains("valueClass")||shape.contains("minCount")||shape.contains("maxCount")||
             shape.contains("qualifiedClass")||shape.contains("hasValue")||shape.contains("disjoint")||
             shape.contains("equals")||
-            shape.contains("allowedValues")||
+            shape.contains("allowedValues")||shape.contains("equalsProperty")||
             shape.contains("minInclusive")||shape.contains("maxInclusive")||
             shape.contains("minLength")||shape.contains("maxLength")||shape.contains("datatype"))&&shape.value("minCount",0)<=shape.value("maxCount",64),
            "Invalid SHACL relationship constraints");
