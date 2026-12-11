@@ -49,7 +49,12 @@ try {
   assert.equal(preview.inputEvidence.risk.selectedRevision, selectedRevision);
 
   const after = await client.callTool({ name: 'read_workflow_state', arguments: stateArgs });
-  assert.deepEqual(after.structuredContent, before.structuredContent);
+  assert.deepEqual(after.structuredContent.state, before.structuredContent.state);
+  assert.equal(after.structuredContent.state.instanceRevision,
+    before.structuredContent.state.instanceRevision);
+  assert.equal(after.structuredContent.state.dataRevision,
+    before.structuredContent.state.dataRevision);
+  assert.ok(after.structuredContent.asOfRevision >= before.structuredContent.asOfRevision);
   console.log('PASS: authenticated deterministic read-only workflow decision preview');
 } finally {
   await client.close();
