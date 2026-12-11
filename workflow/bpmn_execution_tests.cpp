@@ -146,7 +146,7 @@ void sequential_multi_instance(const std::filesystem::path& fixture) {
  step = process.complete(previous,{{"iterationResult",1.0}},100);
  check(step.status==Status::waiting && step.work.size()==1 &&
        step.work[0].activation!=previous && step.work[0].loop_counter==2 &&
-       step.data.at("result")==Scalar(1.0),
+       step.data.at("resultObject")==Scalar(1.0),
        "first sequential instance commits output before arming the second");
  count_events(step);
  auto saved = checkpoint_json::decode(checkpoint_json::encode(process.checkpoint()));
@@ -155,13 +155,13 @@ void sequential_multi_instance(const std::filesystem::path& fixture) {
  step = restored.complete(previous,{{"iterationResult",2.0}},200);
  check(step.status==Status::waiting && step.work.size()==1 &&
        step.work[0].activation!=previous && step.work[0].loop_counter==3 &&
-       step.data.at("result")==Scalar(2.0),
+       step.data.at("resultObject")==Scalar(2.0),
        "checkpoint restore preserves the next sequential instance and its mapped data");
  count_events(step);
  previous = step.work[0].activation;
  step = restored.complete(previous,{{"iterationResult",3.0}},300);
  check(step.status==Status::completed && step.work.empty() &&
-       step.data.at("result")==Scalar(3.0) && event(step,"flow.take","complete"),
+       step.data.at("resultObject")==Scalar(3.0) && event(step,"flow.take","complete"),
        "last sequential instance commits output and releases the outgoing flow");
  count_events(step);
  check(starts==3 && ends==3,"each multi-instance iteration has exactly one activity lifecycle");
