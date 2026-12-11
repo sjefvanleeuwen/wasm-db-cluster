@@ -178,10 +178,9 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     assert parent_case['activeStepReachability'] == [
         {'element': 'screen', 'status': 'can-reach-affected-step'}], parent_case
     screen = parent_wait['work'][0]
-    # The intervening impact query advances the global Raft fence. Refresh the case checkpoint
-    # immediately before its next mutation instead of reusing the start receipt's older fence.
+    # Token mutations use the case instanceRevision, not its global dataRevision fence.
     parent_checkpoint = request(subprocess_query)['state']
-    request({'op': 'workflowTokenComplete', **subprocess_pin, 'at': 200, 'expected': parent_checkpoint['dataRevision'],
+    request({'op': 'workflowTokenComplete', **subprocess_pin, 'at': 200, 'expected': parent_checkpoint['instanceRevision'],
              'activation': screen['activation'], 'ik': 'impact-subprocess-enter', 'values': {}})
     child_wait = request(subprocess_query)['state']
     assert [task['element'] for task in child_wait['work']] == ['innerReview'], child_wait
