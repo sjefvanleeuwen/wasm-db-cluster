@@ -140,6 +140,7 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
                 'properties': [{'id': 'order-total', 'name': 'Order total', 'class': 'order', 'type': 'decimal'},
                                {'id': 'delivery-date', 'name': 'Delivery date', 'class': 'order', 'type': 'date'},
                                {'id': 'risk', 'name': 'Risk', 'class': 'order', 'type': 'string'},
+                               {'id': 'review-status', 'name': 'Review status', 'class': 'order', 'type': 'string'},
                                {'id': 'decision-result', 'name': 'Decision result', 'class': 'order', 'type': 'string'}],
                 'relationships': [],
                 'rules': [{'id': 'supplier-is-organization', 'kind': 'subclass',
@@ -163,6 +164,8 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
                               'ik': 'workflow-schema-apply-v1'})
     order_binding = schema_plan['classes']['order']
     risk_field = next(item['field'] for item in order_binding['properties'] if item['id'] == 'risk')
+    review_status_field = next(item['field'] for item in order_binding['properties']
+                               if item['id'] == 'review-status')
     for action in ('read', 'history', 'write'):
         submit('secPolicy', actor='root', key=f'workflow-property-{action}', value={
             'effect': 'allow', 'action': action, 'role': 'writer',
@@ -181,6 +184,12 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
                                    'property': 'decision-result', 'ik': 'decision-result-source-register-v1'}
     unrelated_registered_operation = request(unrelated_property_operation)
     assert request(unrelated_property_operation) == unrelated_registered_operation
+    review_status_operation = {'op': 'workflowOperationRegister', 'tenant': 'A',
+                              'operation': 'review-status-source', 'version': 'v1',
+                              'catalog': 'procurement', 'ontologyVersion': 'v1',
+                              'property': 'review-status', 'ik': 'review-status-source-register-v1'}
+    registered_review_status_operation = request(review_status_operation)
+    assert request(review_status_operation) == registered_review_status_operation
 
     rejected_binding('missing-version', lambda bindings: bindings['ontology'].update(version='missing'),
                      'ontology-version-missing')
@@ -379,6 +388,25 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert literal_definition['bindings']['tasks'][0]['inputs']['risk']['allowProposedLiteral'] is True
     assert literal_definition['bindings']['tasks'][1]['inputs']['priorResult']['sourceOperation']['operation'] == \
            'decision-result-source'
+    multi_input_package = json.loads(json.dumps(decision_package))
+    multi_input_package['graph']['version'] = 'v3'
+    multi_input_package['bindings']['tasks'][0]['inputs'] = {
+        'risk': {'property': 'risk', 'type': 'string',
+                 'sourceOperation': {'operation': 'risk-source', 'version': 'v1'},
+                 'allowProposedLiteral': True},
+        'reviewStatus': {'property': 'review-status', 'type': 'string',
+                         'sourceOperation': {'operation': 'review-status-source', 'version': 'v1'},
+                         'allowProposedLiteral': True},
+    }
+    multi_input_package['bindings']['tasks'][0]['operation']['rules'] = [
+        {'when': {'risk': 'high', 'reviewStatus': 'manual'}, 'result': 'manual'},
+        {'when': {'risk': 'low', 'reviewStatus': 'approve'}, 'result': 'approve'},
+    ]
+    multi_input_deploy = candidate(multi_input_package, 'risk-review-multi-input-v3', deploy_status=200)
+    assert multi_input_deploy['outcome'] == 'applied', multi_input_deploy
+    multi_input_definition = request({'op': 'workflowDefinition', 'tenant': 'A',
+                                      'definition': 'RiskReview', 'version': 'v3'})
+    assert set(multi_input_definition['bindings']['tasks'][0]['inputs']) == {'risk', 'reviewStatus'}
     malformed_literal_flag = json.loads(json.dumps(decision_package))
     malformed_literal_flag['graph']['id'] = 'RiskReviewBadLiteral'
     malformed_literal_flag['bindings']['tasks'][0]['inputs']['risk']['allowProposedLiteral'] = 'yes'
@@ -521,7 +549,8 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     governed_action = verify_actions(request, token, leader, until, call, start, stop, lagging,
                                      decision_mcp, graph['id'], graph['version'], decision_graph['id'],
                                      decision_graph['version'], literal_definition['version'],
-                                     order_binding['relation'], risk_field)
+                                     multi_input_definition['version'], order_binding['relation'],
+                                     risk_field, review_status_field)
     assert b'<bpmn:extensionElements' not in decision_xml
     assert b'urn:raftdb:' not in decision_xml and b'sintri' not in decision_xml.lower()
     assert set(decision_package['bindings']) == {'ontology', 'tasks'}
@@ -598,8 +627,6 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     hidden_candidate = request({**candidate_args, 'selectedRevision': no_match_correction['revision']}, status=404)
     assert 'candidate' not in hidden_candidate and 'baseline' not in hidden_candidate
     submit('secPolicy', actor='root', key='preview-hide-property-history', value=None)
-    # This is a durability restart, not the separate crash-stop coverage.
-    # Let the Wasmer guest close SQLite cleanly before reopening its file.
     stop(elected, graceful=True)
     assert request(read) == definition and request(signal) == advanced
     assert request(governed_action['execute'], governed_action['actor']) == governed_action['receipt']
