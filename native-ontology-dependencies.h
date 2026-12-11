@@ -10,6 +10,7 @@ using native_ontology::record;
 using native_ontology::store;
 
 constexpr int security_operation=9;
+constexpr std::size_t max_neighbor_scan=512;
 constexpr const char* forward_index="@ontology/dependency-forward";
 constexpr const char* reverse_index="@ontology/dependency-reverse";
 constexpr const char* consumers="@ontology/dependency-consumers";
@@ -216,9 +217,12 @@ public:
                         "AND tx_from<=? AND (tx_to IS NULL OR tx_to>?) ORDER BY entity_key");
   edges.text(1,reverse?reverse_index:forward_index);edges.text(2,prefix);edges.text(3,prefix.substr(0,prefix.size()-1)+";");
   edges.integer(4,revision);edges.integer(5,revision);
+  std::size_t scanned=0;
   while(edges.row()){
+   // Count every indexed edge, including paths hidden by owner visibility. Otherwise
+   // a large private fan-out can consume unbounded work without marking coverage.
+   if(++scanned>max_neighbor_scan){scan_limit=true;break;}
    add(node(J::parse(edges.str(0)).at(reverse?"from":"to")));
-   if(found.size()>512){scan_limit=true;break;}
   }
   if(n.kind!="consumer"){
    // Old publications predate the materialized indexes. Their authoritative
