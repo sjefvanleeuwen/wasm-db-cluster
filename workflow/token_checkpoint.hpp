@@ -64,7 +64,7 @@ inline std::uint64_t scope_id(const Json& item) {
 }
 
 inline Json encode(const Checkpoint& saved) {
- auto work = Json::array(), races = Json::array();
+ auto work = Json::array(), races = Json::array(), completed = Json::array(), runs = Json::array(), compensation_work = Json::array();
  for (const auto& [id,task] : saved.work) {
   Json active = {{"id",id},{"node",task.element},{"inputs",values(task.inputs)},{"race",task.race}};
   if (task.due) active["due"] = *task.due;
@@ -80,9 +80,21 @@ inline Json encode(const Checkpoint& saved) {
   if (race.scope) active["scope"] = race.scope;
   races.push_back(std::move(active));
  }
- Json result = {{"format",saved.format},{"program",saved.program},{"started",saved.started},
+ for (const auto& item : saved.completed_activities)
+  completed.push_back({{"activity",item.activity},{"handler",item.handler},{"scope",item.scope},{"order",item.order}});
+ for (const auto& [id,run] : saved.compensation_runs) {
+  Json pending=Json::array();
+  for (const auto& item : run.pending)
+   pending.push_back({{"activity",item.activity},{"handler",item.handler},{"scope",item.scope},{"order",item.order}});
+  runs.push_back({{"id",id},{"event",run.event},{"scope",run.scope},{"activation",run.activation},{"pending",std::move(pending)}});
+ }
+ for (const auto& [activation,run] : saved.compensation_work)
+  compensation_work.push_back({{"activation",activation},{"run",run}});
+ Json result = {{"format",2},{"program",saved.program},{"started",saved.started},
          {"next",saved.next_activation},{"tokens",saved.tokens},{"work",std::move(work)},
-         {"data",values(saved.data)},{"resetting",saved.resetting},{"races",std::move(races)}};
+         {"data",values(saved.data)},{"resetting",saved.resetting},{"races",std::move(races)},
+         {"completedActivities",std::move(completed)},{"compensationRuns",std::move(runs)},
+         {"compensationWork",std::move(compensation_work)},{"nextCompletionOrder",saved.next_completion_order}};
  if (!saved.scopes.empty()) result["scopes"] = scopes(saved.scopes);
  if (saved.terminated) result["terminated"] = true;
  return result;
@@ -106,10 +118,13 @@ inline ScopeMarking marking(const Json& tokens, const Json& resetting) {
 }
 
 inline Checkpoint decode(const Json& json) {
- if (!json.is_object() || json.size() != 9u+json.contains("scopes")+json.contains("terminated") ||
-     unsigned_number(json.at("format")) != 1)
+ if (!json.is_object() || !json.contains("format"))
   throw std::invalid_argument("unsupported BPMN checkpoint encoding");
  Checkpoint saved;
+ const auto format=unsigned_number(json.at("format"));
+ if ((format!=1 && format!=2) || json.size() != (format==1 ? 9u : 13u)+json.contains("scopes")+json.contains("terminated"))
+  throw std::invalid_argument("unsupported BPMN checkpoint encoding");
+ saved.format=static_cast<std::uint32_t>(format);
  saved.program = json.at("program").get<std::string>();
  saved.started = json.at("started").get<bool>();
  if (json.contains("terminated")) {
@@ -174,6 +189,35 @@ inline Checkpoint decode(const Json& json) {
    throw std::invalid_argument("invalid BPMN checkpoint event race");
  }
  saved.data = values(json.at("data"));
+ if (format==2) {
+  saved.next_completion_order=unsigned_number(json.at("nextCompletionOrder"));
+  const auto& completed=json.at("completedActivities");
+  const auto& runs=json.at("compensationRuns");
+  const auto& active=json.at("compensationWork");
+  if (!completed.is_array() || completed.size()>1024 || !runs.is_array() || runs.size()>1024 ||
+      !active.is_array() || active.size()>1024 || !saved.next_completion_order)
+   throw std::invalid_argument("invalid BPMN compensation checkpoint collections");
+  auto item=[](const Json& value) {
+   if (!value.is_object() || value.size()!=4) throw std::invalid_argument("invalid BPMN completed activity checkpoint");
+   return CheckpointCompletedActivity{value.at("activity").get<std::string>(),value.at("handler").get<std::string>(),
+     unsigned_number(value.at("scope")),unsigned_number(value.at("order"))};
+  };
+  for (const auto& value:completed) saved.completed_activities.push_back(item(value));
+  for (const auto& value:runs) {
+   if (!value.is_object() || value.size()!=5 || !value.at("pending").is_array() ||
+       value.at("pending").size()>1024)
+    throw std::invalid_argument("invalid active BPMN compensation checkpoint");
+   CheckpointCompensationRun run{value.at("event").get<std::string>(),unsigned_number(value.at("scope")),
+      unsigned_number(value.at("activation")),{}};
+   for (const auto& pending:value.at("pending")) run.pending.push_back(item(pending));
+   if (!saved.compensation_runs.emplace(unsigned_number(value.at("id")),std::move(run)).second)
+    throw std::invalid_argument("duplicate active BPMN compensation run");
+  }
+  for (const auto& value:active)
+   if (!value.is_object() || value.size()!=2 ||
+       !saved.compensation_work.emplace(unsigned_number(value.at("activation")),unsigned_number(value.at("run"))).second)
+    throw std::invalid_argument("invalid active BPMN compensation handler");
+ }
  return saved;
 }
 

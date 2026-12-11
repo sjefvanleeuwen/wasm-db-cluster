@@ -9,6 +9,7 @@ import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Engine } from 'bpmn-engine';
+import { compensationOrder } from './compensation-order.js';
 
 const require = createRequire(import.meta.url);
 const { BpmnModdle } = require('bpmn-moddle');
@@ -372,6 +373,22 @@ for (const scenario of scenarios) {
     await compareScenario(scenario);
   });
 }
+
+test('W8.8 native compensation trace follows the independent OMG sequence-dependency order',
+  { timeout: 20000 }, async () => {
+    const fixture = join(fixtures, 'compensation-lifo.bpmn');
+    const source = await readFile(fixture, 'utf8');
+    const expectedHandlers = await compensationOrder(source);
+    const scenario = { model: 'compensation-lifo', actions: [
+      { node: 'book' }, { node: 'ship' }, ...expectedHandlers.map((node) => ({ node })),
+    ] };
+    const steps = [];
+    for await (const step of native(scenario)) steps.push(step);
+    const dispatched = steps.slice(2, 2 + expectedHandlers.length).map((step) =>
+      step.work.map(({ element }) => element));
+    assert.deepEqual(dispatched, [['undoShip'], ['undoBook']]);
+    assert.equal(steps.at(-1).state, 'completed');
+  });
 
 test('W8.8 typed BPMN scalars survive bpmn-moddle round-trip with the same independent execution trace',
   { timeout: 20000 }, async () => {

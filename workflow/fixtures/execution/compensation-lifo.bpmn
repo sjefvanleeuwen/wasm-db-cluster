@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+ xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+ xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+ targetNamespace="urn:raftdb:workflow:compensation">
+ <bpmn:process id="compensationLifo" isExecutable="true">
+  <bpmn:startEvent id="start"/>
+  <bpmn:userTask id="book"/>
+  <bpmn:boundaryEvent id="bookCompensation" attachedToRef="book">
+   <bpmn:compensateEventDefinition/>
+  </bpmn:boundaryEvent>
+  <bpmn:userTask id="undoBook" isForCompensation="true"/>
+  <bpmn:userTask id="ship"/>
+  <bpmn:boundaryEvent id="shipCompensation" attachedToRef="ship">
+   <bpmn:compensateEventDefinition/>
+  </bpmn:boundaryEvent>
+  <bpmn:userTask id="undoShip" isForCompensation="true"/>
+  <bpmn:intermediateThrowEvent id="compensateAll">
+   <bpmn:compensateEventDefinition/>
+  </bpmn:intermediateThrowEvent>
+  <bpmn:endEvent id="done"/>
+  <bpmn:sequenceFlow id="toBook" sourceRef="start" targetRef="book"/>
+  <bpmn:sequenceFlow id="toShip" sourceRef="book" targetRef="ship"/>
+  <bpmn:sequenceFlow id="toCompensate" sourceRef="ship" targetRef="compensateAll"/>
+  <bpmn:sequenceFlow id="toDone" sourceRef="compensateAll" targetRef="done"/>
+  <bpmn:association id="bookAssociation" sourceRef="bookCompensation" targetRef="undoBook"/>
+  <bpmn:association id="shipAssociation" sourceRef="shipCompensation" targetRef="undoShip"/>
+ </bpmn:process>
+</bpmn:definitions>

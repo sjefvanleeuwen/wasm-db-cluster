@@ -63,6 +63,63 @@ void routing(const std::filesystem::path& fixture) {
  }
 }
 
+void compensation_lifo(const std::filesystem::path& fixture) {
+ const auto program=Program::load(fixture,"compensation-v1");
+ Execution execution(program);
+ auto step=execution.start();
+ check(step.status==Status::waiting && step.work.size()==1 && step.work[0].element=="book",
+       "process begins at the first compensatable activity");
+ step=execution.complete(step.work[0].activation);
+ check(step.work.size()==1 && step.work[0].element=="ship",
+       "first completed activity is retained while process continues");
+ step=execution.complete(step.work[0].activation);
+ check(step.status==Status::waiting && step.work.size()==1 && step.work[0].element=="undoShip" &&
+       event(step,"compensation.start","compensateAll") && event(step,"compensation.execute","ship"),
+       "process compensation starts with the most recently completed activity");
+ auto restored=Execution::restore(program,checkpoint_json::decode(checkpoint_json::encode(execution.checkpoint())));
+ step=restored.complete(step.work[0].activation);
+ check(step.work.size()==1 && step.work[0].element=="undoBook" &&
+       event(step,"compensation.execute","book"),"compensation handlers execute in reverse completion order");
+ auto final_handler=Execution::restore(program,checkpoint_json::decode(checkpoint_json::encode(restored.checkpoint())));
+ const auto final_checkpoint=final_handler.checkpoint();
+ check(final_checkpoint.compensation_runs.size()==1 && final_checkpoint.compensation_runs.begin()->second.pending.empty() &&
+       final_checkpoint.compensation_work.size()==1,
+       "the final active compensation handler is checkpointed even with an empty remaining queue");
+ auto missing_handler=final_checkpoint;
+ missing_handler.compensation_work.clear();
+ rejects([&] { Execution::restore(program,missing_handler); });
+ auto orphan_handler=final_checkpoint;
+ const auto mapping=*orphan_handler.compensation_work.begin();
+ orphan_handler.compensation_work.clear();
+ orphan_handler.compensation_work.emplace(mapping.first+100,mapping.second);
+ rejects([&] { Execution::restore(program,orphan_handler); });
+ step=final_handler.complete(step.work[0].activation);
+ check(step.status==Status::completed && step.work.empty() && event(step,"compensation.complete","compensateAll") &&
+       event(step,"flow.take","toDone"),"process resumes after all compensation handlers complete");
+
+ auto legacy=checkpoint_json::encode(Execution(program).checkpoint());
+ legacy["format"]=1;
+ legacy.erase("completedActivities"); legacy.erase("compensationRuns");
+ legacy.erase("compensationWork"); legacy.erase("nextCompletionOrder");
+ auto migrated=checkpoint_json::decode(legacy);
+ check(migrated.format==1 && checkpoint_json::decode(checkpoint_json::encode(migrated)).format==2,
+       "legacy format-1 checkpoints round-trip through the current encoding");
+
+ auto invalid=program.source();
+ const auto definition=invalid.find("<bpmn:compensateEventDefinition/>");
+ check(definition!=std::string::npos,"fixture has a compensation definition");
+ invalid.replace(definition,std::string("<bpmn:compensateEventDefinition/>").size(),
+                 "<bpmn:compensateEventDefinition activityRef=\"book\"/>");
+ rejects([&] { Program::compile(invalid,"unsupported-compensation-ref"); });
+ invalid=program.source();
+ const auto throw_event=invalid.find("<bpmn:intermediateThrowEvent id=\"compensateAll\">\n   <bpmn:compensateEventDefinition/>");
+ check(throw_event!=std::string::npos,"fixture has a process-scope compensation throw");
+ const auto throw_definition=invalid.find("<bpmn:compensateEventDefinition/>",throw_event);
+ invalid.replace(throw_definition,std::string("<bpmn:compensateEventDefinition/>").size(),
+                 "<bpmn:compensateEventDefinition waitForCompletion=\"false\"/>");
+ rejects([&] { Program::compile(invalid,"unsupported-async-compensation"); });
+}
+
 void standard_loop(const std::filesystem::path& fixture) {
  const auto program = Program::load(fixture,"loop-v1");
  auto process = Execution(program);
@@ -1397,6 +1454,7 @@ int main(int argc, char** argv) {
  try {
   const auto fixtures = std::filesystem::u8path(argv[1]);
   routing(fixtures/"routing.bpmn");
+  compensation_lifo(fixtures/"compensation-lifo.bpmn");
   standard_loop(fixtures/"standard-loop.bpmn");
   standard_loop_subprocess(fixtures/"standard-loop-subprocess.bpmn");
   sequential_multi_instance(fixtures/"multi-instance-sequential.bpmn");
