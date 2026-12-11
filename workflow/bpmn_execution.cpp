@@ -47,6 +47,7 @@ struct Node {
  std::string loop_condition;
  std::optional<std::uint64_t> loop_maximum;
  std::optional<std::uint64_t> multi_instance_cardinality;
+ std::string multi_instance_completion_condition;
  std::optional<std::size_t> attached_to;
  std::vector<std::size_t> boundaries;
  bool interrupting = true;
@@ -447,6 +448,29 @@ void parse_standard_loop(xmlNode* child, Node& node, const std::string& language
   reject(child,"an executable standard loop requires a loopCondition expression");
 }
 
+void parse_multi_instance(xmlNode* child, Node& node, const std::string& language) {
+ const auto sequential = attr(child,"isSequential");
+ if (sequential != "true" && sequential != "1")
+  reject(child,"only explicitly sequential multi-instance activities are supported");
+ xmlNode* cardinality_element = nullptr;
+ xmlNode* completion_element = nullptr;
+ for (auto* definition : elements(child)) {
+  if (is(definition,"loopCardinality") && !cardinality_element) cardinality_element = definition;
+  else if (is(definition,"completionCondition") && !completion_element) completion_element = definition;
+  else reject(definition,"sequential multi-instance supports one literal loopCardinality and at most one completionCondition; data items are unsupported");
+ }
+ if (!cardinality_element) reject(child,"sequential multi-instance requires one literal loopCardinality");
+ if (!elements(cardinality_element).empty()) reject(cardinality_element,"loopCardinality must be a literal integer");
+ const auto text = trim(xml::content(cardinality_element));
+ std::uint64_t cardinality = 0;
+ const auto parsed = std::from_chars(text.data(),text.data()+text.size(),cardinality);
+ if (text.empty() || parsed.ec != std::errc{} || parsed.ptr != text.data()+text.size() ||
+     cardinality > max_loop_iterations)
+  reject(cardinality_element,"loopCardinality must be an integer from 0 through 1000000");
+ node.multi_instance_cardinality = cardinality;
+ if (completion_element) node.multi_instance_completion_condition = expression(completion_element,language);
+}
+
 void node_details(xmlNode* element, const Process& process, Node& node, const std::string& language) {
  const bool catches = node.kind == Kind::catch_event || node.kind == Kind::boundary;
  for (const auto* flag : {"isForCompensation","instantiate","parallelMultiple"}) {
@@ -474,22 +498,7 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
     if (has_loop || has_multi_instance)
      reject(child,"only one Standard Loop or sequential Multi-Instance characteristic is supported");
     has_multi_instance = true;
-    const auto sequential = attr(child,"isSequential");
-    if (sequential != "true" && sequential != "1")
-     reject(child,"only explicitly sequential multi-instance activities are supported");
-    const auto definitions = elements(child);
-    if (definitions.size() != 1 || !is(definitions.front(),"loopCardinality"))
-     reject(child,"sequential multi-instance requires one literal loopCardinality and no data items or completionCondition");
-    const auto cardinality_element = definitions.front();
-    if (!elements(cardinality_element).empty())
-     reject(cardinality_element,"loopCardinality must be a literal integer");
-    const auto text = trim(xml::content(cardinality_element));
-    std::uint64_t cardinality = 0;
-    const auto parsed = std::from_chars(text.data(),text.data()+text.size(),cardinality);
-    if (text.empty() || parsed.ec != std::errc{} || parsed.ptr != text.data()+text.size() ||
-        cardinality > max_loop_iterations)
-     reject(cardinality_element,"loopCardinality must be an integer from 0 through 1000000");
-    node.multi_instance_cardinality = cardinality;
+    parse_multi_instance(child,node,language);
    }
   }
   const auto event = attr(element,"triggeredByEvent");
@@ -550,22 +559,7 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
    if (has_loop || has_multi_instance || node.kind != Kind::work)
     reject(child,"sequential multi-instance is supported only once on user, manual, or service tasks and cannot combine with Standard Loop");
    has_multi_instance = true;
-   const auto sequential = attr(child,"isSequential");
-   if (sequential != "true" && sequential != "1")
-    reject(child,"only explicitly sequential multi-instance activities are supported");
-   const auto definitions = elements(child);
-   if (definitions.size() != 1 || !is(definitions.front(),"loopCardinality"))
-    reject(child,"sequential multi-instance requires one literal loopCardinality and no data items or completionCondition");
-   const auto cardinality_element = definitions.front();
-   if (!elements(cardinality_element).empty())
-    reject(cardinality_element,"loopCardinality must be a literal integer");
-   const auto text = trim(xml::content(cardinality_element));
-   std::uint64_t cardinality = 0;
-   const auto parsed = std::from_chars(text.data(),text.data()+text.size(),cardinality);
-   if (text.empty() || parsed.ec != std::errc{} || parsed.ptr != text.data()+text.size() ||
-       cardinality > max_loop_iterations)
-    reject(cardinality_element,"loopCardinality must be an integer from 0 through 1000000");
-   node.multi_instance_cardinality = cardinality;
+   parse_multi_instance(child,node,language);
    continue;
   }
   if (node.kind == Kind::work && is(child,"ioSpecification") && !has_ports) {
@@ -1379,6 +1373,18 @@ struct Execution::Impl {
   return evaluate(model,current,scope,node.loop_condition,node.id,&local);
  }
 
+ bool multi_instance_complete(const State& current, std::uint64_t scope, const Node& node,
+                              std::uint64_t completed) const {
+  if (node.multi_instance_completion_condition.empty()) return false;
+  // Sequential instances are created one at a time, after the previous instance completes.
+  // At this evaluation point all created instances are completed and none remain active.
+  Values local{{"numberOfInstances",static_cast<double>(completed)},
+               {"numberOfActiveInstances",0.0},
+               {"numberOfCompletedInstances",static_cast<double>(completed)},
+               {"numberOfTerminatedInstances",0.0}};
+  return evaluate(model,current,scope,node.multi_instance_completion_condition,node.id,&local);
+ }
+
  void arm_boundary(State& current, std::vector<TraceEvent>& trace, std::size_t index,
                    std::uint64_t owner, Instant effective) const {
   const auto activation = begin(current,trace,model.nodes[index]);
@@ -1524,8 +1530,11 @@ struct Execution::Impl {
   const auto loop_counter = owner->second.loop_counter;
   bool repeat_loop = false;
   std::uint64_t next_loop_counter = 0;
+  const bool completion_met = !terminated &&
+   node.multi_instance_cardinality &&
+   multi_instance_complete(current,scope,node,loop_counter);
   if (!terminated && node.multi_instance_cardinality &&
-      loop_counter < *node.multi_instance_cardinality) {
+      loop_counter < *node.multi_instance_cardinality && !completion_met) {
    next_loop_counter = loop_counter+1;
    repeat_loop = true;
   } else if (!terminated && !node.loop_condition.empty() &&
@@ -1692,7 +1701,10 @@ ExecutionStep Execution::complete(std::uint64_t activation, const Values& output
  const auto loop_counter = work->second.loop_counter;
  bool repeat_loop = false;
  std::uint64_t next_loop_counter = 0;
- if (node.multi_instance_cardinality && loop_counter < *node.multi_instance_cardinality) {
+ const bool completion_met = node.multi_instance_cardinality &&
+  impl_->multi_instance_complete(next,scope,node,loop_counter);
+ if (node.multi_instance_cardinality && loop_counter < *node.multi_instance_cardinality &&
+     !completion_met) {
   if (loop_counter == std::numeric_limits<std::uint64_t>::max())
    throw std::invalid_argument("BPMN sequential multi-instance counter overflowed");
   next_loop_counter = loop_counter+1;

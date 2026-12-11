@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  id="multiInstanceCompletionReferenceDefinitions" targetNamespace="urn:raftdb:multi-instance-completion-reference">
+  <bpmn:process id="sequentialMultiInstanceCompletionReference" isExecutable="true">
+    <bpmn:startEvent id="start"/>
+    <bpmn:userTask id="reviewFirst"/>
+    <bpmn:userTask id="reviewSecond"/>
+    <bpmn:endEvent id="finished"/>
+    <bpmn:sequenceFlow id="toReview" sourceRef="start" targetRef="reviewFirst"/>
+    <bpmn:sequenceFlow id="betweenInstances" sourceRef="reviewFirst" targetRef="reviewSecond"/>
+    <bpmn:sequenceFlow id="complete" sourceRef="reviewSecond" targetRef="finished"/>
+  </bpmn:process>
+</bpmn:definitions>
