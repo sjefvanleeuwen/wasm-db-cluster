@@ -1087,9 +1087,10 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
  if(!allow_tick())return client_error(503,"Local credential is not an active voter");
 #endif
  const char* diagnostic_stage="validate request";
- std::string diagnostic_op;
+ std::string diagnostic_op,diagnostic_catalog;
  try{
   native_domain::sec_name(J(actor));auto op=b.at("op").get<std::string>();diagnostic_op=op;
+  diagnostic_catalog=b.value("catalog",std::string());
   const bool vaultLookup=native_vault::lookup(op);
   const bool catalogLookup=native_ontology::lookup(op);
   const bool schemaLookup=native_ontology_schema::lookup(op);
@@ -1210,7 +1211,7 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
  }catch(const std::exception& error){
   std::fprintf(stderr,"client_begin diagnostic stage=%s exception=%s\\n",diagnostic_stage,error.what());
   if(node->fatal)throw;
-  if(diagnostic_op=="ontologyGraphWrite"){auto detail=std::string(diagnostic_stage)+": "+error.what();return client_error(400,detail.c_str());}
+  if(diagnostic_op=="ontologyGraphWrite"&&diagnostic_catalog=="datatype-property-in"){auto detail=std::string(diagnostic_stage)+": "+error.what();return client_error(400,detail.c_str());}
   return client_error(400,"Invalid secured operation");
  }catch(...){
   std::fprintf(stderr,"client_begin diagnostic stage=%s exception=unknown\\n",diagnostic_stage);
