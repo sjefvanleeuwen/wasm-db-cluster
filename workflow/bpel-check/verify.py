@@ -317,6 +317,22 @@ def check_multi_instance(mapper, source, work):
     early_artifact = directory / 'completion-condition.bpel'
     early_artifact.write_bytes(early_mapped)
 
+    parallel_loop = loop.replace('isSequential="true"', 'isSequential="false"')
+    parallel_source = directory / 'parallel-multi-instance.bpmn'
+    parallel_source.write_text(parallel_loop, encoding='utf-8')
+    parallel_mapped = convert(mapper, parallel_source)
+    parallel_process = ET.fromstring(parallel_mapped)
+    parallel_for_each = parallel_process.find(f'.//{BPEL}forEach')
+    assert parallel_for_each is not None
+    assert parallel_for_each.get('parallel') == 'yes'
+    assert parallel_for_each.get('counterName') == 'finalizeInstanceCounter'
+    assert parallel_for_each.findtext(BPEL + 'startCounterValue') == '1'
+    assert parallel_for_each.findtext(BPEL + 'finalCounterValue') == '3'
+    assert parallel_for_each.find(f'{BPEL}completionCondition') is None
+    assert parallel_for_each.find(f'.//{BPEL}invoke').get('name') == 'finalize'
+    parallel_artifact = directory / 'parallel-multi-instance.bpel'
+    parallel_artifact.write_bytes(parallel_mapped)
+
     zero_model = loop.replace('>3</bpmn:loopCardinality>', '>0</bpmn:loopCardinality>')
     zero_source = directory / 'zero.bpmn'
     zero_source.write_text(zero_model, encoding='utf-8')
@@ -330,8 +346,12 @@ def check_multi_instance(mapper, source, work):
         '<bpmn:errorEventDefinition/></bpmn:boundaryEvent></bpmn:process>')
     invalid = [
         (boundary_error, 'Flow node is outside this BPEL profile'),
-        (loop.replace('isSequential="true"', 'isSequential="false"'),
-         'Only explicitly sequential multi-instance activities are supported'),
+        (parallel_loop.replace('</bpmn:multiInstanceLoopCharacteristics>',
+                               '<bpmn:completionCondition>$numberOfCompletedInstances &gt;= 2</bpmn:completionCondition>'
+                               '</bpmn:multiInstanceLoopCharacteristics>'),
+         'Parallel multi-instance completionCondition is unsupported'),
+        (loop.replace('isSequential="true"', 'isSequential="invalid"'),
+         'Expected an explicit isSequential true or false'),
         (loop.replace('>3</bpmn:loopCardinality>', '>$count</bpmn:loopCardinality>'),
          'Expected a non-negative literal loopCardinality no greater than 1000'),
         (loop.replace('>3</bpmn:loopCardinality>', '>1001</bpmn:loopCardinality>'),
@@ -363,8 +383,8 @@ def check_multi_instance(mapper, source, work):
     reject_models(mapper, directory, invalid)
     artifact = directory / 'intake.bpel'
     artifact.write_bytes(mapped)
-    print('PASS: sequential BPMN Multi-Instance maps to BPEL forEach, early completion threshold, zero skip, and refusals')
-    return model_source, artifact, early_source, early_artifact
+    print('PASS: sequential and parallel BPMN Multi-Instance map to schema-checked BPEL forEach; completion/refusal cases pass')
+    return model_source, artifact, early_source, early_artifact, parallel_source, parallel_artifact
 
 
 def check_timers(mapper, fixture, work):
@@ -1867,6 +1887,33 @@ def verify_multi_instance_case(endpoint, management, traffic, log):
 
 
 
+def verify_parallel_multi_instance_case(endpoint, management, traffic, log):
+    payload = SAMPLE
+    body = f'<m:Order xmlns:m="{CONTRACT}">{escape(payload)}</m:Order>'
+    with soap(endpoint, body, 'urn:raftdb:bpel:submit') as accepted:
+        assert accepted.status in (200, 202)
+    expected = ['urn:raftdb:bpel:sendWest', 'urn:raftdb:bpel:sendEast']
+    expected.extend(['urn:raftdb:bpel:sendLoop'] * 3)
+    expected.append('urn:raftdb:bpel:finish')
+    received = [traffic.get(timeout=15) for _ in expected]
+    assert sorted(entry[1] for entry in received) == sorted(expected), received
+    assert all(entry[0] == '/audit' and entry[2] == f'{{{CONTRACT}}}Order' and entry[3] == payload
+               for entry in received), received
+    wait_until(lambda: instance_states(management) == ['COMPLETED'])
+    assert traffic.loop_metrics['max_inflight'] >= 2, traffic.loop_metrics
+    events = activity_trace(log)
+    complete_index, instance = next((index, owner) for index, (event, name, owner) in enumerate(events)
+                                    if (event, name) == ('ActivityExecStartEvent', 'complete'))
+    starts = [(index, name) for index, (event, name, owner) in enumerate(events)
+              if owner == instance and event == 'ActivityExecStartEvent' and name == 'finalize']
+    ends = [(index, name) for index, (event, name, owner) in enumerate(events)
+            if owner == instance and event == 'ActivityExecEndEvent' and name == 'finalize']
+    assert len(starts) == len(ends) == 3, events
+    assert all(index < complete_index for index, _ in ends), events
+    assert traffic.empty()
+    print('PASS: Apache ODE overlaps three parallel BPMN Multi-Instance sends and takes the outgoing path once')
+
+
 def verify_multi_instance_completion_case(endpoint, management, traffic, log):
     payload = SAMPLE
     body = f'<m:Order xmlns:m="{CONTRACT}">{escape(payload)}</m:Order>'
@@ -1972,6 +2019,8 @@ def verify_ode(archive, catalina, fixture, artifact, work, cases, final_delay=0,
     traffic = queue.Queue()
     audit_path = f'/audit/{uuid.uuid4().hex}'
 
+    traffic.loop_metrics = {'inflight': 0, 'max_inflight': 0, 'lock': threading.Lock()}
+
     class Audit(BaseHTTPRequestHandler):
         def do_POST(self):
             if self.path != audit_path:
@@ -1993,6 +2042,13 @@ def verify_ode(archive, catalina, fixture, artifact, work, cases, final_delay=0,
             payload, = list(envelope.find(f'{{{SOAP}}}Body'))
             action = self.headers.get('SOAPAction', '').strip('"')
             content = tuple((child.tag, child.text) for child in payload) if bindings else payload.text
+            parallel_instance = action == 'urn:raftdb:bpel:sendLoop'
+            if parallel_instance:
+                with traffic.loop_metrics['lock']:
+                    traffic.loop_metrics['inflight'] += 1
+                    traffic.loop_metrics['max_inflight'] = max(
+                        traffic.loop_metrics['max_inflight'], traffic.loop_metrics['inflight'])
+                time.sleep(0.25)
             traffic.put(('/audit', action, payload.tag, content, time.monotonic()))
             output = b''
             if service and action == 'urn:raftdb:bpel:enrich':
@@ -2005,6 +2061,9 @@ def verify_ode(archive, catalina, fixture, artifact, work, cases, final_delay=0,
             self.end_headers()
             if output:
                 self.wfile.write(output)
+            if parallel_instance:
+                with traffic.loop_metrics['lock']:
+                    traffic.loop_metrics['inflight'] -= 1
 
         def log_message(self, *_):
             pass
@@ -2119,7 +2178,8 @@ def main():
         output = check_structure(args.mapper, args.fixture, work)
         exclusive_source, exclusive_output = check_exclusive(args.mapper, args.fixture, work)
         standard_loop_source, standard_loop_output, post_loop_source, post_loop_output = check_standard_loop(args.mapper, args.fixture, work)
-        multi_instance_source, multi_instance_output, multi_completion_source, multi_completion_output = check_multi_instance(args.mapper, standard_loop_source, work)
+        (multi_instance_source, multi_instance_output, multi_completion_source, multi_completion_output,
+         parallel_instance_source, parallel_instance_output) = check_multi_instance(args.mapper, standard_loop_source, work)
         timer_source, timer_output = check_timers(args.mapper, args.fixture, work)
         cycle_source, cycle_output = check_timecycle(args.mapper, args.fixture, work)
         service_source, service_output = check_service(args.mapper, args.fixture, work)
@@ -2145,6 +2205,7 @@ def main():
             validate_schema(post_loop_source, args.bpmn_schema)
             validate_schema(multi_instance_source, args.bpmn_schema)
             validate_schema(multi_completion_source, args.bpmn_schema)
+            validate_schema(parallel_instance_source, args.bpmn_schema)
             validate_schema(timer_source, args.bpmn_schema)
             validate_schema(cycle_source, args.bpmn_schema)
             validate_schema(service_source, args.bpmn_schema)
@@ -2172,6 +2233,7 @@ def main():
             validate_schema(post_loop_output, local)
             validate_schema(multi_instance_output, local)
             validate_schema(multi_completion_output, local)
+            validate_schema(parallel_instance_output, local)
             validate_schema(timer_output, local)
             validate_schema(cycle_output, local)
             validate_schema(service_output, local)
@@ -2224,6 +2286,8 @@ def main():
                        scenario=verify_multi_instance_case, contract_local=True)
             verify_ode(args.ode, args.catalina_home, args.fixture, multi_completion_output, work / 'sequential-multi-instance-completion', [],
                        scenario=verify_multi_instance_completion_case, contract_local=True)
+            verify_ode(args.ode, args.catalina_home, args.fixture, parallel_instance_output, work / 'parallel-multi-instance', [],
+                       scenario=verify_parallel_multi_instance_case, contract_local=True)
             verify_ode(args.ode, args.catalina_home, args.fixture, output, work / 'parallel', [
                 (SAMPLE, ['sendWest', 'sendEast', 'finish'], ['west', 'east']),
             ])
