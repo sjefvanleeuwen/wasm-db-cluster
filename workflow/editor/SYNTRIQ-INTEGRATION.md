@@ -1,17 +1,22 @@
-# Syntriq BPMN designer host seam
+# Syntriq workflow and ontology components
 
-RaftDB should embed the BPMN authoring UI from the Syntriq `@syntriq/bpmn-designer` package. This adapter does not render a diagram or provide a second canvas. It supplies the existing component's `initialXml`, `onChange`, `onSnapshot`, and async `onSave` props, plus helpers for an application-owned operation selection panel.
+Phase 6.7 must embed Syntriq's BPMN authoring component instead of extending a second RaftDB canvas. The existing Syntriq components workspace contains `@syntriq/bpmn-designer` v0.1.0 and `@syntriq/ontology-viewer`; the viewer is built on the reusable `@syntriq/ontology-diagram` and `@syntriq/ontology-inspector` packages. The package workspace is private. This repository does not declare those packages as dependencies, and public npm availability has not been verified. Keep the product integration in the Syntriq host until the package distribution path is established; do not copy the component source into RaftDB.
 
-The host owns the React mount and obtains authorized operation records for the selected ontology. The package source currently exists in the user's separate private Syntriq `components` workspace; it is not a dependency in this repository or an installable dependency in RaftDB CI. The host can import this module after the component workspace is made available, without copying or forking the Syntriq canvas.
+The BPMN package is a standalone React component and does not require the full Syntriq desktop shell. Its public editor props are `initialXml`, `initialFileName`, `onChange`, `onSnapshot`, and async-capable `onSave`. The adapter below matches those props. It leaves diagram rendering and editing to Syntriq's component. `onSave` persists a local draft only; publication remains an explicit RaftDB operation.
 
-`onSave` calls only the host's draft-save callback and propagates save errors so the designer can retain its unsaved state. It never publishes. `listRegisteredOperationChoices` filters the authorized registry snapshot to string property operations registered for the exact tenant-selected catalog, ontology version, publication revision, and adopted schema revision. `pinWorkflowOperation` captures the immutable operation revision and evaluator together with those ontology revisions. `diagnoseOperationBindings` is a local draft diagnostic over that authorized snapshot; RaftDB's publication validator remains authoritative.
+## Operation selection and draft diagnostics
 
-The current same-origin gateway does not expose a workflow-operation listing or a non-publishing draft-diagnostics endpoint. This adapter therefore intentionally accepts registry records from its host and does not invent a RaftDB operation name or call `workflowDeploy` during validation. A later integration step must provide an authorized listing path and a server-side draft-validation path before this can be presented as end-to-end Phase 6.7 completion. The current workflow gateway continues to own immutable publication and version pinning.
+The authenticated RaftDB editor gateway already allowlists the `workflowOperations` read at `/v1/execute`. It returns an operation snapshot scoped to tenant, catalog and ontology version, with a read revision, checkpoint revision, and only caller-visible rows. The host should pass the snapshot and the selected published/adopted ontology pin (`tenant`, `catalog`, `version`, `publicationRevision`, `schemaRevision`) to this adapter. Choices are restricted to complete, registered string-property operations because that is the supported evaluator profile on current RaftDB main. A later runtime that supports additional property types can widen this profile with its own acceptance tests.
 
-## Host usage
+The adapter pins the operation name/version, registry revision, evaluator, publication revision and adopted schema revision into the BPMN binding. Local draft diagnostics catch missing, inaccessible, stale and type/class-mismatched selections. They are advisory: the authenticated RaftDB publisher remains authoritative and rechecks authorization and immutable references when publishing. The registry snapshot's authorization and revision fence must not be cached across an identity or policy change.
+
+## Syntriq host usage
 
 ```tsx
 import { BpmnDesigner } from '@syntriq/bpmn-designer'
+import { OntologyViewer } from '@syntriq/ontology-viewer'
+import '@syntriq/bpmn-designer/styles.css'
+import '@syntriq/ontology-viewer/styles.css'
 import {
   createSyntriqDesignerProps,
   listRegisteredOperationChoices,
@@ -25,9 +30,12 @@ const designerProps = createSyntriqDesignerProps({
   saveDraft: saveWorkflowDraft,
 })
 
-// Render BpmnDesigner in the Syntriq editor pane. Render operation choices and
-// diagnostics in the host's adjacent inspector; do not build a second canvas.
+// Render BpmnDesigner for authoring. Render OntologyViewer for browsing the
+// host-adapted, authorized catalog data. Keep selection and validation in the
+// host inspector; do not add another BPMN canvas to RaftDB.
 ```
 
-The adapter contract tests run with `node --test workflow/editor/syntriq-adapter.test.mjs` and do not require React or a copy of the designer package.
+The ontology viewer accepts display records (`classes` and `relations`) from a host adapter and supports controlled selection. It is a read/display surface, not an OWL/SHACL parser or validator. Map only records returned by the authorized RaftDB catalog read; retain stable RaftDB IDs for inspector actions and provenance.
+
+Contract tests run with `node --test workflow/editor/syntriq-adapter.test.mjs` and do not require React or a local copy of the Syntriq package. This is the host adapter and operation-binding slice only; full Phase 6.7 acceptance still requires the Syntriq host to mount the component, wire draft persistence/reopen and publication, and verify those flows end to end.
 

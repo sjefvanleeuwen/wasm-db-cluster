@@ -8,22 +8,26 @@ import {
   pinWorkflowOperation,
 } from './syntriq-adapter.mjs';
 
-const ontologyV1 = { catalog: 'procurement', version: 'v1', publicationRevision: 31, schemaRevision: 32 };
-const operationV1 = {
-  tenant: 'A', operation: 'supplier-risk', version: 'v1', kind: 'property',
+const ontologyV1 = { tenant: 'tenant-a', catalog: 'procurement', version: 'v1', publicationRevision: 31, schemaRevision: 32 };
+const stringOperation = {
+  tenant: 'tenant-a', operation: 'supplier-risk', version: 'v1', kind: 'property',
   catalog: 'procurement', ontologyVersion: 'v1', publicationRevision: 31, schemaRevision: 32,
   property: 'risk', inputClass: 'supplier', type: 'string', relation: 'supplier', field: 'risk',
   evaluator: 'property-exact-match-v1', revision: 40,
 };
+const unsupportedDecimalOperation = {
+  ...stringOperation, operation: 'supplier-exposure', property: 'exposure', type: 'decimal', field: 'exposure',
+  evaluator: 'property-decimal-v1', revision: 41,
+};
+const registryV1 = { tenant: 'tenant-a', catalog: 'procurement', ontologyVersion: 'v1', revision: 50,
+  checkpointRevision: 51, operations: [stringOperation] };
 
-test('designer XML changes and save stay draft-only and preserve async save failures', async () => {
+test('designer receives the component public props and draft save errors stay visible to its caller', async () => {
   const changes = [];
   const saves = [];
   const props = createSyntriqDesignerProps({
-    xml: '<definitions/>', fileName: 'approval.bpmn',
-    onDraftChange: change => changes.push(change),
-    saveDraft: async draft => { saves.push(draft); return { saved: true }; },
-    onSnapshot: snapshot => snapshot,
+    xml: '<definitions/>', fileName: 'approval.bpmn', onDraftChange: change => changes.push(change),
+    saveDraft: async draft => { saves.push(draft); return { saved: true }; }, onSnapshot: snapshot => snapshot,
   });
   assert.equal(props.initialXml, '<definitions/>');
   assert.equal(props.initialFileName, 'approval.bpmn');
@@ -31,49 +35,55 @@ test('designer XML changes and save stay draft-only and preserve async save fail
   assert.deepEqual(changes, [{ xml: '<definitions id="updated"/>', dirty: true }]);
   assert.deepEqual(await props.onSave('<definitions id="saved"/>', 'saved.bpmn'), { saved: true });
   assert.deepEqual(saves, [{ xml: '<definitions id="saved"/>', fileName: 'saved.bpmn' }]);
-  assert.equal(Object.keys(props).includes('onPublish'), false);
+  assert.equal('onPublish' in props, false);
 
   const failing = createSyntriqDesignerProps({ xml: '', fileName: 'draft.bpmn', onDraftChange() {},
     saveDraft: async () => { throw new Error('draft store unavailable'); } });
   await assert.rejects(() => failing.onSave('<definitions/>', 'draft.bpmn'), /draft store unavailable/);
 });
 
-test('operation choices are limited to complete visible rows for the exact adopted publication', () => {
-  const stale = { ...operationV1, version: 'old', ontologyVersion: 'v0' };
-  const malformed = { ...operationV1, revision: 0 };
-  const choices = listRegisteredOperationChoices([stale, malformed, operationV1], ontologyV1);
+test('registered choices accept only the currently supported string-property profile at the exact authorized pin', () => {
+  const otherTenant = { ...stringOperation, tenant: 'tenant-b' };
+  const stale = { ...stringOperation, ontologyVersion: 'v0' };
+  const malformed = { ...stringOperation, revision: 0 };
+  const snapshot = { ...registryV1, operations: [otherTenant, stale, malformed, unsupportedDecimalOperation, stringOperation] };
+  const choices = listRegisteredOperationChoices(snapshot, ontologyV1);
   assert.equal(choices.length, 1);
-  assert.deepEqual(choices[0].value, pinWorkflowOperation(operationV1));
-  assert.equal(choices[0].type, 'string');
-  assert.match(choices[0].label, /supplier-risk@v1/);
-  assert.equal(listRegisteredOperationChoices([operationV1], ontologyV1, { type: 'decimal' }).length, 0);
+  assert.deepEqual(choices.find(item => item.type === 'string').value, pinWorkflowOperation(stringOperation));
+  assert.match(choices[0].label, /supplier-risk@v1.*string/);
+  assert.equal(listRegisteredOperationChoices(snapshot, ontologyV1, { type: 'decimal' }).length, 0);
+  assert.deepEqual(listRegisteredOperationChoices({ ...snapshot, tenant: 'tenant-b' }, ontologyV1), []);
 });
 
-test('draft diagnostics reject missing, stale, and cross-publication operation selections', () => {
-  const pinned = pinWorkflowOperation(operationV1);
+test('draft diagnostics reject missing, stale, cross-tenant and type-mismatched bindings', () => {
   const bindings = [
-    { task: 'Review', input: 'risk', sourceOperation: pinned },
+    { task: 'Review', input: 'risk', type: 'string', inputClass: 'supplier', sourceOperation: pinWorkflowOperation(stringOperation) },
     { task: 'Review', input: 'unknown', sourceOperation: { operation: 'missing', version: 'v1' } },
-    { task: 'Review', input: 'stale', sourceOperation: { ...pinned, registryRevision: 39 } },
-    { task: 'Review', input: 'wrong-type', type: 'decimal', sourceOperation: pinned },
+    { task: 'Review', input: 'stale', sourceOperation: { ...pinWorkflowOperation(stringOperation), registryRevision: 39 } },
+    { task: 'Review', input: 'wrong-type', type: 'decimal', sourceOperation: pinWorkflowOperation(stringOperation) },
   ];
-  const diagnostics = diagnoseOperationBindings(bindings, [operationV1], ontologyV1);
-  assert.deepEqual(diagnostics.map(item => item.code), ['operation-unavailable', 'operation-pin-mismatch', 'binding-type-mismatch']);
-  assert.equal(diagnoseOperationBindings(bindings, [operationV1], {
-    ...ontologyV1, schemaRevision: 33,
-  })[0].code, 'ontology-pin-mismatch');
-  assert.equal(diagnoseOperationBindings(bindings, [operationV1], null)[0].code, 'ontology-pin-required');
+  assert.deepEqual(diagnoseOperationBindings(bindings, registryV1, ontologyV1).map(item => item.code), [
+    'operation-unavailable', 'operation-pin-mismatch', 'binding-type-mismatch',
+  ]);
+  assert.equal(diagnoseOperationBindings(bindings, registryV1, { ...ontologyV1, schemaRevision: 33 })[0].code,
+    'ontology-pin-mismatch');
+  assert.equal(diagnoseOperationBindings(bindings, registryV1, null)[0].code, 'ontology-pin-required');
+  assert.equal(diagnoseOperationBindings(bindings, { ...registryV1, tenant: 'tenant-b' }, ontologyV1)[0].code,
+    'operation-catalog-unavailable');
 });
 
-test('v1/v2 comparison requires explicit compatible operation registration under the candidate pin', () => {
-  const binding = { task: 'Review', input: 'risk', sourceOperation: pinWorkflowOperation(operationV1),
-    operationSnapshot: operationV1 };
-  const ontologyV2 = { catalog: 'procurement', version: 'v2', publicationRevision: 51, schemaRevision: 52 };
-  const operationV2 = { ...operationV1, ontologyVersion: 'v2', publicationRevision: 51,
-    schemaRevision: 52, revision: 60 };
-  assert.deepEqual(compareOperationBindings([binding], [operationV2], ontologyV2), []);
-  assert.equal(compareOperationBindings([binding], [], ontologyV2)[0].code, 'operation-requires-rebinding');
+test('v1/v2 comparison requires explicit candidate registration and reports changed semantics', () => {
+  const binding = { task: 'Review', input: 'risk', sourceOperation: pinWorkflowOperation(stringOperation),
+    operationSnapshot: stringOperation };
+  const ontologyV2 = { tenant: 'tenant-a', catalog: 'procurement', version: 'v2', publicationRevision: 61, schemaRevision: 62 };
+  const operationV2 = { ...stringOperation, ontologyVersion: 'v2', publicationRevision: 61, schemaRevision: 62, revision: 70 };
+  const registryV2 = { tenant: 'tenant-a', catalog: 'procurement', ontologyVersion: 'v2', revision: 71,
+    checkpointRevision: 72, operations: [operationV2] };
+  assert.deepEqual(compareOperationBindings([binding], registryV2, ontologyV2), []);
+  assert.equal(compareOperationBindings([binding], { ...registryV2, operations: [] }, ontologyV2)[0].code,
+    'operation-requires-rebinding');
   const changed = { ...operationV2, property: 'risk-classification' };
-  assert.equal(compareOperationBindings([binding], [changed], ontologyV2)[0].code, 'operation-semantics-changed');
+  assert.equal(compareOperationBindings([binding], { ...registryV2, operations: [changed] }, ontologyV2)[0].code,
+    'operation-semantics-changed');
 });
 
