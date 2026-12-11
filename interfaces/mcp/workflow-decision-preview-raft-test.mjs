@@ -26,6 +26,10 @@ try {
   assert.ok(previewTool);
   assert.equal(previewTool.annotations.readOnlyHint, true);
   assert.equal(previewTool.annotations.openWorldHint, false);
+  const candidateTool = tools.find(candidate => candidate.name === 'preview_candidate_rule');
+  assert.ok(candidateTool);
+  assert.equal(candidateTool.annotations.readOnlyHint, true);
+  assert.equal(candidateTool.annotations.openWorldHint, false);
   assert.ok(tools.some(candidate => candidate.name === 'read_workflow_state'));
 
   const stateArgs = { tenant: 'A', instance: 'risk-order-1' };
@@ -47,6 +51,30 @@ try {
   assert.deepEqual(preview.inputs, { risk: 'high' });
   assert.equal(preview.inputEvidence.risk.entityKey, 'order-1');
   assert.equal(preview.inputEvidence.risk.selectedRevision, selectedRevision);
+
+  const candidateRules = [
+    { when: { risk: 'low' }, result: 'approve' },
+    { when: { risk: 'high' }, result: 'approve' },
+  ];
+  const candidateArgs = { ...arguments_, candidateRules };
+  const candidateResult = await client.callTool({
+    name: 'preview_candidate_rule', arguments: candidateArgs,
+  });
+  assert.notEqual(candidateResult.isError, true, JSON.stringify(candidateResult.content));
+  assert.ok(candidateResult.structuredContent, JSON.stringify(candidateResult.content));
+  assert.equal(candidateResult.structuredContent.kind, 'candidate-rule-preview');
+  assert.equal(candidateResult.structuredContent.recorded.recordingRevision, recordingRevision);
+  assert.equal(candidateResult.structuredContent.baseline.event, 'manual');
+  assert.equal(candidateResult.structuredContent.baseline.nextStep, 'ManualReview');
+  assert.equal(candidateResult.structuredContent.candidate.event, 'approve');
+  assert.equal(candidateResult.structuredContent.candidate.nextStep, 'Approved');
+  assert.deepEqual(candidateResult.structuredContent.candidate.candidateRules, candidateRules);
+  assert.deepEqual(candidateResult.structuredContent.comparison,
+    { outcomeChanged: false, eventChanged: true });
+  const candidateReplay = await client.callTool({
+    name: 'preview_candidate_rule', arguments: candidateArgs,
+  });
+  assert.deepEqual(candidateReplay.structuredContent, candidateResult.structuredContent);
 
   const after = await client.callTool({ name: 'read_workflow_state', arguments: stateArgs });
   assert.deepEqual(after.structuredContent.state, before.structuredContent.state);
