@@ -316,7 +316,7 @@ static const char* check_action(Host& host,const J& proposal,const J& current,co
  if(value.contains("literal")){
   const auto& literal=value.at("literal");
   if(!mapped.value("allowProposedLiteral",false)||!literal.is_string()||
-     literal.get_ref<const std::string&>().empty()||literal.get_ref<const std::string&>().size()>256)
+     literal.get_ref<const std::string&>().empty()||J(literal).dump().size()>256)
    return "action-unavailable";
   return nullptr;
  }
