@@ -3145,3 +3145,69 @@ test('exchange edited and authored vertical lanes with independent modeling evid
     [['participant_1', false], ['lane_1', false]]);
 });
 
+test('compare task subtype markers with independent bpmn-js rendering', async t => {
+  const page = await openEditor(t);
+  await page.locator('#new-type').selectOption('process');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await page.locator('#document option:checked').filter({ hasText: 'process.bpmn' }).waitFor({ state: 'attached' });
+  await addElement(page, 'startEvent', 'Process_1');
+  await addElement(page, 'userTask', 'Process_1');
+  await addElement(page, 'serviceTask', 'Process_1');
+  await addElement(page, 'task', 'Process_1');
+  await addElement(page, 'endEvent', 'Process_1');
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'startEvent_1', 'userTask_1');
+  await connect(page, 'sequenceFlow', 'userTask_1', 'serviceTask_1');
+  await connect(page, 'sequenceFlow', 'serviceTask_1', 'task_1');
+  await connect(page, 'sequenceFlow', 'task_1', 'endEvent_1');
+
+  const ids = ['userTask_1', 'serviceTask_1', 'task_1'];
+  const authored = await page.evaluate(ids => ids.map(id => {
+    const element = document.querySelector(`[data-bpmn-id="${id}"]`);
+    return { id, markers: element.querySelectorAll('.symbol').length };
+  }), ids);
+  assert.deepEqual(authored, [
+    { id: 'userTask_1', markers: 1 },
+    { id: 'serviceTask_1', markers: 1 },
+    { id: 'task_1', markers: 0 }
+  ]);
+
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent`);
+  const verified = await independent.evaluate(async ({ xml, ids }) => {
+    const modeler = new window.BpmnJS({ container: '#viewer' });
+    try {
+      const { warnings } = await modeler.importXML(xml);
+      const registry = modeler.get('elementRegistry');
+      const tasks = ids.map(id => {
+        const element = registry.get(id);
+        const graphic = registry.getGraphics(element);
+        const visual = graphic.querySelector('.djs-visual') ?? graphic;
+        return {
+          id,
+          type: element.businessObject.$type,
+          paths: visual.querySelectorAll('path').length,
+          circles: visual.querySelectorAll('circle').length,
+          rectangles: visual.querySelectorAll('rect').length
+        };
+      });
+      const { xml: exported } = await modeler.saveXML({ format: true });
+      return { warnings: warnings.map(warning => warning.message), tasks, exported };
+    } finally { modeler.destroy(); }
+  }, { xml: await download(page), ids });
+  assert.deepEqual(verified.warnings, []);
+  assert.deepEqual(verified.tasks, [
+    { id: 'userTask_1', type: 'bpmn:UserTask', paths: 3, circles: 0, rectangles: 1 },
+    { id: 'serviceTask_1', type: 'bpmn:ServiceTask', paths: 2, circles: 2, rectangles: 1 },
+    { id: 'task_1', type: 'bpmn:Task', paths: 0, circles: 0, rectangles: 1 }
+  ]);
+
+  await page.locator('#open-file').setInputFiles({
+    name: 'independent-task-markers.bpmn', mimeType: 'application/xml', buffer: Buffer.from(verified.exported)
+  });
+  await page.locator('#document option:checked').filter({ hasText: 'independent-task-markers.bpmn' }).waitFor({ state: 'attached' });
+  assert.deepEqual(await page.evaluate(ids => ids.map(id => ({
+    id, markers: document.querySelector(`[data-bpmn-id="${id}"]`).querySelectorAll('.symbol').length
+  })), ids), authored);
+});
+
