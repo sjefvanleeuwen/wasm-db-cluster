@@ -336,6 +336,17 @@ static void check_property_shape(Host& host,const J& shape,const J& classes,cons
    if(!left||!right||left.kind!=expected||right.kind!=expected||typed_values::compare(left,right)>=0)
     throw Reject{invalid_graph};
   }
+  if(shape.contains("lessThanOrEqualsProperty")&&has_property_value){
+   const& other_descriptor=native_ontology_validation::property_descriptor(
+    classes,class_id,shape.at("lessThanOrEqualsProperty").get<std::string>());
+   const auto other_field=other_descriptor.at("field").get<std::string>();
+   if(!row.value.contains(other_field)||row.value.at(other_field).is_null())throw Reject{invalid_graph};
+   const auto left=typed_values::scalar(row.value.at(field));
+   const auto right=typed_values::scalar(row.value.at(other_field));
+   const auto expected=shape.at("propertyType")=="decimal"?typed_values::Kind::decimal:typed_values::Kind::bigint;
+   if(!left||!right||left.kind!=expected||right.kind!=expected||typed_values::compare(left,right)>0)
+    throw Reject{invalid_graph};
+  }
   if(!has_property_value){
    if(shape.contains("hasValue"))throw Reject{invalid_graph};
    continue;
