@@ -875,6 +875,35 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
                              'tasks': tasks}}
     candidate(migration_decision_package('v1'), 'migration-decision-v1', deploy_status=200)
     candidate(migration_decision_package('v2'), 'migration-decision-v2', deploy_status=200)
+
+    # A target that changes the mapped Eligibility task's decision contract is
+    # published, but a live v1 case must fail closed at preview and stay pinned.
+    changed_contract_v3 = migration_decision_package('v2')
+    changed_contract_v3['graph']['version'] = 'v3'
+    changed_contract_v3['bindings']['tasks'][0]['operation']['rules'][1]['result'] = 'approve'
+    candidate(changed_contract_v3, 'migration-decision-contract-v3', deploy_status=200)
+    contract_case = {'tenant': 'A', 'definition': 'MigrationDecision', 'version': 'v1',
+                     'instance': 'migration-contract-case'}
+    request({'op': 'workflowStart', **contract_case, 'at': 390,
+             'ik': 'migration-contract-start'})
+    request({'op': 'workflowSignal', **contract_case, 'at': 391, 'event': 'enter',
+             'expected': 1, 'ik': 'migration-contract-enter'})
+    contract_state_before = request({'op': 'workflowState', 'tenant': 'A',
+                                     'instance': contract_case['instance']})['state']
+    assert contract_state_before['version'] == 'v1' and contract_state_before['state'] == 'Eligibility', contract_state_before
+    contract_preview = request({
+        'op': 'workflowMigrationPreview', 'tenant': 'A', 'instance': contract_case['instance'],
+        'definition': 'MigrationDecision', 'fromVersion': 'v1', 'toVersion': 'v3',
+        'expectedInstanceRevision': contract_state_before['instanceRevision'],
+        'expectedDataRevision': contract_state_before['dataRevision'],
+        'steps': {'Eligibility': 'Eligibility', 'Followup': 'FollowupV2',
+                  'Done': 'Done', 'Rejected': 'Rejected'}
+    })
+    assert contract_preview == {'kind': 'workflow-migration-preview', 'ready': False,
+                                'code': 'incompatible-workflow-binding'}, contract_preview
+    contract_state_after = request({'op': 'workflowState', 'tenant': 'A',
+                                    'instance': contract_case['instance']})['state']
+    assert contract_state_after == contract_state_before, (contract_state_before, contract_state_after)
     migration_order = {'op': 'secWrite', 'ik': 'migration-order-high',
         'changes': [{'op': 'set', 'table': order_binding['relation'], 'key': 'migration-order',
                      'from': 400, 'value': {'tenant': 'A', risk_field: 'high'}}]}
