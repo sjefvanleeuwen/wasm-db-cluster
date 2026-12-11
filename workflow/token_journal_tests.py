@@ -442,15 +442,13 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
                 if item['engine'] == 'impact-stale')['status'] == 'stale'
     empty_details = {'dependencies': [], 'definitions': [], 'cases': []}
     empty_digest = hashlib.sha256(json.dumps(empty_details, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
-    scope_mismatch = {'op': 'workflowEngineCheckpoint', 'tenant': 'A', 'engine': 'impact-fresh',
-                      'catalog': 'wrong-catalog', 'sequence': 4, 'checkpointTime': 290,
-                      'sourceRevision': 'scope-mismatch', 'dependenciesComplete': True,
-                      'definitionsComplete': True, 'casesComplete': True, 'dependencyCount': 0,
-                      'definitionCount': 0, 'caseCount': 0, 'details': empty_details, 'detailDigest': empty_digest,
-                      'ik': 'impact-engine-checkpoint-scope-mismatch'}
+    scope_mismatch = {'op': 'workflowEngineDetailPart', 'tenant': 'A', 'engine': 'impact-fresh',
+                      'catalog': 'wrong-catalog', 'sequence': 4, 'partIndex': 0,
+                      'partCount': 1, 'detailDigest': empty_digest, 'partData': '{}',
+                      'ik': 'impact-engine-detail-scope-mismatch'}
     request(scope_mismatch, 403, engine_feed)
     request({**scope_mismatch, 'catalog': 'impact-procurement',
-             'ik': 'impact-engine-checkpoint-wrong-subject'}, 403)
+             'ik': 'impact-engine-detail-wrong-subject'}, 403)
     submit('secPolicy', actor='root', key='impact-mask-external-case-steps', value={
         'effect': 'deny', 'action': 'history', 'subject': 'alice',
         'table': 'WorkflowCase', 'columns': ['activeSteps']})
