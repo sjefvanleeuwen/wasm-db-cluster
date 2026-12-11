@@ -926,8 +926,7 @@ def check_event_pick(mapper, fixture, work, existing_bindings):
     timer_only = timer_only.replace('<bpmn:task id="expired"/>',
                                     '<bpmn:task id="expiredFast"/>\n    <bpmn:task id="expired"/>')
     timer_only = timer_only.replace('    <bpmn:sequenceFlow id="finishToEnd" sourceRef="complete" targetRef="mergeNotice"/>\n', '')
-    timer_only = timer_only.replace('  </bpmn:process>', '''    <bpmn:sequenceFlow id="fastExpired" sourceRef="noticeDeadlineFast" targetRef="expiredFast"/>
-    <bpmn:sequenceFlow id="expireFastMerge" sourceRef="expiredFast" targetRef="mergeNotice"/>
+    timer_only = timer_only.replace('  </bpmn:process>', '''    <bpmn:sequenceFlow id="expireFastMerge" sourceRef="expiredFast" targetRef="mergeNotice"/>
   </bpmn:process>''')
     complete_start = timer_only.index('    <bpmn:sendTask id="complete"')
     complete_end = timer_only.index('    </bpmn:sendTask>', complete_start) + len('    </bpmn:sendTask>')
