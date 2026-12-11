@@ -46,6 +46,7 @@ test('operation choices are limited to complete visible rows for the exact adopt
   assert.deepEqual(choices[0].value, pinWorkflowOperation(operationV1));
   assert.equal(choices[0].type, 'string');
   assert.match(choices[0].label, /supplier-risk@v1/);
+  assert.equal(listRegisteredOperationChoices([operationV1], ontologyV1, { type: 'decimal' }).length, 0);
 });
 
 test('draft diagnostics reject missing, stale, and cross-publication operation selections', () => {
@@ -54,9 +55,10 @@ test('draft diagnostics reject missing, stale, and cross-publication operation s
     { task: 'Review', input: 'risk', sourceOperation: pinned },
     { task: 'Review', input: 'unknown', sourceOperation: { operation: 'missing', version: 'v1' } },
     { task: 'Review', input: 'stale', sourceOperation: { ...pinned, registryRevision: 39 } },
+    { task: 'Review', input: 'wrong-type', type: 'decimal', sourceOperation: pinned },
   ];
   const diagnostics = diagnoseOperationBindings(bindings, [operationV1], ontologyV1);
-  assert.deepEqual(diagnostics.map(item => item.code), ['operation-unavailable', 'operation-pin-mismatch']);
+  assert.deepEqual(diagnostics.map(item => item.code), ['operation-unavailable', 'operation-pin-mismatch', 'binding-type-mismatch']);
   assert.equal(diagnoseOperationBindings(bindings, [operationV1], {
     ...ontologyV1, schemaRevision: 33,
   })[0].code, 'ontology-pin-mismatch');
