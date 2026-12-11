@@ -425,6 +425,28 @@ void map_port(xmlNode* association, const Process& process, Node& node,
  mapped.emplace(port,canonical);
 }
 
+void parse_standard_loop(xmlNode* child, Node& node, const std::string& language) {
+ const auto before = attr(child,"testBefore");
+ if (!before.empty() && before != "true" && before != "1" && before != "false" && before != "0")
+  reject(child,"testBefore must be a Boolean");
+ node.loop_test_before = before == "true" || before == "1";
+ const auto maximum = attr(child,"loopMaximum");
+ if (!maximum.empty()) {
+  std::uint64_t parsed = 0;
+  const auto converted = std::from_chars(maximum.data(),maximum.data()+maximum.size(),parsed);
+  if (converted.ec != std::errc{} || converted.ptr != maximum.data()+maximum.size() ||
+      parsed > max_loop_iterations)
+   reject(child,"loopMaximum must be an integer from 0 through 1000000 in this execution profile");
+  node.loop_maximum = parsed;
+ }
+ const auto loop_children = elements(child);
+ if (loop_children.size() > 1 || (!loop_children.empty() && !is(loop_children.front(),"loopCondition")))
+  reject(child,"standardLoopCharacteristics supports at most one loopCondition expression");
+ if (!loop_children.empty()) node.loop_condition = expression(loop_children.front(),language);
+ if (node.loop_condition.empty())
+  reject(child,"an executable standard loop requires a loopCondition expression");
+}
+
 void node_details(xmlNode* element, const Process& process, Node& node, const std::string& language) {
  const bool catches = node.kind == Kind::catch_event || node.kind == Kind::boundary;
  for (const auto* flag : {"isForCompensation","instantiate","parallelMultiple"}) {
@@ -440,9 +462,16 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
  if (!attr(element,"operationRef").empty())
   reject(element,"bound services require an operation runtime");
  if (node.kind == Kind::subprocess) {
-  for (auto* child : elements(element))
-   if (is(child,"standardLoopCharacteristics") || is(child,"multiInstanceLoopCharacteristics"))
-    reject(child,"loop characteristics on Sub-Processes are outside this execution profile");
+  bool has_loop = false;
+  for (auto* child : elements(element)) {
+   if (is(child,"standardLoopCharacteristics")) {
+    if (has_loop) reject(child,"only one standard loop on an ordinary Sub-Process is supported");
+    has_loop = true;
+    parse_standard_loop(child,node,language);
+   } else if (is(child,"multiInstanceLoopCharacteristics")) {
+    reject(child,"multi-instance characteristics on Sub-Processes are outside this execution profile");
+   }
+  }
   const auto event = attr(element,"triggeredByEvent");
   if (!event.empty() && event != "false" && event != "0")
    reject(element,"event subprocesses require a separate execution profile");
@@ -494,25 +523,7 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
    if (has_loop || has_multi_instance || node.kind != Kind::work)
     reject(child,"the execution profile supports one standard loop on user, manual, or service tasks");
    has_loop = true;
-   const auto before = attr(child,"testBefore");
-   if (!before.empty() && before != "true" && before != "1" && before != "false" && before != "0")
-    reject(child,"testBefore must be a Boolean");
-   node.loop_test_before = before == "true" || before == "1";
-   const auto maximum = attr(child,"loopMaximum");
-   if (!maximum.empty()) {
-    std::uint64_t parsed = 0;
-    const auto converted = std::from_chars(maximum.data(),maximum.data()+maximum.size(),parsed);
-    if (converted.ec != std::errc{} || converted.ptr != maximum.data()+maximum.size() ||
-        parsed > max_loop_iterations)
-     reject(child,"loopMaximum must be an integer from 0 through 1000000 in this execution profile");
-    node.loop_maximum = parsed;
-   }
-   const auto loop_children = elements(child);
-   if (loop_children.size() > 1 || (!loop_children.empty() && !is(loop_children.front(),"loopCondition")))
-    reject(child,"standardLoopCharacteristics supports at most one loopCondition expression");
-   if (!loop_children.empty()) node.loop_condition = expression(loop_children.front(),language);
-   if (node.loop_condition.empty())
-    reject(child,"an executable standard loop requires a loopCondition expression");
+   parse_standard_loop(child,node,language);
    continue;
   }
   if (is(child,"multiInstanceLoopCharacteristics")) {
