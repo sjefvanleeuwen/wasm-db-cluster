@@ -943,6 +943,76 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    if(typedLeRejected.outcome!=='rejected: ontology graph constraint'||
       client(c,{op:'query',at:25,plan:{op:'scan',table:typedLeTable,key:'typed-le-greater-write'}}).rows.length)
     throw Error('Chromium sh:lessThanOrEquals must atomically reject a greater wide integer');
+   const patternModel=iri('typed-pattern-model'),patternShapes=iri('typed-pattern-shapes');
+   const patternTerms=[
+    [iri('typed-pattern-order'),type,'<'+owl+'Class>',patternModel],
+    [iri('typed-pattern-code'),type,'<'+owl+'DatatypeProperty>',patternModel],
+    [iri('typed-pattern-code'),'<'+rdfs+'domain>',iri('typed-pattern-order'),patternModel],
+    [iri('typed-pattern-code'),'<'+rdfs+'range>','<'+xs+'string>',patternModel],
+    [iri('typed-pattern-symbol'),type,'<'+owl+'DatatypeProperty>',patternModel],
+    [iri('typed-pattern-symbol'),'<'+rdfs+'domain>',iri('typed-pattern-order'),patternModel],
+    [iri('typed-pattern-symbol'),'<'+rdfs+'range>','<'+xs+'string>',patternModel],
+    [iri('typed-pattern-shape'),type,'<'+sh+'NodeShape>',patternShapes],
+    [iri('typed-pattern-shape'),'<'+sh+'targetClass>',iri('typed-pattern-order'),patternShapes],
+    [iri('typed-pattern-shape'),'<'+sh+'property>','_:typed-pattern-code-shape',patternShapes],
+    [iri('typed-pattern-shape'),'<'+sh+'property>','_:typed-pattern-symbol-shape',patternShapes],
+    ['_:typed-pattern-code-shape',type,'<'+sh+'PropertyShape>',patternShapes],
+    ['_:typed-pattern-code-shape','<'+sh+'path>',iri('typed-pattern-code'),patternShapes],
+    ['_:typed-pattern-code-shape','<'+sh+'pattern>','"^[A-Z]+-[0-9]+$"^^<'+xs+'string>',patternShapes],
+    ['_:typed-pattern-symbol-shape',type,'<'+sh+'PropertyShape>',patternShapes],
+    ['_:typed-pattern-symbol-shape','<'+sh+'path>',iri('typed-pattern-symbol'),patternShapes],
+    ['_:typed-pattern-symbol-shape','<'+sh+'pattern>','"^.$"^^<'+xs+'string>',patternShapes]
+   ].map(line=>line.join(' ')+' .').join('\n');
+   const patternScope={tenant:'A',catalog:'browser-string-pattern',version:'v1'};
+   const nestedPattern=stageTypedShape('pattern-nested-class','browser-pattern-nested',
+    patternTerms.replace('^[A-Z]+-[0-9]+$',()=> '^[a-z-[aeiou]]+$'));
+   if(nestedPattern.supported)throw Error('Chromium SHACL nested character classes must be rejected');
+   const patternPreview=stageTypedShape('typed-pattern','browser-string-pattern',patternTerms);
+   if(!patternPreview.supported||
+      patternPreview.shapes.find(shape=>shape.property==='typed-pattern-code')?.pattern!=='^[A-Z]+-[0-9]+$'||
+      patternPreview.shapes.find(shape=>shape.property==='typed-pattern-symbol')?.pattern!=='^.$')
+    throw Error('Chromium bounded SHACL string pattern compile response: '+JSON.stringify(patternPreview));
+   const patternDraft={tenant:'A',draft:'typed-pattern'};
+   for(const op of ['ontologyValidate','ontologyReview','ontologyPublish'])write(op,patternDraft);
+   const patternSchemaDraft={tenant:'A',draft:'typed-pattern-schema'};
+   write('ontologySchemaDraft',{...patternScope,...patternSchemaDraft,parts:0});
+   const patternPlan=client(c,{op:'ontologySchemaPreview',...patternSchemaDraft});
+   const patternAdoption=write('ontologySchemaApply',{...patternSchemaDraft,base:patternPlan.base});
+   const patternClass=patternPlan.classes['typed-pattern-order'];
+   const patternTable=patternClass.relation;
+   const patternReport=(revision,at=5)=>client(c,{op:'ontologyValidateSnapshot',...patternScope,revision,at,facts:'asserted'});
+   const patternSeed=write('ontologyGraphWrite',{...patternScope,schemaRevision:patternAdoption.schemaRevision,
+    dataRevision:patternAdoption.schemaRevision,from:0,to:20,edits:[
+     ['create','typed-pattern-order','pattern-valid',{'typed-pattern-code':'AB-12','typed-pattern-symbol':'🙂'}]
+    ]});
+   if(!patternReport(patternSeed.revision).conforms)
+    throw Error('Chromium SHACL pattern should accept a matching snapshot value');
+   const patternDotGraph={...patternScope,schemaRevision:patternAdoption.schemaRevision,
+    dataRevision:patternSeed.revision,from:10,to:20};
+   for(const lineBreak of ['\n','\r']){
+    const dotRejected=write('ontologyGraphWrite',{...patternDotGraph,edits:[
+     ['correct','typed-pattern-order','pattern-valid',{'typed-pattern-code':'AB-12','typed-pattern-symbol':lineBreak}]
+    ]},409);
+    if(dotRejected.outcome!=='rejected: ontology graph constraint'||
+       !patternReport(dotRejected.revision,15).conforms)
+     throw Error('Chromium SHACL dot must reject LF and CR atomically');
+   }
+   const patternRejected=write('ontologyGraphWrite',{...patternScope,schemaRevision:patternAdoption.schemaRevision,
+    dataRevision:patternSeed.revision,from:20,to:30,edits:[
+     ['create','typed-pattern-order','pattern-invalid',{'typed-pattern-code':'ab-12','typed-pattern-symbol':'🙂'}]
+    ]},409);
+   if(patternRejected.outcome!=='rejected: ontology graph constraint'||
+      !patternReport(patternRejected.revision,25).conforms||
+      client(c,{op:'query',at:25,plan:{op:'scan',table:patternTable,key:'pattern-invalid'}}).rows.length)
+    throw Error('Chromium SHACL pattern atomic graph-write rejection failed');
+   const patternCorrected=write('ontologyGraphWrite',{...patternScope,schemaRevision:patternAdoption.schemaRevision,
+    dataRevision:patternSeed.revision,from:20,to:30,edits:[
+     ['create','typed-pattern-order','pattern-corrected',{'typed-pattern-code':'CD-34','typed-pattern-symbol':'🙂'}]
+    ]});
+   if(!patternReport(patternCorrected.revision,25).conforms||
+      patternReport(patternCorrected.revision,5).conforms!==patternReport(patternSeed.revision,5).conforms)
+    throw Error('Chromium SHACL pattern temporal snapshot behavior failed');
+   console.log('PASS: Chromium bounded SHACL string pattern compilation, snapshots and atomic graph writes');
    const equalsModel=iri('equals-model'),equalsShapes=iri('equals-shapes');
    const equalsTerms=[
     [iri('equals-order'),type,'<'+owl+'Class>',equalsModel],

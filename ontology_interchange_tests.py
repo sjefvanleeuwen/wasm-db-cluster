@@ -252,6 +252,7 @@ def verify_interchange(api, token, leader, until, call, start, stop):
     verify_datatype_equals(request, write, draft, publish)
     verify_datatype_less_than(request, write, draft, publish)
     verify_string_lengths(request, write, draft, publish)
+    verify_string_patterns(request, write, draft, publish)
     verify_in_constraint(request, write, draft, publish)
 
 
@@ -513,6 +514,13 @@ def verify_subject_targets(request, write, draft, publish):
     graph = {**scope, "schemaRevision": adoption, "dataRevision": reverse, "from": 12, "to": 14,
              "source": "urn:approval:atomic"}
     activate = ["connect", "needs-review", "new-review", "ordinary", "review"]
+    for line_break in ("\n", "\r"):
+        dot_rejected = write("ontologyGraphWrite", 409, **graph,
+                             edits=[["correct", "order", "pattern-order-1",
+                                     {"note": "AB-12", "symbol": line_break}]])
+        assert dot_rejected["outcome"] == "rejected: ontology graph constraint"
+        assert report(dot_rejected["revision"], 15)["conforms"]
+
     rejected = write("ontologyGraphWrite", 409, **graph, edits=[activate])
     assert rejected["outcome"] == "rejected: ontology graph constraint"
     assert report(rejected["revision"], 13)["checked"] == 1
@@ -1688,7 +1696,8 @@ def verify_numeric_bounds(request, write, draft, publish):
 
 
 def string_length_fixture(*, shapes=True, minimum="2", maximum="4", min_type=XSD + "integer",
-                          max_type=XSD + "integer", property_range=XSD + "string", pattern=False):
+                          max_type=XSD + "integer", property_range=XSD + "string", pattern=None,
+                          pattern_flags=None, pattern_language=False):
     model = {"@id": MODEL, "@graph": [
         {"@id": BASE + "order", "@type": [OWL + "Class"]},
         {"@id": BASE + "note", "@type": [OWL + "DatatypeProperty"],
@@ -1698,8 +1707,11 @@ def string_length_fixture(*, shapes=True, minimum="2", maximum="4", min_type=XSD
         return [model]
     shape = {"@id": "_:note-length", "@type": [SH + "PropertyShape"], SH + "path": [ref(BASE + "note")],
              SH + "minLength": [literal(minimum, min_type)], SH + "maxLength": [literal(maximum, max_type)]}
-    if pattern:
-        shape[SH + "pattern"] = [literal(".+")]
+    if pattern is not None:
+        shape[SH + "pattern"] = [({"@value": pattern, "@language": "en"} if pattern_language
+                                  else literal(pattern, XSD + "string"))]
+    if pattern_flags is not None:
+        shape[SH + "flags"] = [literal(pattern_flags, XSD + "string")]
     return [model, {"@id": SHAPES, "@graph": [
         {"@id": BASE + "order-shape", "@type": [SH + "NodeShape"],
          SH + "targetClass": [ref(BASE + "order")], SH + "property": [ref("_:note-length")]}, shape,
@@ -1982,7 +1994,11 @@ def verify_string_lengths(request, write, draft, publish):
         ("string-length-too-large", string_length_fixture(maximum="4097"), "from 0 through 4096"),
         ("string-length-wrong-datatype", string_length_fixture(min_type=XSD + "decimal"), "xsd:integer"),
         ("string-length-wrong-range", string_length_fixture(property_range=XSD + "decimal"), "string length bounds"),
-        ("string-length-unsupported-pattern", string_length_fixture(pattern=True), SH + "pattern"),
+        ("string-length-unsupported-pattern", string_length_fixture(pattern="(abc)"), "groups"),
+        ("string-length-unsupported-flags", string_length_fixture(pattern="A", pattern_flags="i"), "sh:flags"),
+        ("string-length-language-pattern", string_length_fixture(pattern="A", pattern_language=True),
+         "without a language tag"),
+        ("string-length-oversized-pattern", string_length_fixture(pattern="A" * 129), "128 UTF-8 bytes"),
     ]
     for name, document, diagnostic in invalid_cases:
         preview = draft(name, "unused", document, catalog=scope["catalog"])
@@ -2053,6 +2069,134 @@ def verify_string_lengths(request, write, draft, publish):
     assert report(above, 10)["conforms"] and not report(above, 20)["conforms"]
     assert report(valid, 10)["conforms"] and report(valid, 20)["results"][0]["length"] == 1
     print("PASS: SHACL string min/max code-point bounds, RDF roundtrip, pinned temporal snapshots and atomic correction")
+
+
+def verify_string_patterns(request, write, draft, publish):
+    catalog = "string-pattern"
+    scope = {"tenant": "A", "catalog": catalog, "version": "v1"}
+
+    def fixture(*, shapes=True, identifier_pattern="^[A-Z]+-[0-9]+$", symbol_pattern="^.$",
+                flags=None, language=False):
+        model = {"@id": MODEL, "@graph": [
+            {"@id": BASE + "order", "@type": [OWL + "Class"]},
+            {"@id": BASE + "note", "@type": [OWL + "DatatypeProperty"],
+             RDFS + "domain": [ref(BASE + "order")], RDFS + "range": [ref(XSD + "string")]},
+            {"@id": BASE + "symbol", "@type": [OWL + "DatatypeProperty"],
+             RDFS + "domain": [ref(BASE + "order")], RDFS + "range": [ref(XSD + "string")]},
+        ]}
+        if not shapes:
+            return [model]
+        note = {"@id": "_:note-pattern", "@type": [SH + "PropertyShape"],
+                SH + "path": [ref(BASE + "note")],
+                SH + "pattern": [({"@value": identifier_pattern, "@language": "en"} if language
+                                  else literal(identifier_pattern, XSD + "string"))]}
+        if flags is not None:
+            note[SH + "flags"] = [literal(flags, XSD + "string")]
+        symbol = {"@id": "_:symbol-pattern", "@type": [SH + "PropertyShape"],
+                  SH + "path": [ref(BASE + "symbol")],
+                  SH + "pattern": [literal(symbol_pattern, XSD + "string")]}
+        return [model, {"@id": SHAPES, "@graph": [
+            {"@id": BASE + "order-shape", "@type": [SH + "NodeShape"],
+             SH + "targetClass": [ref(BASE + "order")],
+             SH + "property": [ref("_:note-pattern"), ref("_:symbol-pattern")]},
+            note, symbol,
+        ]}]
+
+    def relationship_pattern_fixture():
+        model = {"@id": MODEL, "@graph": [
+            {"@id": BASE + "order", "@type": [OWL + "Class"]},
+            {"@id": BASE + "supplier", "@type": [OWL + "Class"]},
+            {"@id": BASE + "supplied-by", "@type": [OWL + "ObjectProperty"],
+             RDFS + "domain": [ref(BASE + "order")], RDFS + "range": [ref(BASE + "supplier")]},
+        ]}
+        return [model, {"@id": SHAPES, "@graph": [
+            {"@id": BASE + "order-shape", "@type": [SH + "NodeShape"],
+             SH + "targetClass": [ref(BASE + "order")], SH + "property": [ref("_:edge-pattern")]},
+            {"@id": "_:edge-pattern", "@type": [SH + "PropertyShape"],
+             SH + "path": [ref(BASE + "supplied-by")],
+             SH + "pattern": [literal("^x$", XSD + "string")]},
+        ]}]
+
+    invalid_cases = [
+        ("pattern-groups", fixture(identifier_pattern="(AB)"), "groups"),
+        ("pattern-nested-class", fixture(identifier_pattern="^[a-z-[aeiou]]+$"), "Nested character classes"),
+        ("pattern-relationship", relationship_pattern_fixture(), "adopted xsd:string properties"),
+        ("pattern-flags", fixture(flags="i"), "sh:flags"),
+        ("pattern-language", fixture(language=True), "without a language tag"),
+        ("pattern-too-long", fixture(identifier_pattern="A" * 129), "128 UTF-8 bytes"),
+    ]
+    for name, document, diagnostic in invalid_cases:
+        preview = draft(name, "unused", document, catalog=catalog)
+        assert not preview["supported"] and diagnostic in preview["diagnostic"], (name, preview)
+        rejected = write("ontologyValidate", 409, tenant="A", draft=name)
+        assert rejected["outcome"] == "rejected: invalid ontology definition"
+
+    draft("pattern-v1", "v1", fixture(shapes=False), catalog=catalog)
+    publish("pattern-v1")
+    schema_v1_key = {"tenant": "A", "draft": "pattern-schema-v1"}
+    write("ontologySchemaDraft", **{**scope, **schema_v1_key}, parts=0)
+    schema_v1 = request({"op": "ontologySchemaPreview", **schema_v1_key})
+    write("ontologySchemaApply", **schema_v1_key, base=schema_v1["base"])
+    table = schema_v1["classes"]["order"]["relation"]
+    fields_v1 = {prop["id"]: prop["field"] for prop in schema_v1["classes"]["order"]["properties"]}
+    seed = write("secWrite", changes=[{"op": "set", "table": table, "key": "pattern-order-1",
+                                       "from": 0, "to": 30,
+                                       "value": {"tenant": "A", fields_v1["note"]: "bad",
+                                                 fields_v1["symbol"]: "🙂"}}])["revision"]
+
+    preview = draft("pattern-v2", "v2", fixture(), catalog=catalog)
+    assert preview["supported"] and len(preview["shapes"]) == 2, preview
+    shapes = {shape["property"]: shape for shape in preview["shapes"]}
+    assert shapes["note"]["pattern"] == "^[A-Z]+-[0-9]+$"
+    assert shapes["symbol"]["pattern"] == "^.$"
+    publish("pattern-v2")
+    exported = request({"op": "ontologyExport", "tenant": "A", "catalog": catalog,
+                        "version": "v2", "format": "nquads-v1"})["document"]
+    roundtrip = draft("pattern-v2-roundtrip", "v3", exported, "nquads-v1", catalog=catalog)
+    assert roundtrip == preview
+    publish("pattern-v2-roundtrip")
+
+    schema_v2_key = {"tenant": "A", "draft": "pattern-schema-v2"}
+    write("ontologySchemaDraft", **{**scope, **schema_v2_key, "version": "v2"}, parts=0)
+    schema_v2 = request({"op": "ontologySchemaPreview", **schema_v2_key})
+    schema_revision = write("ontologySchemaApply", **schema_v2_key, base=schema_v2["base"])["schemaRevision"]
+    table = schema_v2["classes"]["order"]["relation"]
+    fields = {prop["id"]: prop["field"] for prop in schema_v2["classes"]["order"]["properties"]}
+
+    def report(revision, at):
+        return request({"op": "ontologyValidateSnapshot", **{**scope, "version": "v2"},
+                        "revision": revision, "at": at, "facts": "asserted"})
+
+    old = report(schema_revision, 5)
+    assert not old["conforms"]
+    pattern_issues = [issue for issue in old["results"] if issue["component"] == SH + "PatternConstraintComponent"]
+    assert len(pattern_issues) == 1 and pattern_issues[0]["property"] == "note"
+    assert pattern_issues[0]["pattern"] == "^[A-Z]+-[0-9]+$"
+    assert report(schema_revision, 5)["results"] == old["results"]
+
+    valid = write("secWrite", changes=[{"op": "set", "table": table, "key": "pattern-order-1",
+                                        "from": 10, "to": 20,
+                                        "value": {"tenant": "A", fields["note"]: "AB-12",
+                                                  fields["symbol"]: "🙂"}}])["revision"]
+    assert report(valid, 10)["conforms"] and report(valid, 5)["results"][0]["component"] == SH + "PatternConstraintComponent"
+    assert report(valid, 20)["results"][0]["component"] == SH + "PatternConstraintComponent"
+
+    graph = {"tenant": "A", "catalog": catalog, "version": "v2", "schemaRevision": schema_revision,
+             "dataRevision": valid, "from": 10, "to": 20}
+    rejected = write("ontologyGraphWrite", 409, **graph,
+                     edits=[["correct", "order", "pattern-order-1",
+                             {"note": "ab-12", "symbol": "🙂"}]])
+    assert rejected["outcome"] == "rejected: ontology graph constraint"
+    assert report(rejected["revision"], 15)["conforms"]
+
+    corrected = write("ontologyGraphWrite", **graph,
+                      edits=[["correct", "order", "pattern-order-1",
+                              {"note": "CD-34", "symbol": "🙂"}]])["revision"]
+    assert report(corrected, 15)["conforms"]
+    assert report(corrected, 5)["results"][0]["component"] == SH + "PatternConstraintComponent"
+    assert report(corrected, 20)["results"][0]["component"] == SH + "PatternConstraintComponent"
+    assert report(valid, 15)["conforms"] and report(schema_revision, 15)["results"][0]["component"] == SH + "PatternConstraintComponent"
+    print("PASS: bounded SHACL string patterns, Unicode code points, RDF roundtrip, temporal snapshots and atomic graph writes")
 
 
 def in_constraint_fixture(values=None, *, literal_value=False, blank_value=False, cycle=False, extra_graph=False):

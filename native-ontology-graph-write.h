@@ -363,6 +363,9 @@ static void check_property_shape(Host& host,const J& shape,const J& classes,cons
    const auto length=native_ontology_interchange::string_codepoints(row.value.at(field).get_ref<const std::string&>());
    if(shape.contains("minLength")&&length<shape.at("minLength").get<std::size_t>())throw Reject{invalid_graph};
    if(shape.contains("maxLength")&&length>shape.at("maxLength").get<std::size_t>())throw Reject{invalid_graph};
+   if(shape.contains("pattern")&&!native_ontology_interchange::string_pattern_matches(
+        shape.at("pattern").get_ref<const std::string&>(),row.value.at(field).get_ref<const std::string&>()))
+    throw Reject{invalid_graph};
    continue;
   }
   const auto scalar=typed_values::scalar(row.value.at(field));
