@@ -774,6 +774,51 @@ def check_intermediate_error_throw(mapper, fixture, work):
     return source, artifact
 
 
+
+def check_typed_intermediate_error_throw(mapper, untyped_source, fixture, work):
+    directory = work / 'typed-intermediate-error-throw'
+    directory.mkdir()
+    shutil.copyfile(fixture / 'contract.wsdl', directory / 'contract.wsdl')
+    model = untyped_source.read_text(encoding='utf-8')
+    model = model.replace(f'errorCode="{ERROR_END}"',
+                          f'errorCode="{ERROR_END}" structureRef="tns:PayloadItem"')
+    event = '<bpmn:errorEventDefinition id="raisedError" errorRef="tns:rejection"/>'
+    association = ('<bpmn:dataInputAssociation><bpmn:sourceRef>localPayload</bpmn:sourceRef>'
+                   '<bpmn:targetRef>faultPayload</bpmn:targetRef></bpmn:dataInputAssociation>')
+    input_port = ('<bpmn:dataInput id="faultPayload" itemSubjectRef="tns:PayloadItem"/>'
+                  + association
+                  + '<bpmn:inputSet><bpmn:dataInputRefs>faultPayload</bpmn:dataInputRefs></bpmn:inputSet>')
+    model = model.replace(event, input_port + event)
+    source = directory / 'intake.bpmn'
+    source.write_text(model, encoding='utf-8')
+    mapped = convert(mapper, source)
+    assert convert(mapper, source) == mapped
+    process = ET.fromstring(mapped)
+    sequence = process.find(BPEL + 'sequence')
+    initialized = sequence.find(f'{BPEL}assign/{BPEL}copy/{BPEL}to').get('variable')
+    activity = process.find(f'.//{BPEL}throw[@name="raiseFault"]')
+    assert activity is not None
+    assert expand_qname(mapped, activity.get('faultName')) == (PROCESS, ERROR_END)
+    assert activity.get('faultVariable') == initialized == 'ReceivedPayload'
+    variable = process.find(f'{BPEL}variables/{BPEL}variable[@name="{initialized}"]')
+    assert expand_qname(mapped, variable.get('element')) == (CONTRACT, 'Order') and not list(activity)
+
+    reject_models(mapper, directory, [
+        (model.replace(association, ''), 'Expected one dataInputAssociation'),
+        (model.replace('structureRef="tns:PayloadItem"', 'structureRef="tns:missing"'),
+         'Unresolved itemDefinition'),
+        (model.replace('<bpmn:targetRef>faultPayload</bpmn:targetRef>',
+                       '<bpmn:targetRef>received</bpmn:targetRef>'),
+         'Data association must name the fault input'),
+        (model.replace(association, association.replace('localPayload', 'missingPayload')),
+         'Unresolved fault data object'),
+    ])
+    artifact = directory / 'intake.bpel'
+    artifact.write_bytes(mapped)
+    print('PASS: typed Error Intermediate Throw maps a whole XML payload to a qualified BPEL fault')
+    return source, artifact
+
+
 def check_typed_error_end(mapper, untyped_source, fixture, work):
     directory = work / 'typed-error-end'
     directory.mkdir()
@@ -842,7 +887,7 @@ def check_typed_error_end(mapper, untyped_source, fixture, work):
     return source, artifact
 
 
-def fault_observer(artifact, work):
+def fault_observer(artifact, work, directory_name='typed-error-observer'):
     """Instrument the mapped artifact to observe the fault variable accepted by a typed catch."""
     mapped = artifact.read_text(encoding='utf-8')
     root = ET.fromstring(mapped)
@@ -858,7 +903,7 @@ def fault_observer(artifact, work):
       </sequence>
     </catch>
   </faultHandlers>''', 1)
-    directory = work / 'typed-error-observer'
+    directory = work / directory_name
     directory.mkdir()
     observed = directory / artifact.name
     observed.write_text(instrumented, encoding='utf-8')
@@ -2252,8 +2297,10 @@ def main():
         throw_source, throw_output = check_intermediate_message_throw(args.mapper, args.fixture, work)
         error_end_source, error_end_output = check_error_end(args.mapper, args.fixture, work)
         error_throw_source, error_throw_output = check_intermediate_error_throw(args.mapper, args.fixture, work)
+        typed_error_throw_source, typed_error_throw_output = check_typed_intermediate_error_throw(args.mapper, error_throw_source, args.fixture, work)
         typed_error_source, typed_error_output = check_typed_error_end(args.mapper, error_end_source, args.fixture, work)
         fault_observer_output = fault_observer(typed_error_output, work) if args.schema or args.ode else None
+        typed_error_throw_observer_output = fault_observer(typed_error_throw_output, work, 'typed-intermediate-error-observer') if args.schema or args.ode else None
         terminate_source, sole_terminate_source, terminate_output = check_terminate_end(args.mapper, args.fixture, work)
         correlated_fixture = args.fixture / 'correlated'
         correlated_output, bindings = check_correlation(args.mapper, correlated_fixture, work)
@@ -2279,6 +2326,7 @@ def main():
             validate_schema(throw_source, args.bpmn_schema)
             validate_schema(error_end_source, args.bpmn_schema)
             validate_schema(error_throw_source, args.bpmn_schema)
+            validate_schema(typed_error_throw_source, args.bpmn_schema)
             validate_schema(typed_error_source, args.bpmn_schema)
             validate_schema(terminate_source, args.bpmn_schema)
             validate_schema(sole_terminate_source, args.bpmn_schema)
@@ -2308,6 +2356,8 @@ def main():
             validate_schema(throw_output, local)
             validate_schema(error_end_output, local)
             validate_schema(error_throw_output, local)
+            validate_schema(typed_error_throw_output, local)
+            validate_schema(typed_error_throw_observer_output, local)
             validate_schema(typed_error_output, local)
             validate_schema(fault_observer_output, local)
             validate_schema(terminate_output, local)
@@ -2330,6 +2380,7 @@ def main():
         if args.wsdl_schema:
             assert sha256(args.wsdl_schema.read_bytes()).hexdigest() == WSDL_SCHEMA_SHA256
             validate_schema(typed_error_source.with_name('contract.wsdl'), args.wsdl_schema)
+            validate_schema(typed_error_throw_source.with_name('contract.wsdl'), args.wsdl_schema)
             validate_schema(multiple_message_source.with_name('contract.wsdl'), args.wsdl_schema)
             validate_schema(multiple_message_bindings, args.wsdl_schema)
             validate_schema(multi_message_timer_source.with_name('contract.wsdl'), args.wsdl_schema)
@@ -2341,6 +2392,9 @@ def main():
             verify_ode(args.ode, args.catalina_home, args.fixture, error_end_output, work / 'terminal-error', [], scenario=verify_error_case)
             verify_ode(args.ode, args.catalina_home, args.fixture, error_throw_output, work / 'intermediate-error-throw', [],
                        scenario=lambda *case: verify_error_case(*case, throw_activity='raiseFault'))
+            verify_ode(args.ode, args.catalina_home, args.fixture, typed_error_throw_observer_output,
+                       work / 'observed-intermediate-error-throw', [],
+                       scenario=lambda *case: verify_error_case(*case, observe_payload=True, throw_activity='raiseFault'))
             verify_ode(args.ode, args.catalina_home, args.fixture, typed_error_output, work / 'typed-terminal-error', [],
                        scenario=verify_error_case)
             verify_ode(args.ode, args.catalina_home, args.fixture, fault_observer_output, work / 'observed-terminal-error', [],
