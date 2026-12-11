@@ -458,8 +458,12 @@ void inclusive(const std::filesystem::path& fixture) {
 }
 
 void event_based(const std::filesystem::path& fixture) {
+ std::ifstream input(fixture,std::ios::binary);
+ check(input.is_open(),"shared message fixture can be read as raw XML");
+ const std::string source((std::istreambuf_iterator<char>(input)),std::istreambuf_iterator<char>());
+ const auto program=Program::load(fixture,"v1");
  for (const auto first : {0,1}) {
-  auto process = Execution::load(fixture,"v1");
+  auto process = Execution(program);
   const auto armed = process.start();
   check(armed.status==Status::waiting && armed.tokens.empty() && armed.work.size()==2 &&
         armed.work[0].trigger=="readySignal" && armed.work[1].trigger=="cancelRequest" &&
@@ -469,14 +473,34 @@ void event_based(const std::filesystem::path& fixture) {
   rejects([&] { process.complete(winner.activation); });
   rejects([&] { process.trigger(winner.activation,withdrawn.trigger); });
   check(process.snapshot().work.size()==2,"an unrelated trigger does not resolve the race");
-  const auto done = process.trigger(winner.activation,winner.trigger);
+  auto restored=Execution::restore(program,process.checkpoint());
+  const auto done = restored.trigger(winner.activation,winner.trigger);
   check(done.status==Status::completed && done.tokens.empty() && done.work.empty() &&
         event(done,"activity.catch",winner.element) && event(done,"activity.end",winner.element) &&
         event(done,"activity.discard",withdrawn.element) && !event(done,"activity.end",withdrawn.element) &&
         event(done,"flow.take",first==0 ? "fulfil" : "cancelWork") &&
-        !event(done,"flow.take",first==0 ? "cancelWork" : "fulfil"),"only the first event continues");
-  rejects([&] { process.trigger(withdrawn.activation,withdrawn.trigger); });
+        !event(done,"flow.take",first==0 ? "cancelWork" : "fulfil"),
+        "signal or restored shared Message Catch wins exclusively");
+  rejects([&] { restored.trigger(withdrawn.activation,withdrawn.trigger); });
  }
+
+ auto invalid=source;
+ const auto reference=invalid.find("<bpmn:eventDefinitionRef>MessageDefinition_Cancel</bpmn:eventDefinitionRef>");
+ check(reference!=std::string::npos,"shared Message Event Definition reference is present");
+ invalid.replace(reference,std::string("<bpmn:eventDefinitionRef>MessageDefinition_Cancel</bpmn:eventDefinitionRef>").size(),
+                 "<bpmn:eventDefinitionRef>MissingMessageDefinition</bpmn:eventDefinitionRef>");
+ rejects([&] { Program::compile(invalid,"missing-shared-message"); });
+ invalid=source;
+ const auto declaration=invalid.find("<bpmn:messageEventDefinition id=\"MessageDefinition_Cancel\" messageRef=\"event:cancelRequest\" />");
+ check(declaration!=std::string::npos,"shared Message Event Definition declaration is present");
+ invalid.replace(declaration,std::string("<bpmn:messageEventDefinition id=\"MessageDefinition_Cancel\" messageRef=\"event:cancelRequest\" />").size(),
+                 "<bpmn:signalEventDefinition id=\"MessageDefinition_Cancel\" signalRef=\"event:cancelRequest\" />");
+ rejects([&] { Program::compile(invalid,"wrong-shared-message-type"); });
+ invalid=source;
+ const auto close=invalid.find("</bpmn:definitions>");
+ check(close!=std::string::npos,"definitions close tag is present");
+ invalid.insert(close,"  <bpmn:messageEventDefinition id=\"MessageDefinition_Cancel\" messageRef=\"event:cancelRequest\" />\n");
+ rejects([&] { Program::compile(invalid,"duplicate-shared-message"); });
 }
 
 void complex(const std::filesystem::path& fixture) {
