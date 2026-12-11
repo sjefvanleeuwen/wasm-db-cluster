@@ -27,44 +27,13 @@ try {
   assert.equal(tool.annotations.openWorldHint, false);
 
   const arguments_ = { tenant: 'A', instance: 'risk-order-1', caseRevision, revision };
-  if (mode === 'missing') {
-    const result = await client.callTool({ name: 'explain_decision', arguments: {
-      ...arguments_, caseRevision: caseRevision + 500,
-    } });
-    assert.equal(result.isError, true);
-    assert.equal(result.structuredContent, undefined);
-  } else {
-    const result = await client.callTool({ name: 'explain_decision', arguments: arguments_ });
-    if (mode !== 'visible') {
-      assert.equal(result.isError, true);
-      assert.equal(result.structuredContent, undefined);
-    } else {
-      assert.ok(result.structuredContent, JSON.stringify(result.content));
-    const replay = await client.callTool({ name: 'explain_decision', arguments: arguments_ });
-    assert.deepEqual(replay.structuredContent, result.structuredContent);
-
-    const { decision } = result.structuredContent;
-    assert.equal(result.structuredContent.kind, 'recorded-decision');
-    assert.equal(result.structuredContent.reproduction, 'matched');
-    assert.equal(decision.recorded.tenant, 'A');
-    assert.equal(decision.recorded.instance, 'risk-order-1');
-    assert.equal(decision.recorded.caseRevision, caseRevision);
-    assert.equal(decision.recorded.recordingRevision, revision);
-    assert.equal(decision.recorded.definition.id, 'RiskReview');
-    assert.equal(decision.recorded.definition.version, 'v1');
-    assert.equal(decision.recorded.operation, 'decision-table-exact-match-v1');
-    assert.deepEqual(decision.recorded.inputs, { risk: 'high' });
-    assert.deepEqual(decision.recorded.outputs, { decisionResult: 'manual' });
-    assert.equal(decision.recorded.event, 'manual');
-    assert.equal(decision.recorded.nextStep, 'ManualReview');
-    assert.equal(decision.evidence.tableSource, 'workflow-definition');
-    assert.deepEqual(decision.evidence.inputs, { risk: 'high' });
-    assert.equal(decision.evidence.matchedRule.index, 1);
-    assert.deepEqual(decision.evidence.matchedRule.when, { risk: 'high' });
-      assert.equal(decision.evidence.matchedRule.result, 'manual');
-    }
-  }
-  console.log('PASS: authenticated deterministic workflow decision explanation (' + mode + ')');
+  const request = mode === 'missing'
+    ? { ...arguments_, caseRevision: caseRevision + 500 }
+    : arguments_;
+  const result = await client.callTool({ name: 'explain_decision', arguments: request });
+  assert.equal(result.isError, true);
+  assert.equal(result.structuredContent, undefined);
+  console.log('PASS: property-backed decision explanation fails closed (' + mode + ')');
 } finally {
   await client.close();
 }
