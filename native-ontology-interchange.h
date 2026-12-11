@@ -740,6 +740,7 @@ static Model compile(const Dataset& data){
             graph.values(property_shape,iri(shacl,"maxCount")).empty()&&
             graph.values(property_shape,iri(shacl,"hasValue")).empty()&&
             graph.values(property_shape,iri(shacl,"disjoint")).empty()&&
+            graph.values(property_shape,iri(shacl,"equals")).empty()&&
             graph.values(property_shape,iri(shacl,"qualifiedValueShape")).empty()&&
             graph.values(property_shape,iri(shacl,"qualifiedMinCount")).empty()&&
             graph.values(property_shape,iri(shacl,"qualifiedMaxCount")).empty(),
@@ -800,6 +801,15 @@ static Model compile(const Dataset& data){
             "SHACL disjoint path must share the focus class's declared source class");
     shape["disjoint"]=other_id;
    }
+   if(const auto* other=shape_parameter(graph,property_shape,iri(shacl,"equals"),field->graph)){
+    require(!other->literal,"SHACL equals path must be a named IRI");
+    const auto term=term_id(other->object,false);
+    require(relationships.count(term),"SHACL equals path must name a declared relationship");
+    const auto& other_id=relationships.at(term);
+    require(endpoint_types.at(other_id).first==focus_class,
+            "SHACL equals path must share its declared source class");
+    shape["equals"]=other_id;
+   }
    const auto* qualification=shape_parameter(graph,property_shape,iri(shacl,"qualifiedValueShape"),field->graph);
    const auto* qualified_min=shape_parameter(graph,property_shape,iri(shacl,"qualifiedMinCount"),field->graph);
    const auto* qualified_max=shape_parameter(graph,property_shape,iri(shacl,"qualifiedMaxCount"),field->graph);
@@ -821,6 +831,7 @@ static Model compile(const Dataset& data){
    }
    require((shape.contains("valueClass")||shape.contains("minCount")||shape.contains("maxCount")||
             shape.contains("qualifiedClass")||shape.contains("hasValue")||shape.contains("disjoint")||
+            shape.contains("equals")||
             shape.contains("allowedValues")||
             shape.contains("minInclusive")||shape.contains("maxInclusive")||
             shape.contains("minLength")||shape.contains("maxLength"))&&shape.value("minCount",0)<=shape.value("maxCount",64),
