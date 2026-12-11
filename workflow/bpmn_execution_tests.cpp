@@ -189,6 +189,10 @@ void standard_loop_subprocess(const std::filesystem::path& fixture) {
  check(loop!=std::string::npos,"fixture contains standard loop characteristics");
  unsupported.replace(loop,std::string("<bpmn:standardLoopCharacteristics").size(),
                      "<bpmn:multiInstanceLoopCharacteristics");
+ const auto close=unsupported.find("</bpmn:standardLoopCharacteristics>");
+ check(close!=std::string::npos,"fixture contains the standard loop closing element");
+ unsupported.replace(close,std::string("</bpmn:standardLoopCharacteristics>").size(),
+                     "</bpmn:multiInstanceLoopCharacteristics>");
  rejects([&] { Program::compile(unsupported,"subprocess-mi-unsupported"); });
 }
 
