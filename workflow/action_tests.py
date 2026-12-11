@@ -98,9 +98,10 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
 
     # The earlier no-match fixture leaves order-1 at medium from valid time 202.
     # Restore a matching current value before testing governed decisions.
-    reset_source = invoke('secWrite', 'root', ik='action-source-current-reset',
-                          changes=[{'op': 'set', 'table': order_table, 'key': 'order-1', 'from': 203,
-                                    'value': {'tenant': tenant, risk_field: 'high'}}])
+    reset_source = request({'op': 'secWrite', 'ik': 'action-source-current-reset',
+                            'changes': [{'op': 'set', 'table': order_table, 'key': 'order-1', 'from': 203,
+                                         'value': {'tenant': tenant, risk_field: 'high'}}]},
+                           token('alice'))
     assert reset_source['outcome'] == 'applied', reset_source
 
     for instance in ('governed-allow', 'governed-revoked', 'governed-stale',
