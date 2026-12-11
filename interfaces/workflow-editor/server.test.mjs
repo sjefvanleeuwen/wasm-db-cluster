@@ -76,8 +76,10 @@ test('serves same-origin editor assets and proxies only authenticated read/publi
   assert.equal(seen[0].command.op, 'ontologyGet');
   assert.equal(seen[1].authorization, 'Bearer transient-token');
   assert.equal(seen[1].command.op, 'workflowOperations');
-  assert.equal(seen[2].authorization, 'Bearer transient-publish');
-  assert.equal(seen[2].publish, true);
+  assert.equal(seen[2].authorization, 'Bearer transient-token');
+  assert.equal(seen[2].command.op, 'workflowDraftValidate');
+  assert.equal(seen[3].authorization, 'Bearer transient-publish');
+  assert.equal(seen[3].publish, true);
 });
 
 test('rejects non-HTTPS and credential-bearing upstream origins', () => {
