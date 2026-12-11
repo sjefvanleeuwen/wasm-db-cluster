@@ -289,6 +289,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            interfaces/graphql/package-lock.json
+            interfaces/mcp/package-lock.json
       - name: Build and verify core
         id: core
         uses: ./.github/actions/core
