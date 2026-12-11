@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  id="errorEndRootDefinitions" targetNamespace="urn:raftdb:error-end-root">
+  <bpmn:error id="OrderError" errorCode="OrderRejected"/>
+  <bpmn:process id="errorEndRoot" isExecutable="true">
+    <bpmn:startEvent id="start"/>
+    <bpmn:parallelGateway id="fork"/>
+    <bpmn:userTask id="approve"/>
+    <bpmn:userTask id="observe"/>
+    <bpmn:parallelGateway id="join"/>
+    <bpmn:endEvent id="end"/>
+    <bpmn:endEvent id="reject">
+      <bpmn:errorEventDefinition errorRef="OrderError"/>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="entry" sourceRef="start" targetRef="fork"/>
+    <bpmn:sequenceFlow id="approval" sourceRef="fork" targetRef="approve"/>
+    <bpmn:sequenceFlow id="observation" sourceRef="fork" targetRef="observe"/>
+    <bpmn:sequenceFlow id="parkedJoin" sourceRef="fork" targetRef="join"/>
+    <bpmn:sequenceFlow id="rejectFlow" sourceRef="approve" targetRef="reject"/>
+    <bpmn:sequenceFlow id="joined" sourceRef="join" targetRef="end"/>
+    <bpmn:sequenceFlow id="observeJoin" sourceRef="observe" targetRef="join"/>
+  </bpmn:process>
+</bpmn:definitions>
