@@ -568,6 +568,9 @@
       control('choreography-fields').hidden = !choreography.isTask(entry.model);
       if (choreography.isTask(entry.model)) choreographyFields(entry);
       const callChoreography = choreography.isCall(entry.model);
+      control('subprocess-fields').hidden = !authoring.isSubProcess(entry.model);
+      if (authoring.isSubProcess(entry.model))
+        field('subprocess-expanded').checked = ['true', '1'].includes(documentModel.attribute(entry.element, 'isExpanded'));
       control('subchoreography-fields').hidden = !callChoreography && !choreography.isSub(entry.model);
       control('call-choreography-fields').hidden = !callChoreography;
       control('subchoreography-expand').hidden = callChoreography;
@@ -1628,6 +1631,7 @@
     event.preventDefault();
     const entry = entries[selection];
     try {
+      const subprocessExpanded = authoring.isSubProcess(entry.model) ? field('subprocess-expanded').checked : null;
       let label = useLabelBounds.checked ? readBounds('label') : null;
       const pool = entry.model.localName === 'participant' && entry.model.parentElement.localName !== 'globalConversation';
       const call = entry.model.localName === 'callActivity';
@@ -1797,6 +1801,13 @@
       if (pool) {
         authoring.setPool(current, entry.model, field('process').value, entries);
         openDiagram(entry.id);
+      }
+      if (subprocessExpanded !== null && subprocessExpanded !==
+          ['true', '1'].includes(documentModel.attribute(entry.element, 'isExpanded'))) {
+        authoring.setSubProcessExpanded(entry, subprocessExpanded);
+        openDiagram(entry.id);
+        status(`Edited ${current.path}.`);
+        return;
       }
       listElements();
       fit();

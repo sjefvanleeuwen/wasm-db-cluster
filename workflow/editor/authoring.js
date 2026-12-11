@@ -554,6 +554,84 @@ const BpmnEditorAuthoring = (() => {
     plane.setAttribute('bpmnElement', indexId(model));
   }
 
+  function subprocessPlane(document, model) {
+    return document.diagrams.map(diagram => child(diagram, BPMNDI, 'BPMNPlane'))
+      .find(plane => readRef(document, plane, 'bpmnElement') === model);
+  }
+
+  function subprocessDiagrams(document, model, shape) {
+    const rootPlane = shape.parentElement;
+    let nestedPlane = subprocessPlane(document, model);
+    if (!nestedPlane) {
+      const diagram = document.xml.documentElement.appendChild(create(document.xml.documentElement, BPMNDI, 'bpmndi', 'BPMNDiagram'));
+      diagram.setAttribute('id', makeId(document, 'Diagram'));
+      diagram.setAttribute('name', semanticName(model));
+      nestedPlane = diagram.appendChild(create(diagram, BPMNDI, 'bpmndi', 'BPMNPlane'));
+      nestedPlane.setAttribute('id', makeId(document, 'Plane'));
+      nestedPlane.setAttribute('bpmnElement', indexId(model));
+    }
+    return { rootPlane, nestedPlane };
+  }
+
+  function subprocessGeometry(element) {
+    const box = bounds(child(element, DC, 'Bounds'));
+    if (box) return [{ x: box.x, y: box.y }, { x: box.x + box.width, y: box.y + box.height }];
+    return children(element, DI, 'waypoint').map(point => ({ x: Number(attribute(point, 'x')), y: Number(attribute(point, 'y')) }))
+      .filter(point => Number.isFinite(point.x) && Number.isFinite(point.y));
+  }
+
+  function moveSubprocessContents(model, from, to, target) {
+    const drawn = [...from.children].filter(element => element.namespaceURI === BPMNDI &&
+      ['BPMNShape', 'BPMNEdge'].includes(element.localName) &&
+      readRef(target.document, element, 'bpmnElement') !== model &&
+      model.contains(readRef(target.document, element, 'bpmnElement')));
+    if (!drawn.length) return [];
+    const geometries = drawn.map(subprocessGeometry);
+    if (geometries.some(points => points.length < 2))
+      throw new Error('Every subprocess child shape and flow needs valid diagram geometry before changing its layout.');
+    const points = geometries.flat();
+    const minX = Math.min(...points.map(point => point.x));
+    const minY = Math.min(...points.map(point => point.y));
+    const maxX = Math.max(...points.map(point => point.x));
+    const maxY = Math.max(...points.map(point => point.y));
+    const shift = { x: target.offset.x - minX, y: target.offset.y - minY };
+    for (const element of drawn) {
+      for (const geometry of [...element.getElementsByTagNameNS(DC, 'Bounds'), ...children(element, DI, 'waypoint')]) {
+        for (const key of ['x', 'y']) {
+          const value = Number(attribute(geometry, key));
+          if (Number.isFinite(value)) setNumbers(geometry, { [key]: value + shift[key] });
+        }
+      }
+      to.appendChild(element);
+    }
+    return [{ x: target.offset.x, y: target.offset.y },
+      { x: maxX + shift.x, y: maxY + shift.y }];
+  }
+
+  function setSubProcessExpanded(entry, expanded) {
+    if (!entry || !isSubProcess(entry.model) || entry.kind !== 'shape')
+      throw new Error('Select an embedded Sub-Process to change its diagram layout.');
+    const current = ['true', '1'].includes(attribute(entry.element, 'isExpanded'));
+    if (current === expanded) return;
+    const { rootPlane, nestedPlane } = subprocessDiagrams(entry.document, entry.model, entry.element);
+    const outer = bounds(child(entry.element, DC, 'Bounds'));
+    if (!outer) throw new Error('The Sub-Process needs valid diagram bounds before changing its layout.');
+    if (expanded) {
+      const extent = moveSubprocessContents(entry.model, nestedPlane, rootPlane,
+        { document: entry.document, offset: { x: outer.x + 18, y: outer.y + 42 } });
+      const width = extent.length ? Math.max(440, extent[1].x - outer.x + 18) : 440;
+      const height = extent.length ? Math.max(184, extent[1].y - outer.y + 14) : 184;
+      setNumbers(child(entry.element, DC, 'Bounds'), { ...outer, width, height });
+      entry.element.setAttribute('isExpanded', 'true');
+    } else {
+      moveSubprocessContents(entry.model, rootPlane, nestedPlane,
+        { document: entry.document, offset: { x: 42, y: 42 } });
+      setNumbers(child(entry.element, DC, 'Bounds'), { ...outer, width: 140, height: 80 });
+      entry.element.setAttribute('isExpanded', 'false');
+    }
+    changed(entry.document);
+  }
+
   function laneSet(document, parent) {
     const name = local(parent, 'lane') ? 'childLaneSet' : 'laneSet';
     const existing = child(parent, MODEL, name);
@@ -1400,5 +1478,5 @@ const BpmnEditorAuthoring = (() => {
       choreography.applyCall(entry, roster, values, target, { addModel, addDi });
       setCallExpansion(entry, oldTarget, oldReference, target, values, diagramIndex, entries);
     },
-    makeId, isSubProcess, isEventSubProcess, laneChoices, selectedLanes, laneBoundsFor, setLaneMembership };
+    makeId, isSubProcess, isEventSubProcess, setSubProcessExpanded, laneChoices, selectedLanes, laneBoundsFor, setLaneMembership };
 })();

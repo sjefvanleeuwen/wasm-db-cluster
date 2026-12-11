@@ -1655,10 +1655,56 @@ test('exchange nested subprocess diagrams, call targets and text associations', 
   await page.getByRole('button', { name: 'Apply changes' }).click();
   assert.equal(await page.locator('.association.two-way').count(), 1);
   await page.locator('#diagram').selectOption({ label: 'Collapsed subprocess' });
+  await addElement(page, 'startEvent', 'subProcess_2');
   await addElement(page, 'task', 'subProcess_2');
-  assert.equal(await page.locator('[data-bpmn-id="task_1"]').count(), 1);
+  await addElement(page, 'endEvent', 'subProcess_2');
+  await connect(page, 'sequenceFlow', 'startEvent_2', 'task_1');
+  await connect(page, 'sequenceFlow', 'task_1', 'endEvent_2');
+  assert.equal(await page.locator('[data-bpmn-id="task_1"], [data-bpmn-id="startEvent_2"], [data-bpmn-id="endEvent_2"]').count(), 3);
   await page.locator('#diagram').selectOption('0');
   assert.equal(await page.locator('[data-bpmn-id="task_1"]').count(), 0);
+  await page.locator('[data-bpmn-id="subProcess_2"]').press('Enter');
+  await page.locator('[name="subprocess-expanded"]').check();
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  assert.equal(await page.locator('[data-bpmn-id="task_1"]').count(), 1);
+  const expandedXml = await download(page);
+  const expandedIndependent = await page.context().newPage();
+  await expandedIndependent.goto(`${origin}/independent`);
+  const expandedEvidence = await expandedIndependent.evaluate(async xml => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      const { warnings } = await viewer.importXML(xml);
+      const definitions = viewer.getDefinitions();
+      const subprocess = definitions.rootElements[0].flowElements.find(element => element.id === 'subProcess_2');
+      const shape = definitions.diagrams[0].plane.planeElement.find(element => element.bpmnElement === subprocess);
+      return {
+        warnings: warnings.map(warning => warning.message),
+        expanded: shape.isExpanded,
+        dimensions: [shape.bounds.width, shape.bounds.height],
+        parentPlaneChildren: ['startEvent_2', 'task_1', 'endEvent_2'].map(id =>
+          definitions.diagrams[0].plane.planeElement.some(element => element.bpmnElement.id === id)),
+        nestedPlaneChildren: ['startEvent_2', 'task_1', 'endEvent_2'].map(id =>
+          definitions.diagrams[1].plane.planeElement.some(element => element.bpmnElement.id === id)),
+        innerFlows: definitions.diagrams[0].plane.planeElement.filter(element => element.$type === 'bpmndi:BPMNEdge')
+          .map(element => [element.bpmnElement.sourceRef.id, element.bpmnElement.targetRef.id])
+          .filter(([source, target]) => ['startEvent_2', 'task_1', 'endEvent_2'].includes(source) &&
+            ['startEvent_2', 'task_1', 'endEvent_2'].includes(target))
+      };
+    } finally { viewer.destroy(); }
+  }, expandedXml);
+  assert.deepEqual(expandedEvidence.warnings, []);
+  assert.equal(expandedEvidence.expanded, true);
+  assert.ok(expandedEvidence.dimensions[0] >= 440 && expandedEvidence.dimensions[1] >= 184);
+  assert.deepEqual(expandedEvidence.parentPlaneChildren, [true, true, true]);
+  assert.deepEqual(expandedEvidence.nestedPlaneChildren, [false, false, false]);
+  assert.deepEqual(expandedEvidence.innerFlows, [['startEvent_2', 'task_1'], ['task_1', 'endEvent_2']]);
+  await page.locator('[data-bpmn-id="subProcess_2"]').press('Enter');
+  await page.locator('[name="subprocess-expanded"]').uncheck();
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  assert.equal(await page.locator('[data-bpmn-id="task_1"], [data-bpmn-id="startEvent_2"], [data-bpmn-id="endEvent_2"]').count(), 0);
+  await page.locator('#diagram').selectOption('1');
+  assert.equal(await page.locator('[data-bpmn-id="task_1"], [data-bpmn-id="startEvent_2"], [data-bpmn-id="endEvent_2"]').count(), 3);
+  await page.locator('#diagram').selectOption('0');
 
   const xml = await download(page);
   const independent = await page.context().newPage();
@@ -1692,7 +1738,8 @@ test('exchange nested subprocess diagrams, call targets and text associations', 
   assert.deepEqual(evidence.expandedValues, [true, false]);
   assert.equal(evidence.gatewayMarker, true);
   assert.deepEqual(evidence.children, [
-    ['startEvent_1', 'serviceTask_1', 'endEvent_1', 'sequenceFlow_1', 'sequenceFlow_2'], ['task_1']
+    ['startEvent_1', 'serviceTask_1', 'endEvent_1', 'sequenceFlow_1', 'sequenceFlow_2'],
+    ['startEvent_2', 'task_1', 'endEvent_2', 'sequenceFlow_3', 'sequenceFlow_4']
   ]);
   assert.equal(evidence.calledElement, 'Process_1');
   assert.equal(evidence.annotation, 'Verify the order\nKeep the review record');
