@@ -124,6 +124,7 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
     start_decision_case('governed-decision-no-literal')
     start_decision_case('governed-decision-native-literal', literal_decision_version)
     start_decision_case('governed-decision-mcp-literal', literal_decision_version)
+    start_decision_case('governed-decision-mcp-literal-no-operation', literal_decision_version)
 
     # A delegate whose policy masks bindings must never see or submit a signal
     # fallback for a decision-bound task.
@@ -370,6 +371,21 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
         ca, gateway_port = mcp
         node = until(leader)
         fixture = Path(__file__).parent.parent / 'interfaces/mcp/workflow-action-raft-test.mjs'
+        for mode in ('read', 'history'):
+            policy(f'action-source-WorkflowOperation-{mode}', delegate, mode,
+                   'WorkflowOperation', effect='deny')
+        subprocess.run(['node', fixture], check=True, timeout=30, env={
+            **os.environ,
+            'RAFTDB_HTTPS_ORIGIN': f'https://127.0.0.1:{gateway_port + node}',
+            'RAFTDB_HTTPS_CA': str(ca),
+            'RAFTDB_ACTION_PROPOSER': token(proposer),
+            'RAFTDB_ACTION_REVIEWER': token(reviewer),
+            'RAFTDB_ACTION_DELEGATE': token(delegate),
+            'RAFTDB_ACTION_LITERAL_ONLY': '1',
+            'RAFTDB_ACTION_DECISION_LITERAL_INSTANCE': 'governed-decision-mcp-literal-no-operation',
+        })
+        for mode in ('read', 'history'):
+            policy(f'action-source-WorkflowOperation-{mode}', delegate, mode, 'WorkflowOperation')
         subprocess.run(['node', fixture], check=True, timeout=30, env={
             **os.environ,
             'RAFTDB_HTTPS_ORIGIN': f'https://127.0.0.1:{gateway_port + node}',
