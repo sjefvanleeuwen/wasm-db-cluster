@@ -198,8 +198,6 @@ def check_standard_loop(mapper, fixture, work):
     artifact.write_bytes(mapped)
 
     invalid = [
-        (model.replace('testBefore="true"', 'testBefore="false"'),
-         'Post-test standard loops with loopMaximum are not supported by this profile'),
         (model.replace(' loopMaximum="3"', ''), 'loopMaximum'),
         (model.replace('loopMaximum="3"', 'loopMaximum="1001"'), 'loopMaximum'),
         (model.replace('<bpmn:loopCondition xsi:type="bpmn:tFormalExpression" language="http://www.w3.org/1999/XPath">getDataObject(\'Received Payload\') = \'north &amp; west &lt;A17&gt;\'</bpmn:loopCondition>', ''), 'Expected one loopCondition'),
@@ -230,11 +228,14 @@ def check_standard_loop(mapper, fixture, work):
     post_artifact.write_bytes(post_mapped)
     reject_models(mapper, post_directory, [
         (post_model.replace('<bpmn:standardLoopCharacteristics>',
-                            '<bpmn:standardLoopCharacteristics loopMaximum="3">'),
-         'Post-test standard loops with loopMaximum are not supported by this profile'),
+                            '<bpmn:standardLoopCharacteristics loopMaximum="0">'),
+         'A post-test standard loop maximum must be from 1 through 1000'),
         (post_model.replace('<bpmn:standardLoopCharacteristics>',
                             '<bpmn:standardLoopCharacteristics loopMaximum="">'),
-         'Post-test standard loops with loopMaximum are not supported by this profile'),
+         'Expected a non-negative literal loopMaximum no greater than 1000'),
+        (post_model.replace('<bpmn:standardLoopCharacteristics>',
+                            '<bpmn:standardLoopCharacteristics loopMaximum="1001">'),
+         'Expected a non-negative literal loopMaximum no greater than 1000'),
         (post_model.replace('<bpmn:standardLoopCharacteristics>',
                             '<bpmn:standardLoopCharacteristics testBefore="bogus">'),
          'Expected testBefore to be true or false'),
@@ -242,8 +243,35 @@ def check_standard_loop(mapper, fixture, work):
                             '<bpmn:standardLoopCharacteristics testBefore="">'),
          'Expected testBefore to be true or false'),
     ])
-    print('PASS: BPMN post-test standard loop maps to BPEL repeatUntil with an end-tested XPath condition')
-    return source, artifact, post_source, post_artifact
+
+    limited_model = post_model.replace('<bpmn:standardLoopCharacteristics>',
+                                       '<bpmn:standardLoopCharacteristics loopMaximum="2">')
+    limited_directory = work / 'post-test-standard-loop-limited'
+    limited_directory.mkdir()
+    post_source = limited_directory / 'intake.bpmn'
+    post_source.write_text(limited_model, encoding='utf-8')
+    (limited_directory / 'contract.wsdl').write_text(contract, encoding='utf-8')
+    limited_mapped = convert(mapper, post_source)
+    limited_process = ET.fromstring(limited_mapped)
+    limited_repeat = limited_process.find(f'.//{BPEL}repeatUntil')
+    assert limited_repeat is not None
+    assert [child.tag for child in list(limited_repeat)] == [BPEL + 'sequence', BPEL + 'condition']
+    assert limited_repeat.findtext(BPEL + 'condition') == (
+        "not ($ReceivedPayload = 'north & west <A17>') or $finalizeLoopCounter >= 2")
+    assert limited_repeat.find(f'{BPEL}sequence/{BPEL}invoke').get('name') == 'finalize'
+    increments = [node for node in limited_repeat.findall(f'.//{BPEL}assign/{BPEL}copy/{BPEL}from')
+                  if (node.text or '').strip() == '$finalizeLoopCounter + 1']
+    assert len(increments) == 1 and 'expression' not in increments[0].attrib
+    outer_sequences = [sequence for sequence in limited_process.findall(f'.//{BPEL}sequence')
+                       if sequence.find(BPEL + 'repeatUntil') is not None]
+    assert len(outer_sequences) == 1
+    assert [child.tag for child in list(outer_sequences[0])] == [BPEL + 'assign', BPEL + 'repeatUntil']
+    counter = limited_process.find(f'{BPEL}variables/{BPEL}variable[@name="finalizeLoopCounter"]')
+    assert counter is not None and counter.get('type').endswith(':integer')
+    limited_artifact = limited_directory / 'intake.bpel'
+    limited_artifact.write_bytes(limited_mapped)
+    print('PASS: BPMN post-test standard loop maps to a capped BPEL repeatUntil with initialized counter')
+    return source, artifact, post_source, limited_artifact
 
 
 def check_timers(mapper, fixture, work):
@@ -1717,31 +1745,40 @@ def verify_standard_loop_case(endpoint, management, traffic, log):
 
 
 def verify_post_test_loop_case(endpoint, management, traffic, log):
-    payload = 'no loop'
-    body = f'<m:Order xmlns:m="{CONTRACT}">{escape(payload)}</m:Order>'
-    with soap(endpoint, body, 'urn:raftdb:bpel:submit') as accepted:
-        assert accepted.status in (200, 202)
-    expected = ['urn:raftdb:bpel:sendWest', 'urn:raftdb:bpel:sendEast',
-                'urn:raftdb:bpel:sendLoop', 'urn:raftdb:bpel:finish']
-    received = [traffic.get(timeout=15) for _ in expected]
-    assert sorted(entry[1] for entry in received) == sorted(expected), received
-    assert all(entry[0] == '/audit' and entry[2] == f'{{{CONTRACT}}}Order' and entry[3] == payload
-               for entry in received), received
-    wait_until(lambda: instance_states(management) == ['COMPLETED'])
-    events = activity_trace(log)
-    complete_index, instance = next((index, owner) for index, (event, name, owner) in enumerate(events)
-                                    if (event, name) == ('ActivityExecStartEvent', 'complete'))
-    starts = [(index, name) for index, (event, name, owner) in enumerate(events)
-              if owner == instance and event == 'ActivityExecStartEvent' and name == 'finalize']
-    ends = [(index, name) for index, (event, name, owner) in enumerate(events)
-            if owner == instance and event == 'ActivityExecEndEvent' and name == 'finalize']
-    assert len(starts) == len(ends) == 1, events
-    branch_ends = [index for index, (event, name, owner) in enumerate(events)
-                   if owner == instance and event == 'ActivityExecEndEvent' and name in ('west', 'east')]
-    assert len(branch_ends) == 2 and max(branch_ends) < starts[0][0] < ends[0][0] < complete_index, events
-    assert traffic.empty()
-    print('PASS: Apache ODE executes a BPMN post-test loop once when its condition is false after the body')
+    inputs = [('no loop', 1), (SAMPLE, 2)]
+    for completed_instances, (payload, expected_loops) in enumerate(inputs, 1):
+        body = f'<m:Order xmlns:m="{CONTRACT}">{escape(payload)}</m:Order>'
+        with soap(endpoint, body, 'urn:raftdb:bpel:submit') as accepted:
+            assert accepted.status in (200, 202)
+        expected = ['urn:raftdb:bpel:sendWest', 'urn:raftdb:bpel:sendEast']
+        expected.extend(['urn:raftdb:bpel:sendLoop'] * expected_loops)
+        expected.append('urn:raftdb:bpel:finish')
+        received = [traffic.get(timeout=15) for _ in expected]
+        assert sorted(entry[1] for entry in received) == sorted(expected), received
+        assert all(entry[0] == '/audit' and entry[2] == f'{{{CONTRACT}}}Order' and entry[3] == payload
+                   for entry in received), received
+        wait_until(lambda: instance_states(management).count('COMPLETED') == completed_instances)
+        assert traffic.empty()
 
+    events = activity_trace(log)
+    completed = [(index, owner) for index, (event, name, owner) in enumerate(events)
+                 if (event, name) == ('ActivityExecStartEvent', 'complete')]
+    assert len(completed) == 2, events
+    by_instance = {}
+    for index, (event, name, owner) in enumerate(events):
+        if name == 'finalize' and event in ('ActivityExecStartEvent', 'ActivityExecEndEvent'):
+            by_instance.setdefault(owner, {'starts': [], 'ends': []})[
+                'starts' if event == 'ActivityExecStartEvent' else 'ends'].append(index)
+    assert sorted(len(item['starts']) for item in by_instance.values()) == [1, 2], events
+    assert {owner for _, owner in completed} == set(by_instance), events
+    for completion_index, owner in completed:
+        item = by_instance[owner]
+        assert len(item['starts']) == len(item['ends'])
+        assert item['starts'][0] < item['ends'][-1] < completion_index, events
+        branch_ends = [index for index, (event, name, event_owner) in enumerate(events)
+                       if event_owner == owner and event == 'ActivityExecEndEvent' and name in ('west', 'east')]
+        assert len(branch_ends) == 2 and max(branch_ends) < item['starts'][0], events
+    print('PASS: Apache ODE executes post-test once for a false condition and stops a true condition at loopMaximum=2')
 
 def verify_ode(archive, catalina, fixture, artifact, work, cases, final_delay=0, service=False, bindings=None, scenario=None, contract_local=False):
     assert sha256(archive.read_bytes()).hexdigest() == ODE_SHA256

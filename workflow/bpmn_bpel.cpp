@@ -844,27 +844,53 @@ class Translator {
    unsupported(loop,"Expected testBefore to be true or false");
   const auto maximum=attr(loop,"loopMaximum");
   const bool has_maximum=xmlHasProp(loop,BAD_CAST "loopMaximum")!=nullptr;
-  if(!pre_test&&has_maximum)
-   unsupported(loop,"Post-test standard loops with loopMaximum are not supported by this profile");
   auto* expression=one(loop,model,"loopCondition");
   const auto predicate=condition(expression);
+  static const std::regex integer(R"([0-9]+)");
+  auto parse_maximum = [&]() {
+   if(!std::regex_match(maximum,integer))
+    unsupported(loop,"Expected a non-negative literal loopMaximum no greater than 1000");
+   unsigned long parsed=0;
+   try {
+    parsed=std::stoul(maximum);
+   }catch(const std::exception&){
+    unsupported(loop,"Expected a non-negative literal loopMaximum no greater than 1000");
+   }
+   if(parsed>1000)
+    unsupported(loop,"Expected a non-negative literal loopMaximum no greater than 1000");
+   return parsed;
+  };
   if(!pre_test){
-   auto* repeat=add(parent,"repeatUntil");
+   if(!has_maximum){
+    auto* repeat=add(parent,"repeatUntil");
+    auto* body=add(repeat,"sequence");
+    leaf(node,body);
+    add(repeat,"condition","not ("+predicate+")");
+    return;
+   }
+   const auto limit=parse_maximum();
+   if(limit==0)
+    unsupported(loop,"A post-test standard loop maximum must be from 1 through 1000");
+   const auto counter=variable_name(attr(node,"id")+"LoopCounter","loopCounter");
+   auto* declaration=add(variables_,"variable");
+   prop(declaration,"name",counter);
+   prop(declaration,"type",prefix({schema,"integer"}));
+   auto* sequence=add(parent,"sequence");
+   auto* initialize=add(sequence,"assign");
+   auto* initial_copy=add(initialize,"copy");
+   add(add(initial_copy,"from"),"literal","0");
+   prop(add(initial_copy,"to"),"variable",counter);
+   auto* repeat=add(sequence,"repeatUntil");
    auto* body=add(repeat,"sequence");
    leaf(node,body);
-   add(repeat,"condition","not ("+predicate+")");
+   auto* increment=add(body,"assign");
+   auto* increment_copy=add(increment,"copy");
+   add(increment_copy,"from","$"+counter+" + 1");
+   prop(add(increment_copy,"to"),"variable",counter);
+   add(repeat,"condition","not ("+predicate+") or $"+counter+" >= "+std::to_string(limit));
    return;
   }
-  static const std::regex integer(R"([0-9]+)");
-  if(!std::regex_match(maximum,integer))
-   unsupported(loop,"Expected a non-negative literal loopMaximum no greater than 1000");
-  unsigned long limit=0;
-  try {
-   limit=std::stoul(maximum);
-  }catch(const std::exception&){
-   unsupported(loop,"Expected a non-negative literal loopMaximum no greater than 1000");
-  }
-  if(limit>1000)unsupported(loop,"Expected a non-negative literal loopMaximum no greater than 1000");
+  const auto limit=parse_maximum();
   const auto counter=variable_name(attr(node,"id")+"LoopCounter","loopCounter");
   auto* declaration=add(variables_,"variable");
   prop(declaration,"name",counter);
