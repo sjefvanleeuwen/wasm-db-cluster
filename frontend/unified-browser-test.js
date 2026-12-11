@@ -568,6 +568,86 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     throw Error('Chromium atomic SHACL sh:in correction or revision preservation failed');
    console.log('PASS: Chromium exact numeric bounds and Unicode SHACL string lengths, bitemporal reads and atomic rollback');
    console.log('PASS: Chromium exact numeric bounds, Unicode lengths, and SHACL sh:in bitemporal validation and atomic rollback');
+   const equalsModel=iri('equals-model'),equalsShapes=iri('equals-shapes');
+   const equalsTerms=[
+    [iri('equals-order'),type,'<'+owl+'Class>',equalsModel],
+    [iri('equals-supplier'),type,'<'+owl+'Class>',equalsModel],
+    [iri('equals-left'),type,'<'+owl+'ObjectProperty>',equalsModel],
+    [iri('equals-left'),'<'+rdfs+'domain>',iri('equals-order'),equalsModel],
+    [iri('equals-left'),'<'+rdfs+'range>',iri('equals-supplier'),equalsModel],
+    [iri('equals-right'),type,'<'+owl+'ObjectProperty>',equalsModel],
+    [iri('equals-right'),'<'+rdfs+'domain>',iri('equals-order'),equalsModel],
+    [iri('equals-right'),'<'+rdfs+'range>',iri('equals-supplier'),equalsModel],
+    [iri('equals-rule'),type,'<'+sh+'NodeShape>',equalsShapes],
+    [iri('equals-rule'),'<'+sh+'targetClass>',iri('equals-order'),equalsShapes],
+    [iri('equals-rule'),'<'+sh+'property>','_:equals-property',equalsShapes],
+    ['_:equals-property','<'+sh+'path>',iri('equals-left'),equalsShapes],
+    ['_:equals-property','<'+sh+'equals>',iri('equals-right'),equalsShapes]
+   ].map(line=>line.join(' ')+' .').join('\n');
+   const equalsScope={tenant:'A',catalog:'browser-equals',version:'v1'};
+   const equalsDraft={tenant:'A',draft:'browser-equals'};
+   const equalsBytes=new TextEncoder().encode(equalsTerms);
+   write('ontologyDraft',{...equalsScope,...equalsDraft,format:'nquads-v1',source:'urn:equals:browser',
+    parts:Math.ceil(equalsBytes.length/96)});
+   for(let index=0;index*96<equalsBytes.length;index++){
+    const hex=Array.from(equalsBytes.slice(index*96,(index+1)*96),b=>b.toString(16).padStart(2,'0')).join('');
+    write('ontologyPart',{...equalsDraft,index,hex});
+   }
+   for(const op of ['ontologyValidate','ontologyReview','ontologyPublish'])write(op,equalsDraft);
+   const equalsSchemaDraft={tenant:'A',draft:'browser-equals-schema'};
+   write('ontologySchemaDraft',{...equalsScope,...equalsSchemaDraft,parts:0});
+   const equalsPlan=client(c,{op:'ontologySchemaPreview',...equalsSchemaDraft});
+   const equalsAdoption=write('ontologySchemaApply',{...equalsSchemaDraft,base:equalsPlan.base});
+   const equalsBaseline=write('ontologyGraphWrite',{...equalsScope,schemaRevision:equalsAdoption.schemaRevision,
+    dataRevision:equalsAdoption.schemaRevision,from:0,to:20,edits:[
+     ['create','equals-order','equals-order-1',{}],
+     ['create','equals-supplier','urn:browser-market:equals-supplier-a',{}],
+     ['create','equals-supplier','urn:browser-market:equals-supplier-b',{}]
+    ]});
+   const equalsReport=(revision,at=5)=>client(c,{op:'ontologyValidateSnapshot',...equalsScope,revision,at,facts:'asserted'});
+   if(!equalsReport(equalsBaseline.revision).conforms)throw Error('Chromium SHACL equals empty sets should match');
+   const equalsLeft=write('ontologyAssert',{...equalsScope,assertion:'equals-left-a',predicate:'equals-left',
+    subject:'equals-order-1',object:'urn:browser-market:equals-supplier-a',source:'urn:equals:browser',from:0,to:20});
+   const onlyLeft=equalsReport(equalsLeft.revision);
+   if(onlyLeft.conforms||onlyLeft.results.length!==1||
+      onlyLeft.results[0].component!==sh+'EqualsConstraintComponent'||
+      onlyLeft.results[0].value!=='urn:browser-market:equals-supplier-a')
+    throw Error('Chromium SHACL equals empty-versus-nonempty mismatch failed '+JSON.stringify(onlyLeft));
+   const equalsRight=write('ontologyAssert',{...equalsScope,assertion:'equals-right-b',predicate:'equals-right',
+    subject:'equals-order-1',object:'urn:browser-market:equals-supplier-b',source:'urn:equals:browser',from:0,to:20});
+   const asymmetric=equalsReport(equalsRight.revision);
+   if(asymmetric.conforms||asymmetric.results.length!==2||
+      new Set(asymmetric.results.map(issue=>issue.value).sort()).size!==2)
+    throw Error('Chromium SHACL equals must report values from both asymmetric sets '+JSON.stringify(asymmetric));
+   write('ontologyAssert',{...equalsScope,assertion:'equals-right-a',predicate:'equals-right',
+    subject:'equals-order-1',object:'urn:browser-market:equals-supplier-a',source:'urn:equals:browser',from:0,to:20});
+   const matched=write('ontologyRetract',{...equalsScope,assertion:'equals-right-b',predicate:'equals-right',
+    subject:'equals-order-1',object:'urn:browser-market:equals-supplier-b',source:'urn:equals:browser',from:0,to:20});
+   if(!equalsReport(matched.revision).conforms)throw Error('Chromium SHACL equals matched set failed');
+   const equalsTemporal=write('ontologyAssert',{...equalsScope,assertion:'equals-right-temporal',predicate:'equals-right',
+    subject:'equals-order-1',object:'urn:browser-market:equals-supplier-b',source:'urn:equals:browser',from:5,to:10});
+   const equalsInside=equalsReport(equalsTemporal.revision,5),equalsOutside=equalsReport(equalsTemporal.revision,10);
+   if(equalsInside.conforms||equalsInside.results.length!==1||equalsInside.results[0].value!=='urn:browser-market:equals-supplier-b'||
+      !equalsOutside.conforms||!equalsReport(equalsTemporal.revision,4).conforms)
+    throw Error('Chromium SHACL equals half-open temporal validation failed '+JSON.stringify({inside:equalsInside,outside:equalsOutside}));
+   const equalsGraph={...equalsScope,schemaRevision:equalsAdoption.schemaRevision,dataRevision:equalsTemporal.revision,
+    from:10,to:15,source:'urn:equals:browser:atomic'};
+   const equalsRejected=write('ontologyGraphWrite',{...equalsGraph,edits:[
+    ['connect','equals-right','equals-right-b-at-10','equals-order-1','urn:browser-market:equals-supplier-b']
+   ]},409);
+   if(equalsRejected.outcome!=='rejected: ontology graph constraint'||!equalsReport(equalsRejected.revision,12).conforms)
+    throw Error('Chromium atomic SHACL equals rollback failed');
+   const equalsFixed=write('ontologyGraphWrite',{...equalsGraph,edits:[
+    ['disconnect','equals-left','equals-left-a','equals-order-1','urn:browser-market:equals-supplier-a'],
+    ['connect','equals-left','equals-left-b-at-10','equals-order-1','urn:browser-market:equals-supplier-b'],
+    ['disconnect','equals-right','equals-right-a','equals-order-1','urn:browser-market:equals-supplier-a'],
+    ['connect','equals-right','equals-right-b-at-10','equals-order-1','urn:browser-market:equals-supplier-b']
+   ]});
+   if(!equalsReport(equalsFixed.revision,12).conforms||equalsReport(equalsFixed.revision,9).conforms||
+      !equalsReport(equalsFixed.revision,15).conforms||!equalsReport(matched.revision,12).conforms)
+    throw Error('Chromium SHACL equals temporal correction or history preservation failed');
+   console.log('PASS: Chromium SHACL equals symmetric value-set reporting, bitemporal snapshots and atomic graph writes');
+
   }finally{c.close();}
  });
  console.log('PASS: Chromium named assertions, bitemporal provenance, cardinality and checkpoint');
