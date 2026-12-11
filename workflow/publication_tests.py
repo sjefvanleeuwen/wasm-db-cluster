@@ -354,14 +354,16 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     # transition in the same committed workflow command.
     decision_graph = {'id': 'RiskReview', 'version': 'v1', 'initial': 'Start', 'steps': {
         'Start': {'enter': 'Eligibility'},
-        'Eligibility': {'approve': 'Approved', 'manual': 'ManualReview'},
-        'Approved': {}, 'ManualReview': {}}}
+        'Eligibility': {'approve': 'Approved', 'manual': 'ManualReview', 'review-again': 'Review'},
+        'Review': {'continue': 'Eligibility'}, 'Approved': {}, 'ManualReview': {}}}
     decision_xml = ('<?xml version="1.0"?><bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL">'
                     '<bpmn:process id="RiskReview" isExecutable="true"><bpmn:startEvent id="Start"/>'
-                    '<bpmn:exclusiveGateway id="Eligibility"/><bpmn:endEvent id="Approved"/>'
-                    '<bpmn:endEvent id="ManualReview"/><bpmn:sequenceFlow id="enter" sourceRef="Start" targetRef="Eligibility"/>'
+                    '<bpmn:exclusiveGateway id="Eligibility"/><bpmn:userTask id="Review"/>'
+                    '<bpmn:endEvent id="Approved"/><bpmn:endEvent id="ManualReview"/><bpmn:sequenceFlow id="enter" sourceRef="Start" targetRef="Eligibility"/>'
                     '<bpmn:sequenceFlow id="approve" sourceRef="Eligibility" targetRef="Approved"/>'
                     '<bpmn:sequenceFlow id="manual" sourceRef="Eligibility" targetRef="ManualReview"/>'
+                    '<bpmn:sequenceFlow id="review-again" sourceRef="Eligibility" targetRef="Review"/>'
+                    '<bpmn:sequenceFlow id="continue" sourceRef="Review" targetRef="Eligibility"/>'
                     '</bpmn:process></bpmn:definitions>').encode()
     decision_package = {'format': 'raftdb-bpmn-bundle-v1', 'graph': decision_graph,
         'source': {'entry': 'risk.bpmn', 'files': {'risk.bpmn': base64.b64encode(decision_xml).decode()}},
@@ -371,7 +373,8 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
             'outputs': {'decisionResult': {'property': 'decision-result', 'type': 'string'}},
             'operation': {'id': 'decision-table-exact-match-v1', 'hitPolicy': 'unique', 'result': 'decisionResult',
                 'rules': [{'when': {'risk': 'low'}, 'result': 'approve'},
-                          {'when': {'risk': 'high'}, 'result': 'manual'}]}}]}}
+                          {'when': {'risk': 'high'}, 'result': 'manual'},
+                          {'when': {'risk': 'recheck'}, 'result': 'review-again'}]}}]}}
     unregistered = json.loads(json.dumps(decision_package))
     unregistered['bindings']['tasks'][0]['operation']['id'] = 'user-script-v1'
     rejected_operation = candidate(unregistered, 'unregistered-operation')
@@ -452,7 +455,9 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert rejected_literal_flag.get('diagnostic') == 'literal-input-option-invalid', rejected_literal_flag
     decision_scope = {'tenant': 'A', 'definition': 'RiskReview', 'version': 'v1', 'instance': 'risk-order-1'}
     request({'op': 'workflowStart', **decision_scope, 'at': 200, 'ik': 'decision-start'})
-    for entity, risk, key in (('order-1', 'high', 'decision-source-high'), ('order-2', 'medium', 'decision-source-medium')):
+    for entity, risk, key in (('order-1', 'high', 'decision-source-high'),
+                              ('order-2', 'medium', 'decision-source-medium'),
+                              ('order-3', 'recheck', 'decision-source-recheck')):
         request({'op': 'secWrite', 'ik': key, 'changes': [{
             'op': 'set', 'table': order_binding['relation'], 'key': entity, 'from': 0,
             'value': {'tenant': 'A', risk_field: risk},
@@ -484,6 +489,7 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     decided = request(decision_command)
     assert decided['outcome'] == 'applied' and decided['decision']['event'] == 'manual'
     assert decided['decision']['outputs'] == {'decisionResult': 'manual'}
+    assert decided['decision']['activityId'] == 'Eligibility'
     assert decided['decision']['tableSource'] == 'workflow-definition'
     assert decided['decision']['inputSource'] == 'ontology-property'
     assert decided['decision']['inputs'] == {'risk': 'high'}
@@ -507,6 +513,8 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     explanation = request(explain_args)
     assert explanation['recorded']['recordingRevision'] == decided['revision']
     assert explanation['recorded']['caseRevision'] == decision_state['instanceRevision']
+    assert explanation['recorded']['activityId'] == 'Eligibility'
+    assert explanation['recorded']['activityOccurrenceId'] == f"A/{decision_scope['instance']}:{decision_state['instanceRevision']}"
     assert explanation['recorded']['inputSource'] == 'ontology-property'
     assert explanation['recorded']['inputs'] == {'risk': 'high'}
     assert explanation['recorded']['inputEvidence']['risk'] == source_evidence
@@ -515,6 +523,36 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert explanation['recorded']['actor'] == 'alice'
     assert explanation['evidence']['matchedRule']['result'] == 'manual'
     assert explanation['reproduction'] == 'matched'
+
+    # A visit to the same decision task receives a distinct durable occurrence ID.
+    loop_scope = {**decision_scope, 'instance': 'risk-order-loop'}
+    request({'op': 'workflowStart', **loop_scope, 'at': 203, 'ik': 'decision-loop-start'})
+    request({'op': 'workflowSignal', **loop_scope, 'at': 204, 'event': 'enter',
+             'expected': 1, 'ik': 'decision-loop-enter-1'})
+    loop_first_command = {'op': 'workflowDecision', **loop_scope, 'at': 205, 'expected': 2,
+                          'values': {'risk': {'entity': 'order-3'}}, 'ik': 'decision-loop-first'}
+    loop_first = request(loop_first_command)
+    assert loop_first['outcome'] == 'applied' and loop_first['decision']['activityId'] == 'Eligibility'
+    assert loop_first['decision']['activityOccurrenceId'] == 'A/risk-order-loop:3', loop_first
+    assert request(loop_first_command) == loop_first
+    assert request({'op': 'workflowState', 'tenant': 'A', 'instance': loop_scope['instance']})['state']['state'] == 'Review'
+    request({'op': 'workflowSignal', **loop_scope, 'at': 206, 'event': 'continue',
+             'expected': 3, 'ik': 'decision-loop-continue'})
+    loop_second_command = {'op': 'workflowDecision', **loop_scope, 'at': 207, 'expected': 4,
+                           'values': {'risk': {'entity': 'order-3'}}, 'ik': 'decision-loop-second'}
+    loop_second = request(loop_second_command)
+    assert loop_second['outcome'] == 'applied' and loop_second['decision']['activityId'] == 'Eligibility'
+    assert loop_second['decision']['activityOccurrenceId'] == 'A/risk-order-loop:5', loop_second
+    assert loop_second['decision']['activityOccurrenceId'] != loop_first['decision']['activityOccurrenceId']
+    assert request(loop_second_command) == loop_second
+    loop_state = request({'op': 'workflowState', 'tenant': 'A', 'instance': loop_scope['instance']})['state']
+    assert loop_state['state'] == 'Review' and loop_state['instanceRevision'] == 5
+    loop_explanation = request({'op': 'workflowDecisionExplain', 'tenant': 'A',
+        'instance': loop_scope['instance'], 'caseRevision': loop_state['instanceRevision'],
+        'revision': loop_second['revision']})
+    assert loop_explanation['recorded']['activityId'] == 'Eligibility'
+    assert loop_explanation['recorded']['activityOccurrenceId'] == 'A/risk-order-loop:5'
+
     after_explanation = request({'op': 'workflowState', 'tenant': 'A',
                                  'instance': decision_scope['instance']})['state']
     assert after_explanation['instanceRevision'] == decision_state['instanceRevision']

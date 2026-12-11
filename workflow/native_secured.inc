@@ -1564,7 +1564,7 @@ static int execute(Host& host,const char* case_policy="WorkflowCase"){
    result=operation.at("default").get<std::string>();
   if(!result)return rejected("workflow-invalid");
   event=*result;
-  decision={{"operation",operation.at("id")},
+  decision={{"operation",operation.at("id")},{"activityId",binding->at("element")},
             {"definition",{{"id",body.at("definition")},{"version",body.at("version")},
                            {"publicationRevision",prior.at("revision")}}},
             {"tableSource","workflow-definition"},
@@ -1580,6 +1580,7 @@ static int execute(Host& host,const char* case_policy="WorkflowCase"){
  const auto result=starting?engine.start(cmd.instance,command):
   engine.signal({cmd.instance,command,event,body.at("expected").get<std::uint64_t>()});
  if(result.status==raftdb::workflow::Status::applied&&!decision.is_null()){
+  decision["activityOccurrenceId"]=cmd.instance+":"+std::to_string(result.record->revision);
   Statement save(host.db.db,"UPDATE temporal_versions SET value_json=json_set(value_json,'$.decision',json(?)) "
    "WHERE relation=? AND entity_key=? AND tx_from=? AND tx_to IS NULL");
   save.text(1,decision.dump());save.text(2,events);save.text(3,cmd.instance+":"+std::to_string(result.record->revision));
@@ -1619,6 +1620,10 @@ static J decision_explanation(Db& db,const J& query,const native_domain::Policy&
  if(!decision.at("tableSource").is_string()||!decision.at("inputSource").is_string()||
     decision.at("tableSource")!="workflow-definition"||
     decision.at("validTime")!=valid_from||decision.at("event")!=event.at("event"))return nullptr;
+ if(decision.contains("activityId")&&
+    (!decision.at("activityId").is_string()||decision.at("activityId")!=event.at("from")))return nullptr;
+ if(decision.contains("activityOccurrenceId")&&
+    (!decision.at("activityOccurrenceId").is_string()||decision.at("activityOccurrenceId")!=id))return nullptr;
  const auto input_source=decision.at("inputSource").get<std::string>();
  if(input_source=="ontology-property"||input_source=="mixed"){
   if(!decision.contains("inputEvidence")||!decision.at("inputEvidence").is_object()||
@@ -1641,6 +1646,8 @@ static J decision_explanation(Db& db,const J& query,const native_domain::Policy&
   recorded["outputs"]=decision.at("outputs");
   recorded["inputEvidence"]=decision.at("inputEvidence");
   recorded["evaluator"]=decision.at("evaluator");
+  if(decision.contains("activityId"))recorded["activityId"]=decision.at("activityId");
+  if(decision.contains("activityOccurrenceId"))recorded["activityOccurrenceId"]=decision.at("activityOccurrenceId");
   if(visible_case.contains("actor"))recorded["actor"]=visible_case.at("actor");
   J evidence={{"tableSource","workflow-definition"},{"inputSource",input_source},
               {"inputEvidence",reproduced.value("inputEvidence",J::object())}};
@@ -1739,6 +1746,8 @@ static J decision_explanation(Db& db,const J& query,const native_domain::Policy&
              {"inputSource","caller"},{"inputs",decision.at("inputs")},
              {"event",decision.at("event")},{"outputs",decision.at("outputs")},
              {"nextStep",event.at("to")}};
+ if(decision.contains("activityId"))recorded["activityId"]=decision.at("activityId");
+ if(decision.contains("activityOccurrenceId"))recorded["activityOccurrenceId"]=decision.at("activityOccurrenceId");
  if(visible_case.contains("actor"))recorded["actor"]=visible_case.at("actor");
  J evidence={{"tableSource","workflow-definition"},{"inputs",decision.at("inputs")}};
  if(matched)evidence["matchedRule"]={{"index",matched_index},{"when",matched->at("when")},
