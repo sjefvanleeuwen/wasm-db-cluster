@@ -436,12 +436,14 @@ static bool allowed_upload(Host& host,const J& body,const Upload& context,const 
    const J lookup={{"op","ontologyGet"},{"tenant",body.at("tenant")},
                    {"catalog",pin.at("catalog")},{"version",pin.at("version")}};
    if(!native_ontology::allowed(policy,lookup))return false;
+   J operationOntology=context.package.at("bindings").at("ontology");
+   operationOntology["tenant"]=body.at("tenant");
    const auto& tasks=context.package.at("bindings").at("tasks");
    for(const auto& task:tasks)for(const auto& direction:{"inputs","outputs"})
     for(auto item=task.at(direction).begin();item!=task.at(direction).end();++item)
      if(item.value().contains("sourceOperation")&&
         workflow_operation_registry::resolve(host.db,item.value().at("sourceOperation"),
-          context.package.at("bindings").at("ontology"),host.previous,&policy).is_null())return false;
+          operationOntology,host.previous,&policy).is_null())return false;
    scope["bindings"]=context.package.at("bindings");
   }
 #if defined(RAFTDB_BPMN_EXECUTION)
