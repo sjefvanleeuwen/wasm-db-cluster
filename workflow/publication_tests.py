@@ -154,7 +154,7 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         catalog_request({'op': 'ontologyPart', 'tenant': 'A', 'draft': 'procurement-v1', 'index': index, 'hex': chunk})
     catalog_request({'op': 'ontologyValidate', 'tenant': 'A', 'draft': 'procurement-v1'})
     catalog_request({'op': 'ontologyReview', 'tenant': 'A', 'draft': 'procurement-v1'})
-    catalog_published = catalog_request({'op': 'ontologyPublish', 'tenant': 'A', 'draft': 'procurement-v1'})
+    catalog_published = catalog_request({'op': 'ontologyPublish', 'tenant': 'A', 'draft': 'procurement-v1'})
     schema_draft = {'tenant': 'A', 'draft': 'procurement-schema-v1'}
     request({'op': 'ontologySchemaDraft', **schema_draft, 'catalog': 'procurement', 'version': 'v1',
              'parts': 0, 'ik': 'workflow-schema-draft-v1'})
@@ -481,6 +481,10 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     submit('secPolicy', actor='root', key='preview-hide-property-history', value=None)
     assert decision_deploy['publicationRevision'] > catalog_published['publicationRevision']
 
+    from workflow.action_tests import verify_actions
+    governed_action = verify_actions(request, token, leader, until, call, start, stop, lagging,
+                                     decision_mcp, graph['id'], graph['version'])
+
     if editor_gateway:
         editor_gateway(alice, {'tenant': 'A', 'catalog': 'procurement', 'version': 'v1'},
                        {'tenant': 'A', 'definition': graph['id'], 'version': graph['version']}, definition, outside)
@@ -491,6 +495,8 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     until(lambda: True if call(lagging, 'status')['base'] >= snapshot else None)
     stop(elected)
     assert request(read) == definition and request(signal) == advanced
+    assert request(governed_action['execute'], governed_action['actor']) == governed_action['receipt']
+    assert request(governed_action['read'], governed_action['actor'])['state'] == 'committed'
     start(elected)
     print('PASS: large immutable BPMN publication, exact source and graph, minority retry and snapshot recovery')
 
