@@ -244,6 +244,7 @@ def verify_interchange(api, token, leader, until, call, start, stop):
     verify_object_targets(request, write, draft, publish)
     verify_has_value(request, write, draft, publish)
     verify_disjoint(request, write, draft, publish)
+    verify_equals(request, write, draft, publish)
     verify_numeric_bounds(request, write, draft, publish)
     verify_string_lengths(request, write, draft, publish)
     verify_in_constraint(request, write, draft, publish)
@@ -945,6 +946,139 @@ def verify_disjoint(request, write, draft, publish):
     # The pinned pre-correction view retains its original relationship values.
     assert report(overlap, 12)["conforms"]
     print("PASS: SHACL disjoint exact relationship-value sets, import rejections, snapshots and temporal atomic correction")
+
+
+
+def equals_fixture():
+    model = disjoint_fixture()
+    shape = model[1]["@graph"][1]
+    shape.pop(SH + "disjoint")
+    shape[SH + "equals"] = [ref(BASE + "approved-by")]
+    return model
+
+
+def verify_equals(request, write, draft, publish):
+    scope = {"tenant": "A", "catalog": "equals-links", "version": "v1"}
+    model = equals_fixture()
+
+    literal_path = equals_fixture()
+    literal_path[1]["@graph"][1][SH + "equals"] = [literal(BASE + "approved-by")]
+    rejected = draft("equals-literal-path", "bad-literal", literal_path, catalog=scope["catalog"])
+    assert not rejected["supported"] and "named IRI" in rejected["diagnostic"]
+
+    blank_path = equals_fixture()
+    blank_path[1]["@graph"][1][SH + "equals"] = [ref("_:path")]
+    rejected = draft("equals-blank-path", "bad-blank", blank_path, catalog=scope["catalog"])
+    assert not rejected["supported"] and "Blank RDF identifiers" in rejected["diagnostic"]
+
+    multiple_paths = equals_fixture()
+    multiple_paths[1]["@graph"][1][SH + "equals"].append(ref(BASE + "missing-path"))
+    rejected = draft("equals-multiple-paths", "bad-multiple", multiple_paths, catalog=scope["catalog"])
+    assert not rejected["supported"] and "once in its shape graph" in rejected["diagnostic"]
+
+    cross_graph = equals_fixture()
+    cross_graph[1]["@graph"][1].pop(SH + "equals")
+    cross_graph[0]["@graph"].append(
+        {"@id": "_:distinct-supplier", SH + "equals": [ref(BASE + "approved-by")]}
+    )
+    rejected = draft("equals-wrong-graph", "bad-graph", cross_graph, catalog=scope["catalog"])
+    assert not rejected["supported"] and "once in its shape graph" in rejected["diagnostic"]
+
+    wrong_source = equals_fixture()
+    wrong_source[0]["@graph"][3][RDFS + "domain"] = [ref(BASE + "other-source")]
+    rejected = draft("equals-wrong-source", "bad-source", wrong_source, catalog=scope["catalog"])
+    assert not rejected["supported"] and "share its declared source class" in rejected["diagnostic"]
+
+    preview = draft("equals-order-shape", "v1", model, catalog=scope["catalog"])
+    assert preview["supported"], preview
+    shape, = preview["shapes"]
+    assert shape["predicate"] == "supplied-by" and shape["equals"] == "approved-by"
+    publish("equals-order-shape")
+    schema_key = {"tenant": "A", "draft": "equals-order-adoption"}
+    write("ontologySchemaDraft", **{**scope, **schema_key}, parts=0)
+    plan = request({"op": "ontologySchemaPreview", **schema_key})
+    schema_revision = write("ontologySchemaApply", **schema_key, base=plan["base"])["schemaRevision"]
+    classes = plan["classes"]
+    order_table = classes["order"]["relation"]
+    supplier_table = classes["supplier"]["relation"]
+
+    def set_entity(table, key):
+        return {"op": "set", "table": table, "key": key, "from": 0, "value": {"tenant": "A"}}
+
+    baseline = write("secWrite", changes=[
+        set_entity(order_table, "order-1"),
+        set_entity(supplier_table, "supplier-a"),
+        set_entity(supplier_table, "supplier-b"),
+    ])["revision"]
+
+    def report(revision, at):
+        return request({"op": "ontologyValidateSnapshot", **scope, "revision": revision, "at": at,
+                        "facts": "asserted"})
+
+    def assert_values(revision, at, expected):
+        result = report(revision, at)
+        assert not result["conforms"] and result["checked"] == 1, result
+        assert {issue["value"] for issue in result["results"]} == set(expected), result
+        assert all(issue["component"] == SH + "EqualsConstraintComponent" and
+                   issue["predicate"] == "supplied-by" and issue["equals"] == "approved-by"
+                   for issue in result["results"]), result
+
+    def edge(op, assertion, predicate, obj, start, end):
+        fields = {"tenant": "A", "catalog": scope["catalog"], "version": scope["version"],
+                  "assertion": assertion, "predicate": predicate, "subject": "order-1", "object": obj,
+                  "source": "urn:equals:test", "from": start, "to": end}
+        return write(op, **fields)
+
+    assert report(baseline, 5)["conforms"]  # Two empty value sets are equal.
+    left = edge("ontologyAssert", "supplied-a", "supplied-by", "supplier-a", 0, 20)["revision"]
+    assert_values(left, 5, ["supplier-a"])  # Empty-vs-nonempty is a violation.
+    right = edge("ontologyAssert", "approved-b", "approved-by", "supplier-b", 0, 20)["revision"]
+    assert_values(right, 5, ["supplier-a", "supplier-b"])  # Both asymmetric differences are reported.
+    matched = edge("ontologyAssert", "approved-a", "approved-by", "supplier-a", 0, 20)["revision"]
+    corrected = edge("ontologyRetract", "approved-b", "approved-by", "supplier-b", 0, 20)["revision"]
+    assert report(corrected, 5)["conforms"]
+
+    # Replacing the comparison value through trusted assertion import must roll back.
+    exported = request({"op": "ontologyAssertions", **scope, "predicate": "approved-by", "entity": "order-1",
+                        "direction": "outgoing", "at": 5, "revision": corrected, "format": "nquads-v1"})["document"]
+    imported_mismatch = exported.replace('"approved-a"', '"imported-equals"', 1).replace('"supplier-a"', '"supplier-b"', 1)
+    raw = imported_mismatch.encode("utf-8")
+    chunks = [raw[offset:offset+96].hex() for offset in range(0, len(raw), 96)]
+    import_key = {"tenant": "A", "draft": "equals-import-mismatch"}
+    write("ontologyAssertionImportDraft", **{**scope, **import_key}, base=corrected, format="nquads-v1",
+          parts=len(chunks))
+    for index, chunk in enumerate(chunks):
+        write("ontologyAssertionImportPart", **import_key, index=index, hex=chunk)
+    import_rejected = write("ontologyAssertionImportApply", 409, **import_key)
+    assert import_rejected["outcome"] == "rejected: ontology graph constraint"
+    assert report(corrected, 5)["conforms"]
+
+    # Source sets differ only on [5,10); the end remains half-open.
+    temporal = edge("ontologyAssert", "approved-b-temporal", "approved-by", "supplier-b", 5, 10)["revision"]
+    assert report(temporal, 4)["conforms"]
+    assert_values(temporal, 5, ["supplier-b"])
+    assert report(temporal, 10)["conforms"]
+
+    graph = {"tenant": "A", "catalog": scope["catalog"], "version": scope["version"],
+             "schemaRevision": schema_revision, "dataRevision": temporal,
+             "from": 10, "to": 15, "source": "urn:equals:atomic"}
+    rejected_write = write("ontologyGraphWrite", 409, **graph, edits=[
+        ["connect", "approved-by", "approved-b-at-10", "order-1", "supplier-b"],
+    ])
+    assert rejected_write["outcome"] == "rejected: ontology graph constraint"
+    assert report(rejected_write["revision"], 12)["conforms"]
+
+    fixed = write("ontologyGraphWrite", **graph, edits=[
+        ["disconnect", "supplied-by", "supplied-a", "order-1", "supplier-a"],
+        ["connect", "supplied-by", "supplied-b-at-10", "order-1", "supplier-b"],
+        ["disconnect", "approved-by", "approved-a", "order-1", "supplier-a"],
+        ["connect", "approved-by", "approved-b-at-10", "order-1", "supplier-b"],
+    ])
+    assert_values(fixed["revision"], 9, ["supplier-b"])
+    assert report(fixed["revision"], 12)["conforms"]
+    assert report(fixed["revision"], 15)["conforms"]
+    assert report(corrected, 12)["conforms"]
+    print("PASS: SHACL equals exact relationship sets, both asymmetric results, import rollback and half-open temporal writes")
 
 
 def numeric_bounds_fixture(*, shapes=True, total_range=XSD + "decimal", total_min=None,

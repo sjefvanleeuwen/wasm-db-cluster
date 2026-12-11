@@ -113,6 +113,7 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
   if(shape.contains("property"))continue;
   outputs.insert(shape.at("predicate").get<std::string>());
   if(shape.contains("disjoint"))outputs.insert(shape.at("disjoint").get<std::string>());
+  if(shape.contains("equals"))outputs.insert(shape.at("equals").get<std::string>());
   if(shape.contains("targetPredicate")){
    const auto& trigger=shape.at("targetPredicate").get_ref<const std::string&>();
    outputs.insert(trigger);
@@ -235,6 +236,21 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
       require(results.size()<4000,"Ontology validation result limit");
       fail("DisjointConstraintComponent",{{"value",value},{"disjoint",other_predicate}});
      }
+   }
+   if(shape.contains("equals")){
+    const auto& other_predicate=shape.at("equals").get_ref<const std::string&>();
+    const auto other=objects.find({other_predicate,subject});
+    static const std::set<std::string> empty_values;
+    const auto& left=values==objects.end()?empty_values:values->second;
+    const auto& right=other==objects.end()?empty_values:other->second;
+    for(const auto& value:left)if(!right.count(value)){
+     require(results.size()<4000,"Ontology validation result limit");
+     fail("EqualsConstraintComponent",{{"value",value},{"equals",other_predicate}});
+    }
+    for(const auto& value:right)if(!left.count(value)){
+     require(results.size()<4000,"Ontology validation result limit");
+     fail("EqualsConstraintComponent",{{"value",value},{"equals",other_predicate}});
+    }
    }
    if(count&&shape.contains("valueClass")&&
       !classes_by_type.count({range,shape.at("valueClass").get<std::string>()})){
