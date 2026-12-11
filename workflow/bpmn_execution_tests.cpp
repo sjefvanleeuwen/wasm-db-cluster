@@ -369,6 +369,27 @@ void sequential_subprocess_multi_instance(const std::filesystem::path& fixture) 
  ends+=count(step,"activity.end","reviewCycle");
  check(starts==3 && ends==3,"each sequential Sub-Process instance has one activity lifecycle");
 
+ auto condition_source=program.source();
+ const auto characteristics_end=condition_source.find("</bpmn:multiInstanceLoopCharacteristics>");
+ check(characteristics_end!=std::string::npos,"Sub-Process fixture contains MI characteristics");
+ condition_source.insert(characteristics_end,
+   "<bpmn:completionCondition xsi:type=\"bpmn:tFormalExpression\">$numberOfCompletedInstances &gt;= 2</bpmn:completionCondition>");
+ auto condition_program=Program::compile(condition_source,"sequential-subprocess-mi-completion-v1");
+ auto conditional=Execution(condition_program);
+ auto conditional_step=conditional.start();
+ auto conditional_restore=Execution::restore(condition_program,
+   checkpoint_json::decode(checkpoint_json::encode(conditional.checkpoint())));
+ conditional_step=conditional_restore.complete(conditional_step.work[0].activation,{{"decision",1.0}},100);
+ check(conditional_step.status==Status::waiting && conditional_step.work.size()==1 &&
+       conditional_step.work[0].element=="review",
+       "Sub-Process MI completion condition remains false after its first completed scope");
+ conditional_restore=Execution::restore(condition_program,
+   checkpoint_json::decode(checkpoint_json::encode(conditional_restore.checkpoint())));
+ conditional_step=conditional_restore.complete(conditional_step.work[0].activation,{{"decision",2.0}},200);
+ check(conditional_step.status==Status::completed && conditional_step.work.empty() &&
+       conditional_step.data.at("resultObject")==Scalar(2.0) && event(conditional_step,"flow.take","complete"),
+       "Sub-Process MI completion condition stops after second committed scope");
+
  auto zero_source=program.source();
  const auto cardinality=zero_source.find(">3</bpmn:loopCardinality>");
  check(cardinality!=std::string::npos,"fixture contains its literal cardinality");
