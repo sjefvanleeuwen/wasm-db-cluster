@@ -253,7 +253,7 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
             part = {'op': 'workflowEngineDetailPart', 'tenant': 'A', 'engine': engine,
                     'catalog': catalog, 'sequence': sequence, 'partIndex': index,
                     'partCount': len(chunks), 'detailDigest': digest, 'partData': chunks[index],
-                    'ik': f'wfdetail-{sequence}-{index}'}
+                    'ik': f'wfdetail-{engine}-{sequence}-{index}'}
             request(part, 200, actor=engine_feed)
             if duplicate_part and index == order[0]:
                 request(part, 200, actor=engine_feed)
