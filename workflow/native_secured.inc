@@ -54,8 +54,24 @@ static void validate_engine_scope(const J& body,bool require_catalog=true){
 static J assemble_engine_details(Db&,const J&,I);
 constexpr const char* decision_operation_id="decision-table-exact-match-v1";
 constexpr const char* decision_operation_default_id="decision-table-default-v1";
+constexpr const char* decision_operation_feel_decimal_id="decision-table-feel-decimal-v1";
 static bool decision_operation_supported(const std::string& id){
- return id==decision_operation_id||id==decision_operation_default_id;
+ return id==decision_operation_id||id==decision_operation_default_id||id==decision_operation_feel_decimal_id;
+}
+static std::optional<std::string> evaluate_decision(const J& operation,
+ const std::vector<raftdb::workflow::Rule>& rules,const std::map<std::string,std::string>& facts,bool first){
+ if(operation.at("id")==decision_operation_feel_decimal_id){
+  const auto& types=operation.at("inputTypes");
+  if(!types.is_object()||types.size()!=facts.size())throw std::invalid_argument("invalid FEEL input types");
+  for(auto item=types.begin();item!=types.end();++item){
+   if(item.value()!="number"||!facts.count(item.key()))throw std::invalid_argument("invalid FEEL number input");
+   (void)raftdb::workflow::feel_decimal(facts.at(item.key()));
+  }
+  for(const auto& fact:facts)if(!types.contains(fact.first))
+   throw std::invalid_argument("undeclared FEEL input");
+  return raftdb::workflow::decide_feel_decimal(rules,facts,first);
+ }
+ return raftdb::workflow::decide(rules,facts,first);
 }
 namespace bundle=raftdb::workflow::publication;
 
@@ -713,7 +729,8 @@ static J ontology_bindings(Db& db,const J& raw,const J& graph,const J& draft,I r
    const auto& operation=task.at("operation");
    const auto operation_id=operation.is_object()?operation.value("id",std::string()):std::string();
    const bool default_profile=operation_id==decision_operation_default_id;
-   require(operation.is_object()&&operation.size()==(default_profile?5u:4u)&&
+   const bool feel_decimal_profile=operation_id==decision_operation_feel_decimal_id;
+   require(operation.is_object()&&operation.size()==((default_profile||feel_decimal_profile)?5u:4u)&&
            decision_operation_supported(operation_id)&&
            (operation.at("hitPolicy")=="unique"||operation.at("hitPolicy")=="first")&&
            operation.at("rules").is_array()&&!operation.at("rules").empty()&&operation.at("rules").size()<=64,
@@ -727,12 +744,21 @@ static J ontology_bindings(Db& db,const J& raw,const J& graph,const J& draft,I r
             "Registered default transition must be outgoing from its task");
    }
    require(mapped.at("inputs").is_object()&&!mapped.at("inputs").empty(),
-           "Registered decision operation requires string inputs");
-   for(auto item=mapped.at("inputs").begin();item!=mapped.at("inputs").end();++item)
+           "Registered decision operation requires inputs");
+   if(feel_decimal_profile){
+    const auto& inputTypes=operation.at("inputTypes");
+    require(inputTypes.is_object()&&inputTypes.size()==mapped.at("inputs").size(),
+            "FEEL number types must declare the exact input set");
+    for(auto item=mapped.at("inputs").begin();item!=mapped.at("inputs").end();++item)
+     require(item.value().at("type")=="string"&&inputTypes.contains(item.key())&&
+             inputTypes.at(item.key())=="number",
+             "FEEL number inputs require declared decimal lexical strings");
+   }else for(auto item=mapped.at("inputs").begin();item!=mapped.at("inputs").end();++item)
     require(item.value().at("type")=="string","Registered decision operation requires string inputs");
    J rules=J::array();
    for(const auto& row:operation.at("rules")){
-    require(row.is_object()&&row.size()==2&&row.at("when").is_object()&&row.at("when").size()<=32,
+    require(row.is_object()&&row.size()==2&&row.at("when").is_object()&&row.at("when").size()<=32&&
+            (!feel_decimal_profile||!row.at("when").empty()),
             "Invalid registered decision rule");
     const auto result=sec_name(row.at("result"));
     require(steps.at(element).contains(result),"Registered decision result is not a task transition");
@@ -742,6 +768,12 @@ static J ontology_bindings(Db& db,const J& raw,const J& graph,const J& draft,I r
      require(mapped.at("inputs").contains(condition.key())&&condition.value().is_string()&&
              condition.value().get_ref<const std::string&>().size()<=256,
              "Registered decision condition does not match a string input");
+     if(feel_decimal_profile){
+      require(operation.at("inputTypes").contains(condition.key())&&
+              operation.at("inputTypes").at(condition.key())=="number",
+              "FEEL unary test requires a declared number input");
+      (void)raftdb::workflow::feel_decimal_test(condition.value().get<std::string>());
+     }
      when[condition.key()]=condition.value();
     }
     rules.push_back({{"when",std::move(when)},{"result",result}});
@@ -749,6 +781,7 @@ static J ontology_bindings(Db& db,const J& raw,const J& graph,const J& draft,I r
    mapped["operation"]={{"id",operation_id},{"hitPolicy",operation.at("hitPolicy")},
                         {"result",output},{"rules",std::move(rules)}};
    if(default_profile)mapped["operation"]["default"]=operation.at("default");
+   if(feel_decimal_profile)mapped["operation"]["inputTypes"]=operation.at("inputTypes");
   }
   canonical["tasks"].push_back(std::move(mapped));
  }
@@ -1558,7 +1591,7 @@ static int execute(Host& host,const char* case_policy="WorkflowCase"){
    rules.push_back(std::move(rule));
   }
   std::optional<std::string> result;
-  try{result=raftdb::workflow::decide(rules,facts,operation.at("hitPolicy")=="first");}
+  try{result=evaluate_decision(operation,rules,facts,operation.at("hitPolicy")=="first");}
   catch(const std::invalid_argument&){return rejected("workflow-invalid");}
   if(!result&&operation.at("id")==decision_operation_default_id)
    result=operation.at("default").get<std::string>();
@@ -1716,7 +1749,7 @@ static J decision_explanation(Db& db,const J& query,const native_domain::Policy&
  }
  std::optional<std::string> result;
  try{
-  result=raftdb::workflow::decide(rules,facts,operation.at("hitPolicy")=="first");
+  result=evaluate_decision(operation,rules,facts,operation.at("hitPolicy")=="first");
  }catch(const std::invalid_argument&){return nullptr;}
  const auto from=event.at("from").get<std::string>();
  const bool default_profile=operation.at("id")==decision_operation_default_id;
@@ -1952,7 +1985,7 @@ static J decision_preview(Db& db,const J& query,const native_domain::Policy& pol
   rules.push_back(std::move(rule));
  }
  std::optional<std::string> recorded_result;
- try{recorded_result=raftdb::workflow::decide(rules,original_facts,operation.at("hitPolicy")=="first");}
+ try{recorded_result=evaluate_decision(operation,rules,original_facts,operation.at("hitPolicy")=="first");}
  catch(const std::invalid_argument&){return nullptr;}
  const bool default_profile=operation.at("id")==decision_operation_default_id;
  if(default_profile&&(operation.size()!=5||!operation.contains("default")||
@@ -1989,7 +2022,7 @@ static J decision_preview(Db& db,const J& query,const native_domain::Policy& pol
   }
  }
  std::optional<std::string> result;
- try{result=raftdb::workflow::decide(preview_rules,facts,operation.at("hitPolicy")=="first");}
+ try{result=evaluate_decision(operation,preview_rules,facts,operation.at("hitPolicy")=="first");}
  catch(const std::invalid_argument&){return nullptr;}
  const bool defaulted=!result&&default_profile;
  if(defaulted)result=operation.at("default").get<std::string>();
