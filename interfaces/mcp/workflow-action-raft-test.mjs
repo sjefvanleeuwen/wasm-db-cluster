@@ -70,6 +70,46 @@ try {
   assert.equal(after.state.state, 'procurement-review-required-phase-0');
   assert.equal(committed.caseRevision, after.state.instanceRevision, { task: after, receipt: committed });
 
+  const noMatchInstance = process.env.RAFTDB_ACTION_DECISION_NOMATCH_INSTANCE;
+  assert.ok(noMatchInstance, 'decision no-match fixture instance');
+  const noMatchTask = await action(proposer, 'read_task', { instance: noMatchInstance });
+  assert.deepEqual(noMatchTask.proposalActions, [{
+    kind: 'advance', operation: 'decision-table-exact-match-v1', input: 'risk',
+  }]);
+  assert.equal(noMatchTask.state.state, 'Eligibility');
+  const noMatchAction = { ...noMatchTask.proposalActions[0], value: { entity: 'order-2' } };
+  const noMatchProposal = await action(proposer, 'propose_workflow_action', {
+    instance: noMatchInstance, delegate: 'action-delegate',
+    expected: noMatchTask.state.instanceRevision, stepToken: noMatchTask.state.stepToken,
+    action: noMatchAction, ik: 'mcp-nomatch-propose',
+  });
+  assert.equal(noMatchProposal.state, 'pending');
+  assert.equal((await action(reviewer, 'read_workflow_action', {
+    proposal: noMatchProposal.proposal,
+  })).state, 'pending');
+  const noMatchApproval = await action(reviewer, 'review_workflow_action', {
+    proposal: noMatchProposal.proposal, expected: noMatchProposal.revision,
+    decision: 'approve', ik: 'mcp-nomatch-review',
+  });
+  assert.equal(noMatchApproval.state, 'approved');
+  const noMatchExecution = {
+    proposal: noMatchProposal.proposal, expected: noMatchApproval.approvalRevision,
+    ik: 'mcp-nomatch-execute',
+  };
+  const noMatchReceipt = await action(delegate, 'execute_workflow_action', noMatchExecution);
+  assert.equal(noMatchReceipt.state, 'rejected');
+  assert.equal(noMatchReceipt.reason, 'action-unavailable');
+  assert.deepEqual(await action(delegate, 'execute_workflow_action', noMatchExecution), noMatchReceipt);
+  const observedNoMatch = await action(reviewer, 'read_workflow_action', {
+    proposal: noMatchProposal.proposal,
+  });
+  assert.equal(observedNoMatch.state, 'rejected');
+  assert.equal(observedNoMatch.reason, 'action-unavailable');
+  assert.equal(observedNoMatch.executionRevision, noMatchReceipt.revision);
+  const noMatchAfter = await action(delegate, 'read_task', { instance: noMatchInstance });
+  assert.equal(noMatchAfter.state.state, 'Eligibility');
+  assert.equal(noMatchAfter.state.instanceRevision, noMatchTask.state.instanceRevision);
+  assert.equal(noMatchAfter.state.dataRevision, noMatchTask.state.dataRevision);
   const decisionInstance = process.env.RAFTDB_ACTION_DECISION_INSTANCE;
   const decisionTask = await action(proposer, 'read_task', { instance: decisionInstance });
   assert.deepEqual(decisionTask.proposalActions, [{
