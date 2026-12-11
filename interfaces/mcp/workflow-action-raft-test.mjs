@@ -69,7 +69,35 @@ try {
   const after = await action(delegate, 'read_task', { instance });
   assert.equal(after.state.state, 'procurement-review-required-phase-0');
   assert.equal(committed.caseRevision, after.state.instanceRevision, { task: after, receipt: committed });
-  console.log('PASS: real MCP client uses HTTPS for scoped proposal, independent review, execution and status');
+
+  const decisionInstance = process.env.RAFTDB_ACTION_DECISION_INSTANCE;
+  const decisionTask = await action(proposer, 'read_task', { instance: decisionInstance });
+  assert.deepEqual(decisionTask.proposalActions, [{
+    kind: 'advance', operation: 'decision-table-exact-match-v1', input: 'risk',
+  }]);
+  const decisionAction = { ...decisionTask.proposalActions[0], value: { entity: 'order-1' } };
+  const decisionProposal = await action(proposer, 'propose_workflow_action', {
+    instance: decisionInstance, delegate: 'action-delegate',
+    expected: decisionTask.state.instanceRevision, stepToken: decisionTask.state.stepToken,
+    action: decisionAction, ik: 'mcp-decision-proposal',
+  });
+  assert.equal(decisionProposal.state, 'pending');
+  assert.deepEqual((await action(reviewer, 'read_workflow_action', {
+    proposal: decisionProposal.proposal,
+  })).value, { entity: 'order-1' });
+  const decisionApproval = await action(reviewer, 'review_workflow_action', {
+    proposal: decisionProposal.proposal, expected: decisionProposal.revision,
+    decision: 'approve', ik: 'mcp-decision-review',
+  });
+  const decisionResult = await action(delegate, 'execute_workflow_action', {
+    proposal: decisionProposal.proposal, expected: decisionApproval.approvalRevision,
+    ik: 'mcp-decision-execute',
+  });
+  assert.equal(decisionResult.state, 'committed');
+  const decisionAfter = await action(delegate, 'read_task', { instance: decisionInstance });
+  assert.equal(decisionAfter.state.state, 'ManualReview');
+  assert.deepEqual(decisionAfter.state.decision.outputs, { decisionResult: 'manual' });
+  console.log('PASS: real MCP client uses HTTPS for scoped signal and registered decision proposals, review, execution and status');
 } finally {
   for (const client of clients.reverse()) await client.close();
 }
