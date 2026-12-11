@@ -86,11 +86,15 @@ inline Json encode(const Checkpoint& saved) {
   Json pending=Json::array();
   for (const auto& item : run.pending)
    pending.push_back({{"activity",item.activity},{"handler",item.handler},{"scope",item.scope},{"order",item.order}});
-  runs.push_back({{"id",id},{"event",run.event},{"scope",run.scope},{"activation",run.activation},{"pending",std::move(pending)}});
+  Json active=nullptr;
+  if (run.active) active={{"activity",run.active->activity},{"handler",run.active->handler},
+                          {"scope",run.active->scope},{"order",run.active->order}};
+  runs.push_back({{"id",id},{"event",run.event},{"scope",run.scope},{"activation",run.activation},
+                  {"pending",std::move(pending)},{"active",std::move(active)}});
  }
  for (const auto& [activation,run] : saved.compensation_work)
   compensation_work.push_back({{"activation",activation},{"run",run}});
- Json result = {{"format",2},{"program",saved.program},{"started",saved.started},
+ Json result = {{"format",3},{"program",saved.program},{"started",saved.started},
          {"next",saved.next_activation},{"tokens",saved.tokens},{"work",std::move(work)},
          {"data",values(saved.data)},{"resetting",saved.resetting},{"races",std::move(races)},
          {"completedActivities",std::move(completed)},{"compensationRuns",std::move(runs)},
@@ -122,7 +126,7 @@ inline Checkpoint decode(const Json& json) {
   throw std::invalid_argument("unsupported BPMN checkpoint encoding");
  Checkpoint saved;
  const auto format=unsigned_number(json.at("format"));
- if ((format!=1 && format!=2) || json.size() != (format==1 ? 9u : 13u)+json.contains("scopes")+json.contains("terminated"))
+ if ((format!=1 && format!=2 && format!=3) || json.size() != (format==1 ? 9u : 13u)+json.contains("scopes")+json.contains("terminated"))
   throw std::invalid_argument("unsupported BPMN checkpoint encoding");
  saved.format=static_cast<std::uint32_t>(format);
  saved.program = json.at("program").get<std::string>();
@@ -204,12 +208,15 @@ inline Checkpoint decode(const Json& json) {
   };
   for (const auto& value:completed) saved.completed_activities.push_back(item(value));
   for (const auto& value:runs) {
-   if (!value.is_object() || value.size()!=5 || !value.at("pending").is_array() ||
+   if (!value.is_object() || !value.at("pending").is_array() ||
        value.at("pending").size()>1024)
     throw std::invalid_argument("invalid active BPMN compensation checkpoint");
+   if (!value.is_object() || (format<3 ? value.size()!=5 : value.size()!=6))
+    throw std::invalid_argument("invalid active BPMN compensation checkpoint");
    CheckpointCompensationRun run{value.at("event").get<std::string>(),unsigned_number(value.at("scope")),
-      unsigned_number(value.at("activation")),{}};
+      unsigned_number(value.at("activation")),{},std::nullopt};
    for (const auto& pending:value.at("pending")) run.pending.push_back(item(pending));
+   if (format>=3 && !value.at("active").is_null()) run.active=item(value.at("active"));
    if (!saved.compensation_runs.emplace(unsigned_number(value.at("id")),std::move(run)).second)
     throw std::invalid_argument("duplicate active BPMN compensation run");
   }

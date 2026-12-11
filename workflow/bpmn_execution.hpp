@@ -110,10 +110,11 @@ struct CheckpointCompensationRun {
  std::string event;
  std::uint64_t scope = 0, activation = 0;
  std::vector<CheckpointCompletedActivity> pending;
+ std::optional<CheckpointCompletedActivity> active;
 };
 
 struct Checkpoint {
- std::uint32_t format = 2;
+ std::uint32_t format = 3;
  std::string program;
  bool started = false;
  std::uint64_t next_activation = 1;

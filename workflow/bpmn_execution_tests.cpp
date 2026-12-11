@@ -69,9 +69,17 @@ void compensation_lifo(const std::filesystem::path& fixture) {
  auto step=execution.start();
  check(step.status==Status::waiting && step.work.size()==1 && step.work[0].element=="book",
        "process begins at the first compensatable activity");
+ execution=Execution::restore(program,checkpoint_json::decode(checkpoint_json::encode(execution.checkpoint())));
+ step=execution.snapshot();
+ check(step.status==Status::waiting && step.work[0].element=="book",
+       "checkpoint restore preserves forward work waiting before compensation is armed");
  step=execution.complete(step.work[0].activation);
  check(step.work.size()==1 && step.work[0].element=="ship",
        "first completed activity is retained while process continues");
+ execution=Execution::restore(program,checkpoint_json::decode(checkpoint_json::encode(execution.checkpoint())));
+ step=execution.snapshot();
+ check(step.work[0].element=="ship",
+       "checkpoint restore preserves the second forward task while compensation is unarmed");
  step=execution.complete(step.work[0].activation);
  check(step.status==Status::waiting && step.work.size()==1 && step.work[0].element=="undoShip" &&
        event(step,"compensation.start","compensateAll") && event(step,"compensation.execute","ship"),
@@ -83,8 +91,13 @@ void compensation_lifo(const std::filesystem::path& fixture) {
  auto final_handler=Execution::restore(program,checkpoint_json::decode(checkpoint_json::encode(restored.checkpoint())));
  const auto final_checkpoint=final_handler.checkpoint();
  check(final_checkpoint.compensation_runs.size()==1 && final_checkpoint.compensation_runs.begin()->second.pending.empty() &&
-       final_checkpoint.compensation_work.size()==1,
-       "the final active compensation handler is checkpointed even with an empty remaining queue");
+       final_checkpoint.compensation_work.size()==1 &&
+       final_checkpoint.compensation_runs.begin()->second.active &&
+       final_checkpoint.compensation_runs.begin()->second.active->handler=="undoBook",
+       "the active compensation handler and its completed activity are checkpointed with an empty remaining queue");
+ auto mismatched_active=final_checkpoint;
+ mismatched_active.compensation_runs.begin()->second.active->activity="ship";
+ rejects([&] { Execution::restore(program,mismatched_active); });
  auto missing_handler=final_checkpoint;
  missing_handler.compensation_work.clear();
  rejects([&] { Execution::restore(program,missing_handler); });
@@ -102,8 +115,26 @@ void compensation_lifo(const std::filesystem::path& fixture) {
  legacy.erase("completedActivities"); legacy.erase("compensationRuns");
  legacy.erase("compensationWork"); legacy.erase("nextCompletionOrder");
  auto migrated=checkpoint_json::decode(legacy);
- check(migrated.format==1 && checkpoint_json::decode(checkpoint_json::encode(migrated)).format==2,
+ check(migrated.format==1 && checkpoint_json::decode(checkpoint_json::encode(migrated)).format==3,
        "legacy format-1 checkpoints round-trip through the current encoding");
+
+ for (const bool timer_first : {false,true}) {
+  auto mixed=program.source();
+  const std::string boundary="<bpmn:boundaryEvent id=\"bookCompensation\" attachedToRef=\"book\">\n   <bpmn:compensateEventDefinition/>";
+  auto replacement=timer_first
+    ? "<bpmn:boundaryEvent id=\"bookCompensation\" attachedToRef=\"book\">\n   <bpmn:timerEventDefinition><bpmn:timeDuration>PT1S</bpmn:timeDuration></bpmn:timerEventDefinition>\n   <bpmn:compensateEventDefinition/>"
+    : "<bpmn:boundaryEvent id=\"bookCompensation\" attachedToRef=\"book\">\n   <bpmn:compensateEventDefinition/>\n   <bpmn:timerEventDefinition><bpmn:timeDuration>PT1S</bpmn:timeDuration></bpmn:timerEventDefinition>";
+  const auto at=mixed.find(boundary);
+  check(at!=std::string::npos,"fixture has a compensation boundary for mixed-trigger checks");
+  mixed.replace(at,boundary.size(),replacement);
+  rejects([&] { Program::compile(mixed,timer_first?"timer-compensation-first":"compensation-timer-last"); });
+ }
+ auto handler_boundary=program.source();
+ const auto attached=handler_boundary.find("id=\"shipCompensation\" attachedToRef=\"ship\"");
+ check(attached!=std::string::npos,"fixture has a boundary available for handler-attachment validation");
+ handler_boundary.replace(attached,std::string("id=\"shipCompensation\" attachedToRef=\"ship\"").size(),
+                          "id=\"shipCompensation\" attachedToRef=\"undoShip\"");
+ rejects([&] { Program::compile(handler_boundary,"handler-boundary-refusal"); });
 
  auto invalid=program.source();
  const auto definition=invalid.find("<bpmn:compensateEventDefinition/>");
@@ -118,6 +149,28 @@ void compensation_lifo(const std::filesystem::path& fixture) {
  invalid.replace(throw_definition,std::string("<bpmn:compensateEventDefinition/>").size(),
                  "<bpmn:compensateEventDefinition waitForCompletion=\"false\"/>");
  rejects([&] { Program::compile(invalid,"unsupported-async-compensation"); });
+}
+
+void compensation_inclusive_join(const std::filesystem::path& fixture) {
+ const auto program=Program::load(fixture,"compensation-inclusive-v1");
+ auto execution=Execution(program);
+ auto step=execution.start();
+ check(step.work.size()==2,"inclusive split starts both the compensatable and concurrent work branches");
+ const auto book=std::find_if(step.work.begin(),step.work.end(),[](const Work& item) { return item.element=="book"; });
+ const auto long_task=std::find_if(step.work.begin(),step.work.end(),[](const Work& item) { return item.element=="longTask"; });
+ check(book!=step.work.end() && long_task!=step.work.end(),"both inclusive branches are active");
+ step=execution.complete(book->activation);
+ check(step.work.size()==2 && std::any_of(step.work.begin(),step.work.end(),
+       [](const Work& item) { return item.element=="undoBook"; }),
+       "the compensation handler waits while the other inclusive branch remains active");
+ const auto concurrent=std::find_if(step.work.begin(),step.work.end(),[](const Work& item) { return item.element=="longTask"; });
+ step=execution.complete(concurrent->activation);
+ check(step.status==Status::waiting && step.work.size()==1 && step.work[0].element=="undoBook" &&
+       !event(step,"activity.end","done"),
+       "the suspended compensation throw delays the inclusive join until its handler completes");
+ step=execution.complete(step.work[0].activation);
+ check(step.status==Status::completed && event(step,"activity.end","done"),
+       "the inclusive join proceeds once the compensation throw resumes");
 }
 
 void standard_loop(const std::filesystem::path& fixture) {
@@ -1455,6 +1508,7 @@ int main(int argc, char** argv) {
   const auto fixtures = std::filesystem::u8path(argv[1]);
   routing(fixtures/"routing.bpmn");
   compensation_lifo(fixtures/"compensation-lifo.bpmn");
+  compensation_inclusive_join(fixtures/"compensation-inclusive.bpmn");
   standard_loop(fixtures/"standard-loop.bpmn");
   standard_loop_subprocess(fixtures/"standard-loop-subprocess.bpmn");
   sequential_multi_instance(fixtures/"multi-instance-sequential.bpmn");
