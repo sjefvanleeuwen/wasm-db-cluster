@@ -251,6 +251,8 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
     for mode in ('read', 'history'):
         policy(f'action-source-risk-{mode}', delegate, mode, order_table,
                columns=[risk_field], effect='deny')
+        policy(f'action-source-WorkflowOperation-{mode}', delegate, mode,
+               'WorkflowOperation', effect='deny')
     assert literal_task['proposalActions'] == [{
         'kind': 'advance', 'operation': 'decision-table-exact-match-v1',
         'input': 'risk', 'literalAllowed': True}], literal_task
@@ -266,6 +268,8 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
     assert literal_approval['state'] == 'approved', literal_approval
     literal_receipt = execute(literal_approval, 'decision-action-literal-execute')
     assert literal_receipt['state'] == 'committed', literal_receipt
+    for mode in ('read', 'history'):
+        policy(f'action-source-WorkflowOperation-{mode}', delegate, mode, 'WorkflowOperation')
     literal_after = task(literal_instance)
     assert literal_after['state']['state'] == 'ManualReview', literal_after
     assert literal_after['state']['decision']['inputs'] == {'risk': 'high'}, literal_after
