@@ -4,7 +4,7 @@ This MCP server uses standard input and output and connects to the HTTPS RaftDB 
 
 | Tool | Result |
 |---|---|
-| `read_workflow_state` | Read one workflow case through the authenticated gateway, with optional valid-time and recording-revision coordinates. Returns only the gateway-visible case state and observed database revision; it does not expose workflow actions or decision evidence. |
+| `read_workflow_state` | Read one authorized case with the visible process/version, active step, case revision, checkpoint and freshness, plus signal and proposal actions permitted to this caller at the same Raft fence. Historical reads remain inspectable and return no actions. Decision evidence is exposed by the dedicated explanation tools. |
 | `read_task` | Read the visible active task, checkpoint freshness, direct signal actions and governed `proposalActions` available to the caller. Historical reads never offer actions. |
 | `read_workflow_action` | Read an authorized action proposal and its review or execution revision, optionally at a historical recording revision. |
 | `propose_workflow_action` | Propose one named signal for a delegate using the exact task revision and token. |
