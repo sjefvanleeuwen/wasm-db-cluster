@@ -917,7 +917,7 @@ class Translator {
   if(!is(node,"task")&&!is(node,"sendTask"))
    unsupported(node,"Sequential multi-instance currently supports an abstract Task or one-way Send Task");
   auto* loop=one(node,model,"multiInstanceLoopCharacteristics");
-  element_kinds(loop,model,{"documentation","loopCardinality"});
+  element_kinds(loop,model,{"documentation","loopCardinality","completionCondition"});
   const auto sequential=attr(loop,"isSequential");
   if(sequential!="true"&&sequential!="1")
    unsupported(loop,"Only explicitly sequential multi-instance activities are supported");
@@ -934,6 +934,24 @@ class Translator {
   }
   if(cardinality>1000)
    unsupported(cardinality_element,"Expected a non-negative literal loopCardinality no greater than 1000");
+
+  std::string completion_branches;
+  if(auto* completion=one(loop,model,"completionCondition",false)){
+   const auto condition=trim(xpath(completion));
+   static const std::regex threshold(R"(\$numberOfCompletedInstances\s*>=\s*([0-9]+))");
+   std::smatch match;
+   if(!std::regex_match(condition,match,threshold))
+    unsupported(completion,"Expected a sequential completion threshold on $numberOfCompletedInstances");
+   unsigned long completed=0;
+   try {
+    completed=std::stoul(match[1].str());
+   }catch(const std::exception&){
+    unsupported(completion,"Expected a completion threshold from 1 through loopCardinality");
+   }
+   if(completed==0||completed>cardinality)
+    unsupported(completion,"Expected a completion threshold from 1 through loopCardinality");
+   completion_branches=std::to_string(completed);
+  }
   if(cardinality==0){
    prop(add(parent,"empty"),"name",activity_name(node));
    return;
@@ -943,6 +961,11 @@ class Translator {
   prop(loop_activity,"parallel","no");
   add(loop_activity,"startCounterValue","1");
   add(loop_activity,"finalCounterValue",std::to_string(cardinality));
+  if(!completion_branches.empty()){
+   auto* completion=add(loop_activity,"completionCondition");
+   auto* branches=add(completion,"branches",completion_branches);
+   prop(branches,"successfulBranchesOnly","no");
+  }
   auto* scope=add(loop_activity,"scope");
   auto* body=add(scope,"sequence");
   leaf(node,body);
