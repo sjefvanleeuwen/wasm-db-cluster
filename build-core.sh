@@ -16,6 +16,8 @@ python3 native-query-tests.py core-dist/raftdb-local
 python3 native-domain-tests.py core-dist/raftdb-local
 python3 native-sql-tests.py core-dist/raftdb-local
 "${CXX:-clang++}" -O2 -std=c++17 native-raft-runtime.cpp raft-node.cpp query-kernel.cpp -pthread -lsqlite3 -lssl -lcrypto -o core-dist/raftdb-raft-local
+"${CXX:-clang++}" -O2 -std=c++17 ontology-pattern-native-test.cpp raft-node.cpp query-kernel.cpp -pthread -lsqlite3 -lssl -lcrypto -o core-dist/ontology-pattern-native-test
+core-dist/ontology-pattern-native-test
 python3 native-raft-tests.py core-dist/raftdb-raft-local core-dist/raftdb-local
 python3 native-raft-tests.py core-dist/raftdb-raft-local core-dist/raftdb-local --tls
 python3 native-client-tests.py core-dist/raftdb-raft-local
