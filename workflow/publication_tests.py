@@ -657,6 +657,115 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     stale_state = request({'op': 'workflowState', 'tenant': 'A',
                            'instance': stale_apply_case['instance']})['state']
     assert stale_state['version'] == 'v1' and stale_state['instanceRevision'] == 2, stale_state
+
+    migration_decision_steps = {
+        'Start': {'enter': 'Eligibility'},
+        'Eligibility': {'approve': 'Followup', 'manual': 'Rejected'},
+        'Followup': {'approve': 'Done', 'manual': 'Rejected'},
+        'Done': {}, 'Rejected': {},
+    }
+    migration_decision_steps_v2 = {
+        'Start': {'enter': 'Eligibility'},
+        'Eligibility': {'approve': 'FollowupV2', 'manual': 'Rejected'},
+        'FollowupV2': {'approve': 'Done', 'manual': 'Rejected'},
+        'Done': {}, 'Rejected': {},
+    }
+    def migration_decision_package(version):
+        renamed = version == 'v2'
+        graph_steps = migration_decision_steps_v2 if renamed else migration_decision_steps
+        graph = {'id': 'MigrationDecision', 'version': version,
+                 'initial': 'Start', 'steps': json.loads(json.dumps(graph_steps))}
+        template = decision_package['bindings']['tasks'][0]
+        task_steps = ['Eligibility', 'FollowupV2' if renamed else 'Followup']
+        tasks = []
+        for element in task_steps:
+            task = json.loads(json.dumps(template))
+            task['element'] = element
+            tasks.append(task)
+        return {'format': 'raftdb-bpmn-bundle-v1', 'graph': graph,
+                'source': migration_source,
+                'bindings': {'ontology': json.loads(json.dumps(decision_package['bindings']['ontology'])),
+                             'tasks': tasks}}
+    candidate(migration_decision_package('v1'), 'migration-decision-v1', deploy_status=200)
+    candidate(migration_decision_package('v2'), 'migration-decision-v2', deploy_status=200)
+    migration_order = {'op': 'secWrite', 'ik': 'migration-order-high',
+        'changes': [{'op': 'set', 'table': order_binding['relation'], 'key': 'migration-order',
+                     'from': 400, 'value': {'tenant': 'A', risk_field: 'high'}}]}
+    request(migration_order)
+    migration_cases = ('migration-facts-stay-v1', 'migration-facts-migrate-v2')
+    for instance in migration_cases:
+        scope = {'tenant': 'A', 'definition': 'MigrationDecision', 'version': 'v1', 'instance': instance}
+        request({'op': 'workflowStart', **scope, 'at': 401, 'ik': f'{instance}-start'})
+        request({'op': 'workflowSignal', **scope, 'at': 402, 'event': 'enter',
+                 'expected': 1, 'ik': f'{instance}-enter'})
+    corrected_fact = request({'op': 'secWrite', 'ik': 'migration-order-corrected',
+        'changes': [{'op': 'set', 'table': order_binding['relation'], 'key': 'migration-order',
+                     'from': 403, 'value': {'tenant': 'A', risk_field: 'low'}}]})
+    migration_first_decisions = {}
+    for instance in migration_cases:
+        scope = {'tenant': 'A', 'definition': 'MigrationDecision', 'version': 'v1', 'instance': instance}
+        result = request({'op': 'workflowDecision', **scope, 'at': 404, 'expected': 2,
+                          'values': {'risk': {'entity': 'migration-order'}},
+                          'ik': f'{instance}-decision-v1'})
+        assert result['decision']['inputs'] == {'risk': 'low'}, result
+        assert result['decision']['inputEvidence']['risk']['selectedRevision'] == corrected_fact['revision'], result
+        migration_first_decisions[instance] = result
+    migrating_instance = migration_cases[1]
+    migrating_scope = {'tenant': 'A', 'instance': migrating_instance}
+    after_first_decision = request({'op': 'workflowState', **migrating_scope})['state']
+    assert after_first_decision['version'] == 'v1' and after_first_decision['state'] == 'Followup', after_first_decision
+    first_case_revision = after_first_decision['instanceRevision']
+    first_decision_receipt = migration_first_decisions[migrating_instance]
+    old_explain_args = {'op': 'workflowDecisionExplain', 'tenant': 'A', 'instance': migrating_instance,
+                        'caseRevision': first_case_revision, 'revision': first_decision_receipt['revision']}
+    old_explanation_before = request(old_explain_args)
+    assert old_explanation_before['recorded']['definition']['version'] == 'v1', old_explanation_before
+    assert old_explanation_before['recorded']['inputs'] == {'risk': 'low'}, old_explanation_before
+
+    decision_migration = {'op': 'workflowMigrationPropose', 'tenant': 'A',
+        'migrationId': 'migration-decision-apply-1', 'instance': migrating_instance,
+        'definition': 'MigrationDecision', 'fromVersion': 'v1', 'toVersion': 'v2',
+        'expectedInstanceRevision': after_first_decision['instanceRevision'],
+        'expectedDataRevision': after_first_decision['dataRevision'],
+        'steps': {'Followup': 'FollowupV2', 'Done': 'Done', 'Rejected': 'Rejected'}}
+    request({**decision_migration, 'ik': 'migration-decision-propose'})
+    decision_review = {'op': 'workflowMigrationReview', 'tenant': 'A',
+                       'migrationId': 'migration-decision-apply-1', 'decision': 'approve'}
+    request({**decision_review, 'ik': 'migration-decision-review'}, colleague)
+    decision_apply = request({'op': 'workflowMigrationApply', 'tenant': 'A',
+                              'migrationId': 'migration-decision-apply-1',
+                              'ik': 'migration-decision-commit'}, colleague)
+    assert decision_apply['outcome'] == 'applied', decision_apply
+    migrated_decision_state = request({'op': 'workflowState', **migrating_scope})['state']
+    assert migrated_decision_state['version'] == 'v2' and migrated_decision_state['state'] == 'FollowupV2', migrated_decision_state
+    assert migrated_decision_state['instanceRevision'] == first_case_revision + 1, migrated_decision_state
+    old_explanation_after = request(old_explain_args)
+    assert old_explanation_after == old_explanation_before, old_explanation_after
+    v2_scope = {'tenant': 'A', 'definition': 'MigrationDecision', 'version': 'v2',
+                'instance': migrating_instance}
+    second_decision = request({'op': 'workflowDecision', **v2_scope, 'at': 405,
+        'expected': migrated_decision_state['instanceRevision'],
+        'values': {'risk': {'entity': 'migration-order'}}, 'ik': 'migration-decision-v2'})
+    assert second_decision['decision']['definition']['version'] == 'v2', second_decision
+    assert second_decision['decision']['inputs'] == {'risk': 'low'}, second_decision
+    second_state = request({'op': 'workflowState', 'tenant': 'A',
+                            'instance': migrating_instance})['state']
+    assert second_state['version'] == 'v2' and second_state['state'] == 'Done', second_state
+    staying_instance = migration_cases[0]
+    staying_state = request({'op': 'workflowState', 'tenant': 'A',
+                             'instance': staying_instance})['state']
+    assert staying_state['version'] == 'v1' and staying_state['state'] == 'Followup', staying_state
+    v1_scope = {'tenant': 'A', 'definition': 'MigrationDecision', 'version': 'v1',
+                'instance': staying_instance}
+    staying_decision = request({'op': 'workflowDecision', **v1_scope, 'at': 405,
+        'expected': staying_state['instanceRevision'],
+        'values': {'risk': {'entity': 'migration-order'}}, 'ik': 'migration-stays-v1'})
+    assert staying_decision['decision']['definition']['version'] == 'v1', staying_decision
+    new_v2_case = {'tenant': 'A', 'definition': 'MigrationDecision', 'version': 'v2',
+                   'instance': 'migration-new-v2-case'}
+    request({'op': 'workflowStart', **new_v2_case, 'at': 410, 'ik': 'migration-new-v2-start'})
+    assert request({'op': 'workflowState', 'tenant': 'A', 'instance': new_v2_case['instance']})['state']['version'] == 'v2'
+
     # The current graph engine caps each definition at 24 steps and 24
     # outgoing signals per step. Preview accepts the 24-node/512-edge boundary,
     # terminates across cycles, and fails closed at 513 edges.
