@@ -922,8 +922,6 @@ class Translator {
   if(sequential!="true"&&sequential!="1")
    unsupported(loop,"Only explicitly sequential multi-instance activities are supported");
   auto* cardinality_element=one(loop,model,"loopCardinality");
-  if(!elements(cardinality_element).empty())
-   unsupported(cardinality_element,"Expected a literal integer loopCardinality");
   const auto literal=trim(xpath(cardinality_element));
   static const std::regex integer(R"([0-9]+)");
   if(!std::regex_match(literal,integer))
