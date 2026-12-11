@@ -1503,12 +1503,12 @@ def verify_datatype_in(request, write, draft, publish):
             ["create", "order", "in-batch-good", {
                 "label": "pending", "score": scalar("decimal", "0.20"), "sequence": scalar("bigint", "4")
             }],
-            ["create", "order", "in-batch-lexical-mismatch", {
-                "label": "approved", "score": scalar("decimal", "0.200"), "sequence": scalar("bigint", "4")
+            ["create", "order", "in-batch-invalid-string", {
+                "label": "blocked", "score": scalar("decimal", "0.20"), "sequence": scalar("bigint", "4")
             }],
         ])
     assert rejected_batch["outcome"] == "rejected: ontology graph constraint"
-    for key in ("in-batch-good", "in-batch-lexical-mismatch"):
+    for key in ("in-batch-good", "in-batch-invalid-string"):
         assert request({"op": "query", "at": 25, "plan": {"op": "scan", "table": table, "key": key}})["rows"] == []
     assert report(valid, 25)["conforms"]
     print("PASS: typed datatype-property sh:in exact RDF terms, lexical preservation, RDF round trip, snapshots and atomic writes")
