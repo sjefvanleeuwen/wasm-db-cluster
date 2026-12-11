@@ -70,4 +70,5 @@ int main(){
  verify_private_index_bound();
  verify_legacy_fallback_bound(511,false); // One class edge plus 511 property edges.
  verify_legacy_fallback_bound(512,true);
+ std::cout<<"PASS: bounded ontology dependency scans include hidden and legacy edges without revealing private paths\n";
 }
