@@ -958,18 +958,30 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     [iri('typed-pattern-shape'),'<'+sh+'property>','_:typed-pattern-symbol-shape',patternShapes],
     ['_:typed-pattern-code-shape',type,'<'+sh+'PropertyShape>',patternShapes],
     ['_:typed-pattern-code-shape','<'+sh+'path>',iri('typed-pattern-code'),patternShapes],
-    ['_:typed-pattern-code-shape','<'+sh+'pattern>','"^[A-Z]+-[0-9]+$"^^<'+xs+'string>',patternShapes],
+    ['_:typed-pattern-code-shape','<'+sh+'pattern>','"[A-Z]+-?[0-9]*"^^<'+xs+'string>',patternShapes],
     ['_:typed-pattern-symbol-shape',type,'<'+sh+'PropertyShape>',patternShapes],
     ['_:typed-pattern-symbol-shape','<'+sh+'path>',iri('typed-pattern-symbol'),patternShapes],
     ['_:typed-pattern-symbol-shape','<'+sh+'pattern>','"^.$"^^<'+xs+'string>',patternShapes]
    ].map(line=>line.join(' ')+' .').join('\n');
    const patternScope={tenant:'A',catalog:'browser-string-pattern',version:'v1'};
    const nestedPattern=stageTypedShape('pattern-nested-class','browser-pattern-nested',
-    patternTerms.replace('^[A-Z]+-[0-9]+$',()=> '^[a-z-[aeiou]]+$'));
+    patternTerms.replace('[A-Z]+-?[0-9]*',()=> '^[a-z-[aeiou]]+$'));
    if(nestedPattern.supported)throw Error('Chromium SHACL nested character classes must be rejected');
+   for(const [label,pattern] of [
+    ['alternation','^(AB|CD)$'],['counted-repeat','^[A-Z]{2}$'],
+    ['class-escape','^['+String.fromCharCode(92)+'d]+$'],['non-ascii','^[é]+$'],
+    ['over-limit','A'.repeat(129)]
+   ]){
+    const unsupported=stageTypedShape('pattern-'+label,'browser-pattern-'+label,
+     patternTerms.replace('[A-Z]+-?[0-9]*',()=>pattern));
+    if(unsupported.supported)throw Error('Chromium SHACL pattern profile accepted '+label);
+   }
+   const pattern128=stageTypedShape('pattern-128-boundary','browser-pattern-128',
+    patternTerms.replace('[A-Z]+-?[0-9]*',()=> 'A'.repeat(128)));
+   if(!pattern128.supported)throw Error('Chromium SHACL pattern profile rejected a 128-byte pattern');
    const patternPreview=stageTypedShape('typed-pattern','browser-string-pattern',patternTerms);
    if(!patternPreview.supported||
-      patternPreview.shapes.find(shape=>shape.property==='typed-pattern-code')?.pattern!=='^[A-Z]+-[0-9]+$'||
+      patternPreview.shapes.find(shape=>shape.property==='typed-pattern-code')?.pattern!=='[A-Z]+-?[0-9]*'||
       patternPreview.shapes.find(shape=>shape.property==='typed-pattern-symbol')?.pattern!=='^.$')
     throw Error('Chromium bounded SHACL string pattern compile response: '+JSON.stringify(patternPreview));
    const patternDraft={tenant:'A',draft:'typed-pattern'};
@@ -983,7 +995,7 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    const patternReport=(revision,at=5)=>client(c,{op:'ontologyValidateSnapshot',...patternScope,revision,at,facts:'asserted'});
    const patternSeed=write('ontologyGraphWrite',{...patternScope,schemaRevision:patternAdoption.schemaRevision,
     dataRevision:patternAdoption.schemaRevision,from:0,to:20,edits:[
-     ['create','typed-pattern-order','pattern-valid',{'typed-pattern-code':'AB-12','typed-pattern-symbol':'🙂'}]
+     ['create','typed-pattern-order','pattern-valid',{'typed-pattern-code':'prefixAB-12suffix','typed-pattern-symbol':'🙂'}]
     ]});
    if(!patternReport(patternSeed.revision).conforms)
     throw Error('Chromium SHACL pattern should accept a matching snapshot value');
@@ -991,7 +1003,7 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     dataRevision:patternSeed.revision,from:10,to:20};
    for(const lineBreak of ['\n','\r']){
     const dotRejected=write('ontologyGraphWrite',{...patternDotGraph,edits:[
-     ['correct','typed-pattern-order','pattern-valid',{'typed-pattern-code':'AB-12','typed-pattern-symbol':lineBreak}]
+     ['correct','typed-pattern-order','pattern-valid',{'typed-pattern-code':'prefixAB-12suffix','typed-pattern-symbol':lineBreak}]
     ]},409);
     if(dotRejected.outcome!=='rejected: ontology graph constraint'||
        !patternReport(dotRejected.revision,15).conforms)
@@ -999,7 +1011,7 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    }
    const patternRejected=write('ontologyGraphWrite',{...patternScope,schemaRevision:patternAdoption.schemaRevision,
     dataRevision:patternSeed.revision,from:20,to:30,edits:[
-     ['create','typed-pattern-order','pattern-invalid',{'typed-pattern-code':'ab-12','typed-pattern-symbol':'🙂'}]
+     ['create','typed-pattern-order','pattern-invalid',{'typed-pattern-code':'prefixab-12suffix','typed-pattern-symbol':'🙂'}]
     ]},409);
    if(patternRejected.outcome!=='rejected: ontology graph constraint'||
       !patternReport(patternRejected.revision,25).conforms||
@@ -1007,7 +1019,7 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     throw Error('Chromium SHACL pattern atomic graph-write rejection failed');
    const patternCorrected=write('ontologyGraphWrite',{...patternScope,schemaRevision:patternAdoption.schemaRevision,
     dataRevision:patternSeed.revision,from:20,to:30,edits:[
-     ['create','typed-pattern-order','pattern-corrected',{'typed-pattern-code':'CD-34','typed-pattern-symbol':'🙂'}]
+     ['create','typed-pattern-order','pattern-corrected',{'typed-pattern-code':'prefixCD34suffix','typed-pattern-symbol':'🙂'}]
     ]});
    if(!patternReport(patternCorrected.revision,25).conforms||
       patternReport(patternCorrected.revision,5).conforms!==patternReport(patternSeed.revision,5).conforms)
