@@ -970,6 +970,40 @@ def check_multiple_message_pick(mapper, fixture, work):
     return source, artifact, bindings
 
 
+def check_multi_message_timer_pick(mapper, message_source, work):
+    model = message_source.read_text(encoding='utf-8')
+    timer_elements = '''    <bpmn:intermediateCatchEvent id="catchDeadline">
+      <bpmn:timerEventDefinition><bpmn:timeDuration>PT2S</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:task id="expiredTimer"/>'''
+    model = model.replace(
+        '  </bpmn:process>',
+        timer_elements + '\n'
+        '    <bpmn:sequenceFlow id="waitDeadline" sourceRef="waitForEither" targetRef="catchDeadline"/>\n'
+        '    <bpmn:sequenceFlow id="deadlineToExpired" sourceRef="catchDeadline" targetRef="expiredTimer"/>\n'
+        '    <bpmn:sequenceFlow id="expiredToMerge" sourceRef="expiredTimer" targetRef="mergeEither"/>\n'
+        '  </bpmn:process>')
+    directory = work / 'multiple-message-timer-pick'
+    directory.mkdir()
+    shutil.copyfile(message_source.parent / 'contract.wsdl', directory / 'contract.wsdl')
+    source = directory / 'intake.bpmn'
+    source.write_text(model, encoding='utf-8')
+    bindings = directory / 'correlation.wsdl'
+    mapped = convert(mapper, source, '--bindings', bindings)
+    root = ET.fromstring(mapped)
+    pick = root.find(f'.//{BPEL}pick')
+    assert pick is not None and pick.get('name') == 'waitForEither'
+    message_branches = pick.findall(BPEL + 'onMessage')
+    alarms = pick.findall(BPEL + 'onAlarm')
+    assert len(message_branches) == 2 and len(alarms) == 1
+    assert {branch.get('operation') for branch in message_branches} == {'followUp', 'withdraw'}
+    assert alarms[0].findtext(BPEL + 'for') == "'PT2S'"
+    assert alarms[0].find(f'{BPEL}sequence/{BPEL}empty').get('name') == 'expiredTimer'
+    artifact = directory / 'intake.bpel'
+    artifact.write_bytes(mapped)
+    return source, artifact, bindings
+
+
 def check_event_pick(mapper, fixture, work, existing_bindings):
     directory = work / 'event-pick'
     directory.mkdir()
@@ -1452,6 +1486,70 @@ def verify_multiple_message_pick(endpoint, management, traffic, log):
     print('PASS: Apache ODE selected each correlated Message Catch operation, routed to its own branch and rejoined once')
 
 
+def verify_multi_message_timer_pick(endpoint, management, traffic, log):
+    inputs = {
+        'north': [('account', 'north'), ('orderId', '42'), ('intro', 'North order')],
+        'south': [('account', 'south'), ('orderId', '42'), ('intro', 'South order')],
+        'timer': [('account', 'center'), ('orderId', '99'), ('intro', 'Timer order')],
+    }
+    starts = []
+    submitted = {}
+
+    def started(activity):
+        return [owner for event, name, owner in activity_trace(log)
+                if event == 'ActivityExecStartEvent' and name == activity]
+
+    for account in ('north', 'south', 'timer'):
+        submitted[account] = time.monotonic()
+        send_fields(endpoint, 'submit', 'Order', inputs[account])
+        wait_until(lambda: len(started('waitForEither')) == len(starts) + 1)
+        starts.append(started('waitForEither')[-1])
+    assert len(set(starts)) == 3, starts
+    wait_until(lambda: len(instance_states(management)) == 3)
+    assert 'COMPLETED' not in instance_states(management)
+
+    # The two correlated inputs share an orderId across tenants. The withdrawal
+    # operation and follow-up operation must route to different continuations.
+    for account, operation, label in (
+        ('south', 'withdraw', 'withdraw branch'),
+        ('north', 'followUp', 'follow-up branch'),
+    ):
+        order = inputs[account]
+        notice = [('customer', account), ('reference', order[1][1]), ('notes', label)]
+        send_fields(endpoint, operation, 'Notice', notice)
+
+    observed = [traffic.get(timeout=15) for _ in range(5)]
+    actual = {item[:4] for item in observed}
+    expected = {
+        ('/audit', 'urn:raftdb:bpel:observeOriginal', f'{{{CONTRACT}}}Order', typed_fields(inputs['north'])),
+        ('/audit', 'urn:raftdb:bpel:finish', f'{{{CONTRACT}}}Notice',
+         typed_fields([('customer', 'north'), ('reference', '42'), ('notes', 'follow-up branch')])),
+        ('/audit', 'urn:raftdb:bpel:observeOriginal', f'{{{CONTRACT}}}Order', typed_fields(inputs['south'])),
+        ('/audit', 'urn:raftdb:bpel:finish', f'{{{CONTRACT}}}Notice',
+         typed_fields([('customer', 'south'), ('reference', '42'), ('notes', 'withdraw branch')])),
+        ('/audit', 'urn:raftdb:bpel:observeOriginal', f'{{{CONTRACT}}}Order', typed_fields(inputs['timer'])),
+    }
+    assert actual == expected, actual
+    timer_observation = next(item for item in observed
+                             if item[1] == 'urn:raftdb:bpel:observeOriginal' and
+                             item[3] == typed_fields(inputs['timer']))
+    assert timer_observation[-1] - submitted['timer'] >= 1.8, timer_observation
+    wait_until(lambda: instance_states(management) == ['COMPLETED'] * 3)
+    events = activity_trace(log)
+    north, south, timer = starts
+    expected_winners = {north: 'complete', south: 'completeWithdraw'}
+    for owner, winner in expected_winners.items():
+        loser = 'completeWithdraw' if winner == 'complete' else 'complete'
+        assert events.count(('ActivityExecStartEvent', winner, owner)) == 1, events
+        assert ('ActivityExecStartEvent', loser, owner) not in events, events
+    assert events.count(('ActivityExecStartEvent', 'expiredTimer', timer)) == 1, events
+    assert events.count(('ActivityExecEndEvent', 'expiredTimer', timer)) == 1, events
+    for owner in starts:
+        assert events.count(('ActivityExecStartEvent', 'observeOriginal', owner)) == 1, events
+    assert traffic.empty()
+    print('PASS: Apache ODE selected two correlated Message Catch operations and the timer branch in one event pick')
+
+
 def verify_event_pick(endpoint, management, traffic, log, *, timeout_activity='expired', timeout_floor=3.9):
     def started(activity):
         return [owner for event, name, owner in activity_trace(log)
@@ -1813,6 +1911,8 @@ def main():
         receive_source = check_receive_task(args.mapper, correlated_fixture, work, correlated_output, bindings)
         multiple_message_source, multiple_message_output, multiple_message_bindings = check_multiple_message_pick(
             args.mapper, correlated_fixture, work)
+        multi_message_timer_source, multi_message_timer_output, multi_message_timer_bindings = check_multi_message_timer_pick(
+            args.mapper, multiple_message_source, work)
         event_source, event_output, event_bindings, second_timer_source, second_timer_output, second_timer_bindings, timer_only_source, timer_only_output = check_event_pick(args.mapper, correlated_fixture, work, bindings)
         if args.bpmn_schema:
             validate_schema(args.fixture / 'intake.bpmn', args.bpmn_schema)
@@ -1832,6 +1932,7 @@ def main():
             validate_schema(correlated_fixture / 'intake.bpmn', args.bpmn_schema)
             validate_schema(receive_source, args.bpmn_schema)
             validate_schema(multiple_message_source, args.bpmn_schema)
+            validate_schema(multi_message_timer_source, args.bpmn_schema)
             validate_schema(event_source, args.bpmn_schema)
             validate_schema(second_timer_source, args.bpmn_schema)
             validate_schema(timer_only_source, args.bpmn_schema)
@@ -1855,6 +1956,7 @@ def main():
             validate_schema(terminate_output, local)
             validate_schema(correlated_output, local)
             validate_schema(multiple_message_output, local)
+            validate_schema(multi_message_timer_output, local)
             validate_schema(event_output, local)
             validate_schema(second_timer_output, local)
             validate_schema(timer_only_output, local)
@@ -1864,6 +1966,7 @@ def main():
             properties = local_schema(args.varprop_schema, VARPROP_SHA256, args.xml_schema, work)
             validate_varprops(bindings, properties, work)
             validate_varprops(multiple_message_bindings, properties, work)
+            validate_varprops(multi_message_timer_bindings, properties, work)
             validate_varprops(event_bindings, properties, work)
             validate_varprops(second_timer_bindings, properties, work)
             print('PASS: generated WSDL properties and aliases conform to the OASIS variable-properties schema')
@@ -1872,7 +1975,9 @@ def main():
             validate_schema(typed_error_source.with_name('contract.wsdl'), args.wsdl_schema)
             validate_schema(multiple_message_source.with_name('contract.wsdl'), args.wsdl_schema)
             validate_schema(multiple_message_bindings, args.wsdl_schema)
-            print('PASS: typed fault and multiple-message fixtures conform to the WSDL 1.1 schema')
+            validate_schema(multi_message_timer_source.with_name('contract.wsdl'), args.wsdl_schema)
+            validate_schema(multi_message_timer_bindings, args.wsdl_schema)
+            print('PASS: typed fault, multiple-message and mixed timer fixtures conform to the WSDL 1.1 schema')
         if args.ode:
             assert args.catalina_home
             verify_ode(args.ode, args.catalina_home, args.fixture, terminate_output, work / 'terminal-exit', [], scenario=verify_terminate_case)
@@ -1914,6 +2019,8 @@ def main():
                        bindings=bindings, scenario=verify_correlated_cases)
             verify_ode(args.ode, args.catalina_home, args.fixture, multiple_message_output, work / 'event-pick-multiple-message', [],
                        bindings=multiple_message_bindings, scenario=verify_multiple_message_pick)
+            verify_ode(args.ode, args.catalina_home, args.fixture, multi_message_timer_output, work / 'event-pick-multiple-message-timer', [],
+                       bindings=multi_message_timer_bindings, scenario=verify_multi_message_timer_pick)
             verify_ode(args.ode, args.catalina_home, args.fixture, event_output, work / 'event-pick-first-timer', [],
                        bindings=event_bindings, scenario=verify_event_pick)
             verify_ode(args.ode, args.catalina_home, args.fixture, second_timer_output, work / 'event-pick-second-timer', [],
