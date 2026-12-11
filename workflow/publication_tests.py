@@ -726,6 +726,73 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
                            'instance': stale_apply_case['instance']})['state']
     assert stale_state['version'] == 'v1' and stale_state['instanceRevision'] == 2, stale_state
 
+    # A reviewed, explicit opt-in can adopt new signal paths into a target-only terminal branch.
+    # The source topology, mapped edges, task contracts and ontology pin remain unchanged.
+    additive_source_steps = {
+        'add-start': {'submit': 'add-review'},
+        'add-review': {'approve': 'add-approved'},
+        'add-approved': {}
+    }
+    additive_source_graph = {'id': 'MigrationAdditive', 'version': 'v1',
+        'initial': 'add-start', 'steps': additive_source_steps}
+    additive_source_package = {'format': 'raftdb-bpmn-bundle-v1',
+        'graph': additive_source_graph, 'source': migration_source}
+    candidate(additive_source_package, 'migration-additive-v1', deploy_status=200)
+    additive_target_graph = {'id': 'MigrationAdditive', 'version': 'v2',
+        'initial': 'add-start', 'steps': {
+            'add-start': {'submit': 'add-review-v2'},
+            'add-review-v2': {'approve': 'add-approved', 'escalate': 'add-escalated'},
+            'add-approved': {},
+            'add-escalated': {}
+        }}
+    additive_target_package = {'format': 'raftdb-bpmn-bundle-v1',
+        'graph': additive_target_graph, 'source': migration_source}
+    candidate(additive_target_package, 'migration-additive-v2', deploy_status=200)
+    additive_case = {'tenant': 'A', 'definition': 'MigrationAdditive', 'version': 'v1',
+                     'instance': 'migration-additive-case'}
+    request({'op': 'workflowStart', **additive_case, 'at': 175, 'ik': 'migration-additive-start'})
+    request({'op': 'workflowSignal', **additive_case, 'at': 176, 'event': 'submit',
+             'expected': 1, 'ik': 'migration-additive-enter'})
+    additive_state = request({'op': 'workflowState', 'tenant': 'A',
+                              'instance': additive_case['instance']})['state']
+    additive_mapping = {'add-review': 'add-review-v2', 'add-approved': 'add-approved'}
+    additive_preview_args = {'op': 'workflowMigrationPreview', 'tenant': 'A',
+        'instance': additive_case['instance'], 'definition': 'MigrationAdditive',
+        'fromVersion': 'v1', 'toVersion': 'v2',
+        'expectedInstanceRevision': additive_state['instanceRevision'],
+        'expectedDataRevision': additive_state['dataRevision'], 'steps': additive_mapping}
+    no_opt_in = request(additive_preview_args)
+    assert no_opt_in['ready'] is False and no_opt_in['code'] == 'incompatible-workflow-mapping', no_opt_in
+    additive_preview = request({**additive_preview_args, 'allowAdditiveFlows': True})
+    assert additive_preview['ready'] is True, additive_preview
+    assert additive_preview['additiveSteps'] == ['add-escalated'], additive_preview
+    additive_proposal = {'op': 'workflowMigrationPropose', 'tenant': 'A',
+        'migrationId': 'migration-additive-1', 'instance': additive_case['instance'],
+        'definition': 'MigrationAdditive', 'fromVersion': 'v1', 'toVersion': 'v2',
+        'expectedInstanceRevision': additive_state['instanceRevision'],
+        'expectedDataRevision': additive_state['dataRevision'], 'steps': additive_mapping,
+        'allowAdditiveFlows': True, 'ik': 'migration-additive-propose'}
+    request(additive_proposal)
+    additive_review = {'op': 'workflowMigrationReview', 'tenant': 'A',
+        'migrationId': 'migration-additive-1', 'decision': 'approve',
+        'ik': 'migration-additive-review'}
+    request(additive_review, colleague)
+    additive_apply = request({'op': 'workflowMigrationApply', 'tenant': 'A',
+        'migrationId': 'migration-additive-1', 'ik': 'migration-additive-apply'}, colleague)
+    assert additive_apply['outcome'] == 'applied', additive_apply
+    assert additive_apply['migration']['allowAdditiveFlows'] is True
+    assert additive_apply['migration']['additiveSteps'] == ['add-escalated']
+    additive_migrated = request({'op': 'workflowState', 'tenant': 'A',
+                                 'instance': additive_case['instance']})['state']
+    assert additive_migrated['version'] == 'v2' and additive_migrated['state'] == 'add-review-v2'
+    request({'op': 'workflowSignal', 'tenant': 'A', 'definition': 'MigrationAdditive',
+        'version': 'v2', 'instance': additive_case['instance'], 'at': 177,
+        'event': 'escalate', 'expected': additive_migrated['instanceRevision'],
+        'ik': 'migration-additive-escalate'})
+    additive_after = request({'op': 'workflowState', 'tenant': 'A',
+                              'instance': additive_case['instance']})['state']
+    assert additive_after['version'] == 'v2' and additive_after['state'] == 'add-escalated'
+
     migration_decision_steps = {
         'Start': {'enter': 'Eligibility'},
         'Eligibility': {'approve': 'Followup', 'manual': 'Rejected'},
