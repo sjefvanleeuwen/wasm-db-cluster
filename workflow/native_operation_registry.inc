@@ -1,0 +1,126 @@
+#pragma once
+// Immutable, versioned ontology property operations used by workflow input bindings.
+namespace workflow_operation_registry {
+using native_query::J;
+using native_query::require;
+using native_domain::Policy;
+using native_domain::sec_name;
+
+constexpr const char* relation="@workflow/operations";
+constexpr const char* evaluator_id="raftdb-ontology-property-v1";
+
+static bool mutation(const std::string& op){return op=="workflowOperationRegister";}
+static std::string operation_key(const J& scope){
+ return scope.at("tenant").get<std::string>()+":"+scope.at("operation").get<std::string>()+
+        ":"+scope.at("version").get<std::string>();
+}
+static J mutation_body(J input){
+ require(input.is_object()&&input.size()==10,"Invalid workflow operation registration");
+ J body={{"op","workflowOperationRegister"},{"actor",sec_name(input.at("actor"))},
+         {"tenant",sec_name(input.at("tenant"))},{"operation",sec_name(input.at("operation"))},
+         {"version",sec_name(input.at("version"))},{"catalog",sec_name(input.at("catalog"))},
+         {"ontologyVersion",sec_name(input.at("ontologyVersion"))},{"property",sec_name(input.at("property"))},
+         {"ik",native_domain::client_key(input.at("ik"))}};
+ native_query::instant(input.at("ts"));
+ return body;
+}
+static J reference(const J& input){
+ require(input.is_object()&&input.size()==2,"Invalid workflow operation reference");
+ return {{"operation",sec_name(input.at("operation"))},{"version",sec_name(input.at("version"))}};
+}
+static J record(Db& db,const J& ref,I revision){
+ return native_ontology::record(db,relation,operation_key(ref),revision);
+}
+static J visible(const Policy& policy,const J& value){
+ auto row=policy.read("WorkflowOperation",value,true);
+ for(const char* field:{"tenant","operation","version","catalog","ontologyVersion","kind","property",
+                        "inputClass","type","relation","field","publicationRevision","schemaRevision",
+                        "evaluator","revision"})
+  if(!row.is_object()||!row.contains(field))return nullptr;
+ return row;
+}
+static J resolve(Db& db,const J& raw,const J& ontology,I revision,const Policy* policy=nullptr){
+ const auto ref=reference(raw);
+ J scope={{"tenant",ontology.at("tenant")},{"catalog",ontology.at("catalog")},
+          {"ontologyVersion",ontology.at("version")},{"operation",ref.at("operation")},{"version",ref.at("version")}};
+ auto found=record(db,scope,revision);
+ if(found.is_null()||found.value("kind",std::string())!="property"||
+    found.at("tenant")!=scope.at("tenant")||found.at("catalog")!=scope.at("catalog")||
+    found.at("ontologyVersion")!=scope.at("ontologyVersion"))return nullptr;
+ const auto pub=found.at("publicationRevision").get<I>(),schemaRev=found.at("schemaRevision").get<I>();
+ const J pin={{"tenant",scope.at("tenant")},{"catalog",scope.at("catalog")},{"version",scope.at("ontologyVersion")}};
+ const auto publication=native_ontology::record(db,native_ontology::versions,native_ontology::version_key(pin),pub);
+ const auto schema=native_ontology::record(db,native_ontology_schema::adoptions,native_ontology::version_key(pin),schemaRev);
+ if(publication.is_null()||schema.is_null()||publication.at("publicationRevision")!=pub||
+    schema.at("publicationRevision")!=pub||schema.at("schemaRevision")!=schemaRev)return nullptr;
+ if(policy){
+  auto permitted=visible(*policy,found);
+  if(permitted.is_null())return nullptr;
+ }
+ J result=found;
+ result.erase("publisher");
+ return result;
+}
+static bool allowed(const Host& host,const Policy& policy){
+ const auto& body=host.body;
+ if(!policy.tenant_is(body.at("tenant").get<std::string>()))return false;
+ J ontology={{"op","ontologyGet"},{"tenant",body.at("tenant")},
+             {"catalog",body.at("catalog")},{"version",body.at("ontologyVersion")}};
+ return native_ontology::allowed(policy,ontology)&&policy.write("WorkflowOperation",body);
+}
+static int execute(Host& host,const Policy& policy){
+ const auto& body=host.body;
+ if(!allowed(host,policy)){host.outcome="rejected: authorization denied";return 1;}
+ J pin={{"tenant",body.at("tenant")},{"catalog",body.at("catalog")},{"version",body.at("ontologyVersion")}};
+ const auto version=native_ontology::record(host.db,native_ontology::versions,native_ontology::version_key(pin),host.previous);
+ const auto schema=native_ontology::record(host.db,native_ontology_schema::adoptions,native_ontology::version_key(pin),host.previous);
+ if(version.is_null()||schema.is_null()||version.at("publicationRevision")!=schema.at("publicationRevision")){
+  host.outcome="workflow-invalid";return 1;
+ }
+ const auto& properties=version.at("definition").at("properties");
+ const J* property=nullptr;
+ for(const auto& item:properties)if(item.at("id")==body.at("property")){property=&item;break;}
+ if(!property||property->at("type")!="string"||!schema.at("classes").contains(property->at("class").get<std::string>())){
+  host.outcome="workflow-invalid";return 1;
+ }
+ const auto& classInfo=schema.at("classes").at(property->at("class").get<std::string>());
+ J field;
+ for(const auto& item:classInfo.at("properties"))if(item.at("id")==body.at("property")){field=item.at("field");break;}
+ if(field.is_null()){host.outcome="workflow-invalid";return 1;}
+ J entry={{"tenant",body.at("tenant")},{"operation",body.at("operation")},{"version",body.at("version")},
+          {"kind","property"},{"catalog",body.at("catalog")},{"ontologyVersion",body.at("ontologyVersion")},
+          {"publicationRevision",version.at("publicationRevision")},{"schemaRevision",schema.at("schemaRevision")},
+          {"property",body.at("property")},{"inputClass",property->at("class")},{"type",property->at("type")},
+          {"relation",classInfo.at("relation")},{"field",field},{"evaluator",evaluator_id}};
+ const auto key=operation_key(entry);
+ const auto prior=record(host.db,entry,host.previous);
+ if(!prior.is_null()){
+  auto left=prior;left.erase("publisher");left.erase("revision");
+  return left==entry?0:(host.outcome="workflow-conflict",1);
+ }
+ entry["publisher"]=body.at("actor");entry["revision"]=host.revision;
+ native_ontology::store(host,relation,key,entry);
+ return 0;
+}
+static J property_value(Db& db,const Policy& policy,const J& operation,const std::string& entity,
+                        I revision,I at,J* evidence){
+ const auto rows=native_domain::facts(db,operation.at("relation").get<std::string>(),revision,
+                                     static_cast<double>(at),static_cast<double>(at)+1,entity);
+ if(rows.size()!=1)return nullptr;
+ const auto visibleRow=policy.read(operation.at("relation").get<std::string>(),rows.front().value,true);
+ const auto field=operation.at("field").get<std::string>();
+ if(!visibleRow.is_object()||!visibleRow.contains(field)||!native_ontology_schema::value_type(visibleRow.at(field),"string"))
+  return nullptr;
+ if(evidence)*evidence={{"operation",operation.at("operation")},{"operationVersion",operation.at("version")},
+                        {"operationRevision",operation.at("revision")},{"evaluator",operation.at("evaluator")},
+                        {"ontology",{{"tenant",operation.at("tenant")},{"catalog",operation.at("catalog")},
+                                     {"version",operation.at("ontologyVersion")},
+                                     {"publicationRevision",operation.at("publicationRevision")},
+                                     {"schemaRevision",operation.at("schemaRevision")}}},
+                        {"property",operation.at("property")},{"class",operation.at("inputClass")},
+                        {"relation",operation.at("relation")},{"entityKey",entity},{"field",field},
+                        {"recordingRevision",revision},{"validFrom",static_cast<I>(rows.front().from)},
+                        {"validTo",rows.front().to==INF?J(nullptr):J(static_cast<I>(rows.front().to))}};
+ return visibleRow.at(field);
+}
+}
