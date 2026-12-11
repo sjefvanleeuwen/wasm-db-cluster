@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""Route Workflow Engine CI jobs conservatively from the changed file set."""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+
+
+ALL = {"native": True, "browser": True, "wasi": True, "ode": True}
+def is_editor_file(path: str) -> bool:
+    return path.startswith("workflow/editor/") or path in {
+        "workflow/browser_smoke.cjs",
+        "workflow/browser_smoke.html",
+    }
+
+
+def is_execution_fixture(path: str) -> bool:
+    return path.startswith("workflow/fixtures/execution/")
+
+
+def is_extension_test(path: str) -> bool:
+    return path in {
+        "workflow/extension_tests.cpp",
+        "workflow/choreography_message_tests.cpp",
+    }
+
+
+def is_bpmn_file(path: str) -> bool:
+    if path == "workflow/bpmn_message.hpp":
+        return True
+    if path.startswith(("workflow/bpel-check/", "workflow/fixtures/bpel/")):
+        return True
+    if not path.startswith("workflow/"):
+        return False
+    name = path.rsplit("/", 1)[-1]
+    return name.startswith(("bpmn_", "bpmn-", "model_"))
+
+
+def route(paths: list[str], event: str) -> dict[str, bool]:
+    """Unknown, mixed, and empty changes fail open to the full CI matrix."""
+    if event not in {"pull_request", "push"} or not paths:
+        return ALL.copy()
+
+    if all(is_editor_file(path) for path in paths):
+        return {"native": False, "browser": True, "wasi": False, "ode": False}
+
+    if all(is_execution_fixture(path) for path in paths):
+        return {"native": True, "browser": True, "wasi": False, "ode": False}
+
+    if all(is_extension_test(path) for path in paths):
+        return {
+            "native": True,
+            "browser": "workflow/extension_tests.cpp" in paths,
+            "wasi": True,
+            "ode": False,
+        }
+
+    if all(is_bpmn_file(path) for path in paths):
+        return {
+            "native": True,
+            "browser": False,
+            "wasi": "workflow/bpmn_message.hpp" in paths,
+            "ode": True,
+        }
+
+    return ALL.copy()
+
+
+def changed_paths(event: str, base: str, head: str) -> list[str]:
+    if event == "workflow_dispatch":
+        return []
+    if not base or not head or set(base) == {"0"}:
+        return []
+    result = subprocess.run(
+        ["git", "diff", "--name-only", "--no-renames", "-z", base, head],
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    return [p.decode("utf-8") for p in result.stdout.split(b"\0") if p]
+
+
+def self_test() -> None:
+    cases = [
+        (
+            ["workflow/editor/MODELING-COVERAGE.md", "workflow/editor/editor.test.cjs"],
+            "pull_request",
+            {"native": False, "browser": True, "wasi": False, "ode": False},
+        ),
+        (
+            ["workflow/bpmn_bpel.cpp", "workflow/bpel-check/verify.py"],
+            "pull_request",
+            {"native": True, "browser": False, "wasi": False, "ode": True},
+        ),
+        (
+            ["workflow/fixtures/execution/call-activity.json"],
+            "pull_request",
+            {"native": True, "browser": True, "wasi": False, "ode": False},
+        ),
+        (
+            ["workflow/extension_tests.cpp"],
+            "pull_request",
+            {"native": True, "browser": True, "wasi": True, "ode": False},
+        ),
+        (
+            ["workflow/choreography_message_tests.cpp"],
+            "pull_request",
+            {"native": True, "browser": False, "wasi": True, "ode": False},
+        ),
+        (
+            ["workflow/bpmn_message.hpp"],
+            "pull_request",
+            {"native": True, "browser": False, "wasi": True, "ode": True},
+        ),
+        (
+            ["workflow/bpmn_execution.cpp", "workflow/editor/editor.test.cjs"],
+            "pull_request",
+            ALL,
+        ),
+        (
+            ["workflow/editor/editor.test.cjs", "workflow/bpmn_bpel.cpp"],
+            "pull_request",
+            ALL,
+        ),
+        ([".github/workflows/workflow-engine.yml"], "pull_request", ALL),
+        (["native-unexpected.h"], "pull_request", ALL),
+        (["native-ontology-impact.h"], "pull_request", ALL),
+        (["native-ontology-graph-write.h"], "pull_request", ALL),
+        (["native-ontology-interchange.h"], "pull_request", ALL),
+        (["native-ontology-validation.h"], "pull_request", ALL),
+        (["workflow/editor/editor.test.cjs"], "workflow_dispatch", ALL),
+        ([], "pull_request", ALL),
+    ]
+    for paths, event, expected in cases:
+        actual = route(paths, event)
+        if actual != expected:
+            raise AssertionError(f"{event} {paths}: expected {expected}, got {actual}")
+
+
+def main() -> int:
+    if "--self-test" in sys.argv:
+        self_test()
+        print("Workflow CI path routing self-test passed.")
+        return 0
+
+    event = os.environ.get("GITHUB_EVENT_NAME", "")
+    base = os.environ.get("BASE_SHA", "")
+    head = os.environ.get("HEAD_SHA", "")
+    try:
+        paths = changed_paths(event, base, head)
+    except Exception as exc:  # Fail open: execute every test target if diff lookup fails.
+        print(f"Path classification failed; selecting full matrix: {exc}", file=sys.stderr)
+        paths = []
+
+    selected = route(paths, event)
+    print(f"Changed paths: {paths}", file=sys.stderr)
+    print(f"Selected jobs: {selected}", file=sys.stderr)
+    output = os.environ.get("GITHUB_OUTPUT")
+    lines = [f"{key}={'true' if value else 'false'}" for key, value in selected.items()]
+    if output:
+        with open(output, "a", encoding="utf-8") as stream:
+            stream.write("\n".join(lines) + "\n")
+    else:
+        print("\n".join(lines))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
