@@ -366,19 +366,20 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     boundary_steps = [f'migration-step-{index}' for index in range(24)]
     def edge_graph(version, extra_edge=False):
         graph_steps = {step: {} for step in boundary_steps}
+        signals = 'abcdefghijklmnopqrstuvwx'
         graph_steps[boundary_steps[0]] = {
-            f'start-{index}': target for index, target in enumerate(boundary_steps[1:])
+            signals[index]: target for index, target in enumerate(boundary_steps[1:])
         }
         edge_count = 23
         for index in range(1, 21):
             source = boundary_steps[index]
             graph_steps[source] = {
-                f'edge-{index}-{offset}': boundary_steps[(index + offset) % 24]
+                signals[offset]: boundary_steps[(index + offset) % 24]
                 for offset in range(24)
             }
             edge_count += 24
         graph_steps[boundary_steps[21]] = {
-            f'tail-{offset}': boundary_steps[(22 + offset) % 24]
+            signals[offset]: boundary_steps[(22 + offset) % 24]
             for offset in range(9 + int(extra_edge))
         }
         edge_count += 9 + int(extra_edge)
