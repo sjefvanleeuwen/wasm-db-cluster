@@ -398,8 +398,14 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
                               'detailDigest': hashlib.sha256(
                                   encoded_details.encode()).hexdigest(),
                               'ik': 'impact-engine-stale-finalize'}, 400, actor=engine_feed)
-    stale_part_retry = engine_checkpoint('impact-fresh', 2, 250, details=external_details,
-                                         expected_status=409)
+    stale_part_retry = request({'op': 'workflowEngineDetailPart', 'tenant': 'A',
+                                 'engine': 'impact-fresh', 'catalog': 'impact-procurement',
+                                 'sequence': 2, 'partIndex': 0, 'partCount': len(detail_chunks),
+                                 'detailDigest': hashlib.sha256(
+                                     encoded_details.encode()).hexdigest(),
+                                 'partData': detail_chunks[0],
+                                 'ik': 'wfdetail-stale-after-replacement'},
+                                409, actor=engine_feed)
     assert stale_part_retry['outcome'] == 'workflow-conflict', stale_part_retry
     still_pending = request({'op': 'workflowImpact', 'tenant': 'A',
                              'catalog': 'impact-procurement',
