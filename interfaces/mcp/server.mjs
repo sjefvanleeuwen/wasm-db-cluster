@@ -51,6 +51,21 @@ const argsImpact = z.object({
   limit: z.number().int().min(1).max(128).optional(),
 });
 const boundedText = limit => z.string().min(1).refine(value => Buffer.byteLength(value) <= limit);
+const candidateDecisionRule = z.strictObject({
+  when: z.record(stableId, boundedText(256)).superRefine((when, context) => {
+    if (Object.keys(when).length > 32) context.addIssue({ code: 'custom', message: 'Too many decision conditions' });
+  }),
+  result: stableId,
+});
+const argsDecisionCandidatePreview = z.strictObject({
+  tenant: stableId, instance: stableId, caseRevision: revisionType.positive(),
+  revision: revisionType.optional(), selectedRevision: revisionType,
+  candidateRules: z.array(candidateDecisionRule).min(1).max(64),
+}).superRefine((args, context) => {
+  if (Buffer.byteLength(JSON.stringify(args.candidateRules)) > 4096) {
+    context.addIssue({ code: 'custom', message: 'Candidate rule table is too large' });
+  }
+});
 const noteShape = {
   ...scopeShape, note: stableId, text: boundedText(160), source: boundedText(96),
   from: validTime, to: validTime.optional(), ik: idempotencyKey,
@@ -170,6 +185,10 @@ export function createMcpServer(createExecutor) {
     'Preview the pinned exact-match decision using one ontology property value at a selected recording revision; this is counterfactual and never advances the workflow.',
     argsDecisionPreview, (args, run) => run({ op: 'workflowDecisionPreview', ...args }),
     { unavailable: 'Decision preview or its authorized source evidence is unavailable' });
+  readTool('preview_candidate_rule',
+    'Compare the pinned exact-match decision with a caller-supplied bounded candidate rule table using the same authorized case event and ontology evidence. This read-only preview never publishes rules or advances the workflow.',
+    argsDecisionCandidatePreview, (args, run) => run({ op: 'workflowDecisionCandidatePreview', ...args }),
+    { unavailable: 'Candidate decision preview or its authorized source evidence is unavailable' });
   readTool('read_task', 'Read the active task, direct signals and governed proposal signals available to this caller. Historical reads never offer actions.',
     argsWorkflowState, async (args, run) => run({
       op: 'workflowTask', tenant: args.tenant, instance: args.instance, ...coordinatesOf(args),
