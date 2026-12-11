@@ -487,7 +487,7 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     assert engine_checkpoint('impact-fresh', 1, 200,
                              key='regress-1',
                              expected_status=409)['outcome'] == 'workflow-conflict'
-    assert engine_checkpoint('impact-fresh', 6, 280,
+    assert engine_checkpoint('impact-fresh', 6, 280, details=external_details,
                              key='gap-0001')['outcome'] == 'applied'
     gap_report = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
                           'node': ['property', 'v1', 'order-total'], 'at': 280})
