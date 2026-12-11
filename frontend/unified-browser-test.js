@@ -778,6 +778,66 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
       client(c,{op:'query',at:25,plan:{op:'scan',table:typedInTable,key:'typed-in-batch-lexical-mismatch'}}).rows.length||
       !typedInReport(typedInGood.revision,25).conforms)
     throw Error('Chromium datatype-property sh:in atomic batch rollback failed');
+   const typedEqualsModel=iri('typed-equals-model'),typedEqualsShapes=iri('typed-equals-shapes');
+   const typedEqualsTerms=[
+    [iri('typed-equals-invoice'),type,'<'+owl+'Class>',typedEqualsModel],
+    [iri('typed-equals-subtotal'),type,'<'+owl+'DatatypeProperty>',typedEqualsModel],
+    [iri('typed-equals-subtotal'),'<'+rdfs+'domain>',iri('typed-equals-invoice'),typedEqualsModel],
+    [iri('typed-equals-subtotal'),'<'+rdfs+'range>','<'+xs+'decimal>',typedEqualsModel],
+    [iri('typed-equals-total'),type,'<'+owl+'DatatypeProperty>',typedEqualsModel],
+    [iri('typed-equals-total'),'<'+rdfs+'domain>',iri('typed-equals-invoice'),typedEqualsModel],
+    [iri('typed-equals-total'),'<'+rdfs+'range>','<'+xs+'decimal>',typedEqualsModel],
+    [iri('typed-equals-shape'),type,'<'+sh+'NodeShape>',typedEqualsShapes],
+    [iri('typed-equals-shape'),'<'+sh+'targetClass>',iri('typed-equals-invoice'),typedEqualsShapes],
+    [iri('typed-equals-shape'),'<'+sh+'property>','_:typed-equals-property',typedEqualsShapes],
+    ['_:typed-equals-property','<'+sh+'path>',iri('typed-equals-subtotal'),typedEqualsShapes],
+    ['_:typed-equals-property','<'+sh+'datatype>','<'+xs+'decimal>',typedEqualsShapes],
+    ['_:typed-equals-property','<'+sh+'equals>',iri('typed-equals-total'),typedEqualsShapes]
+   ].map(line=>line.join(' ')+' .').join('\n');
+   const typedEqualsScope={tenant:'A',catalog:'browser-typed-equals',version:'v1'};
+   const typedEqualsPreview=stageTypedShape('typed-equals','browser-typed-equals',typedEqualsTerms);
+   if(!typedEqualsPreview.supported||
+      typedEqualsPreview.shapes.find(shape=>shape.property==='typed-equals-subtotal')?.equalsProperty!=='typed-equals-total')
+    throw Error('Chromium typed-property sh:equals must compile to the same-range adopted property');
+   const typedEqualsDraft={tenant:'A',draft:'typed-equals'};
+   for(const op of ['ontologyValidate','ontologyReview','ontologyPublish'])write(op,typedEqualsDraft);
+   const typedEqualsRoundtrip=stageTypedShape('typed-equals-roundtrip','browser-typed-equals-roundtrip',
+    client(c,{op:'ontologyExport',...typedEqualsScope,format:'nquads-v1'}).document);
+   if(!typedEqualsRoundtrip.supported||
+      typedEqualsRoundtrip.shapes.find(shape=>shape.property==='typed-equals-subtotal')?.equalsProperty!=='typed-equals-total')
+    throw Error('Chromium typed-property sh:equals RDF round-trip changed the referenced term');
+   const typedEqualsSchemaDraft={tenant:'A',draft:'typed-equals-schema'};
+   write('ontologySchemaDraft',{...typedEqualsScope,...typedEqualsSchemaDraft,parts:0});
+   const typedEqualsPlan=client(c,{op:'ontologySchemaPreview',...typedEqualsSchemaDraft});
+   const typedEqualsAdoption=write('ontologySchemaApply',{...typedEqualsSchemaDraft,base:typedEqualsPlan.base});
+   const typedEqualsClass=typedEqualsPlan.classes['typed-equals-invoice'];
+   const typedEqualsTable=typedEqualsClass.relation;
+   const typedEqualsFields=Object.fromEntries(typedEqualsClass.properties.map(property=>[property.id,property.field]));
+   const typedEqualsScalar=value=>({'$raftdb.scalar/v1':{type:'decimal',value}});
+   const typedEqualsSeed=write('secWrite',{changes:[{op:'set',table:typedEqualsTable,key:'typed-equals-mismatch',
+    from:0,to:10,value:{tenant:'A',[typedEqualsFields['typed-equals-subtotal']]:typedEqualsScalar('3.5'),
+     [typedEqualsFields['typed-equals-total']]:typedEqualsScalar('3.50')}}]});
+   const typedEqualsReport=(revision,at=5)=>client(c,{op:'ontologyValidateSnapshot',...typedEqualsScope,
+    revision,at,facts:'asserted'});
+   const typedEqualsMismatch=typedEqualsReport(typedEqualsSeed.revision);
+   const typedEqualsIssues=typedEqualsMismatch.results.filter(issue=>issue.component===sh+'EqualsConstraintComponent');
+   if(typedEqualsMismatch.conforms||typedEqualsIssues.length!==2||
+      new Set(typedEqualsIssues.map(issue=>issue.value?.['$raftdb.scalar/v1']?.value)).size!==2)
+    throw Error('Chromium typed-property sh:equals must compare decimal RDF lexical terms exactly');
+   const typedEqualsGraph={...typedEqualsScope,schemaRevision:typedEqualsAdoption.schemaRevision,
+    dataRevision:typedEqualsSeed.revision,from:10,to:20};
+   const typedEqualsGood=write('ontologyGraphWrite',{...typedEqualsGraph,edits:[
+    ['create','typed-equals-invoice','typed-equals-valid',{
+     'typed-equals-subtotal':typedEqualsScalar('1.00'),'typed-equals-total':typedEqualsScalar('1.00')}]
+   ]});
+   if(!typedEqualsReport(typedEqualsGood.revision,15).conforms)
+    throw Error('Chromium typed-property sh:equals should accept an identical decimal RDF term');
+   const typedEqualsRejected=write('ontologyGraphWrite',{...typedEqualsGraph,dataRevision:typedEqualsGood.revision,
+    from:20,to:30,edits:[['create','typed-equals-invoice','typed-equals-rejected',{
+     'typed-equals-subtotal':typedEqualsScalar('3.5'),'typed-equals-total':typedEqualsScalar('3.50')}]]},409);
+   if(typedEqualsRejected.outcome!=='rejected: ontology graph constraint'||
+      client(c,{op:'query',at:25,plan:{op:'scan',table:typedEqualsTable,key:'typed-equals-rejected'}}).rows.length)
+    throw Error('Chromium typed-property sh:equals atomic rejection failed');
    const equalsModel=iri('equals-model'),equalsShapes=iri('equals-shapes');
    const equalsTerms=[
     [iri('equals-order'),type,'<'+owl+'Class>',equalsModel],

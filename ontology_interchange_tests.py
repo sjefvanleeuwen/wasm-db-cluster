@@ -249,6 +249,7 @@ def verify_interchange(api, token, leader, until, call, start, stop):
     verify_numeric_bounds(request, write, draft, publish)
     verify_property_has_value(request, write, draft, publish)
     verify_datatype_in(request, write, draft, publish)
+    verify_datatype_equals(request, write, draft, publish)
     verify_string_lengths(request, write, draft, publish)
     verify_in_constraint(request, write, draft, publish)
 
@@ -1679,6 +1680,132 @@ def string_length_fixture(*, shapes=True, minimum="2", maximum="4", min_type=XSD
         {"@id": BASE + "order-shape", "@type": [SH + "NodeShape"],
          SH + "targetClass": [ref(BASE + "order")], SH + "property": [ref("_:note-length")]}, shape,
     ]}]
+
+
+def verify_datatype_equals(request, write, draft, publish):
+    catalog = "datatype-property-equals"
+    scope = {"tenant": "A", "catalog": catalog, "version": "v1"}
+
+    def fixture(*, shapes=True, total_range=XSD + "decimal"):
+        model = {"@id": MODEL, "@graph": [
+            {"@id": BASE + "invoice", "@type": [OWL + "Class"]},
+            {"@id": BASE + "subtotal", "@type": [OWL + "DatatypeProperty"],
+             RDFS + "domain": [ref(BASE + "invoice")], RDFS + "range": [ref(XSD + "decimal")]},
+            {"@id": BASE + "total", "@type": [OWL + "DatatypeProperty"],
+             RDFS + "domain": [ref(BASE + "invoice")], RDFS + "range": [ref(total_range)]},
+            {"@id": BASE + "sequence", "@type": [OWL + "DatatypeProperty"],
+             RDFS + "domain": [ref(BASE + "invoice")], RDFS + "range": [ref(XSD + "integer")]},
+            {"@id": BASE + "sequence-copy", "@type": [OWL + "DatatypeProperty"],
+             RDFS + "domain": [ref(BASE + "invoice")], RDFS + "range": [ref(XSD + "integer")]},
+        ]}
+        if not shapes:
+            return [model]
+        return [model, {"@id": SHAPES, "@graph": [
+            {"@id": BASE + "invoice-shape", "@type": [SH + "NodeShape"],
+             SH + "targetClass": [ref(BASE + "invoice")],
+             SH + "property": [ref("_:subtotal-equals"), ref("_:sequence-equals")]},
+            {"@id": "_:subtotal-equals", "@type": [SH + "PropertyShape"],
+             SH + "path": [ref(BASE + "subtotal")], SH + "datatype": [ref(XSD + "decimal")],
+             SH + "equals": [ref(BASE + "total")]},
+            {"@id": "_:sequence-equals", "@type": [SH + "PropertyShape"],
+             SH + "path": [ref(BASE + "sequence")], SH + "datatype": [ref(XSD + "integer")],
+             SH + "equals": [ref(BASE + "sequence-copy")]},
+        ]}]
+
+    preview = draft("datatype-equals", "v1", fixture(), catalog=catalog)
+    assert preview["supported"], preview
+    shapes = {shape["property"]: shape for shape in preview["shapes"]}
+    assert shapes["subtotal"]["equalsProperty"] == "total"
+    assert shapes["sequence"]["equalsProperty"] == "sequence-copy"
+    publish("datatype-equals")
+    exported = request({"op": "ontologyExport", "tenant": "A", "catalog": catalog,
+                        "version": "v1", "format": "nquads-v1"})["document"]
+    roundtrip = draft("datatype-equals-roundtrip", "v2", exported, "nquads-v1", catalog=catalog)
+    assert roundtrip == preview
+
+    mismatched_range = draft("datatype-equals-range-mismatch", "bad-range",
+                             fixture(total_range=XSD + "integer"), catalog=catalog)
+    assert not mismatched_range["supported"], "SHACL datatype-property sh:equals must reject different XSD ranges"
+
+    schema_key = {"tenant": "A", "draft": "datatype-equals-schema"}
+    write("ontologySchemaDraft", **{**scope, **schema_key}, parts=0)
+    plan = request({"op": "ontologySchemaPreview", **schema_key})
+    applied = write("ontologySchemaApply", **schema_key, base=plan["base"])
+    invoice = plan["classes"]["invoice"]
+    table = invoice["relation"]
+    fields = {prop["id"]: prop["field"] for prop in invoice["properties"]}
+
+    def scalar(kind, value):
+        return {"$raftdb.scalar/v1": {"type": kind, "value": value}}
+
+    def legacy_row(key, start, end, subtotal=None, total=None, sequence=None, sequence_copy=None):
+        value = {"tenant": "A"}
+        for property_id, value_ in (("subtotal", subtotal), ("total", total)):
+            if value_ is not None:
+                value[fields[property_id]] = scalar("decimal", value_)
+        for property_id, value_ in (("sequence", sequence), ("sequence-copy", sequence_copy)):
+            if value_ is not None:
+                value[fields[property_id]] = scalar("bigint", value_)
+        return {"op": "set", "table": table, "key": key, "from": start, "to": end, "value": value}
+
+    baseline = 0
+    # Keep each setup command below the 512-byte replicated-command ceiling.
+    for change in (
+        legacy_row("equals-temporal", 0, 10, "3.5", "3.50"),
+        legacy_row("equals-temporal", 10, 20, "4.00", "4.00"),
+        legacy_row("equals-one-sided", 0, 10, "1.0"),
+        legacy_row("equals-empty", 0, 20),
+        legacy_row("equals-wide-integer", 0, 20, sequence="9007199254740993",
+                   sequence_copy="9007199254740993"),
+        legacy_row("equals-wide-unequal", 0, 10, sequence="9007199254740992",
+                   sequence_copy="9007199254740993"),
+    ):
+        baseline = write("secWrite", changes=[change])["revision"]
+
+    def report(revision, at):
+        return request({"op": "ontologyValidateSnapshot", "tenant": "A", "catalog": catalog,
+                        "version": "v1", "revision": revision, "at": at, "facts": "asserted"})
+
+    mismatch = report(baseline, 5)
+    assert not mismatch["conforms"]
+    issues = [item for item in mismatch["results"] if item["component"] == SH + "EqualsConstraintComponent"]
+    assert len(issues) == 5, issues
+    decimal_terms = {item["value"]["$raftdb.scalar/v1"]["value"] for item in issues
+                     if item["property"] == "subtotal" and item["focus"] == "equals-temporal"}
+    assert decimal_terms == {"3.5", "3.50"}
+    assert any(item["focus"] == "equals-one-sided" and item["property"] == "subtotal" for item in issues)
+    wide_integer_terms = {item["value"]["$raftdb.scalar/v1"]["value"] for item in issues
+                          if item["focus"] == "equals-wide-unequal"}
+    assert wide_integer_terms == {"9007199254740992", "9007199254740993"}, wide_integer_terms
+    assert report(baseline, 15)["conforms"], "Adjacent half-open segment with equal values must conform"
+    assert report(baseline, 20)["conforms"], "Missing optional pairs must not fail sh:equals"
+
+    graph = {"tenant": "A", "catalog": catalog, "version": "v1",
+             "schemaRevision": applied["schemaRevision"], "dataRevision": baseline,
+             "from": 20, "to": 30}
+    valid = write("ontologyGraphWrite", **graph, edits=[
+        ["create", "invoice", "equals-valid-write", {
+            "subtotal": scalar("decimal", "1.00"), "total": scalar("decimal", "1.00"),
+        }]
+    ])["revision"]
+    assert report(valid, 25)["conforms"]
+    rejected = write("ontologyGraphWrite", 409, **{**graph, "dataRevision": valid, "from": 30, "to": 40},
+        edits=[["create", "invoice", "equals-atomic-rejected", {
+            "subtotal": scalar("decimal", "3.5"), "total": scalar("decimal", "3.50"),
+        }]])
+    assert rejected["outcome"] == "rejected: ontology graph constraint"
+    assert request({"op": "query", "at": 35, "plan": {"op": "scan", "table": table,
+                                                        "key": "equals-atomic-rejected"}})["rows"] == []
+    integer_rejected = write("ontologyGraphWrite", 409,
+        **{**graph, "dataRevision": valid, "from": 40, "to": 50},
+        edits=[["create", "invoice", "equals-wide-integer-rejected", {
+            "sequence": scalar("bigint", "9007199254740992"),
+            "sequence-copy": scalar("bigint", "9007199254740993"),
+        }]])
+    assert integer_rejected["outcome"] == "rejected: ontology graph constraint"
+    assert request({"op": "query", "at": 45, "plan": {"op": "scan", "table": table,
+                                                        "key": "equals-wide-integer-rejected"}})["rows"] == []
+    print("PASS: typed-property sh:equals exact RDF terms, range checks, RDF round trip, snapshots and atomic writes")
 
 
 def verify_string_lengths(request, write, draft, publish):

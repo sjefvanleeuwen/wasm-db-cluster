@@ -310,7 +310,22 @@ static void check_property_shape(Host& host,const J& shape,const J& classes,cons
  for(const auto& row:rows){
   if(++work>100000)throw Reject{invalid_graph};
   if(row.value.value("tenant",J(nullptr))!=tenant)continue;
-  if(!row.value.contains(field)||row.value.at(field).is_null()){
+  const bool has_property_value=row.value.contains(field)&&!row.value.at(field).is_null();
+  if(shape.contains("equalsProperty")){
+   const auto& other_descriptor=native_ontology_validation::property_descriptor(
+    classes,class_id,shape.at("equalsProperty").get<std::string>());
+   const auto other_field=other_descriptor.at("field").get<std::string>();
+   const bool has_other_value=row.value.contains(other_field)&&!row.value.at(other_field).is_null();
+   const std::string datatype=shape.at("propertyType")=="string"?
+    native_ontology_interchange::iri(native_ontology_interchange::xsd,"string"):
+    shape.at("propertyType")=="decimal"?
+     native_ontology_interchange::iri(native_ontology_interchange::xsd,"decimal"):
+     native_ontology_interchange::iri(native_ontology_interchange::xsd,"integer");
+   if(has_property_value!=has_other_value||
+      (has_property_value&&has_other_value&&!native_ontology_interchange::same_literal_term(
+       row.value.at(field),row.value.at(other_field),datatype)))throw Reject{invalid_graph};
+  }
+  if(!has_property_value){
    if(shape.contains("hasValue"))throw Reject{invalid_graph};
    continue;
   }

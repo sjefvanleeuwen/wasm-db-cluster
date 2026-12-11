@@ -155,7 +155,34 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
      if(shape.contains("messages"))issue["messages"]=shape.at("messages");
      results.push_back(std::move(issue));
     };
-    if(row.is_null()||!row.contains(field)||row.at(field).is_null()){
+    const bool has_property_value=!row.is_null()&&row.contains(field)&&!row.at(field).is_null();
+    if(shape.contains("equalsProperty")){
+     const auto& other_descriptor=property_descriptor(classes,target,shape.at("equalsProperty"));
+     const auto other_field=other_descriptor.at("field").get<std::string>();
+     const bool has_other_value=!row.is_null()&&row.contains(other_field)&&!row.at(other_field).is_null();
+     const std::string datatype=shape.at("propertyType")=="string"?
+      native_ontology_interchange::iri(native_ontology_interchange::xsd,"string"):
+      shape.at("propertyType")=="decimal"?
+       native_ontology_interchange::iri(native_ontology_interchange::xsd,"decimal"):
+       native_ontology_interchange::iri(native_ontology_interchange::xsd,"integer");
+     const bool same=has_property_value&&has_other_value&&native_ontology_interchange::same_literal_term(
+      row.at(field),row.at(other_field),datatype);
+     if(has_property_value!=has_other_value||(has_property_value&&has_other_value&&!same)){
+      const auto add_equals_issue=[&](const J& value){
+       require(results.size()<4000,"Ontology validation result limit");
+       J issue={{"shape",shape.at("id")},{"shapeIri",shape.at("shapeIri")},{"focus",subject},
+                {"property",shape.at("property")},{"value",value},
+                {"component",native_ontology_interchange::iri(native_ontology_interchange::shacl,"EqualsConstraintComponent")},
+                {"severity",shape.value("severity",native_ontology_interchange::iri(native_ontology_interchange::shacl,"Violation"))},
+                {"equals",shape.at("equalsProperty")}};
+       if(shape.contains("messages"))issue["messages"]=shape.at("messages");
+       results.push_back(std::move(issue));
+      };
+      if(has_property_value)add_equals_issue(row.at(field));
+      if(has_other_value)add_equals_issue(row.at(other_field));
+     }
+    }
+    if(!has_property_value){
      if(shape.contains("hasValue"))add_has_value_issue();
      continue;
     }
