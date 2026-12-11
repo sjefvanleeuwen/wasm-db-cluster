@@ -283,6 +283,10 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
     invoke('workflowActionPropose', proposer, status=400, **decision_fields,
            action={**decision_task['proposalActions'][0], 'value': {'entity': 'order:1'}},
            ik='decision-action-invalid-entity-key')
+    invoke('workflowActionPropose', proposer, status=400, **decision_fields,
+           action={**decision_task['proposalActions'][0], 'value': {'entity': 'order-1'},
+                   'unexpected': True}, ik='decision-action-unknown-field')
+    assert task(decision_instance)['state']['instanceRevision'] == decision_fields['expected']
     invoke('workflowActionPropose', proposer, status=409, **decision_fields,
            action={'kind': 'signal', 'event': 'manual'}, ik='decision-action-signal-bypass')
     invoke('workflowDecision', delegate, status=403, definition=decision_definition,
