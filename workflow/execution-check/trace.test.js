@@ -219,7 +219,7 @@ async function* reference({ model, inputs, actions }, sourceOverride) {
     // the shared-reference source and bpmn-moddle verifies interchange.
     source = source
       .replace('<bpmn:eventDefinitionRef>MessageDefinition_Cancel</bpmn:eventDefinitionRef>',
-        '<bpmn:messageEventDefinition messageRef="event:cancelRequest" />')
+        '<bpmn:messageEventDefinition messageRef="cancelRequest" />')
       .replace(/<bpmn:messageEventDefinition(?=[^>]*\bid="MessageDefinition_Cancel")[^>]*\/>/, '');
   }
   const engine = new Engine(['timer', 'boundary', 'boundary-receive', 'subprocess', 'terminate-process', 'standard-loop-subprocess', 'multi-instance-subprocess'].includes(model)
@@ -434,7 +434,7 @@ test('W8.8 shared Message Event Definition references survive interchange and ke
     const exported = await moddle.toXML(imported.rootElement, { format: true });
     assert.deepEqual(exported.warnings, []);
     assert.match(exported.xml, /messageEventDefinition[^>]*id="MessageDefinition_Cancel"/);
-    assert.match(exported.xml, /messageRef="event:cancelRequest"/);
+    assert.match(exported.xml, /messageRef="cancelRequest"/);
     assert.equal((exported.xml.match(/eventDefinitionRef>MessageDefinition_Cancel</g) ?? []).length, 1);
     const reopened = await moddle.fromXML(exported.xml);
     assert.deepEqual(reopened.warnings, []);
