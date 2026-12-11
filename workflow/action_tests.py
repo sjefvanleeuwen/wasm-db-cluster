@@ -81,6 +81,9 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
                      'governed-review-revoked', 'governed-reject', 'governed-mcp'):
         start_case(instance)
 
+    assert task('governed-allow', actor=delegate)['proposalActions'] == []
+    proposer_task = task('governed-allow', actor=proposer)
+    assert proposer_task['proposalActions'], proposer_task
     observed_for_bad = proposer_task
     bad_action = observed_for_bad['proposalActions'][0]
     invoke('workflowActionPropose', proposer, status=409, instance='governed-allow', delegate=delegate,
@@ -90,9 +93,6 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
            expected=observed_for_bad['state']['instanceRevision'],
            stepToken=observed_for_bad['state']['stepToken'], action={'kind': 'signal', 'event': 'not-outgoing'},
            ik='bad-task-event')
-    assert task('governed-allow', actor=delegate)['proposalActions'] == []
-    proposer_task = task('governed-allow', actor=proposer)
-    assert proposer_task['proposalActions'], proposer_task
     admin('secPolicy', key=execution_policy, value=None)
     invoke('workflowActionPropose', proposer, status=403, instance='governed-allow', delegate=delegate,
            expected=proposer_task['state']['instanceRevision'], stepToken=proposer_task['state']['stepToken'],
