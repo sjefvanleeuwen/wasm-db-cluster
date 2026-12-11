@@ -1067,6 +1067,107 @@ void scoped_data(const std::filesystem::path& fixture) {
  }
 }
 
+void typed_scalar_data(const std::filesystem::path& fixture) {
+ const auto program=Program::load(fixture,"v1");
+ const Values input{
+  {"price",std::string("12345678901234567890.123400")},
+  {"count",std::string("-922337203685477580812345")},
+  {"createdAt",std::string("2026-12-11T08:30:45.123456789Z")},
+  {"enabled",true},{"name",std::string("proposal")},{"rate",1.25}
+ };
+ for (const auto& [key,value] : std::vector<std::pair<std::string,Scalar>>{
+      {"price",std::string("1.2.3")},{"count",std::string("1.5")},
+      {"createdAt",std::string("2026-02-30T08:30:45Z")},
+      {"enabled",std::string("true")},{"name",12.0},{"rate",std::string("1.25")}}) {
+  auto invalid=input; invalid[key]=value;
+  auto rejected=Execution(program);
+  rejects([&] { rejected.start(invalid,100); });
+  check(rejected.snapshot().status==Status::ready,"invalid typed start leaves its process unstarted");
+ }
+ auto execution=Execution(program);
+ const auto started=execution.start(input,100);
+ const auto& review=pending(started,"review");
+ check(review.inputs==Values{
+      {"amountInput",std::string("12345678901234567890.123400")},
+      {"countInput",std::string("-922337203685477580812345")},
+      {"dateInput",std::string("2026-12-11T08:30:45.123456789Z")},
+      {"enabledInput",true},{"nameInput",std::string("proposal")},{"rateInput",1.25}},
+      "typed BPMN scalar ports preserve exact strings and native numeric/Boolean values");
+ auto checkpoint=execution.checkpoint();
+ checkpoint.data["price"]=std::string("invalid-decimal");
+ rejects([&] { Execution::restore(program,checkpoint); });
+ checkpoint=execution.checkpoint();
+ checkpoint.work.at(review.activation).inputs["amountInput"]=std::string("not-decimal");
+ rejects([&] { Execution::restore(program,checkpoint); });
+ checkpoint=execution.checkpoint();
+ execution=Execution::restore(program,checkpoint);
+ auto untyped_port_source=program.source();
+ const std::string typed_amount_input="dataInput id=\"amountInput\" itemSubjectRef=\"ItemDef_decimal\"";
+ auto input_at=untyped_port_source.find(typed_amount_input);
+ check(input_at!=std::string::npos,"expected typed decimal input port");
+ untyped_port_source.replace(input_at,typed_amount_input.size(),"dataInput id=\"amountInput\"");
+ const auto untyped_port_program=Program::compile(untyped_port_source,"typed-source-untyped-port");
+ auto untyped_port_execution=Execution(untyped_port_program);
+ const auto untyped_port_started=untyped_port_execution.start(input,100);
+ const auto& untyped_port_review=pending(untyped_port_started,"review");
+ auto untyped_port_checkpoint=untyped_port_execution.checkpoint();
+ untyped_port_checkpoint.work.at(untyped_port_review.activation).inputs["amountInput"]=std::string("not-decimal");
+ rejects([&] { Execution::restore(untyped_port_program,untyped_port_checkpoint); });
+ Values invalid_output{
+  {"amountOutput",1.0},{"countOutput",std::string("2")},
+  {"dateOutput",std::string("2030-01-01T00:00:00Z")},
+  {"enabledOutput",false},{"nameOutput",std::string("approved")},{"rateOutput",2.0}
+ };
+ rejects([&] { execution.complete(review.activation,invalid_output,200); });
+ check(execution.snapshot().work.front().activation==review.activation &&
+       execution.snapshot().data==input,"invalid typed output leaves the activation and exact values unchanged");
+ const Values output{
+  {"amountOutput",std::string("9007199254740993.0000000001")},
+  {"countOutput",std::string("92233720368547758081234567890")},
+  {"dateOutput",std::string("2031-02-28T15:04:05.123456789+01:30")},
+  {"enabledOutput",false},{"nameOutput",std::string("approved")},{"rateOutput",2.5}
+ };
+ const auto completed=execution.complete(review.activation,output,200);
+ check(completed.status==Status::completed &&
+       completed.data.at("price")==output.at("amountOutput") &&
+       completed.data.at("count")==output.at("countOutput") &&
+       completed.data.at("createdAt")==output.at("dateOutput") &&
+       completed.data.at("enabled")==output.at("enabledOutput") &&
+       completed.data.at("name")==output.at("nameOutput") &&
+       completed.data.at("rate")==output.at("rateOutput"),
+       "completed typed data preserves exact decimal, integer and dateTime lexical values");
+ auto mismatch=program.source();
+ const std::string typed_port="dataInput id=\"amountInput\" itemSubjectRef=\"ItemDef_decimal\"";
+ auto at=mismatch.find(typed_port);
+ check(at!=std::string::npos,"expected typed decimal input port");
+ mismatch.replace(at,typed_port.size(),"dataInput id=\"amountInput\" itemSubjectRef=\"ItemDef_integer\"");
+ rejects([&] { Program::compile(mismatch,"port-mismatch"); });
+ auto unsupported=program.source();
+ const std::string double_type="id=\"ItemDef_double\" structureRef=\"xsd:double\"";
+ at=unsupported.find(double_type);
+ check(at!=std::string::npos,"expected supported double ItemDefinition");
+ unsupported.replace(at,double_type.size(),"id=\"ItemDef_double\" structureRef=\"xsd:anyURI\"");
+ rejects([&] { Program::compile(unsupported,"unsupported-type"); });
+ auto collection=program.source();
+ const std::string scalar_object="<dataObject id=\"price\" itemSubjectRef=\"ItemDef_decimal\"/>";
+ at=collection.find(scalar_object);
+ check(at!=std::string::npos,"expected scalar decimal data object");
+ collection.replace(at,scalar_object.size(),
+                   "<dataObject id=\"price\" itemSubjectRef=\"ItemDef_decimal\" isCollection=\"true\"/>");
+ rejects([&] { Program::compile(collection,"collection"); });
+ auto typed_alias=program.source();
+ const std::string typed_target="<dataObject id=\"name\" itemSubjectRef=\"ItemDef_string\"/>";
+ at=typed_alias.find(typed_target);
+ check(at!=std::string::npos,"expected typed string data object");
+ typed_alias.replace(at,typed_target.size(),"<dataObject id=\"name\"/>");
+ const std::string untyped_target="<dataObject id=\"name\"/>";
+ at=typed_alias.find(untyped_target);
+ check(at!=std::string::npos,"expected newly untyped data object");
+ at+=untyped_target.size();
+ typed_alias.insert(at,"<dataObjectReference id=\"nameAlias\" dataObjectRef=\"name\" itemSubjectRef=\"ItemDef_string\"/>");
+ rejects([&] { Program::compile(typed_alias,"typed-alias-of-untyped-target"); });
+}
+
 void terminate_process(const std::filesystem::path& fixture) {
  const auto program = Program::load(fixture,"v1");
  const Values input{{"reason",std::string("withdrawn")}};
@@ -1189,6 +1290,7 @@ int main(int argc, char** argv) {
   call_activity(fixtures/"call-activity.bpmn");
   multiple_call_activities(fixtures/"call-activity-multiple.bpmn");
   scoped_data(fixtures/"subprocess-data.bpmn");
+  typed_scalar_data(fixtures/"typed-scalar-data.bpmn");
   terminate_process(fixtures/"terminate-process.bpmn");
   terminate_subprocess(fixtures/"terminate-subprocess.bpmn");
   choreography_reply_retry(fixtures/"choreography-reply-retry.bpmn");
