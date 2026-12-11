@@ -1394,7 +1394,8 @@ def verify_datatype_in(request, write, draft, publish):
     assert not rejected["supported"], "SHACL datatype-property sh:in must reject IRI list members"
 
     preview = draft("datatype-in", "v1", fixture(), catalog=catalog)
-    assert preview["supported"] and len(preview["shapes"]) == 3
+    assert preview["supported"], preview
+    assert len(preview["shapes"]) == 3, preview
     shapes = {shape["property"]: shape for shape in preview["shapes"]}
     assert shapes["label"]["allowedValues"] == ["pending", "approved"]
     assert [typed_values for typed_values in shapes["score"]["allowedValues"]] == [
