@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  id="Definitions_MultipleCallActivity" targetNamespace="urn:raftdb:w8:call-activity-multiple">
+  <bpmn:process id="Process_Caller" isExecutable="true">
+    <bpmn:startEvent id="callerStart" />
+    <bpmn:sequenceFlow id="startReview" sourceRef="callerStart" targetRef="invokeReview" />
+    <bpmn:callActivity id="invokeReview" calledElement="Process_Reviewer" />
+    <bpmn:sequenceFlow id="reviewReturns" sourceRef="invokeReview" targetRef="invokeArchive" />
+    <bpmn:callActivity id="invokeArchive" calledElement="Process_Archiver" />
+    <bpmn:sequenceFlow id="archiveReturns" sourceRef="invokeArchive" targetRef="callerEnd" />
+    <bpmn:endEvent id="callerEnd" />
+  </bpmn:process>
+  <bpmn:process id="Process_Reviewer" isExecutable="true">
+    <bpmn:startEvent id="reviewerStart" />
+    <bpmn:sequenceFlow id="startReviewTask" sourceRef="reviewerStart" targetRef="review" />
+    <bpmn:userTask id="review" />
+    <bpmn:sequenceFlow id="reviewTaskEnds" sourceRef="review" targetRef="reviewerEnd" />
+    <bpmn:endEvent id="reviewerEnd" />
+  </bpmn:process>
+  <bpmn:process id="Process_Archiver" isExecutable="true">
+    <bpmn:startEvent id="archiverStart" />
+    <bpmn:sequenceFlow id="startArchiveTask" sourceRef="archiverStart" targetRef="archive" />
+    <bpmn:userTask id="archive" />
+    <bpmn:sequenceFlow id="archiveTaskEnds" sourceRef="archive" targetRef="archiverEnd" />
+    <bpmn:endEvent id="archiverEnd" />
+  </bpmn:process>
+</bpmn:definitions>
