@@ -262,6 +262,74 @@ static J impact_cases(Db& db, const J& body, const Policy& policy, I revision, I
  return result;
 }
 
+static J external_checkpoints(Db& db,const J& body,const Policy& policy,I revision,I at,
+                                  bool historical,std::set<std::string>& issues) {
+ J feeds=J::array();
+ const auto tenant=body.at("tenant").get<std::string>();
+ const auto catalog=body.at("catalog").get<std::string>();
+ Statement rows(db.db,"SELECT entity_key,value_json FROM temporal_versions WHERE relation=? AND entity_key>=? AND entity_key<? "
+                       "AND tx_from<=? AND (tx_to IS NULL OR tx_to>?) AND valid_from<=? "
+                       "AND (valid_to IS NULL OR valid_to>?) ORDER BY entity_key LIMIT ?");
+ rows.text(1,secured_workflow::engine_registrations);rows.text(2,tenant+"/");rows.text(3,tenant+"0");
+ rows.integer(4,revision);rows.integer(5,revision);rows.integer(6,at);rows.integer(7,at);
+ rows.integer(8,max_scan+1);
+ int scanned=0;
+ while(rows.row()){
+  if(++scanned>max_scan){issues.insert("external-engine-registration-scan-limit");break;}
+  const auto key=rows.str(0);
+  auto registration=J::parse(rows.str(1));
+  if(registration.value("catalog",std::string())!=catalog)continue;
+  registration["tenant"]=tenant;
+  const auto visible_registration=policy.read("WorkflowEngineRegistration",registration,historical);
+  if(!has_fields(visible_registration,{"engine","catalog","subject","maxCheckpointAge"})){
+   issues.insert("external-engine-visibility-limited");continue;
+  }
+  auto checkpoint=secured_workflow::record(db,secured_workflow::engine_checkpoints,key,revision);
+  J feed={{"engine",visible_registration.at("engine")},{"catalog",visible_registration.at("catalog")}};
+  if(checkpoint.is_null()){
+   feed["status"]="absent";
+   issues.insert("external-engine-checkpoint-absent");
+   feeds.push_back(std::move(feed));continue;
+  }
+  checkpoint["tenant"]=tenant;
+  const auto visible_checkpoint=policy.read("WorkflowEngineCheckpoint",checkpoint,historical);
+  if(!has_fields(visible_checkpoint,{"sequence","checkpointTime","sourceRevision","dependenciesComplete",
+                                     "definitionsComplete","casesComplete","dependencyCount","definitionCount","caseCount","sequenceGap"})){
+   feed["status"]="unavailable";
+   issues.insert("external-engine-checkpoint-policy-filtered");
+   feeds.push_back(std::move(feed));continue;
+  }
+  const auto checkpoint_time=visible_checkpoint.at("checkpointTime").get<I>();
+  const auto max_age=visible_registration.at("maxCheckpointAge").get<I>();
+  const auto age=at-checkpoint_time;
+  std::string status;
+  if(age<0)status="incomplete";
+  else if(age>max_age)status="stale";
+  else if(!visible_checkpoint.at("dependenciesComplete").get<bool>()||
+          !visible_checkpoint.at("definitionsComplete").get<bool>()||
+          !visible_checkpoint.at("casesComplete").get<bool>()||
+          visible_checkpoint.at("sequenceGap").get<bool>())
+   status="incomplete";
+  else status="current";
+  feed["status"]=status;
+  feed["sequence"]=visible_checkpoint.at("sequence");
+  feed["checkpointTime"]=checkpoint_time;
+  feed["sourceRevision"]=visible_checkpoint.at("sourceRevision");
+  feed["dependencyCount"]=visible_checkpoint.at("dependencyCount");
+  feed["definitionCount"]=visible_checkpoint.at("definitionCount");
+  feed["caseCount"]=visible_checkpoint.at("caseCount");
+  feed["maxCheckpointAge"]=max_age;
+  if(status=="stale")issues.insert("external-engine-checkpoint-stale");
+  else if(status=="incomplete")issues.insert("external-engine-checkpoint-incomplete");
+  else if(status=="current")
+   // The feed currently advertises aggregate completeness only; individual external paths/cases
+   // are not projected until their checkpoint detail format is supported.
+   issues.insert("external-engine-impact-details-unavailable");
+  feeds.push_back(std::move(feed));
+ }
+ return feeds;
+}
+
 static J read(Db& db, const J& body, const std::string& actor, const Policy& policy, I fence, I now) {
  const bool revision_pinned = body.value("revisionPinned", false);
  const auto revision = revision_pinned ? body.at("revision").get<I>() : fence;
@@ -283,14 +351,16 @@ static J read(Db& db, const J& body, const std::string& actor, const Policy& pol
  }
  const auto definitions = impact_definitions(db, body, policy, revision, historical, reachable, paths, issues);
  auto cases = impact_cases(db, body, policy, revision, at, definitions, historical, issues);
+ auto external_feeds = external_checkpoints(db,body,policy,revision,at,historical,issues);
  return {{"tenant", body.at("tenant")}, {"catalog", body.at("catalog")}, {"root", root.json()},
          {"dataRevision", revision}, {"at", at},
          {"checkpoint", {{"kind", "raft-journal"}, {"revision", fence}}},
          {"freshness", {{"status", historical ? "historical" : "current"},
                          {"checkpointRevision", fence}, {"dataRevision", revision}}},
          {"coverage", {{"complete", issues.empty()}, {"scope", "authorized-registered-bindings"},
-                       {"subprocesses", "single-start-embedded-scopes"}, {"externalEngines", "unregistered"},
-                       {"issues", issues}}},
+                       {"subprocesses", "single-start-embedded-scopes"},
+                       {"externalEngines", external_feeds.empty() ? "unregistered" : "registered"},
+                       {"externalCheckpoints", std::move(external_feeds)}, {"issues", issues}}},
          {"paths", std::move(paths)}, {"cases", std::move(cases)}};
 }
 }

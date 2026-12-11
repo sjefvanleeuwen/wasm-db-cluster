@@ -15,6 +15,8 @@ constexpr char definitions[]="@workflow/definitions";
 constexpr char events[]="@workflow/events";
 constexpr char drafts[]="@workflow/deployment-drafts";
 constexpr char parts[]="@workflow/deployment-parts";
+constexpr char engine_registrations[]="@workflow/engine-registrations";
+constexpr char engine_checkpoints[]="@workflow/engine-checkpoints";
 constexpr const char* decision_operation_id="decision-table-exact-match-v1";
 namespace bundle=raftdb::workflow::publication;
 
@@ -32,8 +34,12 @@ static bool token_mutation(const std::string& op){
 #endif
 }
 
+static bool engine_feed_mutation(const std::string& op){
+ return op=="workflowEngineRegister"||op=="workflowEngineCheckpoint";
+}
+
 static bool mutation(const std::string& op){
- return op=="workflowPublish"||op=="workflowStart"||op=="workflowSignal"||op=="workflowDecision"||uploading(op)||token_mutation(op);
+ return engine_feed_mutation(op)||op=="workflowPublish"||op=="workflowStart"||op=="workflowSignal"||op=="workflowDecision"||uploading(op)||token_mutation(op);
 }
 static int digit(char c){return c>='0'&&c<='9'?c-'0':c>='a'&&c<='f'?c-'a'+10:-1;}
 static void check_part(const J& input){
@@ -44,6 +50,41 @@ static void check_part(const J& input){
 
 static J mutation_body(Db& db,J input){
  const auto op=input.at("op").get<std::string>();
+ if(engine_feed_mutation(op)){
+  const bool registration=op=="workflowEngineRegister";
+  const std::size_t fields=registration?9u:17u;
+  require(input.is_object()&&input.size()==fields,"Invalid workflow engine feed fields");
+  for(const char* item:{"actor","tenant","engine","catalog"})sec_name(input.at(item));
+  native_domain::client_key(input.at("ik"));
+  native_query::instant(input.at("ts"));
+  if(registration){
+   sec_name(input.at("subject"));
+   const auto age=input.at("maxCheckpointAge");
+   require(age.is_number_integer()&&age.get<double>()>0&&age.get<double>()<=TIME,
+           "Invalid workflow engine checkpoint age");
+  }else{
+   const auto sequence=input.at("sequence");
+   require(sequence.is_number_integer()&&sequence.get<double>()>0&&sequence.get<double>()<SAFE,
+           "Invalid workflow engine sequence");
+   native_query::instant(input.at("checkpointTime"));
+   const auto source=input.at("sourceRevision");
+   require(source.is_string()&&!source.get_ref<const std::string&>().empty()&&
+           source.get_ref<const std::string&>().size()<=128,"Invalid workflow engine source revision");
+   for(const char* flag:{"dependenciesComplete","definitionsComplete","casesComplete"})
+    require(input.at(flag).is_boolean(),"Invalid workflow engine completeness flags");
+   for(const char* count:{"dependencyCount","definitionCount","caseCount"}){
+    const auto value=input.at(count);
+    require(value.is_number_integer()&&value.get<double>()>=0&&value.get<double>()<=1000000,
+            "Invalid workflow engine detail count");
+   }
+   const auto digest=input.at("detailDigest");
+   require(digest.is_string()&&digest.get_ref<const std::string&>().size()==64&&
+           digest.get_ref<const std::string&>().find_first_not_of("0123456789abcdef")==std::string::npos,
+           "Invalid workflow engine detail digest");
+  }
+  input.erase("ts");
+  return input;
+ }
 #if defined(RAFTDB_BPMN_EXECUTION)
  if(token_mutation(op)){
   namespace codec=raftdb::workflow::bpmn::checkpoint_json;
@@ -154,6 +195,9 @@ static std::string definition_id(const J& scope){
 }
 static std::string draft_id(const J& body){
  return body.at("tenant").get<std::string>()+"/"+body.at("draft").get<std::string>();
+}
+static std::string engine_id(const J& body){
+ return body.at("tenant").get<std::string>()+"/"+body.at("engine").get<std::string>();
 }
 static J record(Db& db,const char* relation,const std::string& id,I revision){
  Statement s(db.db,"SELECT value_json FROM temporal_versions WHERE relation=? AND entity_key=? "
@@ -486,6 +530,13 @@ static bool allowed(Host& host,const native_domain::Policy& policy){
  const auto& body=host.body;
  if(!policy.tenant_is(body.at("tenant").get<std::string>()))return false;
  if(uploading(body.at("op").get<std::string>()))return allowed_upload(body,upload(host),policy);
+ if(engine_feed_mutation(body.at("op").get<std::string>())){
+  if(body.at("op")=="workflowEngineRegister")return policy.admin();
+  const auto registration=record(host.db,engine_registrations,engine_id(body),host.previous);
+  return !registration.is_null()&&registration.value("tenant",std::string())==body.at("tenant")&&
+         registration.value("catalog",std::string())==body.at("catalog")&&
+         registration.value("subject",std::string())==body.at("actor");
+ }
  auto scope=definition_scope(body);
  if(body.at("op")=="workflowPublish"){
   scope["graph"]=body.at("graph");
@@ -510,6 +561,57 @@ static bool allowed(Host& host,const native_domain::Policy& policy){
  return true;
 }
 
+static int execute_engine_feed(Host& host,const native_domain::Policy& policy){
+ const auto& body=host.body;
+ auto rejected=[&](const char* reason){host.outcome=reason;return 1;};
+ const auto key=engine_id(body);
+ if(body.at("op")=="workflowEngineRegister"){
+  if(!policy.admin())return rejected("rejected: authorization denied");
+  J registration={{"tenant",body.at("tenant")},{"engine",body.at("engine")},
+                  {"catalog",body.at("catalog")},{"subject",body.at("subject")},
+                  {"maxCheckpointAge",body.at("maxCheckpointAge")},
+                  {"registeredBy",body.at("actor")},{"revision",host.revision}};
+  store(host,engine_registrations,key,registration);
+  return 0;
+ }
+ const auto registration=record(host.db,engine_registrations,key,host.previous);
+ if(registration.is_null())return rejected("workflow-missing");
+ if(registration.value("tenant",std::string())!=body.at("tenant")||
+    registration.value("catalog",std::string())!=body.at("catalog")||
+    registration.value("subject",std::string())!=body.at("actor"))
+  return rejected("rejected: authorization denied");
+ const auto previous=record(host.db,engine_checkpoints,key,host.previous);
+ const auto sequence=body.at("sequence").get<I>();
+ bool sequence_gap=false;
+ if(!previous.is_null()){
+  const auto last=previous.at("sequence").get<I>();
+  if(sequence<last)return rejected("workflow-conflict");
+  if(sequence==last){
+   const bool identical=previous.at("checkpointTime")==body.at("checkpointTime")&&
+      previous.at("sourceRevision")==body.at("sourceRevision")&&
+      previous.at("dependenciesComplete")==body.at("dependenciesComplete")&&
+      previous.at("definitionsComplete")==body.at("definitionsComplete")&&
+      previous.at("casesComplete")==body.at("casesComplete")&&
+      previous.at("dependencyCount")==body.at("dependencyCount")&&
+      previous.at("definitionCount")==body.at("definitionCount")&&
+      previous.at("caseCount")==body.at("caseCount")&&
+      previous.at("detailDigest")==body.at("detailDigest");
+   return identical?0:rejected("workflow-conflict");
+  }
+  sequence_gap=sequence>last+1;
+ }
+ J checkpoint={{"tenant",body.at("tenant")},{"engine",body.at("engine")},
+               {"catalog",body.at("catalog")},{"sequence",sequence},
+               {"checkpointTime",body.at("checkpointTime")},{"sourceRevision",body.at("sourceRevision")},
+               {"dependenciesComplete",body.at("dependenciesComplete")},
+               {"definitionsComplete",body.at("definitionsComplete")},{"casesComplete",body.at("casesComplete")},
+               {"dependencyCount",body.at("dependencyCount")},{"definitionCount",body.at("definitionCount")},
+               {"caseCount",body.at("caseCount")},{"detailDigest",body.at("detailDigest")},
+               {"sequenceGap",sequence_gap},{"committedRevision",host.revision}};
+ store(host,engine_checkpoints,key,checkpoint);
+ return 0;
+}
+
 #if defined(RAFTDB_BPMN_EXECUTION)
 #include "native_token_journal.inc"
 #endif
@@ -521,6 +623,7 @@ static int execute(Host& host){
  if(uploading(body.at("op").get<std::string>()))return execute_upload(host,policy);
  auto rejected=[&](const char* reason){host.outcome=reason;return 1;};
  if(!allowed(host,policy))return rejected("rejected: authorization denied");
+ if(engine_feed_mutation(body.at("op").get<std::string>()))return execute_engine_feed(host,policy);
  const auto scope=definition_scope(body);
  const auto id=definition_id(scope);
  const auto prior=record(host.db,definitions,id,host.previous);
