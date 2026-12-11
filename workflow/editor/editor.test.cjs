@@ -153,6 +153,25 @@ async function bpmnSchemaParticipantDescriptor() {
   return descriptor;
 }
 
+test('sequential multi-instance execution fixture imports and round-trips through bpmn-moddle', async () => {
+  const { BpmnModdle } = require('bpmn-moddle');
+  const moddle = new BpmnModdle();
+  const fixture = path.resolve(__dirname, '../fixtures/execution/multi-instance-sequential.bpmn');
+  const source = await fs.readFile(fixture, 'utf8');
+  const imported = await moddle.fromXML(source);
+  const process = imported.rootElement.rootElements.find(element => element.$type === 'bpmn:Process');
+  const task = process.flowElements.find(element => element.id === 'review');
+  assert.equal(task.loopCharacteristics.$type, 'bpmn:MultiInstanceLoopCharacteristics');
+  assert.equal(task.loopCharacteristics.isSequential, true);
+  assert.equal(task.loopCharacteristics.loopCardinality.body, '3');
+  const exported = await moddle.toXML(imported.rootElement, { format: true });
+  const reopened = await moddle.fromXML(exported.xml);
+  const reopenedProcess = reopened.rootElement.rootElements.find(element => element.$type === 'bpmn:Process');
+  const reopenedTask = reopenedProcess.flowElements.find(element => element.id === 'review');
+  assert.equal(reopenedTask.loopCharacteristics.isSequential, true);
+  assert.equal(reopenedTask.loopCharacteristics.loopCardinality.body, '3');
+});
+
 test('choreography task roles, messages and band bounds round-trip through chor-js', async t => {
   const fixture = path.join(__dirname, 'fixtures', 'choreography.bpmn');
   const page = await openEditor(t);
