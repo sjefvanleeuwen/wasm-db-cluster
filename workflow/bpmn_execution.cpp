@@ -425,6 +425,28 @@ void map_port(xmlNode* association, const Process& process, Node& node,
  mapped.emplace(port,canonical);
 }
 
+void parse_standard_loop(xmlNode* child, Node& node, const std::string& language) {
+ const auto before = attr(child,"testBefore");
+ if (!before.empty() && before != "true" && before != "1" && before != "false" && before != "0")
+  reject(child,"testBefore must be a Boolean");
+ node.loop_test_before = before == "true" || before == "1";
+ const auto maximum = attr(child,"loopMaximum");
+ if (!maximum.empty()) {
+  std::uint64_t parsed = 0;
+  const auto converted = std::from_chars(maximum.data(),maximum.data()+maximum.size(),parsed);
+  if (converted.ec != std::errc{} || converted.ptr != maximum.data()+maximum.size() ||
+      parsed > max_loop_iterations)
+   reject(child,"loopMaximum must be an integer from 0 through 1000000 in this execution profile");
+  node.loop_maximum = parsed;
+ }
+ const auto loop_children = elements(child);
+ if (loop_children.size() > 1 || (!loop_children.empty() && !is(loop_children.front(),"loopCondition")))
+  reject(child,"standardLoopCharacteristics supports at most one loopCondition expression");
+ if (!loop_children.empty()) node.loop_condition = expression(loop_children.front(),language);
+ if (node.loop_condition.empty())
+  reject(child,"an executable standard loop requires a loopCondition expression");
+}
+
 void node_details(xmlNode* element, const Process& process, Node& node, const std::string& language) {
  const bool catches = node.kind == Kind::catch_event || node.kind == Kind::boundary;
  for (const auto* flag : {"isForCompensation","instantiate","parallelMultiple"}) {
@@ -440,9 +462,16 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
  if (!attr(element,"operationRef").empty())
   reject(element,"bound services require an operation runtime");
  if (node.kind == Kind::subprocess) {
-  for (auto* child : elements(element))
-   if (is(child,"standardLoopCharacteristics") || is(child,"multiInstanceLoopCharacteristics"))
-    reject(child,"loop characteristics on Sub-Processes are outside this execution profile");
+  bool has_loop = false;
+  for (auto* child : elements(element)) {
+   if (is(child,"standardLoopCharacteristics")) {
+    if (has_loop) reject(child,"only one standard loop on an ordinary Sub-Process is supported");
+    has_loop = true;
+    parse_standard_loop(child,node,language);
+   } else if (is(child,"multiInstanceLoopCharacteristics")) {
+    reject(child,"multi-instance characteristics on Sub-Processes are outside this execution profile");
+   }
+  }
   const auto event = attr(element,"triggeredByEvent");
   if (!event.empty() && event != "false" && event != "0")
    reject(element,"event subprocesses require a separate execution profile");
@@ -494,25 +523,7 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
    if (has_loop || has_multi_instance || node.kind != Kind::work)
     reject(child,"the execution profile supports one standard loop on user, manual, or service tasks");
    has_loop = true;
-   const auto before = attr(child,"testBefore");
-   if (!before.empty() && before != "true" && before != "1" && before != "false" && before != "0")
-    reject(child,"testBefore must be a Boolean");
-   node.loop_test_before = before == "true" || before == "1";
-   const auto maximum = attr(child,"loopMaximum");
-   if (!maximum.empty()) {
-    std::uint64_t parsed = 0;
-    const auto converted = std::from_chars(maximum.data(),maximum.data()+maximum.size(),parsed);
-    if (converted.ec != std::errc{} || converted.ptr != maximum.data()+maximum.size() ||
-        parsed > max_loop_iterations)
-     reject(child,"loopMaximum must be an integer from 0 through 1000000 in this execution profile");
-    node.loop_maximum = parsed;
-   }
-   const auto loop_children = elements(child);
-   if (loop_children.size() > 1 || (!loop_children.empty() && !is(loop_children.front(),"loopCondition")))
-    reject(child,"standardLoopCharacteristics supports at most one loopCondition expression");
-   if (!loop_children.empty()) node.loop_condition = expression(loop_children.front(),language);
-   if (node.loop_condition.empty())
-    reject(child,"an executable standard loop requires a loopCondition expression");
+   parse_standard_loop(child,node,language);
    continue;
   }
   if (is(child,"multiInstanceLoopCharacteristics")) {
@@ -651,6 +662,8 @@ void load_scope(Process& model, xmlNode* element, std::size_t container, std::si
  for (auto* child : elements(element)) {
   if (choreography && (is(child,"participant") || is(child,"messageFlow"))) continue;
   if (container != process_scope && (is(child,"incoming") || is(child,"outgoing"))) continue;
+  if (is(element,"subProcess") &&
+      (is(child,"standardLoopCharacteristics") || is(child,"multiInstanceLoopCharacteristics"))) continue;
   if (is(child,"sequenceFlow")) {
    if (flows.size() == max_flows) reject(child,"executable model exceeds its flow limit");
    flows.emplace_back(child,container);
@@ -1442,7 +1455,7 @@ struct Execution::Impl {
    return;
   }
   if (node.kind == Kind::subprocess) {
-   current.work.emplace(activation,Pending{index,{},0,{},0,{},scope});
+   current.work.emplace(activation,Pending{index,{},0,{},0,{},scope,false,node.loop_condition.empty() ? 0 : 1});
    current.scopes.emplace(activation,ActiveScope{index,scope,{},{}});
    for (const auto boundary : node.boundaries) arm_boundary(current,trace,boundary,activation,effective);
    enter(current,trace,model.scopes.at(index).initial,effective,activation);
@@ -1453,7 +1466,7 @@ struct Execution::Impl {
   if (node.terminate) {
    trace.push_back({"scope.terminate",node.id,activation});
    withdraw_scope_contents(current,trace,scope);
-   if (scope) finish_subprocess(current,trace,scope);
+   if (scope) finish_subprocess(current,trace,scope,effective,true);
    else current.terminated = true;
    return;
   }
@@ -1482,10 +1495,34 @@ struct Execution::Impl {
   return 0;
  }
 
- void finish_subprocess(State& current, std::vector<TraceEvent>& trace, std::uint64_t id) const {
+ void finish_subprocess(State& current, std::vector<TraceEvent>& trace, std::uint64_t id,
+                       Instant effective, bool terminated = false) const {
   const auto owner = current.work.find(id);
-  const auto& node = model.nodes[owner->second.node];
+  const auto node_index = owner->second.node;
+  const auto& node = model.nodes[node_index];
   const auto scope = owner->second.scope;
+  const auto loop_counter = owner->second.loop_counter;
+  bool repeat_loop = false;
+  std::uint64_t next_loop_counter = 0;
+  if (!terminated && !node.loop_condition.empty() &&
+      (!node.loop_maximum || loop_counter < *node.loop_maximum)) {
+   if (loop_counter == std::numeric_limits<std::uint64_t>::max() || loop_counter >= max_loop_iterations)
+    throw std::invalid_argument("BPMN subprocess loop exceeded the execution profile iteration limit");
+   next_loop_counter = loop_counter+1;
+   repeat_loop = loop_condition(current,scope,node,node.loop_test_before ? next_loop_counter : loop_counter);
+  }
+  if (repeat_loop) {
+   withdraw_boundaries(current,trace,id);
+   current.work.erase(id);
+   current.scopes.erase(id);
+   trace.push_back({"activity.end",node.id,id});
+   const auto next_activation = begin(current,trace,node);
+   current.work.emplace(next_activation,Pending{node_index,{},0,{},0,{},scope,false,next_loop_counter});
+   current.scopes.emplace(next_activation,ActiveScope{node_index,scope,{},{}});
+   for (const auto boundary : node.boundaries) arm_boundary(current,trace,boundary,next_activation,effective);
+   enter(current,trace,model.scopes.at(node_index).initial,effective,next_activation);
+   return;
+  }
   withdraw_boundaries(current,trace,id);
   current.work.erase(owner);
   current.scopes.erase(id);
@@ -1508,7 +1545,7 @@ struct Execution::Impl {
     continue;
    }
    if (const auto complete = completed_scope(next)) {
-    finish_subprocess(next,trace,complete);
+    finish_subprocess(next,trace,complete,effective);
     continue;
    }
    auto result = snapshot(next,std::move(trace));
