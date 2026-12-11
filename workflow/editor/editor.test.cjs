@@ -1873,7 +1873,7 @@ test('exchange nested lane membership and sequence flows crossing lanes', async 
   assert.equal(await page.locator('[data-bpmn-id="lane_2"] .label').textContent(), 'Intake');
 });
 
-test('resolve and preserve an imported data store QName through folder editing', async t => {
+test('resolve and preserve imported data store and item definition QNames through folder editing', async t => {
   const page = await openEditor(t, true);
   const fixture = path.join(__dirname, 'fixtures', 'imported-store');
   await page.locator('#open-folder').setInputFiles(fixture);
@@ -1883,6 +1883,7 @@ test('resolve and preserve an imported data store QName through folder editing',
   const store = page.locator('[name="store"]');
   assert.equal(await store.inputValue(), 'ledger:SharedLedger');
   assert.ok((await store.locator('option').allTextContents()).includes('Shared ledger (ledger:SharedLedger)'));
+  assert.equal(await page.locator('[name="schema-type"]').inputValue(), 'ledger:LedgerRecord');
 
   await store.evaluate(element => { element.add(new Option('Unknown store', 'missing:UnknownStore')); element.value = 'missing:UnknownStore'; });
   await page.getByRole('button', { name: 'Apply changes' }).click();
@@ -1900,8 +1901,10 @@ test('resolve and preserve an imported data store QName through folder editing',
     return { process: await read(root, 'process.bpmn'), ledger: await read(await root.getDirectoryHandle('library'), 'ledger.bpmn') };
   });
   assert.match(exported.process, /dataStoreRef="ledger:SharedLedger"/);
+  assert.match(exported.process, /itemSubjectRef="ledger:LedgerItem"/);
   assert.match(exported.process, /name="Shared ledger reference"/);
   assert.match(exported.ledger, /<bpmn:dataStore[^>]*id="SharedLedger"[^>]*name="Shared ledger"/);
+  assert.match(exported.ledger, /<bpmn:itemDefinition[^>]*id="LedgerItem"[^>]*structureRef="ledger:LedgerRecord"/);
 
   const independent = await page.context().newPage();
   await independent.goto(`${origin}/independent`);
