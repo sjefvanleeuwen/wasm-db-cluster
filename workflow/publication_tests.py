@@ -297,9 +297,12 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     repeated_validation = request({'op': 'workflowDraftValidate', **staged})
     assert repeated_validation['draftRevision'] == validation['draftRevision']
     request(read, status=404)
-    # The current identity is evaluated at each read fence; a tenant-matched
-    # colleague with WorkflowDefinition read access can inspect this draft.
-    assert request({'op': 'workflowDraftValidate', **staged}, colleague)['ready']
+    # Authorization follows the current caller, not draft authorship.
+    submit('secIdentity', actor='root', subject='draft-reader',
+           value={'tenant': 'A', 'roles': ['writer', 'ontology-reader']})
+    draft_reader = token('draft-reader')
+    assert request({'op': 'workflowDraftValidate', **staged}, draft_reader)['ready']
+    request({'op': 'workflowDraftValidate', **staged}, colleague, 403)
     request({'op': 'workflowDraftValidate', **staged}, outside, 403)
     submit('secPolicy', actor='root', key='draft-validation-hidden', value={
         'effect': 'deny', 'action': 'read', 'subject': 'alice',
