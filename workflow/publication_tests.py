@@ -448,10 +448,12 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         submit('secPolicy', actor='root', key='decision-hide-recorded-evidence', value=None)
         submit('secPolicy', actor='root', key='publication-WorkflowCase-history', value=None)
         verify_decision_mcp('history-denied', case_revision, recording_revision)
+        request(preview_args, status=404)
         submit('secPolicy', actor='root', key='publication-WorkflowCase-history', value={
             'effect': 'allow', 'action': 'history', 'role': 'writer', 'table': 'WorkflowCase', 'columns': '*'})
         submit('secPolicy', actor='root', key='publication-WorkflowDefinition-read', value=None)
         verify_decision_mcp('definition-hidden', case_revision, recording_revision)
+        request(preview_args, status=404)
         submit('secPolicy', actor='root', key='publication-WorkflowDefinition-read', value={
             'effect': 'allow', 'action': 'read', 'role': 'writer', 'table': 'WorkflowDefinition', 'columns': '*'})
     correction = request({'op': 'secWrite', 'ik': 'decision-source-correction',
