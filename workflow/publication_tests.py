@@ -709,7 +709,9 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
                           'values': {'risk': {'entity': 'migration-order'}},
                           'ik': f'{instance}-decision-v1'})
         assert result['decision']['inputs'] == {'risk': 'low'}, result
-        assert result['decision']['inputEvidence']['risk']['selectedRevision'] == corrected_fact['revision'], result
+        evidence = result['decision']['inputEvidence']['risk']
+        assert evidence['recordingRevision'] == corrected_fact['revision'], result
+        assert evidence['selectedRevision'] == result['revision'] - 1, result
         migration_first_decisions[instance] = result
     migrating_instance = migration_cases[1]
     migrating_scope = {'tenant': 'A', 'instance': migrating_instance}
