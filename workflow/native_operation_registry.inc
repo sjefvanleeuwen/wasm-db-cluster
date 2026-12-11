@@ -62,7 +62,7 @@ static bool allowed_lookup(const Policy& policy,const J& query){
              {"catalog",query.at("catalog")},{"version",query.at("ontologyVersion")}};
  return native_ontology::allowed(policy,ontology);
 }
-static J visible(const Policy& policy,const J& value,bool historical=false){
+static J visible(const Policy& policy,const J& value,bool historical=true){
  auto row=policy.read("WorkflowOperation",value,historical);
  for(const char* field:{"tenant","operation","version","catalog","ontologyVersion","kind","property",
                         "inputClass","type","relation","field","publicationRevision","schemaRevision",
