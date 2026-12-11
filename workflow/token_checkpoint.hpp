@@ -85,6 +85,7 @@ inline Json encode(const Checkpoint& saved) {
          {"data",values(saved.data)},{"resetting",saved.resetting},{"races",std::move(races)}};
  if (!saved.scopes.empty()) result["scopes"] = scopes(saved.scopes);
  if (saved.terminated) result["terminated"] = true;
+ if (saved.failed) { result["failed"] = true; result["errorCode"] = saved.error_code; }
  return result;
 }
 
@@ -106,8 +107,9 @@ inline ScopeMarking marking(const Json& tokens, const Json& resetting) {
 }
 
 inline Checkpoint decode(const Json& json) {
- if (!json.is_object() || json.size() != 9u+json.contains("scopes")+json.contains("terminated") ||
-     unsigned_number(json.at("format")) != 1)
+ if (!json.is_object() || json.size() != 9u+json.contains("scopes")+json.contains("terminated")+
+      json.contains("failed")+json.contains("errorCode") ||
+     json.contains("failed") != json.contains("errorCode") || unsigned_number(json.at("format")) != 1)
   throw std::invalid_argument("unsupported BPMN checkpoint encoding");
  Checkpoint saved;
  saved.program = json.at("program").get<std::string>();
@@ -115,6 +117,13 @@ inline Checkpoint decode(const Json& json) {
  if (json.contains("terminated")) {
   if (json.at("terminated") != true) throw std::invalid_argument("invalid BPMN termination state");
   saved.terminated = true;
+ }
+ if (json.contains("failed")) {
+  if (json.at("failed") != true || !json.at("errorCode").is_string() ||
+      json.at("errorCode").get<std::string>().empty() || json.at("errorCode").get<std::string>().size() > 128)
+   throw std::invalid_argument("invalid BPMN failure state");
+  saved.failed = true;
+  saved.error_code = json.at("errorCode").get<std::string>();
  }
  saved.next_activation = unsigned_number(json.at("next"));
  const auto& work = json.at("work");
@@ -184,6 +193,7 @@ inline const char* status_name(Status status) {
  case Status::blocked: return "blocked";
  case Status::completed: return "completed";
  case Status::terminated: return "terminated";
+ case Status::failed: return "failed";
  }
  throw std::logic_error("unrecognized BPMN execution state");
 }
@@ -205,6 +215,7 @@ inline Json projection(const ExecutionStep& result) {
  Json projection = {{"work",std::move(work)},{"trace",std::move(trace)},{"tokens",result.tokens},
          {"data",values(result.data)},{"complexWaitingForReset",result.complex_waiting_for_reset}};
  if (!result.scopes.empty()) projection["scopes"] = scopes(result.scopes);
+ if (result.status == Status::failed) projection["errorCode"] = result.error_code;
  return projection;
 }
 
