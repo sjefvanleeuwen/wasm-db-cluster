@@ -3,6 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p core-dist/vendor/sqljs
 "${CXX:-clang++}" -O2 -std=c++17 membership-kernel-test.cpp -o core-dist/membership-kernel-test
+"${CXX:-clang++}" -O2 -std=c++17 ontology-dependency-scan-test.cpp -pthread -lsqlite3 -lssl -lcrypto -o core-dist/ontology-dependency-scan-test
+core-dist/ontology-dependency-scan-test
 core-dist/membership-kernel-test
 "${CXX:-clang++}" --target=wasm32 -O2 -std=c++17 -nostdlib -fno-builtin -Wl,--no-entry -Wl,--export-all -Wl,--allow-undefined -Wl,--strip-all raft-node.cpp -o raft-node.wasm
 "${CXX:-clang++}" --target=wasm32 -O3 -std=c++17 -nostdlib -fno-builtin -Wl,--no-entry -Wl,--export-all -Wl,--strip-all query-kernel.cpp -o query-kernel.wasm
