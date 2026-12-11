@@ -24,7 +24,7 @@ constexpr std::uint64_t max_loop_iterations = 1000000;
 constexpr std::size_t process_scope = max_nodes, max_scope_depth = 16;
 constexpr std::size_t max_dispatches = 4096;
 
-enum class Kind { start, end, task, work, subprocess, call, catch_event, boundary, receive, choreography_task,
+enum class Kind { start, end, task, work, subprocess, call, catch_event, boundary, receive, signal_throw, choreography_task,
                   exclusive, parallel, inclusive, event_based, complex };
 enum class Trigger { message, signal };
 enum class ScalarType { boolean, number, string };
@@ -321,6 +321,7 @@ Kind node_kind(xmlNode* node) {
  if (is(node,"subProcess")) return Kind::subprocess;
  if (is(node,"callActivity")) return Kind::call;
  if (is(node,"intermediateCatchEvent")) return Kind::catch_event;
+ if (is(node,"intermediateThrowEvent")) return Kind::signal_throw;
  if (is(node,"boundaryEvent")) return Kind::boundary;
  if (is(node,"receiveTask")) return Kind::receive;
  if (is(node,"choreographyTask")) return Kind::choreography_task;
@@ -543,6 +544,15 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
    node.activation_condition = expression(child,language);
    continue;
   }
+  if (node.kind == Kind::signal_throw) {
+   if (!node.trigger.empty() || !is(child,"signalEventDefinition"))
+    reject(child,"intermediate throw events support exactly one Signal Event Definition");
+   if (!elements(child).empty() || !attr(child,"operationRef").empty())
+    reject(child,"Signal Event Definitions cannot contain operation bindings or nested metadata");
+   node.trigger_type = Trigger::signal;
+   node.trigger = trigger_reference(child,process,Trigger::signal);
+   continue;
+  }
   if (catches && node.trigger.empty() && !node.duration &&
       is(child,"timerEventDefinition")) {
    node.duration = timer_duration(child);
@@ -582,6 +592,8 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
   map_port(association,process,node,is(association,"dataInputAssociation") ? inputs : outputs);
  if (catches && node.trigger.empty() && !node.duration)
   reject(element,"declare one in-process message, signal or duration timer catch definition");
+ if (node.kind == Kind::signal_throw && node.trigger.empty())
+  reject(element,"intermediate Signal Throw Event requires one Signal Event Definition");
  if (node.kind == Kind::complex && node.activation_condition.empty())
   reject(element,"complex gateway needs an XPath activation condition");
 }
@@ -1517,6 +1529,13 @@ struct Execution::Impl {
    }
    return;
   }
+  if (node.kind == Kind::signal_throw) {
+   broadcast_signal(current,trace,node.trigger,effective);
+   if (!current.scopes.count(scope)) return; // An interrupting signal boundary may cancel this scope.
+   trace.push_back({"activity.end",node.id,activation});
+   leave(current,trace,node,activation,scope,resetting);
+   return;
+  }
   if (external(node.kind)) {
    const auto iteration = (!node.loop_condition.empty() || node.multi_instance_cardinality) ? 1 : 0;
    arm(current,trace,index,activation,scope,effective,race,0,iteration);
@@ -1631,8 +1650,8 @@ struct Execution::Impl {
   throw std::invalid_argument("BPMN process did not settle within the immediate dispatch limit");
  }
 
- ExecutionStep resolve_event(std::uint64_t activation, Instant effective) {
-  auto next = state;
+ void resolve_event(State& next, std::vector<TraceEvent>& trace,
+                    std::uint64_t activation, Instant effective) const {
   const auto work = next.work.find(activation);
   const auto index = work->second.node;
   const auto& node = model.nodes[index];
@@ -1641,7 +1660,7 @@ struct Execution::Impl {
   const auto scope = work->second.scope;
   const bool timed = work->second.due.has_value();
   next.work.erase(work);
-  std::vector<TraceEvent> trace{{timed ? "activity.timeout" : "activity.catch",node.id,activation}};
+  trace.push_back({timed ? "activity.timeout" : "activity.catch",node.id,activation});
   if (node.kind == Kind::choreography_task)
    trace.push_back({"choreography.reply",node.reply,activation});
   if (owner) {
@@ -1675,6 +1694,25 @@ struct Execution::Impl {
   trace.push_back({"activity.end",node.id,activation});
   leave(next,trace,node,activation,scope);
   if (owner && !node.interrupting && !timed) arm_boundary(next,trace,index,owner,effective);
+ }
+
+ void broadcast_signal(State& next, std::vector<TraceEvent>& trace,
+                       const std::string& reference, Instant effective) const {
+  std::vector<std::uint64_t> listeners;
+  for (const auto& [activation,work] : next.work) {
+   const auto& node = model.nodes[work.node];
+   if (node.trigger_type == Trigger::signal && node.trigger == reference)
+    listeners.push_back(activation);
+  }
+  for (const auto activation : listeners) {
+   if (next.work.count(activation)) resolve_event(next,trace,activation,effective);
+  }
+ }
+
+ ExecutionStep resolve_event(std::uint64_t activation, Instant effective) {
+  auto next = state;
+  std::vector<TraceEvent> trace;
+  resolve_event(next,trace,activation,effective);
   return settle(std::move(next),std::move(trace),effective);
  }
 };

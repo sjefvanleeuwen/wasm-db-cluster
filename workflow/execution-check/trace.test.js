@@ -55,6 +55,8 @@ const scenarios = [
   })),
   { name: 'duration timer wins the event race', model: 'timer', actions: [{ node: 'deadline', fire: 5250 }] },
   { name: 'signal withdraws the duration timer', model: 'timer', actions: [{ node: 'reply', trigger: 'replySignal' }] },
+  { name: 'Signal Throw Event broadcasts to all active catches and resolves an event gateway race',
+    model: 'signal-throw', actions: [{ node: 'emit' }] },
   { name: 'non-interrupting reminder and normal task completion', model: 'boundary',
     actions: [{ node: 'reminder', fire: 2000 }, { node: 'review' }, { node: 'reminderTask' }] },
   { name: 'interrupting deadline preserves an already-started reminder', model: 'boundary',
@@ -108,7 +110,9 @@ const expressions = {
       case '$needFinance': return data.needFinance;
       case '$checkedScore >= 90': return data.checkedScore >= 90;
       case 'PT5S': return expression;
+      case 'PT1H': return expression;
       case 'Process_Reviewer': return expression;
+      case 'Notice': return expression;
       default: throw new Error(`unrecognized fixture expression ${expression}`);
     }
   },

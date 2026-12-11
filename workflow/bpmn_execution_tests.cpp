@@ -646,6 +646,23 @@ Work pending(const ExecutionStep& step,const std::string& element) {
  if (found==step.work.end()) throw std::runtime_error("missing pending BPMN work: " + element);
  return *found;
 }
+void signal_throw_broadcast(const std::filesystem::path& fixture) {
+ auto execution = Execution::load(fixture,"v1");
+ const auto armed = execution.start();
+ check(armed.status==Status::waiting && armed.work.size()==5 &&
+       pending(armed,"north").trigger=="notice" && pending(armed,"south").trigger=="notice" &&
+       pending(armed,"raceCatch").trigger=="notice" && pending(armed,"deadline").due.has_value(),
+       "signal catches and an event-gateway competitor are active before the throw");
+ const auto emitter = pending(armed,"emit").activation;
+ const auto done = execution.complete(emitter);
+ check(done.status==Status::completed && done.work.empty() && done.scopes.empty() &&
+       event(done,"activity.catch","north") && event(done,"activity.catch","south") &&
+       event(done,"activity.catch","raceCatch") && event(done,"activity.discard","deadline") &&
+       !event(done,"activity.end","deadline") && event(done,"activity.end","signalThrow") &&
+       event(done,"activity.end","join") && event(done,"activity.end","end"),
+       "one Signal Throw Event broadcasts to all active catches, cancels the race loser, and joins once");
+}
+
 
 void boundary(const std::filesystem::path& fixture) {
  const auto program = Program::load(fixture,"v1");
@@ -1117,6 +1134,7 @@ int main(int argc, char** argv) {
   parallel(fixtures/"parallel.bpmn");
   inclusive(fixtures/"inclusive.bpmn");
   event_based(fixtures/"event-based.bpmn");
+  signal_throw_broadcast(fixtures/"signal-throw.bpmn");
   complex(fixtures/"complex.bpmn");
   complex_repeat(fixtures/"complex-repeat.bpmn");
   checkpoints(fixtures);
