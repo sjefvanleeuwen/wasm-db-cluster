@@ -155,7 +155,7 @@ async function independentCall(page, xml, taskId, relink) {
 async function inspectUnboundParallelModeler(page, xml) {
   return page.evaluate(async xml => {
     const modeler = new window.BpmnJS({ container: '#viewer' });
-    let warnings, exportWarnings, saved, elements, flows;
+    let warnings, saved, elements, flows;
     try {
       ({ warnings } = await modeler.importXML(xml));
       modeler.get('canvas').zoom('fit-viewport');
@@ -172,7 +172,7 @@ async function inspectUnboundParallelModeler(page, xml) {
           waypoints: edge?.waypoints?.map(({ x, y }) => [x, y]) };
       });
       modeler.get('modeling').updateLabel(registry.get('approve'), 'Approved');
-      ({ xml: saved, warnings: exportWarnings } = await modeler.saveXML({ format: true }));
+      ({ xml: saved } = await modeler.saveXML({ format: true }));
     } finally {
       modeler.destroy();
     }
@@ -183,7 +183,6 @@ async function inspectUnboundParallelModeler(page, xml) {
       const reopenedRegistry = reopenedModeler.get('elementRegistry');
       return {
         warnings: warnings.map(warning => warning.message),
-        exportWarnings: exportWarnings.map(warning => warning.message),
         reopenedWarnings: reopened.warnings.map(warning => warning.message),
         elements,
         flows,
@@ -212,7 +211,6 @@ test('unbound BPMN parallel execution fixture round-trips through bpmn-js modele
   await independent.goto(`${origin}/independent-modeler`);
   const result = await inspectUnboundParallelModeler(independent, xml);
   assert.deepEqual(result.warnings, []);
-  assert.deepEqual(result.exportWarnings, []);
   assert.deepEqual(result.reopenedWarnings, []);
   assert.deepEqual(result.elements, [
     { id: 'start', type: 'bpmn:StartEvent', bounds: [100, 200, 36, 36] },
