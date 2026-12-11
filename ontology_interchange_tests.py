@@ -1392,12 +1392,13 @@ def verify_datatype_in(request, write, draft, publish):
                           legacy_fields["score"]: {"$raftdb.scalar/v1": {"type": "decimal", "value": score}},
                           legacy_fields["sequence"]: {"$raftdb.scalar/v1": {"type": "bigint", "value": sequence}}}}
 
-    write("secWrite", changes=[
+    for legacy_change in (
         legacy_row("in-valid", "approved", "0.10", "4"),
         legacy_row("in-invalid-string", "blocked", "0.10", "4"),
         legacy_row("in-invalid-decimal-lexical", "approved", "0.100", "4"),
         legacy_row("in-invalid-integer-value", "approved", "0.10", "5"),
-    ])
+    ):
+        write("secWrite", changes=[legacy_change])
 
     malformed_range = dict(base_values)
     malformed_range[BASE + "sequence"] = [literal("4", XSD + "byte"), literal("9", XSD + "integer")]
