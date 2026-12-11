@@ -159,6 +159,18 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
      if(shape.contains("hasValue"))add_has_value_issue();
      continue;
     }
+    if(shape.contains("datatype")&&
+       !native_ontology_interchange::value_matches_datatype(row.at(field),shape.at("datatype").get<std::string>())){
+     require(results.size()<4000,"Ontology validation result limit");
+     J issue={{"shape",shape.at("id")},{"shapeIri",shape.at("shapeIri")},{"focus",subject},
+              {"property",shape.at("property")},{"value",row.at(field)},
+              {"component",native_ontology_interchange::iri(native_ontology_interchange::shacl,"DatatypeConstraintComponent")},
+              {"severity",shape.value("severity",native_ontology_interchange::iri(native_ontology_interchange::shacl,"Violation"))},
+              {"expected",shape.at("datatype")}};
+     if(shape.contains("messages"))issue["messages"]=shape.at("messages");
+     results.push_back(std::move(issue));
+     continue;
+    }
     if(shape.at("propertyType")=="string"){
      require(row.at(field).is_string(),"Stored value does not match SHACL string property type");
      if(shape.contains("hasValue")&&row.at(field)!=shape.at("hasValue"))add_has_value_issue();
