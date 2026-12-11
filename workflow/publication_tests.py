@@ -147,6 +147,19 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
                               'ik': 'workflow-schema-apply-v1'})
     order_binding = schema_plan['classes']['order']
     risk_field = next(item['field'] for item in order_binding['properties'] if item['id'] == 'risk')
+    for action in ('read', 'history', 'write'):
+        submit('secPolicy', actor='root', key=f'workflow-property-{action}', value={
+            'effect': 'allow', 'action': action, 'role': 'writer',
+            'table': order_binding['relation'], 'columns': '*'})
+    property_operation = {'op': 'workflowOperationRegister', 'tenant': 'A', 'operation': 'risk-source',
+                         'version': 'v1', 'catalog': 'procurement', 'ontologyVersion': 'v1',
+                         'property': 'risk', 'ik': 'risk-source-register-v1'}
+    registered_operation = request(property_operation)
+    assert request(property_operation) == registered_operation
+    conflicting_operation = request({**property_operation, 'property': 'decision-result',
+                                     'ik': 'risk-source-register-conflict'}, status=409)
+    assert conflicting_operation['outcome'] == 'workflow-conflict'
+
     rejected_binding('missing-version', lambda bindings: bindings['ontology'].update(version='missing'),
                      'ontology-version-missing')
     rejected_binding('missing-task', lambda bindings: bindings['tasks'][0].update(element='unknown-task'),
