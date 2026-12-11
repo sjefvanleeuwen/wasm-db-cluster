@@ -3164,13 +3164,17 @@ test('compare task subtype markers with independent bpmn-js rendering', async t 
   const ids = ['userTask_1', 'serviceTask_1', 'task_1'];
   const authored = await page.evaluate(ids => ids.map(id => {
     const element = document.querySelector(`[data-bpmn-id="${id}"]`);
-    return { id, markers: element.querySelectorAll('.symbol').length };
+    const marker = element.querySelector('path.symbol');
+    return { id, markers: element.querySelectorAll('.symbol').length, markerPath: marker?.getAttribute('d') ?? null };
   }), ids);
-  assert.deepEqual(authored, [
+  assert.deepEqual(authored.map(({ id, markers }) => ({ id, markers })), [
     { id: 'userTask_1', markers: 1 },
     { id: 'serviceTask_1', markers: 1 },
     { id: 'task_1', markers: 0 }
   ]);
+  assert.ok(authored[0].markerPath?.startsWith('M 7,5 a 3,3'), 'User Task has the person marker path');
+  assert.ok(authored[1].markerPath?.startsWith('M 6,0 l 2,0'), 'Service Task has the gear marker path');
+  assert.equal(authored[2].markerPath, null, 'ordinary Task has no subtype marker');
 
   const independent = await page.context().newPage();
   await independent.goto(`${origin}/independent`);
@@ -3206,8 +3210,10 @@ test('compare task subtype markers with independent bpmn-js rendering', async t 
     name: 'independent-task-markers.bpmn', mimeType: 'application/xml', buffer: Buffer.from(verified.exported)
   });
   await page.locator('#document option:checked').filter({ hasText: 'independent-task-markers.bpmn' }).waitFor({ state: 'attached' });
-  assert.deepEqual(await page.evaluate(ids => ids.map(id => ({
-    id, markers: document.querySelector(`[data-bpmn-id="${id}"]`).querySelectorAll('.symbol').length
-  })), ids), authored);
+  assert.deepEqual(await page.evaluate(ids => ids.map(id => {
+    const element = document.querySelector(`[data-bpmn-id="${id}"]`);
+    const marker = element.querySelector('path.symbol');
+    return { id, markers: element.querySelectorAll('.symbol').length, markerPath: marker?.getAttribute('d') ?? null };
+  }), ids), authored);
 });
 
