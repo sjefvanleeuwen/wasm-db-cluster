@@ -1,65 +1,54 @@
-# Live workflow migration: first implementation proposal
+# Live workflow migration: bounded Phase 6.10 increment
 
-This document specifies the first bounded Phase 6.10 increment. The read-only preview is implemented in the migration preview implementation branch. It does not change a case; reviewed and atomic migration apply remains future work.
+Phase 6.10 has a bounded preview and a reviewed apply path for the current linear event-graph workflow profile. These operations do not claim migration support for arbitrary BPMN token programs, dynamic bindings, subprocesses, relationship transformations, or general ontology evolution.
 
-## Scope
+## Preview
 
-Start with a read-only preflight for a live case running a published linear event graph. The preview proves that an explicit step mapping is safe under the current committed case checkpoint. It does not change the case, publish a workflow, or claim compatibility for BPMN token programs, dynamic bindings, subprocesses, or arbitrary ontology evolution.
+`workflowMigrationPreview` is read-only. It binds a live case, source and target workflow versions, expected instance and case-data checkpoint revisions, and a complete step mapping. It validates the case's reachable subgraph against the target at one current authorization/read fence.
 
-A later increment can add separate-author/reviewer approval and an atomic migration event. That write must repeat every check at its commit fence; a successful preview is never an authorization token.
+The published definition limit is 24 steps and 24 outgoing signals per step. Preview accepts at most 24 mappings, visits at most 24 steps and traverses at most 512 edges. The 512-edge preview ceiling is lower than the runtime's theoretical 576-edge maximum. The mapping is one-to-one; mapped topology, signal labels, task bindings and ontology pin must match. Cycles terminate using a visited set. Exceeding a bound or encountering unsupported profile details fails closed.
 
-## Proposed request
+`expectedDataRevision` is the case state's retained event `tx_from` checkpoint. It is not the selected Raft read-fence revision. A newer read fence alone does not stale the preview; a later workflow transition does. A ready response reports the selected revision separately as `observedRevision`. Masked or inaccessible details yield a generic unavailable/incomplete result without protected IDs, counts or field names.
 
-workflowMigrationPreview is a read operation with this bounded body:
+## Reviewed apply API
 
-```json
-{
-  "op": "workflowMigrationPreview",
-  "tenant": "tenant-id",
-  "instance": "case-id",
-  "definition": "process-id",
-  "fromVersion": "v1",
-  "toVersion": "v2",
-  "expectedInstanceRevision": 18,
-  "expectedDataRevision": 420,
-  "steps": {
-    "CheckSupplier": "CheckVendor",
-    "Approve": "Approve"
-  }
-}
-```
+Each operation has an exact field allowlist. The gateway injects the authenticated actor and command timestamp before secured validation. Every request carries its own idempotency key (`ik`).
 
-The current workflow runtime caps a published definition at 24 steps and 24 outgoing signals per step. The preview accepts at most 24 mappings, visits at most 24 steps, and traverses at most 512 edges. The 512-edge preview ceiling is deliberately below the runtime's theoretical 576-edge maximum. The preview rejects duplicate target steps and unknown fields. These limits are part of the API contract.
+### Propose
 
-## Preview rules
+`workflowMigrationPropose` accepts `tenant`, `migrationId`, `instance`, `definition`, `fromVersion`, `toVersion`, `expectedInstanceRevision`, `expectedDataRevision`, and `steps`. The author must have current write access to the case under both version scopes and to `WorkflowMigrationProposal`. The command recomputes a ready preview before storing the immutable proposal. Reusing the migration ID for different proposal content conflicts; an exact retry is deduplicated.
 
-1. Read the current case at the gateway's current valid time and one selected Raft data revision. The caller cannot select a historical valid time for a live migration preview. Require complete read access to the case fields used by the preview.
-2. Compare the current case's definition, version, instance revision, and retained case dataRevision checkpoint with the request. expectedDataRevision is the case state's event tx_from value, not the read fence revision. A different secFence/read revision alone does not stale the preview. Any case checkpoint mismatch returns ready=false with the generic code stale-case-checkpoint; it must not return a partial mapping or protected current values.
-3. Require both immutable workflow versions to be published and fully visible under current policy. Denied or masked fields yield a generic unavailable/incomplete result without definition IDs, case counts, or dependency details.
-4. Support only the current linear-event-graph-v1 profile for this increment. Reject token-program and unknown profiles as unsupported.
-5. Starting at the case's active step, traverse the source graph's reachable steps. Require an explicit mapping for every reachable source step. The mapping is one-to-one, and its destinations must equal the complete target reachable subgraph from the mapped active step. This first increment requires the mapped graph topology and signal labels to match exactly.
-6. For each mapped bound task, require the complete normalized task binding to match after applying the step mapping, and require the complete ontology pin to match. The current graph format has no separate step-type field, so topology and signal labels are the compatibility contract. This first increment deliberately rejects changed task or ontology contracts; explicit relationship/contract transformations need a later reviewed mapping format.
-7. For every reachable target bound task, require a corresponding mapped source task. Cycles terminate through a visited set. Exceeding any traversal limit returns an incomplete/unsupported result.
+### Review
 
-A ready response includes only the authorized source and target pins, the mapping, observedRevision (the selected Raft read revision), and the case checkpoint revisions used for the decision. The checkpoint dataRevision remains the event tx_from value from the live case state. A not-ready response uses a stable generic issue code. It must not expose hidden field names, IDs, counts, or whether a protected object exists.
+`workflowMigrationReview` accepts `tenant`, `migrationId`, and `decision` (`approve` or `reject`). The reviewer must be distinct from the author and have current write access to the case under both version scopes and to `WorkflowMigrationReview`. The review record copies the exact proposal, including source/target pins, checkpoint and full mapping. Review rechecks current compatibility and checkpoint state. A later change makes the pending proposal stale.
 
-## Follow-on apply contract
+### Apply
 
-The later write operation must be independently authorized and reviewed. It must re-read the case and both workflow versions at the apply transaction's previous revision, recompute compatibility, compare both expected revisions again, and append one atomic migration transition. The event records source and destination pins, mapped old/new active steps, author, reviewer, and the checkpoint fence. Retrying the same authorized request is idempotent; a different request for the same migration ID conflicts. The target version applies only to decisions after the migration event. Earlier decisions retain their original definition, ontology, operation, and evidence pins.
+`workflowMigrationApply` accepts `tenant` and `migrationId`. Only the reviewer who approved that exact proposal may apply it; the author cannot approve or apply. The apply transaction checks current reviewer and author grants, approval identity, the unchanged proposal, and the live case. It recomputes the preview at the command's previous Raft revision and rechecks the expected instance and retained data checkpoint. The normal workflow journal commits one migration event to the target version and mapped active step. The migration audit receipt is stored in the same Raft transaction.
 
-## Acceptance cases
+The receipt records the author, reviewer, apply actor, source and target version pins, mapping, old and new active steps, case revision, valid time and migration/data revisions. The apply actor must equal the reviewer. Same-command retries return the original receipt; another key for an already completed migration ID returns the same audit receipt as a duplicate. A stale checkpoint or changed authorization prevents the transition and receipt from being written.
 
-The current native integration acceptance covers:
+## Compatibility and evidence boundary
 
-- A compatible v1 case previews as ready when its active step is renamed in a topology-preserving v2 mapping; the case and event journal remain unchanged.
-- Wrong expected instance or case dataRevision checkpoint returns only the generic stale-checkpoint result; repeating the preview across read fences preserves readiness.
-- A later committed workflow transition changes the case checkpoint and makes the old preview stale.
-- A missing mapping, an unreachable destination, duplicate destinations, and more than 24 mappings are rejected safely.
-- Masked workflow definition or case fields make the preview unavailable without exposing mappings; a different tenant is denied.
-- A ready preview remains read-only.
+The migration event becomes the first case event pinned to the target version. Earlier event and decision records retain their original workflow, ontology, operation and evidence pins. New signals and decisions use the target workflow version. Other cases remain on their existing versions, while new cases may start on the newly published version.
 
-The implementation has visited-set cycle termination and hard traversal bounds (24 nodes, 512 edges). Native acceptance covers the 24-node/24-mapping maximum, an exact 512-edge cyclic graph, 513-edge fail-closed behavior, and rejection of a 25-node definition. Unsupported token profiles and changed task/ontology binding rejection remain additional preflight coverage before Phase 6.10 is complete. The eventual apply acceptance must separately prove author/reviewer separation, stale recheck at commit, one atomic migration event, idempotent retry, and unchanged earlier decision evidence.
+This increment only migrates compatible linear event graphs with an explicit one-to-one reachable-step mapping. It does not provide conversions for changed task contracts, relationship splits, dynamic bindings, token execution, subprocesses or arbitrary ontology evolution. Phase 6.10 stays open until those profiles have defined compatibility/mapping semantics and acceptance coverage.
+
+## Native acceptance
+
+The integration acceptance covers:
+
+- Preview and apply with a renamed active step in a topology-preserving v2 graph.
+- Distinct author, reviewer and apply actor claims; author self-review/apply is denied.
+- Proposal/review binding to exact source/target versions, mapping and case checkpoint.
+- Reviewer and author grant revocation before apply; denied apply leaves the case unchanged.
+- Stale case transition after approval; apply conflicts and leaves the target version unapplied.
+- Atomic target-version transition and migration receipt; identical retry and second-key duplicate return the same receipt.
+- v1/v2 coexistence: prior v1 decision explanation is unchanged after migrating one case; subsequent decisions for it use v2, while another running case and new instances use their selected version.
+- Read-fence movement without a case checkpoint change remains fresh; a committed case transition stales the older preview.
+
+Boundary, privacy, masking, cycle and traversal-limit cases for preview are specified above and covered by the preview acceptance in `workflow/publication_tests.py`. Exact-head CI is required to verify this implementation across the required targets.
 
 ## Implementation boundary
 
-The historical migration prototype targets an older workflow schema and uses helpers not present in the current workflow runtime. It is reference material only; current behavior is governed by the implementation and acceptance tests in the current branch.
+Historical migration prototypes use an older schema and are reference material only. The current secured operations, workflow journal and native acceptance define this contract.
