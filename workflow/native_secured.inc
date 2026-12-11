@@ -17,6 +17,7 @@ static bool allowed(const Host&,const native_domain::Policy&);
 static int execute(Host&,const native_domain::Policy&);
 static J resolve(Db&,const J&,const J&,I,const native_domain::Policy*);
 static J reference(const J&);
+static J pinned_reference(const J&);
 static J property_value(Db&,const native_domain::Policy&,const J&,const std::string&,I,I,J*);
 }
 constexpr int security_operation=32;
