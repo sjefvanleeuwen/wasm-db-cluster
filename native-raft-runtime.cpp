@@ -1193,7 +1193,7 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
   std::memcpy(reinterpret_cast<void*>(command_ptr()),raw.data(),raw.size());
   int term=get(2,0);if(submit_command(id,int(raw.size()))!=id)return client_error(503,"Leader/quorum unavailable");
   pending.push_back({id,term,reading,actor,std::move(b)});return J{{"pending",id}};
- }catch(...){if(node->fatal)throw;return client_error(400,"Invalid secured operation");}
+ }catch(const std::exception& error){if(node->fatal)throw;return client_error(400,std::string("Diagnostic: ")+error.what());}catch(...){if(node->fatal)throw;return client_error(400,"Invalid secured operation");}
 }
 static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool cancel=false){
  using J=ClientJson;
