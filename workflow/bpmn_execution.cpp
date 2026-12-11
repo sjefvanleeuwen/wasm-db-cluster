@@ -1523,7 +1523,7 @@ struct Execution::Impl {
    for (const auto boundary : node.boundaries) arm_boundary(current,trace,boundary,activation,effective);
    return;
   }
-  if (node.kind == Kind::subprocess) {
+  if (node.kind == Kind::subprocess || node.kind == Kind::call) {
    current.work.emplace(activation,Pending{index,{},0,{},0,{},scope,false,(!node.loop_condition.empty() || node.multi_instance_cardinality) ? 1 : 0});
    current.scopes.emplace(activation,ActiveScope{index,scope,{},{}});
    for (const auto boundary : node.boundaries) arm_boundary(current,trace,boundary,activation,effective);
