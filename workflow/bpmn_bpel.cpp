@@ -938,7 +938,7 @@ class Translator {
   std::string completion_branches;
   if(auto* completion=one(loop,model,"completionCondition",false)){
    const auto condition=trim(xpath(completion));
-   static const std::regex threshold(R"(\$numberOfCompletedInstances\s*(?:>=|=)\s*([0-9]+))");
+   static const std::regex threshold(R"(\$numberOfCompletedInstances\s*>=\s*([0-9]+))");
    std::smatch match;
    if(!std::regex_match(condition,match,threshold))
     unsupported(completion,"Expected a sequential completion threshold on $numberOfCompletedInstances");
