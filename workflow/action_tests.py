@@ -5,7 +5,8 @@ from pathlib import Path
 import subprocess
 
 
-def verify_actions(request, token, leader, until, call, start, stop, stopped, mcp, definition, version):
+def verify_actions(request, token, leader, until, call, start, stop, stopped, mcp, definition, version,
+                   decision_definition, decision_version, order_table, risk_field):
     tenant = 'A'
     proposer, delegate, reviewer, starter, outsider = (
         'action-proposer', 'action-delegate', 'action-reviewer', 'action-starter', 'action-outsider')
@@ -19,28 +20,45 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
 
     for subject, owner in ((proposer, 'A'), (delegate, 'A'), (reviewer, 'A'),
                            (starter, 'A'), (outsider, 'B')):
-        admin('secIdentity', subject=subject, value={'tenant': owner, 'roles': []})
+        roles = ['ontology-reader'] if subject == delegate else []
+        admin('secIdentity', subject=subject, value={'tenant': owner, 'roles': roles})
 
-    def policy(key, subject, action, table, *, where=None, effect='allow'):
-        value = {'effect': effect, 'action': action, 'subject': subject, 'table': table, 'columns': '*'}
+    def policy(key, subject, action, table, *, where=None, effect='allow', columns='*'):
+        value = {'effect': effect, 'action': action, 'subject': subject, 'table': table, 'columns': columns}
         if where:
             value['where'] = {'field': where[0], 'equals': where[1]}
         admin('secPolicy', key=key, value=value)
 
+    definitions = (definition, decision_definition)
     for index, name in enumerate((proposer, delegate, reviewer)):
-        for mode in ('read', 'history'):
-            policy(f'action-case-{index}-{mode}', name, mode, 'WorkflowCase', where=('definition', definition))
-            policy(f'action-proposal-{index}-{mode}', name, mode, 'WorkflowActionProposal',
-                   where=('definition', definition))
-            policy(f'action-definition-{index}-{mode}', name, mode, 'WorkflowDefinition',
-                   where=('definition', definition))
-    policy('action-propose', proposer, 'write', 'WorkflowActionProposal', where=('definition', definition))
+        for process in definitions:
+            for mode in ('read', 'history'):
+                policy(f'action-case-{index}-{process}-{mode}', name, mode, 'WorkflowCase',
+                       where=('definition', process))
+                policy(f'action-proposal-{index}-{process}-{mode}', name, mode, 'WorkflowActionProposal',
+                       where=('definition', process))
+                policy(f'action-definition-{index}-{process}-{mode}', name, mode, 'WorkflowDefinition',
+                       where=('definition', process))
+    for process in definitions:
+        policy(f'action-propose-{process}', proposer, 'write', 'WorkflowActionProposal',
+               where=('definition', process))
     policy('action-case-start', starter, 'write', 'WorkflowCase', where=('definition', definition))
     reviewer_policy = 'action-approve'
     policy(reviewer_policy, reviewer, 'write', 'WorkflowActionApproval', where=('definition', definition))
+    policy(f'action-approve-{decision_definition}', reviewer, 'write', 'WorkflowActionApproval',
+           where=('definition', decision_definition))
+    for table in ('WorkflowOperation', 'OntologyEndpointKeys'):
+        for mode in ('read', 'history'):
+            policy(f'action-source-{table}-{mode}', delegate, mode, table)
+    for mode in ('read', 'history'):
+        policy(f'action-source-risk-{mode}', delegate, mode, order_table, columns=[risk_field])
     policy('action-case-write', delegate, 'write', 'WorkflowActionCase', where=('definition', definition))
+    policy('action-case-write-decision', delegate, 'write', 'WorkflowActionCase',
+           where=('definition', decision_definition))
     execution_policy = 'action-execute'
     policy(execution_policy, delegate, 'write', 'WorkflowActionExecution', where=('definition', definition))
+    policy('action-execute-decision', delegate, 'write', 'WorkflowActionExecution',
+           where=('definition', decision_definition))
 
     def invoke(op, actor, status=200, **details):
         return request({'op': op, 'tenant': tenant, **details}, token(actor), status)
@@ -81,6 +99,17 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
     for instance in ('governed-allow', 'governed-revoked', 'governed-stale',
                      'governed-review-revoked', 'governed-reject', 'governed-mcp'):
         start_case(instance)
+
+    def start_decision_case(instance):
+        started = invoke('workflowStart', 'root', definition=decision_definition, version=decision_version,
+                         instance=instance, at=10, ik='start-' + instance)
+        assert started['outcome'] == 'applied', started
+        entered = invoke('workflowSignal', 'root', definition=decision_definition, version=decision_version,
+                         instance=instance, event='enter', expected=1, at=11, ik='enter-' + instance)
+        assert entered['outcome'] == 'applied', entered
+
+    start_decision_case('governed-decision-native')
+    start_decision_case('governed-decision-mcp')
 
     assert task('governed-allow', actor=delegate)['proposalActions'] == []
     proposer_task = task('governed-allow', actor=proposer)
@@ -163,6 +192,71 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
     assert refused['state'] == 'rejected' and refused['reason'] == 'review-rejected'
     assert task('governed-reject')['state']['instanceRevision'] == 1
 
+    decision_instance = 'governed-decision-native'
+    decision_task = task(decision_instance, proposer)
+    assert decision_task['proposalActions'] == [{
+        'kind': 'advance', 'operation': 'decision-table-exact-match-v1', 'input': 'risk'}], decision_task
+    decision_fields = {'instance': decision_instance, 'delegate': delegate,
+                       'expected': decision_task['state']['instanceRevision'],
+                       'stepToken': decision_task['state']['stepToken']}
+    invoke('workflowActionPropose', proposer, status=409, **decision_fields,
+           action={'kind': 'signal', 'event': 'manual'}, ik='decision-action-signal-bypass')
+    invoke('workflowDecision', delegate, status=403, definition=decision_definition,
+           version=decision_version, instance=decision_instance,
+           expected=decision_fields['expected'], values={'risk': {'entity': 'order-1'}},
+           at=12, ik='direct-decision-bypass')
+    invoke('workflowActionPropose', proposer, status=400, **decision_fields,
+           action={**decision_task['proposalActions'][0], 'operation': 'unregistered-operation',
+                   'value': {'entity': 'order-1'}}, ik='decision-action-unregistered')
+    no_match_action = {**decision_task['proposalActions'][0], 'value': {'entity': 'order-2'}}
+    no_match_proposal = invoke('workflowActionPropose', proposer, **decision_fields,
+                               action=no_match_action, ik='decision-action-no-match')
+    no_match_approval = review(no_match_proposal)
+    no_match_receipt = execute(no_match_approval, 'decision-action-no-match-execute')
+    assert no_match_receipt['state'] == 'rejected' and no_match_receipt['reason'] == 'action-unavailable'
+    assert task(decision_instance)['state']['state'] == 'Eligibility'
+    decision_task = task(decision_instance, proposer)
+    decision_fields = {'instance': decision_instance, 'delegate': delegate,
+                       'expected': decision_task['state']['instanceRevision'],
+                       'stepToken': decision_task['state']['stepToken']}
+    decision_action = {**decision_task['proposalActions'][0], 'value': {'entity': 'order-1'}}
+    decision_proposal = invoke('workflowActionPropose', proposer, **decision_fields,
+                               action=decision_action, ik='decision-action-proposal')
+    assert decision_proposal['state'] == 'pending', decision_proposal
+    assert invoke('workflowActionPropose', proposer, **decision_fields,
+                  action=decision_action, ik='decision-action-proposal') == decision_proposal
+    assert read_action(decision_proposal['proposal'])['value'] == {'entity': 'order-1'}
+    decision_approval = review(decision_proposal)
+    decision_receipt = execute(decision_approval, 'decision-action-execute')
+    assert decision_receipt['state'] == 'committed', decision_receipt
+    assert decision_receipt['caseRevision'] == 3, decision_receipt
+    decision_after = task(decision_instance)
+    assert decision_after['state']['state'] == 'ManualReview', decision_after
+    assert decision_after['state']['decision']['outputs'] == {'decisionResult': 'manual'}
+    start_decision_case('governed-decision-source-revoked')
+    revoked_task = task('governed-decision-source-revoked', proposer)
+    revoked_action = {**revoked_task['proposalActions'][0], 'value': {'entity': 'order-1'}}
+    revoked_fields = {'instance': 'governed-decision-source-revoked', 'delegate': delegate,
+                      'expected': revoked_task['state']['instanceRevision'],
+                      'stepToken': revoked_task['state']['stepToken'], 'action': revoked_action,
+                      'ik': 'decision-action-source-revoked'}
+    revoked_proposal = invoke('workflowActionPropose', proposer, **revoked_fields)
+    revoked_approval = review(revoked_proposal)
+    for mode in ('read', 'history'):
+        policy(f'action-source-risk-{mode}', delegate, mode, order_table,
+               columns=[risk_field], effect='deny')
+    source_denied = invoke('workflowActionExecute', delegate, status=403,
+                           proposal=revoked_approval['proposal'],
+                           expected=revoked_approval['approvalRevision'],
+                           ik='decision-action-source-denied')
+    assert task('governed-decision-source-revoked')['state']['state'] == 'Eligibility'
+    assert read_action(revoked_proposal['proposal'])['state'] == 'approved'
+    for mode in ('read', 'history'):
+        policy(f'action-source-risk-{mode}', delegate, mode, order_table, columns=[risk_field])
+    assert invoke('workflowActionExecute', delegate,
+                  proposal=decision_approval['proposal'], expected=decision_approval['approvalRevision'],
+                  ik='decision-action-execute') == decision_receipt
+
     if mcp:
         ca, gateway_port = mcp
         node = until(leader)
@@ -175,6 +269,7 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
             'RAFTDB_ACTION_REVIEWER': token(reviewer),
             'RAFTDB_ACTION_DELEGATE': token(delegate),
             'RAFTDB_ACTION_EVENT': action['event'],
+            'RAFTDB_ACTION_DECISION_INSTANCE': 'governed-decision-mcp',
         })
 
     return {
@@ -182,5 +277,12 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
                     'expected': approved['approvalRevision'], 'ik': 'execute-allow'},
         'read': {'op': 'workflowActionGet', 'tenant': tenant, 'proposal': proposed['proposal']},
         'receipt': committed, 'actor': token(delegate),
+        'decision_execute': {'op': 'workflowActionExecute', 'tenant': tenant,
+                             'proposal': decision_approval['proposal'],
+                             'expected': decision_approval['approvalRevision'],
+                             'ik': 'decision-action-execute'},
+        'decision_read': {'op': 'workflowActionGet', 'tenant': tenant,
+                          'proposal': decision_proposal['proposal']},
+        'decision_receipt': decision_receipt,
     }
     
