@@ -88,7 +88,7 @@ const expressions = {
     if (typeof expression === 'number') return expression;
     const text = typeof expression === 'string' ? expression : expression?.body;
     if (typeof text !== 'string') throw new Error(`unrecognized fixture expression ${JSON.stringify(expression)}`);
-    if (/^\\d+$/.test(text.trim())) return Number(text.trim());
+    if (/^\d+$/.test(text.trim())) return Number(text.trim());
     switch (text.trim()) {
       case '$calculatedScore >= 90': return data.score >= 90;
       case '$score >= 50': return data.score >= 50;
