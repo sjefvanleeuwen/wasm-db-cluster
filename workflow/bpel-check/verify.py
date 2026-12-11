@@ -956,6 +956,10 @@ def check_multiple_message_pick(mapper, fixture, work):
     artifact = directory / 'intake.bpel'
     artifact.write_bytes(mapped)
     missing_ref = model.replace('      <bpmn:messageFlowRef>tns:withdrawFlow</bpmn:messageFlowRef>\n', '')
+    missing_ref = missing_ref.replace(
+        '<bpmn:correlationPropertyRetrievalExpression messageRef="tns:Withdraw"><bpmn:messagePath>service:customer</bpmn:messagePath></bpmn:correlationPropertyRetrievalExpression>', '')
+    missing_ref = missing_ref.replace(
+        '<bpmn:correlationPropertyRetrievalExpression messageRef="tns:Withdraw"><bpmn:messagePath>service:reference</bpmn:messagePath></bpmn:correlationPropertyRetrievalExpression>', '')
     missing_path = model.replace(
         '    <bpmn:correlationPropertyRetrievalExpression messageRef="tns:Withdraw"><bpmn:messagePath>service:customer</bpmn:messagePath></bpmn:correlationPropertyRetrievalExpression>\n', '')
     reject_models(mapper, directory, [
