@@ -29,7 +29,7 @@ workflowMigrationPreview is a read operation with this bounded body:
 }
 ```
 
-The implementation should allow at most 24 mappings and a bounded graph traversal (at most 256 steps and 512 edges). It rejects duplicate target steps and unknown fields. Limits are part of the API contract and must be tested at and above their boundaries.
+The current workflow runtime caps a published definition at 24 steps and 24 outgoing signals per step. The preview accepts at most 24 mappings, visits at most 24 steps, and traverses at most 512 edges. The 512-edge preview ceiling is deliberately below the runtime's theoretical 576-edge maximum. The preview rejects duplicate target steps and unknown fields. These limits are part of the API contract.
 
 ## Preview rules
 
@@ -57,7 +57,7 @@ The current native integration acceptance covers:
 - Masked workflow definition or case fields make the preview unavailable without exposing mappings; a different tenant is denied.
 - A ready preview remains read-only.
 
-The implementation also has visited-set cycle termination and hard traversal bounds (256 nodes, 512 edges). The native acceptance covers a 24-node cyclic graph, the 24-mapping maximum, and rejects an over-limit mapping. Exact traversal-edge/node boundary fixtures, unsupported token profiles, and changed task/ontology binding rejection should be added before claiming complete Phase 6.10 preflight coverage. The eventual apply acceptance must separately prove author/reviewer separation, stale recheck at commit, one atomic migration event, idempotent retry, and unchanged earlier decision evidence.
+The implementation has visited-set cycle termination and hard traversal bounds (24 nodes, 512 edges). Native acceptance covers the 24-node/24-mapping maximum, an exact 512-edge cyclic graph, 513-edge fail-closed behavior, and rejection of a 25-node definition. Unsupported token profiles and changed task/ontology binding rejection remain additional preflight coverage before Phase 6.10 is complete. The eventual apply acceptance must separately prove author/reviewer separation, stale recheck at commit, one atomic migration event, idempotent retry, and unchanged earlier decision evidence.
 
 ## Implementation boundary
 
