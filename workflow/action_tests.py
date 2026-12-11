@@ -7,7 +7,7 @@ import subprocess
 
 def verify_actions(request, token, leader, until, call, start, stop, stopped, mcp, definition, version,
                    decision_definition, decision_version, literal_decision_version, multi_input_decision_version,
-                   order_table, risk_field, review_status_field):
+                   default_operation_version, order_table, risk_field, review_status_field):
     tenant = 'A'
     proposer, delegate, reviewer, starter, outsider = (
         'action-proposer', 'action-delegate', 'action-reviewer', 'action-starter', 'action-outsider')
@@ -130,6 +130,10 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
     start_decision_case('governed-decision-mcp-literal-no-operation', literal_decision_version)
     start_decision_case('governed-decision-native-multi', multi_input_decision_version)
     start_decision_case('governed-decision-mcp-multi', multi_input_decision_version)
+    start_decision_case('governed-decision-native-default', default_operation_version)
+    start_decision_case('governed-decision-native-default-literal', default_operation_version)
+    start_decision_case('governed-decision-mcp-default', default_operation_version)
+    start_decision_case('governed-decision-mcp-default-literal', default_operation_version)
 
     # A two-input action checks each binding independently. A denied entity
     # source blocks an all-entity action; replacing just that input with an
@@ -168,6 +172,56 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
     assert mixed_after['state']['decision']['inputSources'] == {
         'risk': 'ontology-property', 'reviewStatus': 'caller'}
     assert mixed_after['state']['decision']['inputSource'] == 'mixed'
+    default_instance = 'governed-decision-native-default'
+    default_task = task(default_instance, proposer)
+    default_template = default_task['proposalActions'][0]
+    assert default_template['operation'] == 'decision-table-default-v1', default_task
+    default_action = {**default_template, 'values': {
+        'risk': {'entity': 'order-1'}, 'reviewStatus': {'literal': 'pending'}}}
+    default_fields = {'instance': default_instance, 'delegate': delegate,
+        'expected': default_task['state']['instanceRevision'], 'stepToken': default_task['state']['stepToken'],
+        'action': default_action}
+    default_proposal = invoke('workflowActionPropose', proposer, **default_fields,
+                              ik='default-profile-mixed-proposal')
+    assert default_proposal['state'] == 'pending', default_proposal
+    default_approval = review(default_proposal)
+    default_receipt = execute(default_approval, 'default-profile-mixed-execute')
+    assert default_receipt['state'] == 'committed', default_receipt
+    assert execute(default_approval, 'default-profile-mixed-execute') == default_receipt
+    default_after = task(default_instance)
+    assert default_after['state']['state'] == 'ManualReview', default_after
+    default_decision = default_after['state']['decision']
+    assert default_decision['event'] == 'manual' and default_decision['inputSource'] == 'mixed', default_decision
+    assert default_decision['inputSources'] == {'risk': 'ontology-property', 'reviewStatus': 'caller'}
+    assert default_decision['inputs'] == {'risk': 'high', 'reviewStatus': 'pending'}
+    default_preview = invoke('workflowDecisionPreview', delegate, instance=default_instance,
+        caseRevision=default_after['state']['instanceRevision'], revision=default_receipt['revision'],
+        selectedRevision=default_decision['inputEvidence']['risk']['selectedRevision'])
+    assert default_preview['preview']['outcome'] == 'defaulted', default_preview
+    assert default_preview['preview']['event'] == 'manual' and \
+           default_preview['preview']['defaultTransition'] == 'manual', default_preview
+    assert set(default_preview['preview']['inputEvidence']) == {'risk'}, default_preview
+
+    literal_default_instance = 'governed-decision-native-default-literal'
+    literal_default_task = task(literal_default_instance, proposer)
+    literal_default_action = {**literal_default_task['proposalActions'][0], 'values': {
+        'risk': {'literal': 'high'}, 'reviewStatus': {'literal': 'pending'}}}
+    literal_default_proposal = invoke('workflowActionPropose', proposer, instance=literal_default_instance,
+        delegate=delegate, expected=literal_default_task['state']['instanceRevision'],
+        stepToken=literal_default_task['state']['stepToken'], action=literal_default_action,
+        ik='default-profile-literal-proposal')
+    assert literal_default_proposal['state'] == 'pending', literal_default_proposal
+    literal_default_approval = review(literal_default_proposal)
+    literal_default_receipt = execute(literal_default_approval, 'default-profile-literal-execute')
+    assert literal_default_receipt['state'] == 'committed', literal_default_receipt
+    literal_default_after = task(literal_default_instance)
+    assert literal_default_after['state']['decision']['inputSource'] == 'caller'
+    literal_explanation = invoke('workflowDecisionExplain', delegate, instance=literal_default_instance,
+        caseRevision=literal_default_after['state']['instanceRevision'],
+        revision=literal_default_receipt['revision'])
+    assert literal_explanation['reproduction'] == 'defaulted', literal_explanation
+    assert literal_explanation['evidence']['defaultTransition'] == 'manual', literal_explanation
+
     mixed_decision = mixed_after['state']['decision']
     mixed_preview = invoke('workflowDecisionPreview', delegate, instance=multi_instance,
         caseRevision=mixed_after['state']['instanceRevision'], revision=mixed_execution['revision'],
@@ -455,6 +509,8 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
             'RAFTDB_ACTION_DELEGATE': token(delegate),
             'RAFTDB_ACTION_MULTI_ONLY': '1',
             'RAFTDB_ACTION_DECISION_MULTI_INSTANCE': 'governed-decision-mcp-multi',
+            'RAFTDB_ACTION_DECISION_DEFAULT_INSTANCE': 'governed-decision-mcp-default',
+            'RAFTDB_ACTION_DECISION_DEFAULT_LITERAL_INSTANCE': 'governed-decision-mcp-default-literal',
         })
         for mode in ('read', 'history'):
             admin('secPolicy', key=f'action-source-review-status-operation-{mode}', value=None)

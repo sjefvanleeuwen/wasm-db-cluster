@@ -30,11 +30,11 @@ const workflowActionValue = z.union([
 ]);
 const workflowAdvance = z.union([
   z.strictObject({
-    kind: z.literal('advance'), operation: z.literal('decision-table-exact-match-v1'),
+    kind: z.literal('advance'), operation: z.enum(['decision-table-exact-match-v1', 'decision-table-default-v1']),
     input: stableId, literalAllowed: z.literal(true).optional(), value: workflowActionValue,
   }),
   z.strictObject({
-    kind: z.literal('advance'), operation: z.literal('decision-table-exact-match-v1'),
+    kind: z.literal('advance'), operation: z.enum(['decision-table-exact-match-v1', 'decision-table-default-v1']),
     inputNames: z.array(stableId).min(2).max(32), literalInputs: z.array(stableId).max(32),
     values: z.record(stableId, workflowActionValue),
   }).superRefine((action, context) => {
@@ -218,17 +218,17 @@ export function createMcpServer(createExecutor) {
       };
     });
   readTool('explain_decision',
-    'Reproduce one recorded exact-match workflow decision from its committed case event and immutable definition.',
-    argsDecisionExplain, async (args, run) => ({
-      kind: 'recorded-decision', reproduction: 'matched',
-      decision: await run({ op: 'workflowDecisionExplain', ...args }),
-    }), { unavailable: 'Requested decision or its authorized original evidence is unavailable' });
+    'Reproduce one recorded decision from its committed case event and immutable definition; the default profile reproduces its explicit route on no-match.',
+    argsDecisionExplain, async (args, run) => {
+      const decision = await run({ op: 'workflowDecisionExplain', ...args });
+      return { kind: 'recorded-decision', reproduction: decision?.reproduction ?? 'matched', decision };
+    }, { unavailable: 'Requested decision or its authorized original evidence is unavailable' });
   readTool('preview_decision',
-    'Preview the pinned exact-match decision using one ontology property value at a selected recording revision; this is counterfactual and never advances the workflow.',
+    'Preview the pinned exact-match decision profile using ontology property values at a selected recording revision; the default profile uses its explicit outgoing event on no-match. This is counterfactual and never advances the workflow.',
     argsDecisionPreview, (args, run) => run({ op: 'workflowDecisionPreview', ...args }),
     { unavailable: 'Decision preview or its authorized source evidence is unavailable' });
   readTool('preview_candidate_rule',
-    'Compare the pinned exact-match decision with a caller-supplied bounded candidate rule table using the same authorized case event and ontology evidence. This read-only preview never publishes rules or advances the workflow.',
+    'Compare a pinned exact-match decision profile with a caller-supplied bounded candidate rule table using the same authorized case event and ontology evidence. A default-profile no-match uses its pinned default event. This read-only preview never publishes rules or advances the workflow.',
     argsDecisionCandidatePreview, (args, run) => run({ op: 'workflowDecisionCandidatePreview', ...args }),
     { unavailable: 'Candidate decision preview or its authorized source evidence is unavailable' });
   readTool('read_task', 'Read the active task, direct signals and governed signal or registered decision actions available to this caller. Historical reads never offer actions.',
@@ -242,7 +242,7 @@ export function createMcpServer(createExecutor) {
     conflict: 'Conflicting workflow action',
     unavailable: 'Invalid or unavailable workflow action',
   };
-  writeTool('propose_workflow_action', 'Propose a named signal or registered exact-match decision using an entity reference or binding-opted-in literal for a delegate at the exact task revision and token.',
+  writeTool('propose_workflow_action', 'Propose a named signal or one of the registered exact-match decision profiles using entity references or binding-opted-in literals for a delegate at the exact task revision and token.',
     argsWorkflowActionProposal, 'workflowActionPropose', false, actionErrors);
   writeTool('review_workflow_action', 'Approve or reject a workflow action proposal as an independent reviewer.',
     argsWorkflowActionReview, 'workflowActionReview', false, actionErrors);

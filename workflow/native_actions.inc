@@ -36,7 +36,7 @@ static J action_body(const J& input) {
   return {{"kind","signal"},{"event",sec_name(input.at("event"))}};
  }
  require(kind=="advance"&&
-         input.value("operation",std::string())==secured_workflow::decision_operation_id,
+         secured_workflow::decision_operation_supported(input.value("operation",std::string())),
          "Invalid workflow decision action");
  if(input.contains("input")||input.contains("value")){
   require(input.size()==(input.contains("literalAllowed")?5u:4u),
@@ -53,7 +53,7 @@ static J action_body(const J& input) {
    require(literal.is_string()&&!literal.get_ref<const std::string&>().empty()&&
            J(literal).dump().size()<=256,"Invalid workflow literal input");
   }
-  return {{"kind","advance"},{"operation",secured_workflow::decision_operation_id},
+  return {{"kind","advance"},{"operation",input.at("operation")},
           {"input",input_name},{"value",value}};
  }
  require(input.size()==5&&input.contains("inputNames")&&input.contains("literalInputs")&&
@@ -94,7 +94,7 @@ static J action_body(const J& input) {
            J(literal).dump().size()<=256,"Invalid workflow literal input");
   }
  }
- return {{"kind","advance"},{"operation",secured_workflow::decision_operation_id},
+ return {{"kind","advance"},{"operation",input.at("operation")},
          {"inputNames",inputNames},{"literalInputs",literalInputs},{"values",values}};
 }
 static J mutation_body(const J& input) {
@@ -129,9 +129,14 @@ static J wire_command(const J& input) {
  J data;
  if(op=="workflowActionPropose"){
   const auto& action=body.at("action");
+  const bool extended=action.contains("operation")&&
+                      action.at("operation")!=secured_workflow::decision_operation_id;
   const auto encoded=action.at("kind")=="signal"?
    action.at("event"):
-   action.contains("input")?J::array({1,action.at("input"),action.at("value")}):
+   action.contains("input")?(extended?
+    J::array({3,action.at("operation"),action.at("input"),action.at("value")}):
+    J::array({1,action.at("input"),action.at("value")})):
+    extended?J::array({4,action.at("operation"),action.at("inputNames"),action.at("literalInputs"),action.at("values")}):
     J::array({2,action.at("inputNames"),action.at("literalInputs"),action.at("values")});
   data=J::array({0,body.at("tenant"),body.at("instance"),body.at("delegate"),
                  body.at("expected"),body.at("stepToken"),encoded});
@@ -159,15 +164,25 @@ static J decode_command(const J& command) {
   }else{
    const auto& action=data.at(6);
    require(action.is_array(),"Invalid workflow action log coordinates");
-   const auto format=native_query::count(action.at(0),1,2);
+   const auto format=native_query::count(action.at(0),1,4);
    if(format==1){
     require(action.size()==3,"Invalid workflow action log coordinates");
     decoded={{"kind","advance"},{"operation",secured_workflow::decision_operation_id},
              {"input",action.at(1)},{"value",action.at(2)}};
-   }else{
+   }else if(format==2){
     require(action.size()==4,"Invalid workflow action log coordinates");
     decoded={{"kind","advance"},{"operation",secured_workflow::decision_operation_id},
              {"inputNames",action.at(1)},{"literalInputs",action.at(2)},{"values",action.at(3)}};
+   }else if(format==3){
+    require(action.size()==4&&secured_workflow::decision_operation_supported(
+              action.at(1).get<std::string>()),"Invalid workflow action log coordinates");
+    decoded={{"kind","advance"},{"operation",action.at(1)},
+             {"input",action.at(2)},{"value",action.at(3)}};
+   }else{
+    require(action.size()==5&&secured_workflow::decision_operation_supported(
+              action.at(1).get<std::string>()),"Invalid workflow action log coordinates");
+    decoded={{"kind","advance"},{"operation",action.at(1)},
+             {"inputNames",action.at(2)},{"literalInputs",action.at(3)},{"values",action.at(4)}};
    }
   }
   input.update({{"op","workflowActionPropose"},{"instance",data.at(2)},{"delegate",data.at(3)},
@@ -249,7 +264,8 @@ static J task_proposal_options(Db& db,const J& state,const Policy& policy,const 
  if(raw_binding&&!binding)return actions;
  if(binding){
   if(!binding->at("operation").is_object()||
-     binding->at("operation").value("id",std::string())!=secured_workflow::decision_operation_id||
+     !secured_workflow::decision_operation_supported(
+       binding->at("operation").value("id",std::string()))||
      !binding->contains("inputs")||!binding->at("inputs").is_object()||
      binding->at("inputs").empty()||binding->at("inputs").size()>32)return actions;
   J inputNames=J::array(),literalInputs=J::array();
@@ -264,9 +280,9 @@ static J task_proposal_options(Db& db,const J& state,const Policy& policy,const 
   auto row=scope;
   row.update({{"proposal","@proposal-options"},{"delegate",actor},{"proposedBy",actor},
               {"step",state.at("state")},{"kind","advance"},
-              {"operation",secured_workflow::decision_operation_id},
+              {"operation",binding->at("operation").at("id")},
               {"expected",state.at("instanceRevision")},{"stepToken",state.at("instanceRevision")}});
-  J action={{"kind","advance"},{"operation",secured_workflow::decision_operation_id}};
+  J action={{"kind","advance"},{"operation",binding->at("operation").at("id")}};
   if(inputNames.size()==1){
    const auto input=inputNames.at(0).get<std::string>();
    row["input"]=input;
@@ -379,7 +395,9 @@ static const char* check_action(Host& host,const J& proposal,const J& current,co
  }
  if(raw_binding&&!binding)return "authorization-denied";
  if(!binding||!binding->at("operation").is_object()||
-    binding->at("operation").value("id",std::string())!=secured_workflow::decision_operation_id||
+    !secured_workflow::decision_operation_supported(
+       binding->at("operation").value("id",std::string()))||
+    proposal.value("operation",std::string())!=binding->at("operation").value("id",std::string())||
     !binding->contains("inputs")||!binding->at("inputs").is_object()||
     binding->at("inputs").empty()||binding->at("inputs").size()>32)return "action-unavailable";
  const auto& input_map=binding->at("inputs");
