@@ -934,13 +934,11 @@ class Translator {
   }
   if(cardinality>1000)
    unsupported(cardinality_element,"Expected a non-negative literal loopCardinality no greater than 1000");
-  const auto name=activity_name(node);
   if(cardinality==0){
-   prop(add(parent,"empty"),"name",name);
+   prop(add(parent,"empty"),"name",activity_name(node));
    return;
   }
   auto* loop_activity=add(parent,"forEach");
-  prop(loop_activity,"name",name);
   prop(loop_activity,"counterName",variable_name(checked_id(node)+"InstanceCounter","instanceCounter"));
   prop(loop_activity,"parallel","no");
   add(loop_activity,"startCounterValue","1");
