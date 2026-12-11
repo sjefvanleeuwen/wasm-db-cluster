@@ -476,13 +476,13 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
                 if item['engine'] == 'impact-fresh')['status'] == 'incomplete'
     replacement_checkpoint = engine_checkpoint('impact-fresh', 4, 270,
                                                details=external_details,
-                                               key='fresh-4')
+                                               key='fresh-04')
     assert replacement_checkpoint['outcome'] == 'applied', replacement_checkpoint
     assert engine_checkpoint('impact-fresh', 1, 200,
                              key='regress-1',
                              expected_status=409)['outcome'] == 'workflow-conflict'
     assert engine_checkpoint('impact-fresh', 6, 280,
-                             key='gap-1')['outcome'] == 'applied'
+                             key='gap-0001')['outcome'] == 'applied'
     gap_report = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
                           'node': ['property', 'v1', 'order-total'], 'at': 280})
     gap_feed = next(item for item in gap_report['coverage']['externalCheckpoints']
