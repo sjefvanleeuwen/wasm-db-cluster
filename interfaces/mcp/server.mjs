@@ -24,14 +24,48 @@ const argsTraverse = z.object({
 const argsRecall = z.object({ ...entityShape, ...pointShape, evidencePredicate: stableId });
 const argsWorkflowState = z.object({ tenant: stableId, instance: stableId, ...pointShape });
 const workflowSignal = z.strictObject({ kind: z.literal('signal'), event: stableId });
-const workflowAdvance = z.strictObject({
-  kind: z.literal('advance'), operation: z.literal('decision-table-exact-match-v1'),
-  input: stableId, literalAllowed: z.literal(true).optional(),
-  value: z.union([
-    z.strictObject({ entity: stableId }),
-    z.strictObject({ literal: z.string().min(1).refine(value => Buffer.byteLength(JSON.stringify(value)) <= 256) }),
-  ]),
-});
+const workflowActionValue = z.union([
+  z.strictObject({ entity: stableId }),
+  z.strictObject({ literal: z.string().min(1).refine(value => Buffer.byteLength(JSON.stringify(value)) <= 256) }),
+]);
+const workflowAdvance = z.union([
+  z.strictObject({
+    kind: z.literal('advance'), operation: z.literal('decision-table-exact-match-v1'),
+    input: stableId, literalAllowed: z.literal(true).optional(), value: workflowActionValue,
+  }),
+  z.strictObject({
+    kind: z.literal('advance'), operation: z.literal('decision-table-exact-match-v1'),
+    inputNames: z.array(stableId).min(2).max(32), literalInputs: z.array(stableId).max(32),
+    values: z.record(stableId, workflowActionValue),
+  }).superRefine((action, context) => {
+    const sortedNames = [...action.inputNames].sort();
+    const sortedLiterals = [...action.literalInputs].sort();
+    if (new Set(action.inputNames).size !== action.inputNames.length ||
+        action.inputNames.some((name, index) => name !== sortedNames[index])) {
+      context.addIssue({ code: 'custom', message: 'Decision input names must be unique and sorted' });
+    }
+    if (new Set(action.literalInputs).size !== action.literalInputs.length ||
+        action.literalInputs.some((name, index) => name !== sortedLiterals[index] ||
+          !action.inputNames.includes(name))) {
+      context.addIssue({ code: 'custom', message: 'Literal input names must be unique, sorted and declared' });
+    }
+    const valueNames = Object.keys(action.values).sort();
+    if (valueNames.length !== action.inputNames.length ||
+        action.inputNames.some((name, index) => name !== valueNames[index])) {
+      context.addIssue({ code: 'custom', message: 'Decision values must match the declared inputs' });
+    }
+    for (const [name, value] of Object.entries(action.values)) {
+      if ('literal' in value) {
+        if (!action.literalInputs.includes(name)) {
+          context.addIssue({ code: 'custom', message: 'Literal value is not enabled for this input' });
+        }
+        if (Buffer.byteLength(JSON.stringify(value.literal)) > 256) {
+          context.addIssue({ code: 'custom', message: 'Encoded literal exceeds 256 bytes' });
+        }
+      }
+    }
+  }),
+]);
 const argsWorkflowActionProposal = z.strictObject({
   tenant: stableId, instance: stableId, delegate: stableId, expected: revisionType.positive(),
   stepToken: revisionType.positive(), action: z.union([workflowSignal, workflowAdvance]), ik: idempotencyKey,
