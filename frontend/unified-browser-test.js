@@ -1025,6 +1025,10 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     [iri('or-customer'),type,'<'+owl+'ObjectProperty>',orModel],
     [iri('or-customer'),'<'+rdfs+'domain>',iri('or-order'),orModel],
     [iri('or-customer'),'<'+rdfs+'range>',iri('or-party'),orModel],
+    [iri('or-customer-of'),type,'<'+owl+'ObjectProperty>',orModel],
+    [iri('or-customer-of'),'<'+rdfs+'domain>',iri('or-party'),orModel],
+    [iri('or-customer-of'),'<'+rdfs+'range>',iri('or-order'),orModel],
+    [iri('or-customer-of'),'<'+owl+'inverseOf>',iri('or-customer'),orModel],
     [iri('or-rule'),type,'<'+sh+'NodeShape>',orShapes],
     [iri('or-rule'),'<'+sh+'targetClass>',iri('or-order'),orShapes],
     [iri('or-rule'),'<'+sh+'property>','_:or-customer-shape',orShapes],
@@ -1057,7 +1061,7 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
      from:0,to:30,value:{tenant:'A'}}]});
     orRevision=receipt.revision;
    };
-   for(const key of ['bad-order','person-order','org-order','write-order'])
+   for(const key of ['bad-order','person-order','org-order','write-order','inferred-order'])
     addOrEntity('or-order',key);
    for(const key of ['party-bad','party-person','party-org'])
     addOrEntity('or-party',key);
@@ -1066,7 +1070,16 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    const badOrEdge=write('ontologyAssert',{...orScope,assertion:'bad-or-edge',predicate:'or-customer',
     subject:'bad-order',object:'party-bad',source:'urn:or:browser',from:0,to:30});
    orRevision=badOrEdge.revision;
+   const inferredOrEdge=write('ontologyAssert',{...orScope,assertion:'inferred-or-edge',predicate:'or-customer-of',
+    subject:'party-bad',object:'inferred-order',source:'urn:or:browser',from:0,to:30});
+   orRevision=inferredOrEdge.revision;
    const orReport=(revision,at=5,facts='asserted')=>client(c,{op:'ontologyValidateSnapshot',...orScope,revision,at,facts});
+   const assertedOrReport=orReport(orRevision,5,'asserted');
+   const entailedOrReport=orReport(orRevision,5,'entailed');
+   if(assertedOrReport.results.some(result=>result.focus==='inferred-order')||
+      !entailedOrReport.results.some(result=>result.focus==='inferred-order'&&
+       result.component===sh+'OrConstraintComponent'))
+    throw Error('Chromium SHACL sh:or must use the selected asserted or entailed relationship facts');
    const badOrSnapshot=orReport(orRevision);
    if(badOrSnapshot.conforms||!badOrSnapshot.results.some(result=>
       result.focus==='bad-order'&&result.value==='party-bad'&&result.component===sh+'OrConstraintComponent'))

@@ -2320,6 +2320,9 @@ def logical_or_fixture(include_shapes=True, *, singleton=False, nested=False, da
         {"@id": BASE + "organization", "@type": [OWL + "Class"], RDFS + "subClassOf": [ref(BASE + "party")]},
         {"@id": BASE + "customer", "@type": [OWL + "ObjectProperty"],
          RDFS + "domain": [ref(BASE + "order")], RDFS + "range": [ref(BASE + "party")]},
+        {"@id": BASE + "customer-of", "@type": [OWL + "ObjectProperty"],
+         RDFS + "domain": [ref(BASE + "party")], RDFS + "range": [ref(BASE + "order")],
+         OWL + "inverseOf": [ref(BASE + "customer")]},
         *([{"@id": BASE + "code", "@type": [OWL + "DatatypeProperty"],
             RDFS + "domain": [ref(BASE + "order")], RDFS + "range": [ref(XSD + "string")]}]
           if datatype else []),
@@ -2374,17 +2377,19 @@ def verify_logical_or(request, write, draft, publish):
         return {"op": "set", "table": classes[class_id]["relation"], "key": key, "from": 0, "to": 30,
                 "value": {"tenant": "A"}}
 
-    write("secWrite", changes=[instance("order", key) for key in ("bad-order", "person-order", "org-order", "write-order")])
+    write("secWrite", changes=[instance("order", key) for key in
+                                ("bad-order", "person-order", "org-order", "write-order", "inferred-order")])
     write("secWrite", changes=[instance("party", key) for key in ("party-bad", "party-person", "party-org")])
     write("secWrite", changes=[instance("person", "party-person"), instance("organization", "party-org")])
 
-    def edge(assertion, subject, obj, start=0, stop=30):
+    def edge(assertion, subject, obj, start=0, stop=30, predicate="customer"):
         return write("ontologyAssert", **{**scope, "version": "v0", "assertion": assertion,
-                    "predicate": "customer", "subject": subject, "object": obj, "source": "urn:or:test",
+                    "predicate": predicate, "subject": subject, "object": obj, "source": "urn:or:test",
                     "from": start, "to": stop})["revision"]
 
     edge("bad-legacy", "bad-order", "party-bad")
     edge("person-legacy", "person-order", "party-person")
+    edge("inferred-only", "party-bad", "inferred-order", predicate="customer-of")
 
     profile = logical_or_fixture()
     preview = draft("or-profile", "v1", profile, catalog=catalog)
@@ -2408,9 +2413,11 @@ def verify_logical_or(request, write, draft, publish):
     issue, = [result for result in invalid["results"] if result["focus"] == "bad-order"]
     assert not invalid["conforms"] and issue["component"] == SH + "OrConstraintComponent"
     assert issue["value"] == "party-bad"
+    asserted = report(schema_revision, 5, "asserted")
+    assert not [issue for issue in asserted["results"] if issue["focus"] == "inferred-order"]
     entailed = report(schema_revision, 5, "entailed")
-    assert not entailed["conforms"] and any(issue["component"] == SH + "OrConstraintComponent"
-                                           for issue in entailed["results"])
+    assert not entailed["conforms"] and any(issue["focus"] == "inferred-order" and
+        issue["component"] == SH + "OrConstraintComponent" for issue in entailed["results"])
     assert report(schema_revision, 5)["conforms"] is False
     assert not [r for r in report(schema_revision, 5)["results"] if r["focus"] == "person-order"]
     assert not [r for r in report(schema_revision, 5)["results"] if r["focus"] == "org-order"]
