@@ -1,23 +1,23 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
                   id="errorEndRootDefinitions" targetNamespace="urn:raftdb:error-end-root">
-  <bpmn:error id="OrderError" errorCode="OrderRejected"/>
-  <bpmn:process id="errorEndRoot" isExecutable="true">
-    <bpmn:startEvent id="start"/>
-    <bpmn:parallelGateway id="fork"/>
-    <bpmn:userTask id="approve"/>
-    <bpmn:userTask id="observe"/>
-    <bpmn:parallelGateway id="join"/>
-    <bpmn:endEvent id="end"/>
-    <bpmn:endEvent id="reject">
-      <bpmn:errorEventDefinition errorRef="OrderError"/>
-    </bpmn:endEvent>
-    <bpmn:sequenceFlow id="entry" sourceRef="start" targetRef="fork"/>
-    <bpmn:sequenceFlow id="approval" sourceRef="fork" targetRef="approve"/>
-    <bpmn:sequenceFlow id="observation" sourceRef="fork" targetRef="observe"/>
-    <bpmn:sequenceFlow id="parkedJoin" sourceRef="fork" targetRef="join"/>
-    <bpmn:sequenceFlow id="rejectFlow" sourceRef="approve" targetRef="reject"/>
-    <bpmn:sequenceFlow id="joined" sourceRef="join" targetRef="end"/>
-    <bpmn:sequenceFlow id="observeJoin" sourceRef="observe" targetRef="join"/>
-  </bpmn:process>
-</bpmn:definitions>
+  <error id="OrderError" errorCode="OrderRejected"/>
+  <process id="errorEndRoot" isExecutable="true">
+    <startEvent id="start"/>
+    <parallelGateway id="fork"/>
+    <userTask id="approve"/>
+    <userTask id="observe"/>
+    <parallelGateway id="join"/>
+    <endEvent id="end"/>
+    <endEvent id="reject">
+      <errorEventDefinition errorRef="OrderError"/>
+    </endEvent>
+    <sequenceFlow id="entry" sourceRef="start" targetRef="fork"/>
+    <sequenceFlow id="approval" sourceRef="fork" targetRef="approve"/>
+    <sequenceFlow id="observation" sourceRef="fork" targetRef="observe"/>
+    <sequenceFlow id="parkedJoin" sourceRef="fork" targetRef="join"/>
+    <sequenceFlow id="rejectFlow" sourceRef="approve" targetRef="reject"/>
+    <sequenceFlow id="joined" sourceRef="join" targetRef="end"/>
+    <sequenceFlow id="observeJoin" sourceRef="observe" targetRef="join"/>
+  </process>
+</definitions>
