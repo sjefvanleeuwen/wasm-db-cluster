@@ -839,7 +839,7 @@ static Model compile(const Dataset& data){
              "SHACL xsd:string property requires hasValue, datatype, sh:in, sh:equals or string length facets");
     else{
      require(numeric_type,"SHACL datatype supports only xsd:string, xsd:decimal or xsd:integer properties");
-     require(minimum||maximum||required||declared_datatype||allowed_values||equals_property||less_than_property,
+     require(minimum||maximum||required||declared_datatype||allowed_values||equals_property||less_than_property||less_than_or_equals_property,
              "SHACL numeric property requires datatype, hasValue, sh:in, sh:equals, sh:lessThan, sh:lessThanOrEquals or inclusive numeric bounds");
     }
     require(graph.values(property_shape,iri(shacl,"class")).empty()&&
