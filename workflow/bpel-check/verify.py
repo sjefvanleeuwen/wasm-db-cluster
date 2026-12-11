@@ -1862,7 +1862,9 @@ def main():
         if args.wsdl_schema:
             assert sha256(args.wsdl_schema.read_bytes()).hexdigest() == WSDL_SCHEMA_SHA256
             validate_schema(typed_error_source.with_name('contract.wsdl'), args.wsdl_schema)
-            print('PASS: the typed fault fixture contract conforms to the WSDL 1.1 schema')
+            validate_schema(multiple_message_source.with_name('contract.wsdl'), args.wsdl_schema)
+            validate_schema(multiple_message_bindings, args.wsdl_schema)
+            print('PASS: typed fault and multiple-message fixtures conform to the WSDL 1.1 schema')
         if args.ode:
             assert args.catalina_home
             verify_ode(args.ode, args.catalina_home, args.fixture, terminate_output, work / 'terminal-exit', [], scenario=verify_terminate_case)
