@@ -970,6 +970,40 @@ def check_multiple_message_pick(mapper, fixture, work):
     return source, artifact, bindings
 
 
+def check_multi_message_timer_pick(mapper, message_source, work):
+    model = message_source.read_text(encoding='utf-8')
+    timer_elements = '''    <bpmn:intermediateCatchEvent id="catchDeadline">
+      <bpmn:timerEventDefinition><bpmn:timeDuration>PT2S</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:task id="expiredTimer"/>'''
+    model = model.replace(
+        '  </bpmn:process>',
+        timer_elements + '\n'
+        '    <bpmn:sequenceFlow id="waitDeadline" sourceRef="waitForEither" targetRef="catchDeadline"/>\n'
+        '    <bpmn:sequenceFlow id="deadlineToExpired" sourceRef="catchDeadline" targetRef="expiredTimer"/>\n'
+        '    <bpmn:sequenceFlow id="expiredToMerge" sourceRef="expiredTimer" targetRef="mergeEither"/>\n'
+        '  </bpmn:process>')
+    directory = work / 'multiple-message-timer-pick'
+    directory.mkdir()
+    shutil.copyfile(message_source.parent / 'contract.wsdl', directory / 'contract.wsdl')
+    source = directory / 'intake.bpmn'
+    source.write_text(model, encoding='utf-8')
+    bindings = directory / 'correlation.wsdl'
+    mapped = convert(mapper, source, '--bindings', bindings)
+    root = ET.fromstring(mapped)
+    pick = root.find(f'.//{BPEL}pick')
+    assert pick is not None and pick.get('name') == 'waitForEither'
+    message_branches = pick.findall(BPEL + 'onMessage')
+    alarms = pick.findall(BPEL + 'onAlarm')
+    assert len(message_branches) == 2 and len(alarms) == 1
+    assert {branch.get('operation') for branch in message_branches} == {'followUp', 'withdraw'}
+    assert alarms[0].findtext(BPEL + 'for') == "'PT2S'"
+    assert alarms[0].find(f'{BPEL}sequence/{BPEL}empty').get('name') == 'expiredTimer'
+    artifact = directory / 'intake.bpel'
+    artifact.write_bytes(mapped)
+    return source, artifact, bindings
+
+
 def check_event_pick(mapper, fixture, work, existing_bindings):
     directory = work / 'event-pick'
     directory.mkdir()
