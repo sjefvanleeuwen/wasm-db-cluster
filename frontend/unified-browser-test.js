@@ -615,18 +615,29 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
       issueByProperty['has-value-sequence']?.expected?.['$raftdb.scalar/v1']?.value!=='9007199254740993'||
       typedIssues.filter(issue=>issue.value===undefined).length!==3)
     throw Error('Chromium typed SHACL hasValue mismatch, exact decimal/integer or missing-value diagnostics failed');
+   const lexicalHasValue=write('secWrite',{changes:[
+    setHasValue('typed-has-value-lexical',0,10,'priority','3.5','9007199254740993')
+   ]});
+   const lexicalHasValueReport=hasValueReport(lexicalHasValue.revision);
+   const lexicalHasValueIssues=lexicalHasValueReport.results.filter(issue=>
+    issue.component===sh+'HasValueConstraintComponent'&&
+    issue.value?.['$raftdb.scalar/v1']?.type==='decimal'&&
+    issue.value?.['$raftdb.scalar/v1']?.value==='3.5'&&
+    issue.expected?.['$raftdb.scalar/v1']?.value==='3.500');
+   if(lexicalHasValueReport.conforms||lexicalHasValueIssues.length!==1)
+    throw Error('Chromium typed SHACL hasValue must distinguish equal decimal values with different RDF lexical terms');
    const hasValueGraph={...hasValueScope,schemaRevision:hasValueAdoption.schemaRevision,
-    dataRevision:wrongHasValue.revision,from:10,to:20};
+    dataRevision:lexicalHasValue.revision,from:10,to:20};
    const validHasValue=write('ontologyGraphWrite',{...hasValueGraph,edits:[
     ['create','has-value-order','typed-has-value-valid',{
-     'has-value-label':'priority','has-value-score':hasValueScalar('decimal','3.5'),
+     'has-value-label':'priority','has-value-score':hasValueScalar('decimal','3.500'),
      'has-value-sequence':hasValueScalar('bigint','9007199254740993')}]
    ]});
    if(!hasValueReport(validHasValue.revision,15).conforms)
     throw Error('Chromium typed SHACL hasValue should compare decimal values exactly');
    const invalidHasValue=write('ontologyGraphWrite',{...hasValueGraph,dataRevision:validHasValue.revision,
     from:20,to:30,edits:[['create','has-value-order','typed-has-value-rejected',{
-     'has-value-label':'priority','has-value-score':hasValueScalar('decimal','3.5001'),
+     'has-value-label':'priority','has-value-score':hasValueScalar('decimal','3.5'),
      'has-value-sequence':hasValueScalar('bigint','9007199254740993')}]]},409);
    if(invalidHasValue.outcome!=='rejected: ontology graph constraint'||
       !hasValueReport(invalidHasValue.revision,25).conforms)
