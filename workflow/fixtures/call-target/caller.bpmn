@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  xmlns:review="urn:raftdb:w8:call-target-library"
+                  id="callerDefinitions" targetNamespace="urn:raftdb:w8:call-target">
+  <bpmn:import namespace="urn:raftdb:w8:call-target-library" location="library/tasks.bpmn"
+               importType="http://www.omg.org/spec/BPMN/20100524/MODEL"/>
+  <bpmn:process id="caller" name="Imported task caller" isExecutable="true">
+    <bpmn:startEvent id="start" name="Start"/>
+    <bpmn:endEvent id="end" name="End"/>
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="callerDiagram">
+    <bpmndi:BPMNPlane id="callerPlane" bpmnElement="caller">
+      <bpmndi:BPMNShape id="startShape" bpmnElement="start">
+        <dc:Bounds x="24" y="52" width="36" height="36"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="endShape" bpmnElement="end">
+        <dc:Bounds x="340" y="52" width="36" height="36"/>
+      </bpmndi:BPMNShape>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

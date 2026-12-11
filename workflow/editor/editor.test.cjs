@@ -1353,6 +1353,57 @@ test('MIWG A.1.0 labels, bounds, and a route round-trip between two Chromium ren
   assert.equal(await route.locator('.edge').getAttribute('points'), `220,351 ${bend.join(',')} 258,351`);
 });
 
+test('author a Call Activity for a global user task in an imported BPMN document', async t => {
+  const page = await openEditor(t, true);
+  const fixtures = path.resolve(__dirname, '../fixtures/call-target');
+  await page.locator('#open-folder').setInputFiles(fixtures);
+  await page.getByRole('status').filter({ hasText: 'caller.bpmn' }).waitFor();
+  assert.equal(await page.locator('#document').inputValue(), 'caller.bpmn');
+
+  await addElement(page, 'callActivity', 'caller');
+  await page.locator('[name="called-element"]').fill('review:missingTask');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('status').filter({ hasText: 'process or global task ID or QName from the bundle' }).waitFor();
+  await page.locator('[name="called-element"]').fill('review:reviewTask');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'start', 'callActivity_1');
+  await connect(page, 'sequenceFlow', 'callActivity_1', 'end');
+  await page.getByRole('button', { name: 'Export folder' }).click();
+  await page.getByRole('status').filter({ hasText: 'Exported 2 BPMN documents.' }).waitFor();
+
+  const exported = await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const library = await root.getDirectoryHandle('library');
+    const read = async (directory, name) => (await (await directory.getFileHandle(name)).getFile()).text();
+    return {
+      caller: await read(root, 'caller.bpmn'),
+      library: await read(library, 'tasks.bpmn')
+    };
+  });
+  assert.match(exported.caller, /calledElement="review:reviewTask"/);
+  assert.match(exported.caller, /location="library\/tasks.bpmn"/);
+  assert.equal(exported.library, await fs.readFile(path.join(fixtures, 'library', 'tasks.bpmn'), 'utf8'));
+
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent`);
+  const evidence = await independent.evaluate(async xml => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      const { warnings } = await viewer.importXML(xml);
+      const process = viewer.getDefinitions().rootElements.find(element => element.$type === 'bpmn:Process');
+      const call = process.flowElements.find(element => element.id === 'callActivity_1');
+      const reopened = await viewer.saveXML();
+      return { warnings: warnings.map(warning => warning.message), calledElement: call.calledElement, xml: reopened.xml };
+    } finally { viewer.destroy(); }
+  }, exported.caller);
+  assert.equal(evidence.calledElement, 'review:reviewTask');
+  assert.match(evidence.xml, /calledElement="review:reviewTask"/);
+  assert.equal(evidence.warnings.some(warning => /reviewTask/.test(warning)), false);
+  await independent.close();
+});
+
 test('importing and exporting a folder preserves local BPMN imports, notation, and opaque XML', async t => {
   const page = await openEditor(t, true);
   const fixtures = path.resolve(__dirname, '../fixtures/document');
