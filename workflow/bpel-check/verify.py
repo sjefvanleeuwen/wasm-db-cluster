@@ -857,6 +857,10 @@ def check_multiple_message_pick(mapper, fixture, work):
         '<bpmn:messageFlow id="noticeFlow" sourceRef="tns:Customer" targetRef="tns:catchNotice" messageRef="tns:Notice"/>\n'
         '    <bpmn:messageFlow id="withdrawFlow" sourceRef="tns:Customer" targetRef="tns:catchWithdraw" messageRef="tns:Withdraw"/>')
     model = model.replace(
+        '<bpmn:messageFlow id="finishFlow" sourceRef="tns:complete" targetRef="tns:Audit" messageRef="tns:Notice"/>',
+        '<bpmn:messageFlow id="finishFlow" sourceRef="tns:complete" targetRef="tns:Audit" messageRef="tns:Notice"/>\\n'
+        '    <bpmn:messageFlow id="withdrawFinishFlow" sourceRef="tns:completeWithdraw" targetRef="tns:Audit" messageRef="tns:Notice"/>')
+    model = model.replace(
         '<bpmn:messageFlowRef>tns:noticeFlow</bpmn:messageFlowRef>',
         '<bpmn:messageFlowRef>tns:noticeFlow</bpmn:messageFlowRef>\n'
         '      <bpmn:messageFlowRef>tns:withdrawFlow</bpmn:messageFlowRef>')
