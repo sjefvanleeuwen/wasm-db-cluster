@@ -823,6 +823,7 @@ static Model compile(const Dataset& data){
    require(path->graph==field->graph&&!path->literal,"SHACL path must be a named property in the shape graph");
    const bool numeric_property=properties.count(path->object)!=0;
    if(numeric_property){
+    require(!disjunction,"SHACL sh:or is supported only on a relationship PropertyShape");
     require(target_class&&property_classes.at(properties.at(path->object))==focus_class,
             "SHACL datatype property requires a matching sh:targetClass");
    }else{
