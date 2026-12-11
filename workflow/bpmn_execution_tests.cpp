@@ -934,6 +934,46 @@ void call_activity(const std::filesystem::path& fixture) {
  throw std::runtime_error("Call Activity to a global task must be rejected by the process-call profile");
 }
 
+void multiple_call_activities(const std::filesystem::path& fixture) {
+ const auto program = Program::load(fixture,"v1");
+ auto execution = Execution(program);
+ const auto started = execution.start({},100);
+ const auto review = pending(started,"review");
+ check(started.status==Status::waiting && started.scopes.size()==1 &&
+       started.scopes.at(review.scope).element=="invokeReview" &&
+       event(started,"activity.start","invokeReview") && !event(started,"flow.take","reviewReturns"),
+       "the first distinct Call Activity waits in its own local process scope");
+
+ auto recovered = Execution::restore(program,execution.checkpoint());
+ const auto reviewed = recovered.complete(review.activation,{},200);
+ const auto archive = pending(reviewed,"archive");
+ check(reviewed.status==Status::waiting && reviewed.scopes.size()==1 &&
+       reviewed.scopes.at(archive.scope).element=="invokeArchive" &&
+       archive.scope!=review.scope && event(reviewed,"activity.end","invokeReview") &&
+       event(reviewed,"flow.take","reviewReturns") && event(reviewed,"activity.start","invokeArchive"),
+       "checkpoint restore returns the first call before starting a separately scoped second call");
+
+ recovered = Execution::restore(program,recovered.checkpoint());
+ const auto finished = recovered.complete(archive.activation,{},300);
+ check(finished.status==Status::completed && finished.scopes.empty() && finished.work.empty() &&
+       event(finished,"activity.end","invokeArchive") && event(finished,"flow.take","archiveReturns"),
+       "the second distinct called process completes and returns the caller token");
+
+ auto repeated = program.source();
+ const std::string target="calledElement=\"Process_Archiver\"";
+ const auto at=repeated.find(target);
+ check(at!=std::string::npos,"expected second Call Activity target");
+ repeated.replace(at,target.size(),"calledElement=\"Process_Reviewer\"");
+ try {
+  Program::compile(repeated,"repeated-call-target");
+ } catch(const std::invalid_argument& failure) {
+  check(std::string(failure.what()).find("repeated targets and recursion are unsupported")!=std::string::npos,
+        "the bounded call profile still rejects repeated static call targets");
+  return;
+ }
+ throw std::runtime_error("repeated static Call Activity targets must be rejected");
+}
+
 void replace_fixture_text(std::string& xml, const std::string& original, const std::string& changed) {
  const auto start = xml.find(original);
  check(start != std::string::npos,"expected lexical data fixture element");
@@ -1147,6 +1187,7 @@ int main(int argc, char** argv) {
   subprocesses(fixtures/"subprocess.bpmn");
   concurrent_subprocesses(fixtures/"subprocess-concurrent.bpmn");
   call_activity(fixtures/"call-activity.bpmn");
+  multiple_call_activities(fixtures/"call-activity-multiple.bpmn");
   scoped_data(fixtures/"subprocess-data.bpmn");
   terminate_process(fixtures/"terminate-process.bpmn");
   terminate_subprocess(fixtures/"terminate-subprocess.bpmn");
