@@ -248,14 +248,24 @@ static J ontology_bindings(Db& db,const J& raw,const J& graph,const J& draft,I r
    J result=J::object();
    for(auto item=mappings.begin();item!=mappings.end();++item){
     sec_name(item.key());
-    require(item.value().is_object()&&item.value().size()==2,"Invalid workflow property mapping");
+    const bool has_source=item.value().contains("sourceOperation");
+    require(item.value().is_object()&&item.value().size()==2+has_source,"Invalid workflow property mapping");
     const auto property=sec_name(item.value().at("property"));
     const auto type=sec_name(item.value().at("type"));
     const auto found=properties.find(property);
     binding_require(found!=properties.end(),"property-reference-unresolved");
     const auto colon=found->second.find(':');
     binding_require(colon!=std::string::npos&&found->second.substr(colon+1)==type,"property-type-mismatch");
-    result[item.key()]={{"property",property},{"class",found->second.substr(0,colon)},{"type",type}};
+    J mapping={{"property",property},{"class",found->second.substr(0,colon)},{"type",type}};
+    if(has_source){
+     binding_require(std::string(direction)=="inputs","operation-source-on-output");
+     auto operation=workflow_operation_registry::resolve(db,item.value().at("sourceOperation"),scope,revision,nullptr);
+     binding_require(!operation.is_null(),"operation-reference-unavailable");
+     binding_require(operation.at("property")==property&&operation.at("type")==type&&
+                     operation.at("inputClass")==mapping.at("class"),"operation-binding-mismatch");
+     mapping["sourceOperation"]=workflow_operation_registry::reference(item.value().at("sourceOperation"));
+    }
+    result[item.key()]=std::move(mapping);
    }
    mapped[direction]=std::move(result);
   }
