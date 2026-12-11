@@ -34,8 +34,21 @@ constexpr char engine_uploads[]="@workflow/engine-detail-uploads";
 constexpr std::size_t engine_detail_part_bytes=96;
 constexpr std::size_t engine_detail_max_parts=128;
 constexpr std::size_t engine_detail_max_bytes=engine_detail_part_bytes*engine_detail_max_parts;
+constexpr std::size_t engine_tenant_max_chars=24;
+constexpr std::size_t engine_name_max_chars=16;
+constexpr std::size_t engine_catalog_max_chars=24;
+constexpr std::size_t engine_source_revision_max_chars=24;
+constexpr std::size_t engine_idempotency_key_max_chars=16;
 static J record(Db&,const char*,const std::string&,I);
 static std::string engine_id(const J&);
+static void validate_engine_scope(const J& body){
+ const auto tenant=sec_name(body.at("tenant"));
+ const auto engine=sec_name(body.at("engine"));
+ const auto catalog=sec_name(body.at("catalog"));
+ require(tenant.size()<=engine_tenant_max_chars,"Workflow engine tenant exceeds frame profile");
+ require(engine.size()<=engine_name_max_chars,"Workflow engine ID exceeds frame profile");
+ require(catalog.size()<=engine_catalog_max_chars,"Workflow engine catalog exceeds frame profile");
+}
 static J assemble_engine_details(Db&,const J&,I);
 constexpr const char* decision_operation_id="decision-table-exact-match-v1";
 namespace bundle=raftdb::workflow::publication;
@@ -124,7 +137,10 @@ static J mutation_body(Db& db,J input){
   if(op=="workflowEngineDetailPart"){
    require(input.is_object()&&input.size()==12,"Invalid workflow detail part fields");
    for(const char* item:{"actor","tenant","engine","catalog"})sec_name(input.at(item));
-   native_domain::client_key(input.at("ik"));native_query::instant(input.at("ts"));
+   validate_engine_scope(input);
+   const auto part_key=native_domain::client_key(input.at("ik"));
+   require(part_key.size()<=engine_idempotency_key_max_chars,"Workflow detail idempotency key exceeds frame profile");
+   native_query::instant(input.at("ts"));
    const auto sequence=input.at("sequence"),index=input.at("partIndex"),count=input.at("partCount");
    require(sequence.is_number_integer()&&sequence.get<double>()>0&&sequence.get<double>()<SAFE,
            "Invalid workflow detail sequence");
@@ -145,7 +161,7 @@ static J mutation_body(Db& db,J input){
   const bool registration=op=="workflowEngineRegister";
   const bool has_details=input.contains("details");
   const bool uploaded=op=="workflowEngineCheckpointFinalize";
-  require(input.is_object()&&input.size()==(registration?9u:(has_details?18u:17u)),
+  require(input.is_object()&&input.size()==(registration?9u:uploaded?12u:(has_details?18u:17u)),
           "Invalid workflow engine feed fields");
   if(!registration&&!has_details&&!uploaded){
    input["details"]={{"dependencies",J::array()},{"definitions",J::array()},{"cases",J::array()}};
@@ -155,7 +171,10 @@ static J mutation_body(Db& db,J input){
    input["detailDigest"]=engine_detail_digest(input.at("details"));
   }
   for(const char* item:{"actor","tenant","engine","catalog"})sec_name(input.at(item));
-  native_domain::client_key(input.at("ik"));
+  validate_engine_scope(input);
+  const auto feed_key=native_domain::client_key(input.at("ik"));
+  if(uploaded)require(feed_key.size()<=engine_idempotency_key_max_chars,
+                     "Workflow checkpoint idempotency key exceeds frame profile");
   native_query::instant(input.at("ts"));
   if(registration){
    sec_name(input.at("subject"));
@@ -169,20 +188,36 @@ static J mutation_body(Db& db,J input){
    native_query::instant(input.at("checkpointTime"));
    const auto source=input.at("sourceRevision");
    require(source.is_string()&&!source.get_ref<const std::string&>().empty()&&
-           source.get_ref<const std::string&>().size()<=128,"Invalid workflow engine source revision");
-   for(const char* flag:{"dependenciesComplete","definitionsComplete","casesComplete"})
-    require(input.at(flag).is_boolean(),"Invalid workflow engine completeness flags");
-   for(const char* count:{"dependencyCount","definitionCount","caseCount"}){
-    const auto value=input.at(count);
-    require(value.is_number_integer()&&value.get<double>()>=0&&value.get<double>()<=1000000,
-            "Invalid workflow engine detail count");
+           source.get_ref<const std::string&>().size()<=engine_source_revision_max_chars,
+           "Invalid workflow engine source revision");
+   if(uploaded){
+    const auto completeness=input.at("completeness");
+    require(completeness.is_number_integer()&&completeness.get<double>()>=0&&completeness.get<double>()<=7,
+            "Invalid workflow engine completeness flags");
+    const auto flags=completeness.get<unsigned>();
+    input["dependenciesComplete"]=(flags&1u)!=0;
+    input["definitionsComplete"]=(flags&2u)!=0;
+    input["casesComplete"]=(flags&4u)!=0;
+   }else{
+    for(const char* flag:{"dependenciesComplete","definitionsComplete","casesComplete"})
+     require(input.at(flag).is_boolean(),"Invalid workflow engine completeness flags");
    }
    const auto digest=input.at("detailDigest");
    require(digest.is_string()&&digest.get_ref<const std::string&>().size()==64&&
            digest.get_ref<const std::string&>().find_first_not_of("0123456789abcdef")==std::string::npos,
            "Invalid workflow engine detail digest");
-   if(uploaded)input["details"]=assemble_engine_details(db,input,
-       db.scalar("SELECT COALESCE(MAX(tx),0) FROM temporal_transactions"));
+   if(uploaded){
+    input["details"]=assemble_engine_details(db,input,
+        db.scalar("SELECT COALESCE(MAX(tx),0) FROM temporal_transactions"));
+    input["dependencyCount"]=input.at("details").at("dependencies").size();
+    input["definitionCount"]=input.at("details").at("definitions").size();
+    input["caseCount"]=input.at("details").at("cases").size();
+   }
+   for(const char* count:{"dependencyCount","definitionCount","caseCount"}){
+    const auto value=input.at(count);
+    require(value.is_number_integer()&&value.get<double>()>=0&&value.get<double>()<=1000000,
+            "Invalid workflow engine detail count");
+   }
    const auto& details=input.at("details");
    require(details.is_object()&&details.size()==3&&details.at("dependencies").is_array()&&
            details.at("definitions").is_array()&&details.at("cases").is_array()&&
@@ -270,7 +305,11 @@ static J mutation_body(Db& db,J input){
    if(input.at("casesComplete").get<bool>())
     require(input.at("caseCount")==details.at("cases").size(),"Incomplete external case detail");
    require(digest==engine_detail_digest(details),"Workflow engine detail digest mismatch");
-   if(uploaded)input.erase("details");
+   if(uploaded){
+    input.erase("details");
+    input.erase("dependencyCount");input.erase("definitionCount");input.erase("caseCount");
+    input.erase("dependenciesComplete");input.erase("definitionsComplete");input.erase("casesComplete");
+   }
   }
   input.erase("ts");
   return input;
@@ -875,20 +914,26 @@ static int execute_engine_feed(Host& host,const native_domain::Policy& policy){
  const auto previous=record(host.db,engine_checkpoints,key,host.previous);
  const auto sequence=body.at("sequence").get<I>();
  bool sequence_gap=false;
- const J details=body.at("op")=="workflowEngineCheckpointFinalize"?
-     assemble_engine_details(host.db,body,host.previous):body.at("details");
+ const bool uploaded=body.at("op")=="workflowEngineCheckpointFinalize";
+ const J details=uploaded?assemble_engine_details(host.db,body,host.previous):body.at("details");
+ const auto complete=[&](const char* field,unsigned bit){
+  return uploaded?(body.at("completeness").get<unsigned>()&bit)!=0:body.at(field).get<bool>();
+ };
+ const auto dependency_count=details.at("dependencies").size();
+ const auto definition_count=details.at("definitions").size();
+ const auto case_count=details.at("cases").size();
  if(!previous.is_null()){
   const auto last=previous.at("sequence").get<I>();
   if(sequence<last)return rejected("workflow-conflict");
   if(sequence==last){
    const bool identical=previous.at("checkpointTime")==body.at("checkpointTime")&&
       previous.at("sourceRevision")==body.at("sourceRevision")&&
-      previous.at("dependenciesComplete")==body.at("dependenciesComplete")&&
-      previous.at("definitionsComplete")==body.at("definitionsComplete")&&
-      previous.at("casesComplete")==body.at("casesComplete")&&
-      previous.at("dependencyCount")==body.at("dependencyCount")&&
-      previous.at("definitionCount")==body.at("definitionCount")&&
-      previous.at("caseCount")==body.at("caseCount")&&
+      previous.at("dependenciesComplete")==complete("dependenciesComplete",1u)&&
+      previous.at("definitionsComplete")==complete("definitionsComplete",2u)&&
+      previous.at("casesComplete")==complete("casesComplete",4u)&&
+      previous.at("dependencyCount")==dependency_count&&
+      previous.at("definitionCount")==definition_count&&
+      previous.at("caseCount")==case_count&&
       previous.at("detailDigest")==body.at("detailDigest")&&previous.at("details")==details;
    return identical?0:rejected("workflow-conflict");
   }
@@ -897,10 +942,11 @@ static int execute_engine_feed(Host& host,const native_domain::Policy& policy){
  J checkpoint={{"tenant",body.at("tenant")},{"engine",body.at("engine")},
                {"catalog",body.at("catalog")},{"sequence",sequence},
                {"checkpointTime",body.at("checkpointTime")},{"sourceRevision",body.at("sourceRevision")},
-               {"dependenciesComplete",body.at("dependenciesComplete")},
-               {"definitionsComplete",body.at("definitionsComplete")},{"casesComplete",body.at("casesComplete")},
-               {"dependencyCount",body.at("dependencyCount")},{"definitionCount",body.at("definitionCount")},
-               {"caseCount",body.at("caseCount")},{"detailDigest",body.at("detailDigest")},
+               {"dependenciesComplete",complete("dependenciesComplete",1u)},
+               {"definitionsComplete",complete("definitionsComplete",2u)},
+               {"casesComplete",complete("casesComplete",4u)},
+               {"dependencyCount",dependency_count},{"definitionCount",definition_count},
+               {"caseCount",case_count},{"detailDigest",body.at("detailDigest")},
                {"details",details},{"sequenceGap",sequence_gap},{"committedRevision",host.revision}};
  store(host,engine_checkpoints,key,checkpoint);
  return 0;
