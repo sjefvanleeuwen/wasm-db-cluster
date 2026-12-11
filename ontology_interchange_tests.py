@@ -1364,11 +1364,11 @@ def verify_datatype_in(request, write, draft, publish):
         for property_iri, list_values in entries.items():
             shape = next(node for node in shape_graph if node.get("@id") == paths[property_iri])
             shape.pop(SH + "hasValue")
-            head = f"_:in-{property_iri.rsplit('/', 1)[-1]}-0"
+            head = f"_:in-{property_iri[len(BASE):]}-0"
             shape[SH + "in"] = [ref(head)]
             for index, value in enumerate(list_values):
-                cell = f"_:in-{property_iri.rsplit('/', 1)[-1]}-{index}"
-                tail = f"_:in-{property_iri.rsplit('/', 1)[-1]}-{index + 1}" if index + 1 < len(list_values) else RDF + "nil"
+                cell = f"_:in-{property_iri[len(BASE):]}-{index}"
+                tail = f"_:in-{property_iri[len(BASE):]}-{index + 1}" if index + 1 < len(list_values) else RDF + "nil"
                 shape_graph.append({ "@id": cell, RDF + "first": [value], RDF + "rest": [ref(tail)] })
         return document
 
