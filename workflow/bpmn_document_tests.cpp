@@ -19,6 +19,13 @@ bool has_issue(const std::vector<BpmnDiagnostic>& issues,const std::string& id,c
  return false;
 }
 
+bool has_issue_reason(const std::vector<BpmnDiagnostic>& issues,const std::string& id,const std::string& code,
+                     const std::string& fragment) {
+ for (const auto& issue:issues)
+  if (issue.element.id==id && issue.code==code && issue.reason.find(fragment)!=std::string::npos) return true;
+ return false;
+}
+
 bool resolves(const BpmnInspection& draft,const std::string& file,const std::string& id,const std::string& field,
               const std::string& target_file,const std::string& target_id) {
  for (const auto& ref:draft.references)
@@ -61,8 +68,21 @@ int main(int argc,char** argv) {
   check(resolves(initial,"order.bpmn","reviewOrder","incoming","order.bpmn","submit"),
         "The incoming reference was not resolved");
   const auto blocked=order.deployment();
-  check(!blocked.definition && has_issue(blocked.diagnostics,"reviewOrder","unsupported-process-element"),
-        "Deployment must identify the unsupported callActivity");
+  check(!blocked.definition &&
+        has_issue_reason(blocked.diagnostics,"reviewOrder","unsupported-imported-process-target",
+                         "library/review.bpmn#reviewRequest"),
+        "Deployment must identify an imported Process target and explain why it cannot be inlined");
+  order.set_reference("order.bpmn","reviewOrder","calledElement","review:globalReviewer");
+  const auto global_target=order.inspect();
+  check(global_target.diagnostics.empty() &&
+        resolves(global_target,"order.bpmn","reviewOrder","calledElement",
+                 "library/review.bpmn","globalReviewer"),
+        "The imported global task QName must resolve before deployment preflight");
+  const auto global_blocked=order.deployment();
+  check(!global_blocked.definition &&
+        has_issue_reason(global_blocked.diagnostics,"reviewOrder","unsupported-global-task-target",
+                         "library/review.bpmn#globalReviewer"),
+        "Deployment must diagnose a resolved global task target without pretending it is executable");
   order.set_reference("order.bpmn","reviewOrder","calledElement","review:missing");
   check(has_issue(order.inspect().diagnostics,"reviewOrder","unresolved-reference"),
         "A missing QName target must be reported on the callActivity");
