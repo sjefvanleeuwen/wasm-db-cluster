@@ -280,7 +280,30 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
                                  'definitionsComplete': True, 'casesComplete': True, 'dependencyCount': 3,
                                  'definitionCount': 2, 'caseCount': 4, 'detailDigest': '0' * 64,
                                  'ik': 'impact-engine-checkpoint-legacy'}, actor=engine_feed)
-    fresh_checkpoint = engine_checkpoint('impact-fresh', 1, 200, details=external_details)
+    overflow = request({'op': 'workflowEngineDetailPart', 'tenant': 'A', 'engine': 'impact-fresh',
+                         'catalog': 'impact-procurement', 'sequence': 1, 'partIndex': 0,
+                         'partCount': 1, 'detailDigest': '0' * 64, 'partData': 'x' * 97,
+                         'ik': 'wfdetail-overflow'}, 400, actor=engine_feed)
+    encoded_details = json.dumps(external_details, sort_keys=True, separators=(',', ':'))
+    detail_chunks = [encoded_details[i:i+96] for i in range(0, len(encoded_details), 96)]
+    interrupted = engine_checkpoint('impact-fresh', 1, 200, details=external_details,
+                                    omit_part=len(detail_chunks) - 1, expected_status=400)
+    pending_feed = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
+                            'node': ['property', 'v1', 'order-total'], 'at': 300})
+    assert next(item for item in pending_feed['coverage']['externalCheckpoints']
+                if item['engine'] == 'impact-fresh')['status'] == 'absent'
+    assert not any(item.get('instance', '').startswith('external-case-')
+                   for item in pending_feed['cases']), pending_feed
+    fresh_checkpoint = engine_checkpoint('impact-fresh', 1, 200, details=external_details,
+                                         part_order=list(reversed(range(len(detail_chunks)))),
+                                         duplicate_part=True)
+    conflict_part = request({'op': 'workflowEngineDetailPart', 'tenant': 'A', 'engine': 'impact-fresh',
+                             'catalog': 'impact-procurement', 'sequence': 1, 'partIndex': 0,
+                             'partCount': len(detail_chunks), 'detailDigest': hashlib.sha256(
+                                 encoded_details.encode()).hexdigest(),
+                             'partData': 'z' + detail_chunks[0][1:], 'ik': 'wfdetail-conflict'},
+                            actor=engine_feed)
+    assert conflict_part['outcome'] == 'workflow-conflict', conflict_part
     current_feed = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
                             'node': ['property', 'v1', 'order-total'], 'at': 300})
     absent_feed = next(item for item in current_feed['coverage']['externalCheckpoints']
