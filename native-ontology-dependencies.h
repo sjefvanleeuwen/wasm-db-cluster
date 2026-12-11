@@ -43,19 +43,21 @@ static void put_edge(Host& host,const std::string& context,const Edge& edge){
  store(host,reverse_index,edge_id(context,edge.to,edge.from),value);
 }
 
-static std::vector<Edge> catalog_edges(const J& publication){
+template<class Visit>
+static bool visit_catalog_edges(const J& publication,Visit&& visit){
  const auto version=publication.at("version").get<std::string>();
  const auto catalog=publication.at("catalog").get<std::string>();
  const Node root{"catalog",version,catalog};
  const auto& def=publication.at("definition");
- std::vector<Edge> edges;
- auto add=[&](const Node& from,const Node& to){edges.push_back({from,to});};
- for(const auto& term:def.at("classes"))add(Node{"class",version,term.at("id")},root);
- for(const auto& term:def.at("properties"))add(Node{"property",version,term.at("id")},Node{"class",version,term.at("class")});
+ auto add=[&](const Node& from,const Node& to){return visit(Edge{from,to});};
+ for(const auto& term:def.at("classes"))
+  if(!add(Node{"class",version,term.at("id")},root))return false;
+ for(const auto& term:def.at("properties"))
+  if(!add(Node{"property",version,term.at("id")},Node{"class",version,term.at("class")}))return false;
  for(const auto& term:def.at("relationships")){
   Node relation{"relationship",version,term.at("id")};
-  add(relation,Node{"class",version,term.at("source")});
-  if(term.at("source")!=term.at("target"))add(relation,Node{"class",version,term.at("target")});
+  if(!add(relation,Node{"class",version,term.at("source")}))return false;
+  if(term.at("source")!=term.at("target")&&!add(relation,Node{"class",version,term.at("target")}))return false;
  }
  for(const auto& term:def.at("rules")){
   const auto dependency_kind=term.at("kind")=="subclass"?"class":"relationship";
@@ -63,20 +65,34 @@ static std::vector<Edge> catalog_edges(const J& publication){
   std::set<std::string> targets;
   for(const auto* field:{"child","parent","relationship","inverse","left","right","result"})
    if(term.contains(field))targets.insert(term.at(field).get<std::string>());
-  for(const auto& target:targets)add(rule,Node{dependency_kind,version,target});
+  for(const auto& target:targets)
+   if(!add(rule,Node{dependency_kind,version,target}))return false;
  }
+ return true;
+}
+static std::vector<Edge> catalog_edges(const J& publication){
+ std::vector<Edge> edges;
+ visit_catalog_edges(publication,[&](const Edge& edge){edges.push_back(edge);return true;});
  return edges;
 }
-static std::vector<Edge> schema_edges(const J& plan){
+template<class Visit>
+static bool visit_schema_edges(const J& plan,Visit&& visit){
  const auto version=plan.at("version").get<std::string>();
  const auto catalog=plan.at("catalog").get<std::string>();
  const Node root{"schema",version,catalog};
- std::vector<Edge> edges{{root,Node{"catalog",version,catalog}}};
+ if(!visit(Edge{root,Node{"catalog",version,catalog}}))return false;
  for(auto item=plan.at("classes").begin();item!=plan.at("classes").end();++item){
-  edges.push_back({root,Node{"class",version,item.key()}});
-  for(const auto& property:item.value().at("properties"))edges.push_back({root,Node{"property",version,property.at("id")}});
+  if(!visit(Edge{root,Node{"class",version,item.key()}}))return false;
+  for(const auto& property:item.value().at("properties"))
+   if(!visit(Edge{root,Node{"property",version,property.at("id")}}))return false;
  }
- for(const auto& relationship:plan.at("relationships"))edges.push_back({root,Node{"relationship",version,relationship.at("id")}});
+ for(const auto& relationship:plan.at("relationships"))
+  if(!visit(Edge{root,Node{"relationship",version,relationship.at("id")}}))return false;
+ return true;
+}
+static std::vector<Edge> schema_edges(const J& plan){
+ std::vector<Edge> edges;
+ visit_schema_edges(plan,[&](const Edge& edge){edges.push_back(edge);return true;});
  return edges;
 }
 static void index_authoritative(Host& host,const J& value,const char* type,const std::vector<Edge>& edges){
@@ -224,16 +240,22 @@ public:
    if(++scanned>max_neighbor_scan){scan_limit=true;break;}
    add(node(J::parse(edges.str(0)).at(reverse?"from":"to")));
   }
-  if(n.kind!="consumer"){
-   // Old publications predate the materialized indexes. Their authoritative
-   // records supply the same immutable edges at any earlier revision.
+  if(n.kind!="consumer"&&!scan_limit){
+   // Old publications predate the materialized indexes. Visit their immutable
+   // edges lazily so an oversized legacy publication cannot bypass the scan cap.
    for(bool schema:{false,true}){
     auto marker=std::string(schema?"schema":"catalog")+":"+context+":"+n.version;
     if(!record(db,indexed_versions,marker,revision).is_null())continue;
     const auto& publication=version(n.version,schema);
     if(publication.is_null())continue;
-    auto edges=schema?schema_edges(publication):catalog_edges(publication);
-    for(const auto& edge:edges)if((reverse?edge.to:edge.from)==n)add(reverse?edge.from:edge.to);
+    auto inspect_edge=[&](const Edge& edge){
+     if(++scanned>max_neighbor_scan){scan_limit=true;return false;}
+     if((reverse?edge.to:edge.from)==n)add(reverse?edge.from:edge.to);
+     return true;
+    };
+    if(schema)visit_schema_edges(publication,inspect_edge);
+    else visit_catalog_edges(publication,inspect_edge);
+    if(scan_limit)break;
    }
   }
   std::vector<Node> result;result.reserve(found.size());
