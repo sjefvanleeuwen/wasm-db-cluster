@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  id="multiInstanceDefinitions" targetNamespace="urn:raftdb:multi-instance">
+  <bpmn:process id="sequentialMultiInstance" isExecutable="true">
+    <bpmn:startEvent id="start"/>
+    <bpmn:dataObject id="resultObject"/>
+    <bpmn:dataObjectReference id="result" dataObjectRef="resultObject"/>
+    <bpmn:userTask id="review">
+      <bpmn:ioSpecification>
+        <bpmn:dataOutput id="iterationResult"/>
+        <bpmn:inputSet/>
+        <bpmn:outputSet><bpmn:dataOutputRefs>iterationResult</bpmn:dataOutputRefs></bpmn:outputSet>
+      </bpmn:ioSpecification>
+      <bpmn:dataOutputAssociation id="storeResult">
+        <bpmn:sourceRef>iterationResult</bpmn:sourceRef>
+        <bpmn:targetRef>result</bpmn:targetRef>
+      </bpmn:dataOutputAssociation>
+      <bpmn:multiInstanceLoopCharacteristics isSequential="true">
+        <bpmn:loopCardinality xsi:type="bpmn:tFormalExpression">3</bpmn:loopCardinality>
+      </bpmn:multiInstanceLoopCharacteristics>
+    </bpmn:userTask>
+    <bpmn:endEvent id="finished"/>
+    <bpmn:sequenceFlow id="toReview" sourceRef="start" targetRef="review"/>
+    <bpmn:sequenceFlow id="complete" sourceRef="review" targetRef="finished"/>
+  </bpmn:process>
+</bpmn:definitions>
