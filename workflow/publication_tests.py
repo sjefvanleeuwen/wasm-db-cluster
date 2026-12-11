@@ -282,10 +282,20 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert historical_state['freshness']['dataRevision'] == started['revision']
     assert historical_state['checkpoint']['revision'] >= historical_state['freshness']['dataRevision']
 
-    # A bounded, read-only migration preflight accepts a topology-preserving
-    # rename/version mapping and rejects stale checkpoint fences.
+    # A bounded, read-only migration preflight accepts a renamed active step
+    # under an isomorphic graph mapping and rejects stale checkpoint fences.
     migration_target = json.loads(json.dumps(manifest))
     migration_target['graph']['version'] = 'v2'
+    renamed_active_step = 'supplier-screening-v2'
+    rename = {steps[1]: renamed_active_step}
+    migration_target['graph']['steps'] = {
+        rename.get(source, source): {event: rename.get(target, target) for event, target in flows.items()}
+        for source, flows in graph['steps'].items()
+    }
+    migration_target['bindings']['tasks'][0]['element'] = renamed_active_step
+    target_xml = base64.b64decode(migration_target['source']['files']['approval.bpmn'])
+    target_xml = target_xml.replace(steps[1].encode(), renamed_active_step.encode())
+    migration_target['source']['files']['approval.bpmn'] = base64.b64encode(target_xml).decode()
     candidate(migration_target, 'migration-target-v2', deploy_status=200)
     migration_state = request(state)
     migration_args = {
@@ -294,14 +304,14 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         'expectedInstanceRevision': migration_state['state']['instanceRevision'],
         'expectedDataRevision': migration_state['asOfRevision'],
         'at': 101,
-        'steps': {step: step for step in steps[1:]}
+        'steps': {step: rename.get(step, step) for step in steps[1:]}
     }
     migration_preview = request(migration_args)
     assert migration_preview['ready'] is True, migration_preview
     assert migration_preview['kind'] == 'workflow-migration-preview'
     assert migration_preview['steps'] == migration_args['steps']
     assert migration_preview['activeStep'] == steps[1]
-    assert migration_preview['targetActiveStep'] == steps[1]
+    assert migration_preview['targetActiveStep'] == renamed_active_step
     assert migration_preview['checkpoint']['instanceRevision'] == migration_state['state']['instanceRevision']
     assert migration_preview['checkpoint']['dataRevision'] == migration_state['asOfRevision']
     stale_instance = request({**migration_args,
