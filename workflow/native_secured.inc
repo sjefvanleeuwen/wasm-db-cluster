@@ -1507,8 +1507,8 @@ static int execute(Host& host,const char* case_policy="WorkflowCase"){
   const auto& supplied=body.at("values");
   if(supplied.size()!=inputMap.size())return rejected("workflow-invalid");
   std::map<std::string,std::string> facts;
-  J effectiveInputs=J::object(),inputEvidence=J::object();
-  bool propertySourced=false;
+  J effectiveInputs=J::object(),inputEvidence=J::object(),inputSources=J::object();
+  bool propertySourced=false,callerSourced=false;
   for(auto item=inputMap.begin();item!=inputMap.end();++item){
    if(!supplied.contains(item.key()))return rejected("workflow-invalid");
    const auto& suppliedValue=supplied.at(item.key());
@@ -1518,6 +1518,7 @@ static int execute(Host& host,const char* case_policy="WorkflowCase"){
      return rejected("workflow-invalid");
     const auto value=suppliedValue.get<std::string>();
     facts.emplace(item.key(),value);effectiveInputs[item.key()]=value;
+    inputSources[item.key()]="caller";callerSourced=true;
    }else if(item.value().contains("sourceOperation")&&suppliedValue.is_object()&&
             suppliedValue.size()==1&&suppliedValue.contains("entity")){
     const auto entity=sec_name(suppliedValue.at("entity"));
@@ -1532,7 +1533,7 @@ static int execute(Host& host,const char* case_policy="WorkflowCase"){
     facts.emplace(item.key(),value.get<std::string>());
     effectiveInputs[item.key()]=value;
     inputEvidence[item.key()]=std::move(witness);
-    propertySourced=true;
+    inputSources[item.key()]="ontology-property";propertySourced=true;
    }else return rejected("workflow-invalid");
   }
   const auto& operation=binding->at("operation");
@@ -1552,7 +1553,8 @@ static int execute(Host& host,const char* case_policy="WorkflowCase"){
             {"definition",{{"id",body.at("definition")},{"version",body.at("version")},
                            {"publicationRevision",prior.at("revision")}}},
             {"tableSource","workflow-definition"},
-            {"inputSource",propertySourced?"ontology-property":"caller"},{"ontology",pin},
+            {"inputSource",propertySourced?(callerSourced?"mixed":"ontology-property"):"caller"},
+            {"inputSources",inputSources},{"ontology",pin},
             {"validTime",cmd.effective},{"event",event},{"inputs",effectiveInputs},
             {"outputs",{{operation.at("result").get<std::string>(),event}}}};
   if(propertySourced){
