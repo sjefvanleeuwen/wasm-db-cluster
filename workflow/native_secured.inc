@@ -1181,7 +1181,8 @@ static bool allowed(Host& host,const native_domain::Policy& policy,const char* c
   if(!native_ontology::allowed(policy,lookup))return false;
   J operationOntology=pin;operationOntology["tenant"]=body.at("tenant");
   const auto& tasks=definition.at("bindings").at("tasks");
-  for(const auto& task:tasks)if(task.contains("inputs"))
+  for(const auto& task:tasks)
+   if(task.contains("element")&&task.at("element")==prior.at("state")&&task.contains("inputs"))
    for(auto item=task.at("inputs").begin();item!=task.at("inputs").end();++item){
     if(!item.value().contains("sourceOperation"))continue;
     bool suppliedLiteral=false;
