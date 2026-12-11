@@ -968,8 +968,8 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     patternTerms.replace('[A-Z]+-?[0-9]*',()=> '^[a-z-[aeiou]]+$'));
    if(nestedPattern.supported)throw Error('Chromium SHACL nested character classes must be rejected');
    for(const [label,pattern] of [
-    ['alternation','^(AB|CD)$'],['counted-repeat','^[A-Z]{2}$'],
-    ['class-escape','^['+String.fromCharCode(92)+'d]+$'],['non-ascii','^[é]+$'],
+    ['alternation','^AB|CD$'],['counted-repeat','^[A-Z]{2}$'],
+    ['class-escape','^['+String.fromCharCode(92).repeat(2)+'d]+$'],['non-ascii','^[é]+$'],
     ['over-limit','A'.repeat(129)]
    ]){
     const unsupported=stageTypedShape('pattern-'+label,'browser-pattern-'+label,
@@ -1025,6 +1025,37 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
       patternReport(patternCorrected.revision,5).conforms!==patternReport(patternSeed.revision,5).conforms)
     throw Error('Chromium SHACL pattern temporal snapshot behavior failed');
    console.log('PASS: Chromium bounded SHACL string pattern compilation, snapshots and atomic graph writes');
+   const quantifierTerms=patternTerms.replace('[A-Z]+-?[0-9]*',()=> '^[A-Z]+-?[0-9]*$');
+   const quantifierPreview=stageTypedShape('pattern-quantifiers','browser-pattern-quantifiers',quantifierTerms);
+   if(!quantifierPreview.supported||
+      quantifierPreview.shapes.find(shape=>shape.property==='typed-pattern-code')?.pattern!=='^[A-Z]+-?[0-9]*$')
+    throw Error('Chromium anchored SHACL quantifier profile compile failed: '+JSON.stringify(quantifierPreview));
+   const quantifierScope={tenant:'A',catalog:'browser-pattern-quantifiers',version:'v1'};
+   const quantifierDraft={tenant:'A',draft:'pattern-quantifiers'};
+   for(const op of ['ontologyValidate','ontologyReview','ontologyPublish'])write(op,quantifierDraft);
+   const quantifierSchemaDraft={tenant:'A',draft:'browser-pattern-quantifier-schema'};
+   write('ontologySchemaDraft',{...quantifierScope,...quantifierSchemaDraft,parts:0});
+   const quantifierPlan=client(c,{op:'ontologySchemaPreview',...quantifierSchemaDraft});
+   const quantifierSchema=write('ontologySchemaApply',{...quantifierSchemaDraft,base:quantifierPlan.base});
+   let quantifierRevision=quantifierSchema.schemaRevision;
+   const quantifierReport=(revision,at=5)=>client(c,{op:'ontologyValidateSnapshot',...quantifierScope,revision,at,facts:'asserted'});
+   const quantifierWrite=(key,value,expected=200)=>{
+    const receipt=write('ontologyGraphWrite',{...quantifierScope,schemaRevision:quantifierSchema.schemaRevision,
+     dataRevision:quantifierRevision,from:0,to:20,edits:[
+      ['create','typed-pattern-order',key,{'typed-pattern-code':value,'typed-pattern-symbol':'🙂'}]
+     ]},expected);
+    if(expected===200){
+     quantifierRevision=receipt.revision;
+     if(!quantifierReport(quantifierRevision).conforms)throw Error('Chromium SHACL quantifier rejected '+value);
+    }else if(receipt.outcome!=='rejected: ontology graph constraint'||
+             !quantifierReport(receipt.revision).conforms)
+     throw Error('Chromium SHACL quantifier failed to reject '+value);
+   };
+   for(const [key,value] of [['zero-digits','AB'],['one-hyphen','A-7'],
+    ['many-repetitions','ABC123'],['optional-hyphen','ABC-123']])quantifierWrite(key,value);
+   for(const [key,value] of [['missing-plus','7'],['invalid-suffix','ABCx123'],
+    ['repeated-optional','ABC--123']])quantifierWrite(key,value,409);
+
    const rdfNs='http://www.w3.org/1999/02/22-rdf-syntax-ns#';
    const orModel=iri('or-model'),orShapes=iri('or-shapes');
    const orTerms=[
