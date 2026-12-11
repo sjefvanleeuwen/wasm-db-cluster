@@ -234,6 +234,8 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
            no_literal_task['state']['instanceRevision']
 
     # A direct decision write must not use the literal opt-in to bypass review.
+    literal_instance = 'governed-decision-native-literal'
+    literal_task = task(literal_instance, proposer)
     policy('action-case-unreviewed-literal', delegate, 'write', 'WorkflowCase',
            where=('definition', decision_definition))
     invoke('workflowDecision', delegate, status=409, definition=decision_definition,
@@ -249,8 +251,6 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
     for mode in ('read', 'history'):
         policy(f'action-source-risk-{mode}', delegate, mode, order_table,
                columns=[risk_field], effect='deny')
-    literal_instance = 'governed-decision-native-literal'
-    literal_task = task(literal_instance, proposer)
     assert literal_task['proposalActions'] == [{
         'kind': 'advance', 'operation': 'decision-table-exact-match-v1',
         'input': 'risk', 'literalAllowed': True}], literal_task
