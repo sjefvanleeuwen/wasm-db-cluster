@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+             xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+             id="typedScalarDefinitions" targetNamespace="urn:example:typed-scalar">
+  <itemDefinition id="ItemDef_decimal" structureRef="xsd:decimal"/>
+  <itemDefinition id="ItemDef_integer" structureRef="xsd:integer"/>
+  <itemDefinition id="ItemDef_dateTime" structureRef="xsd:dateTime"/>
+  <itemDefinition id="ItemDef_boolean" structureRef="xsd:boolean"/>
+  <itemDefinition id="ItemDef_string" structureRef="xsd:string"/>
+  <itemDefinition id="ItemDef_double" structureRef="xsd:double"/>
+  <process id="typedScalarProcess" isExecutable="true">
+    <dataObject id="price" itemSubjectRef="ItemDef_decimal"/>
+    <dataObject id="count" itemSubjectRef="ItemDef_integer"/>
+    <dataObject id="createdAt" itemSubjectRef="ItemDef_dateTime"/>
+    <dataObject id="enabled" itemSubjectRef="ItemDef_boolean"/>
+    <dataObject id="name" itemSubjectRef="ItemDef_string"/>
+    <dataObject id="rate" itemSubjectRef="ItemDef_double"/>
+    <startEvent id="begin"><outgoing>startReview</outgoing></startEvent>
+    <userTask id="review">
+      <incoming>startReview</incoming><outgoing>finishReview</outgoing>
+      <ioSpecification>
+        <dataInput id="amountInput" itemSubjectRef="ItemDef_decimal"/>
+        <dataInput id="countInput" itemSubjectRef="ItemDef_integer"/>
+        <dataInput id="dateInput" itemSubjectRef="ItemDef_dateTime"/>
+        <dataInput id="enabledInput" itemSubjectRef="ItemDef_boolean"/>
+        <dataInput id="nameInput" itemSubjectRef="ItemDef_string"/>
+        <dataInput id="rateInput" itemSubjectRef="ItemDef_double"/>
+        <dataOutput id="amountOutput" itemSubjectRef="ItemDef_decimal"/>
+        <dataOutput id="countOutput" itemSubjectRef="ItemDef_integer"/>
+        <dataOutput id="dateOutput" itemSubjectRef="ItemDef_dateTime"/>
+        <dataOutput id="enabledOutput" itemSubjectRef="ItemDef_boolean"/>
+        <dataOutput id="nameOutput" itemSubjectRef="ItemDef_string"/>
+        <dataOutput id="rateOutput" itemSubjectRef="ItemDef_double"/>
+        <inputSet>
+          <dataInputRefs>amountInput</dataInputRefs><dataInputRefs>countInput</dataInputRefs>
+          <dataInputRefs>dateInput</dataInputRefs><dataInputRefs>enabledInput</dataInputRefs>
+          <dataInputRefs>nameInput</dataInputRefs><dataInputRefs>rateInput</dataInputRefs>
+        </inputSet>
+        <outputSet>
+          <dataOutputRefs>amountOutput</dataOutputRefs><dataOutputRefs>countOutput</dataOutputRefs>
+          <dataOutputRefs>dateOutput</dataOutputRefs><dataOutputRefs>enabledOutput</dataOutputRefs>
+          <dataOutputRefs>nameOutput</dataOutputRefs><dataOutputRefs>rateOutput</dataOutputRefs>
+        </outputSet>
+      </ioSpecification>
+      <dataInputAssociation id="mapAmount"><sourceRef>price</sourceRef><targetRef>amountInput</targetRef></dataInputAssociation>
+      <dataInputAssociation id="mapCount"><sourceRef>count</sourceRef><targetRef>countInput</targetRef></dataInputAssociation>
+      <dataInputAssociation id="mapDate"><sourceRef>createdAt</sourceRef><targetRef>dateInput</targetRef></dataInputAssociation>
+      <dataInputAssociation id="mapEnabled"><sourceRef>enabled</sourceRef><targetRef>enabledInput</targetRef></dataInputAssociation>
+      <dataInputAssociation id="mapName"><sourceRef>name</sourceRef><targetRef>nameInput</targetRef></dataInputAssociation>
+      <dataInputAssociation id="mapRate"><sourceRef>rate</sourceRef><targetRef>rateInput</targetRef></dataInputAssociation>
+      <dataOutputAssociation id="saveAmount"><sourceRef>amountOutput</sourceRef><targetRef>price</targetRef></dataOutputAssociation>
+      <dataOutputAssociation id="saveCount"><sourceRef>countOutput</sourceRef><targetRef>count</targetRef></dataOutputAssociation>
+      <dataOutputAssociation id="saveDate"><sourceRef>dateOutput</sourceRef><targetRef>createdAt</targetRef></dataOutputAssociation>
+      <dataOutputAssociation id="saveEnabled"><sourceRef>enabledOutput</sourceRef><targetRef>enabled</targetRef></dataOutputAssociation>
+      <dataOutputAssociation id="saveName"><sourceRef>nameOutput</sourceRef><targetRef>name</targetRef></dataOutputAssociation>
+      <dataOutputAssociation id="saveRate"><sourceRef>rateOutput</sourceRef><targetRef>rate</targetRef></dataOutputAssociation>
+    </userTask>
+    <endEvent id="done"><incoming>finishReview</incoming></endEvent>
+    <sequenceFlow id="startReview" sourceRef="begin" targetRef="review"/>
+    <sequenceFlow id="finishReview" sourceRef="review" targetRef="done"/>
+  </process>
+</definitions>

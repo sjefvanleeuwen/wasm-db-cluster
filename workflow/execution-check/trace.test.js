@@ -24,6 +24,20 @@ const scenarios = [
     inputs: { amount: 125.5 },
     actions: [{ node: 'review', output: { reviewScore: score } }],
   })),
+  { name: 'typed scalar data preserves exact decimal, integer, dateTime and task mappings', model: 'typed-scalar-data',
+    inputs: {
+      price: '12345678901234567890.123400',
+      count: '-922337203685477580812345',
+      createdAt: '2026-12-11T08:30:45.123456789Z',
+      enabled: true, name: 'proposal', rate: 1.25,
+    },
+    actions: [{ node: 'review', output: {
+      amountOutput: '9007199254740993.0000000001',
+      countOutput: '92233720368547758081234567890',
+      dateOutput: '2031-02-28T15:04:05.123456789+01:30',
+      enabledOutput: false, nameOutput: 'approved', rateOutput: 2.5,
+    } }],
+  },
   { name: 'standard post-test loop repeats until its data condition becomes false', model: 'standard-loop',
     actions: [
       { node: 'review', output: { continueValue: true } },
@@ -130,7 +144,7 @@ async function* native(scenario) {
   const nativeModel = model === 'multi-instance-subprocess' ? 'multi-instance-sequential-subprocess'
     : model === 'multi-instance-completion-condition' ? 'multi-instance-completion-condition' : model;
   const [command, ...prefix] = executable;
-  const fixturePath = scenario.fixturePath ?? `${nativeFixtures.replace(/[\\/]$/, '')}/${nativeModel}.bpmn`;
+  const fixturePath = scenario.fixturePath ?? `${nativeFixtures.replace(/[\/]$/, '')}/${nativeModel}.bpmn`;
   const child = spawn(command, [...prefix, fixturePath, 'reference-v1', ...variableArguments(inputs)], {
     stdio: ['pipe', 'pipe', 'pipe'],
     signal: AbortSignal.timeout(15000),
@@ -175,7 +189,15 @@ async function* reference({ model, inputs, actions }, sourceOverride) {
     : model === 'multi-instance-sequential' ? 'multi-instance-sequential-unrolled'
     : model === 'multi-instance-completion-condition' ? 'multi-instance-completion-condition-unrolled'
     : (model === 'standard-loop-subprocess' || model === 'multi-instance-subprocess') ? 'standard-loop-subprocess-unrolled' : model;
-  const source = sourceOverride ?? await readFile(join(fixtures, `${referenceModel}.bpmn`), 'utf8');
+  let source = sourceOverride ?? await readFile(join(fixtures, `${referenceModel}.bpmn`), 'utf8');
+  if (model === 'typed-scalar-data') {
+    // bpmn-engine's moddle serializer rejects ItemDefinition as an activity.
+    // Compare the same process and IO associations with the metadata erased;
+    // native tests validate the typed profile, and bpmn-moddle separately
+    // verifies that the metadata survives import/export/reopen.
+    source = source.replace(/<(?:(?:bpmn):)?itemDefinition\b[^>]*\/>/g, '')
+      .replace(/\s+itemSubjectRef="[^"]*"/g, '');
+  }
   const engine = new Engine(['timer', 'boundary', 'boundary-receive', 'subprocess', 'terminate-process', 'standard-loop-subprocess', 'multi-instance-subprocess'].includes(model)
     ? { source } : { source, expressions });
   const listener = new EventEmitter();
@@ -241,7 +263,7 @@ async function* reference({ model, inputs, actions }, sourceOverride) {
       element: referenceId(id),
       inputs: Object.fromEntries((content.ioSpecification?.dataInputs ?? []).map(({ id, value }) => [id, value])),
     })).sort((a, b) => a.element.localeCompare(b.element)),
-    completed: callTargets.length ? callerCompleted : engine.state === 'idle',
+    completed: callTargets.length ? callerCompleted : engine.state === 'idle'
   });
   try {
     yield snapshot();
@@ -293,13 +315,14 @@ async function compareScenario(scenario, { fixturePath, referenceSource } = {}) 
         : count < scenario.actions.length ? ['activity.end', 'activity.wait'] : ['activity.end'];
       assert.deepEqual(taskLifecycle, expectedLifecycle, `native MI lifecycle at marking ${count}`);
     }
-    assert.deepEqual({
+    const actual = {
       events: step.trace.filter(({ type, element }) => eventTypes.has(type) &&
         (type !== 'activity.wait' || !timerNodes.has(element))).map(({ type, element }) => [type, element]).sort(),
       work: step.work.map(({ element, inputs }) => ({ element, inputs }))
         .sort((a, b) => a.element.localeCompare(b.element)),
-      completed: step.state === 'completed' || step.state === 'terminated',
-    }, { ...expected[count], events: expected[count].events.filter(([type]) => eventTypes.has(type)) }, `marking ${count}`);
+      completed: step.state === 'completed' || step.state === 'terminated'
+    };
+    assert.deepEqual(actual, { ...expected[count], events: expected[count].events.filter(([type]) => eventTypes.has(type)) }, `marking ${count}`);
     ++count;
   }
   assert.equal(count, expected.length);
@@ -310,6 +333,32 @@ for (const scenario of scenarios) {
     await compareScenario(scenario);
   });
 }
+
+test('W8.8 typed BPMN scalars survive bpmn-moddle round-trip with the same independent execution trace',
+  { timeout: 20000 }, async () => {
+    const fixture = join(fixtures, 'typed-scalar-data.bpmn');
+    const source = await readFile(fixture, 'utf8');
+    const moddle = new BpmnModdle();
+    const imported = await moddle.fromXML(source);
+    assert.deepEqual(imported.warnings, []);
+    const exported = await moddle.toXML(imported.rootElement, { format: true });
+    assert.deepEqual(exported.warnings, []);
+    assert.match(exported.xml, /structureRef="[^"]*decimal"/);
+    assert.match(exported.xml, /structureRef="[^"]*integer"/);
+    assert.match(exported.xml, /structureRef="[^"]*dateTime"/);
+    assert.match(exported.xml, /itemSubjectRef="[^"]*ItemDef_decimal"/);
+    const reopened = await moddle.fromXML(exported.xml);
+    assert.deepEqual(reopened.warnings, []);
+    const directory = await mkdtemp(join(tmpdir(), 'raftdb-w8-typed-data-'));
+    try {
+      const roundTripPath = join(directory, 'typed-scalar-data.bpmn');
+      await writeFile(roundTripPath, exported.xml, 'utf8');
+      const scenario = scenarios.find(({ model }) => model === 'typed-scalar-data');
+      await compareScenario(scenario, { fixturePath: roundTripPath, referenceSource: exported.xml });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
 
 test('W8.11 unbound BPMN survives independent round-trip and keeps its execution trace', { timeout: 20000 }, async () => {
   const fixture = join(fixtures, 'parallel.bpmn');

@@ -5,6 +5,7 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <libxml/xpathInternals.h>
 #include <openssl/evp.h>
@@ -28,7 +29,7 @@ constexpr std::size_t max_call_targets = 8;
 enum class Kind { start, end, task, work, subprocess, call, catch_event, boundary, receive, signal_throw, choreography_task,
                   exclusive, parallel, inclusive, event_based, complex };
 enum class Trigger { message, signal };
-enum class ScalarType { boolean, number, string };
+enum class ScalarType { boolean, number, string, decimal, integer, date_time };
 
 struct Binding {
  std::string context_variable, payload_variable;
@@ -42,6 +43,7 @@ struct Node {
  std::vector<std::size_t> incoming, outgoing;
  std::optional<std::size_t> fallback;
  std::map<std::string,std::string> input_map, output_map;
+ std::map<std::string,ScalarType> input_types, output_types;
  std::string activation_condition, trigger, reply;
  std::optional<Trigger> trigger_type;
  std::optional<Instant> duration;
@@ -70,6 +72,7 @@ struct ScopeDefinition {
 struct DataReference {
  std::string object;
  std::size_t container;
+ std::optional<ScalarType> type;
 };
 
 struct Process {
@@ -78,6 +81,7 @@ struct Process {
  std::vector<Flow> flows;
  std::map<std::string,std::size_t> node_ids, flow_ids;
  std::map<std::string,DataReference> data_refs;
+ std::map<std::string,ScalarType> item_definitions;
  std::map<std::string,Trigger> triggers;
  std::map<std::string,std::vector<Binding>> message_keys;
  std::map<std::size_t,ScopeDefinition> scopes;
@@ -240,12 +244,75 @@ void check_value(const Scalar& value) {
   throw std::invalid_argument("BPMN strings must be UTF-8 and at most 8192 bytes");
 }
 
+std::string collapse_xsd_whitespace(const std::string& value) {
+ const auto first=value.find_first_not_of(" \t\r\n");
+ if (first==std::string::npos) return {};
+ const auto last=value.find_last_not_of(" \t\r\n");
+ return value.substr(first,last-first+1);
+}
+
+int decimal_field(const std::ssub_match& field) {
+ int value=0;
+ const auto text=field.str();
+ const auto [end,error]=std::from_chars(text.data(),text.data()+text.size(),value);
+ if (error!=std::errc{} || end!=text.data()+text.size()) return -1;
+ return value;
+}
+
+bool valid_xsd_lexical(const std::string& value, const char* type_name) {
+ const auto lexical=collapse_xsd_whitespace(value);
+ if (std::strcmp(type_name,"decimal")==0) {
+  static const std::regex pattern(R"([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+))");
+  return std::regex_match(lexical,pattern);
+ }
+ if (std::strcmp(type_name,"integer")==0) {
+  static const std::regex pattern(R"([+-]?[0-9]+)");
+  return std::regex_match(lexical,pattern);
+ }
+ if (std::strcmp(type_name,"dateTime")!=0) return false;
+
+ // This engine profile accepts four-digit Gregorian years (1 through 9999),
+ // fractional seconds, and timezone offsets through +/-14:00.
+ static const std::regex pattern(
+     R"(([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(\.[0-9]+)?(Z|([+-])([0-9]{2}):([0-9]{2}))?)");
+ std::smatch parts;
+ if (!std::regex_match(lexical,parts,pattern)) return false;
+ const auto year=decimal_field(parts[1]), month=decimal_field(parts[2]), day=decimal_field(parts[3]);
+ const auto hour=decimal_field(parts[4]), minute=decimal_field(parts[5]), second=decimal_field(parts[6]);
+ if (year<1 || month<1 || month>12 || hour<0 || hour>24 ||
+     minute<0 || minute>59 || second<0 || second>60) return false;
+ static constexpr int month_days[]{31,28,31,30,31,30,31,31,30,31,30,31};
+ const bool leap=year%4==0 && (year%100!=0 || year%400==0);
+ const auto max_day=month_days[month-1]+(month==2 && leap ? 1 : 0);
+ if (day<1 || day>max_day) return false;
+ if (hour==24) {
+  if (minute!=0 || second!=0) return false;
+  const auto fraction=parts[7].str();
+  if (fraction.find_first_not_of(".0")!=std::string::npos) return false;
+ }
+ if (parts[9].matched) {
+  const auto zone_hour=decimal_field(parts[10]), zone_minute=decimal_field(parts[11]);
+  if (zone_hour<0 || zone_hour>14 || zone_minute<0 || zone_minute>59 ||
+      (zone_hour==14 && zone_minute!=0)) return false;
+ }
+ return true;
+}
+
 bool matches_type(const Scalar& value, const std::optional<ScalarType>& type) {
  if (!type) return true;
  switch (*type) {
  case ScalarType::boolean: return std::holds_alternative<bool>(value);
  case ScalarType::number: return std::holds_alternative<double>(value);
  case ScalarType::string: return std::holds_alternative<std::string>(value);
+ case ScalarType::decimal:
+ case ScalarType::integer:
+ case ScalarType::date_time: {
+  const auto* lexical = std::get_if<std::string>(&value);
+  if (!lexical) return false;
+  const auto* name = *type == ScalarType::decimal ? "decimal"
+                   : *type == ScalarType::integer ? "integer" : "dateTime";
+  return valid_xsd_lexical(*lexical,name);
+ }
  }
  return false;
 }
@@ -373,7 +440,16 @@ std::string trigger_reference(xmlNode* node, const Process& process, Trigger typ
  return id;
 }
 
-void ports(xmlNode* definition, std::set<std::string>& inputs, std::set<std::string>& outputs) {
+std::optional<ScalarType> item_type(const Process& process, xmlNode* owner, const std::string& reference) {
+ if (reference.empty()) return std::nullopt;
+ const auto id = local_reference(owner,reference);
+ const auto found = process.item_definitions.find(id);
+ if (found == process.item_definitions.end()) reject(owner,"typed scalar reference must name a supported local ItemDefinition");
+ return found->second;
+}
+
+void ports(xmlNode* definition, const Process& process, Node& node,
+           std::set<std::string>& inputs, std::set<std::string>& outputs) {
  xmlNode* input_set = nullptr;
  xmlNode* output_set = nullptr;
  for (auto* port : elements(definition)) {
@@ -386,10 +462,13 @@ void ports(xmlNode* definition, std::set<std::string>& inputs, std::set<std::str
   if (!is(port,"dataInput") && !is(port,"dataOutput"))
    reject(port,"unsupported input/output specification");
   const auto collection = attr(port,"isCollection");
-  if (!attr(port,"itemSubjectRef").empty() || (!collection.empty() && collection!="false" && collection!="0") ||
-      !elements(port).empty()) reject(port,"only untyped scalar ports are supported");
+  if ((!collection.empty() && collection!="false" && collection!="0") || !elements(port).empty())
+   reject(port,"only non-collection scalar ports are supported");
   auto& declared = is(port,"dataInput") ? inputs : outputs;
-  declared.insert(required_id(port));
+  auto& types = is(port,"dataInput") ? node.input_types : node.output_types;
+  const auto id = required_id(port);
+  declared.insert(id);
+  if (const auto type = item_type(process,port,attr(port,"itemSubjectRef"))) types.emplace(id,*type);
  }
  for (auto* set : {input_set,output_set}) {
   if (!set) continue;
@@ -423,6 +502,11 @@ void map_port(xmlNode* association, const Process& process, Node& node,
      !visible(process,reference->second.container,node.container))
   reject(association,"mapping requires a declared task port and a visible data object or reference");
  const auto& canonical = reference->second.object;
+ const auto& port_types = input ? node.input_types : node.output_types;
+ const auto port_type = port_types.find(port);
+ if (port_type != port_types.end() && reference->second.type &&
+     port_type->second != *reference->second.type)
+  reject(association,"task port and data object ItemDefinitions must match");
  auto& mapped = input ? node.input_map : node.output_map;
  if (mapped.count(port) || (!input && std::any_of(mapped.begin(),mapped.end(),
      [&](const auto& entry) { return entry.second == canonical; })))
@@ -582,7 +666,7 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
    continue;
   }
   if (node.kind == Kind::work && is(child,"ioSpecification") && !has_ports) {
-   ports(child,inputs,outputs);
+   ports(child,process,node,inputs,outputs);
    has_ports = true;
   } else if (node.kind == Kind::work &&
              (is(child,"dataInputAssociation") || is(child,"dataOutputAssociation"))) {
@@ -716,10 +800,11 @@ void load_scope(Process& model, xmlNode* element, std::size_t container, std::si
   }
   if (!choreography && is(child,"dataObject")) {
    const auto collection = attr(child,"isCollection");
-   if (!attr(child,"itemSubjectRef").empty() || (!collection.empty() && collection!="false" && collection!="0") ||
-       !elements(child).empty()) reject(child,"only untyped scalar data objects are supported");
+   if ((!collection.empty() && collection!="false" && collection!="0") || !elements(child).empty())
+    reject(child,"only non-collection scalar data objects are supported");
    const auto id = required_id(child);
-   model.data_refs.emplace(id,DataReference{id,container});
+   const auto type = item_type(model,child,attr(child,"itemSubjectRef"));
+   model.data_refs.emplace(id,DataReference{id,container,type});
    continue;
   }
   const auto id = required_id(child);
@@ -806,6 +891,27 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
    global_task_ids.insert(required_id(child));
   else if (is(child,"collaboration") && !collaboration) collaboration = child;
   else if (is(child,"correlationProperty")) properties.emplace(required_id(child),child);
+  else if (is(child,"itemDefinition")) {
+   const auto collection = attr(child,"isCollection");
+   const auto item_kind = attr(child,"itemKind");
+   const auto structure = attr(child,"structureRef");
+   if ((!collection.empty() && collection!="false" && collection!="0") ||
+       (!item_kind.empty() && item_kind!="Information") || !elements(child).empty() || structure.empty())
+    reject(child,"only non-collection XML Schema scalar ItemDefinitions are supported");
+   const auto [ns,type_name] = qname(child,structure);
+   if (ns != xsd_ns) reject(child,"ItemDefinition must name a supported XML Schema scalar type");
+   ScalarType type;
+   if (type_name=="string") type=ScalarType::string;
+   else if (type_name=="boolean") type=ScalarType::boolean;
+   else if (type_name=="double") type=ScalarType::number;
+   else if (type_name=="decimal") type=ScalarType::decimal;
+   else if (type_name=="integer") type=ScalarType::integer;
+   else if (type_name=="dateTime") type=ScalarType::date_time;
+   else reject(child,"supported XML Schema scalar types are string, boolean, double, decimal, integer, and dateTime");
+   const auto id=required_id(child);
+   if (!result.item_definitions.emplace(id,type).second)
+    reject(child,"duplicate ItemDefinition ID");
+  }
   else if (is(child,"extension")) {
    const auto required = attr(child,"mustUnderstand");
    if (!required.empty() && required != "false" && required != "0")
@@ -856,10 +962,14 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
   const auto target = attr(alias,"dataObjectRef");
   const auto found = result.data_refs.find(target);
   if (found == result.data_refs.end() || found->first != found->second.object ||
-      !visible(result,found->second.container,container) ||
-      !attr(alias,"itemSubjectRef").empty() || !elements(alias).empty())
+      !visible(result,found->second.container,container) || !elements(alias).empty())
    reject(alias,"data-object reference must address a visible scalar object");
-  result.data_refs.emplace(required_id(alias),DataReference{target,container});
+  const auto alias_type=item_type(result,alias,attr(alias,"itemSubjectRef"));
+  if (alias_type && !found->second.type)
+   reject(alias,"typed data-object reference cannot strengthen an untyped target");
+  if (alias_type && alias_type != found->second.type)
+   reject(alias,"data-object reference ItemDefinition must match its target");
+  result.data_refs.emplace(required_id(alias),DataReference{target,container,found->second.type});
  }
  for (std::size_t i = 0; i < nodes.size(); ++i) {
   auto& node = result.nodes[i];
@@ -1167,6 +1277,8 @@ struct Execution::Impl {
    if (!identifier(key) || (!canonical && !root_variable))
     throw std::invalid_argument("invalid data name for BPMN checkpoint scope");
    check_value(value);
+   if (reference != model.data_refs.end() && !matches_type(value,reference->second.type))
+    throw std::invalid_argument("BPMN checkpoint data violates its declared ItemDefinition");
   }
   scope.data = data;
  }
@@ -1248,6 +1360,12 @@ struct Execution::Impl {
    for (const auto& [key,value] : work.inputs) {
     if (!node.input_map.count(key)) throw std::invalid_argument("unknown work input in BPMN checkpoint");
     check_value(value);
+    const auto type = node.input_types.find(key);
+    if (type != node.input_types.end() && !matches_type(value,type->second))
+     throw std::invalid_argument("work input violates its declared ItemDefinition in BPMN checkpoint");
+    const auto mapped = model.data_refs.find(node.input_map.at(key));
+    if (mapped == model.data_refs.end() || !matches_type(value,mapped->second.type))
+     throw std::invalid_argument("work input violates its mapped data object's ItemDefinition in BPMN checkpoint");
    }
    Pending pending{at->second,work.inputs,work.race,work.due,work.attached_to,{},work.scope,
                    work.awaiting_reply,work.loop_counter};
@@ -1417,6 +1535,9 @@ struct Execution::Impl {
   for (const auto& [port,key] : node.input_map) {
    const auto* value = data_value(model,current,scope,key);
    if (!value) throw std::invalid_argument("missing task input " + node.id + "/" + port);
+   const auto type=node.input_types.find(port);
+   if (type!=node.input_types.end() && !matches_type(*value,type->second))
+    throw std::invalid_argument("task input violates its declared ItemDefinition " + node.id + "/" + port);
    work.inputs.emplace(port,*value);
   }
   current.work.emplace(activation,std::move(work));
@@ -1748,6 +1869,8 @@ ExecutionStep Execution::start(const Values& input, Instant effective) {
   if (!identifier(key)) throw std::invalid_argument("invalid BPMN variable name");
   check_value(value);
   const auto reference = impl_->model.data_refs.find(key);
+  if (reference != impl_->model.data_refs.end() && !matches_type(value,reference->second.type))
+   throw std::invalid_argument("initial BPMN value violates its declared ItemDefinition " + key);
   if (reference != impl_->model.data_refs.end() && reference->second.container != process_scope)
    throw std::invalid_argument("initial BPMN variables cannot address a nested data object or reference");
   const auto& canonical = reference == impl_->model.data_refs.end() ? key : reference->second.object;
@@ -1776,7 +1899,13 @@ ExecutionStep Execution::complete(std::uint64_t activation, const Values& output
   const auto value = output.find(port);
   if (value == output.end()) throw std::invalid_argument("missing task output " + node.id + "/" + port);
   check_value(value->second);
-  const auto owner = enclosing_scope(next,scope,impl_->model.data_refs.at(key).container).value();
+  const auto port_type=node.output_types.find(port);
+  if (port_type!=node.output_types.end() && !matches_type(value->second,port_type->second))
+   throw std::invalid_argument("task output violates its declared ItemDefinition " + node.id + "/" + port);
+  const auto& reference=impl_->model.data_refs.at(key);
+  if (!matches_type(value->second,reference.type))
+   throw std::invalid_argument("task output violates its data object's declared ItemDefinition " + node.id + "/" + port);
+  const auto owner = enclosing_scope(next,scope,reference.container).value();
   next.scopes.at(owner).data[key] = value->second;
  }
  std::vector<TraceEvent> trace;
