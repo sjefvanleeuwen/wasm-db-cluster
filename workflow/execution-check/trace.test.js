@@ -149,7 +149,8 @@ async function* native(scenario) {
 }
 
 async function* reference({ model, inputs, actions }) {
-  const referenceModel = model === 'standard-loop' ? 'standard-loop-unrolled' : model;
+  const referenceModel = model === 'standard-loop' ? 'standard-loop-unrolled'
+    : model === 'multi-instance-sequential' ? 'multi-instance-sequential-unrolled' : model;
   const source = await readFile(join(fixtures, `${referenceModel}.bpmn`), 'utf8');
   const engine = new Engine(['timer', 'boundary', 'boundary-receive', 'subprocess', 'terminate-process'].includes(model)
     ? { source } : { source, expressions });
@@ -176,9 +177,9 @@ async function* reference({ model, inputs, actions }) {
     return walk(execution.getPostponed());
   }
   const snapshot = () => ({
-    events: events.splice(0).map(([type, id]) => [type, model === 'standard-loop' && /^review/.test(id) ? 'review' : id]).sort(),
+    events: events.splice(0).map(([type, id]) => [type, /^(standard-loop|multi-instance-sequential)$/.test(model) && /^review/.test(id) ? 'review' : id]).sort(),
     work: postponed().filter(({ id }) => waits.has(id)).map(({ id, content }) => ({
-      element: model === 'standard-loop' && /^review/.test(id) ? 'review' : id,
+      element: /^(standard-loop|multi-instance-sequential)$/.test(model) && /^review/.test(id) ? 'review' : id,
       inputs: Object.fromEntries((content.ioSpecification?.dataInputs ?? []).map(({ id, value }) => [id, value])),
     })).sort((a, b) => a.element.localeCompare(b.element)),
     completed: engine.state === 'idle',
@@ -186,9 +187,13 @@ async function* reference({ model, inputs, actions }) {
   try {
     yield snapshot();
     let standardLoopIteration = 0;
+    let sequentialMultiInstanceIteration = 0;
     for (const action of actions) {
       const referenceNode = model === 'standard-loop'
-        ? (standardLoopIteration++ === 0 ? 'reviewFirst' : 'reviewSecond') : action.node;
+        ? (standardLoopIteration++ === 0 ? 'reviewFirst' : 'reviewSecond')
+        : model === 'multi-instance-sequential'
+          ? ['reviewFirst', 'reviewSecond', 'reviewThird'][sequentialMultiInstanceIteration++]
+          : action.node;
       const pending = postponed().find(({ id }) => id === referenceNode);
       assert(pending, `no reference pending work for ${referenceNode}`);
       const dataOutputs = Object.entries(action.output ?? {}).map(([id, value]) => ({ id, value }));
@@ -218,13 +223,7 @@ for (const scenario of scenarios) {
     let count = 0;
     for await (const step of native(scenario)) {
       const timerNodes = new Set(step.work.filter(({ due }) => due !== undefined).map(({ element }) => element));
-      // bpmn-engine exposes sequential MI as one enclosing activity wait/end; the
-      // native runtime exposes each sequential task instance. Compare the independently
-      // observed pending work after each action, and assert the native per-instance
-      // lifecycle below instead of comparing these engine-specific event boundaries.
-      const eventTypes = scenario.model === 'standard-loop' ? new Set(['activity.wait','activity.end'])
-        : scenario.model === 'multi-instance-sequential' ? new Set([...monitored].filter(type => type !== 'activity.wait' && type !== 'activity.end'))
-        : monitored;
+      const eventTypes = scenario.model === 'standard-loop' ? new Set(['activity.wait','activity.end']) : monitored;
       if (scenario.model === 'multi-instance-sequential') {
         const taskLifecycle = step.trace.filter(({ type, element }) =>
           (type === 'activity.wait' || type === 'activity.end') && element === 'review').map(({ type }) => type).sort();
