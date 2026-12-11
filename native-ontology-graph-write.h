@@ -173,7 +173,8 @@ static std::pair<bool,bool> affected_endpoints(const J& shape,const J& predicate
  const bool trigger=shape.contains("targetPredicate")&&shape.at("targetPredicate")==predicate;
  const bool on_object=trigger&&native_ontology_validation::object_target(shape);
  const bool disjoint=shape.contains("disjoint")&&shape.at("disjoint")==predicate;
- return {shape.at("predicate")==predicate||(trigger&&!on_object)||disjoint,on_object};
+ const bool equals=shape.contains("equals")&&shape.at("equals")==predicate;
+ return {shape.at("predicate")==predicate||(trigger&&!on_object)||disjoint||equals,on_object};
 }
 static Spans focus_spans(Host& host,const J& scope_body,const J& shape,const J& classes,const Classes& types,
                           const std::string& subject,I from,double to,std::size_t& work){
@@ -203,6 +204,11 @@ static void check_shape(Host& host,const J& scope_body,const J& shape,const J& c
  if(!disjoint_predicate.empty())disjoint_scope["predicate"]=disjoint_predicate;
  const auto disjoint_rows=disjoint_predicate.empty()?native_ontology_assertions::Assertions{}:
   native_ontology_assertions::predicate_rows(host.db,host.revision,disjoint_scope,"subject",subject,from,to,false);
+ const auto equals_predicate=shape.value("equals","");
+ J equals_scope=scope;
+ if(!equals_predicate.empty())equals_scope["predicate"]=equals_predicate;
+ const auto equals_rows=equals_predicate.empty()?native_ontology_assertions::Assertions{}:
+  native_ontology_assertions::predicate_rows(host.db,host.revision,equals_scope,"subject",subject,from,to,false);
  const auto value_class=shape.value("valueClass","");
  const auto qualified_class=shape.value("qualifiedClass","");
  std::set<std::string> membership_checks;
@@ -215,6 +221,13 @@ static void check_shape(Host& host,const J& scope_body,const J& shape,const J& c
  };
  add_points(focused);
  for(const auto& row:disjoint_rows){
+  if(++work>100000)throw Reject{invalid_graph};
+  if(row.stored.at("value").at("asserted")==true){
+   points.insert(std::max(double(from),row.from));
+   points.insert(std::min(to,row.to));
+  }
+ }
+ for(const auto& row:equals_rows){
   if(++work>100000)throw Reject{invalid_graph};
   if(row.stored.at("value").at("asserted")==true){
    points.insert(std::max(double(from),row.from));
@@ -256,6 +269,15 @@ static void check_shape(Host& host,const J& scope_body,const J& shape,const J& c
      other_values.insert(row.stored.at("value").at("object").get<std::string>());
    }
    for(const auto& value:values)if(other_values.count(value))throw Reject{invalid_graph};
+  }
+  if(!equals_predicate.empty()){
+   std::set<std::string> other_values;
+   for(const auto& row:equals_rows){
+    if(++work>100000)throw Reject{invalid_graph};
+    if(row.from<=at&&at<row.to&&row.stored.at("value").at("asserted")==true)
+     other_values.insert(row.stored.at("value").at("object").get<std::string>());
+   }
+   if(values!=other_values)throw Reject{invalid_graph};
   }
   const auto& required=shape.value("hasValue","");
   if(!required.empty()&&!values.count(required))throw Reject{invalid_graph};
