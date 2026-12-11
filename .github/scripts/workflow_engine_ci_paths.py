@@ -114,7 +114,7 @@ def self_test() -> None:
             {"native": True, "browser": False, "wasi": True, "ode": True},
         ),
         (
-            ["workflow/native_secured.inc", "workflow/editor/editor.test.cjs"],
+            ["workflow/bpmn_execution.cpp", "workflow/editor/editor.test.cjs"],
             "pull_request",
             ALL,
         ),
