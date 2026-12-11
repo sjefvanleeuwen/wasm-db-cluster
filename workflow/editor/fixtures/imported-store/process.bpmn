@@ -7,7 +7,7 @@
   <bpmn:import namespace="urn:raftdb:fixture:ledger" location="library/ledger.bpmn" importType="http://www.omg.org/spec/BPMN/20100524/MODEL"/>
   <bpmn:process id="Process_StoreConsumer" isExecutable="false">
     <bpmn:startEvent id="Start_StoreConsumer"/>
-    <bpmn:dataStoreReference xmlns:ledger="urn:raftdb:fixture:ledger" id="Reference_Ledger" name="Ledger reference" dataStoreRef="ledger:SharedLedger"/>
+    <bpmn:dataStoreReference xmlns:ledger="urn:raftdb:fixture:ledger" id="Reference_Ledger" name="Ledger reference" dataStoreRef="ledger:SharedLedger" itemSubjectRef="ledger:LedgerItem"/>
     <bpmn:endEvent id="End_StoreConsumer"/>
   </bpmn:process>
   <bpmndi:BPMNDiagram id="Diagram_StoreConsumer">
