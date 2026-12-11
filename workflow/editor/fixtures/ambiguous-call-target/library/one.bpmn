@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  id="libraryOne" targetNamespace="urn:raftdb:w8:ambiguous-call-targets">
+  <bpmn:globalTask id="uniqueTask" name="Unique imported task"/>
+  <bpmn:globalTask id="duplicateTask" name="Duplicate imported task one"/>
+</bpmn:definitions>

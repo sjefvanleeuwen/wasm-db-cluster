@@ -1441,6 +1441,34 @@ test('author Call Activities for generic and specialized imported global tasks a
   await independent.close();
 });
 
+test('reject ambiguous imported Call Activity QNames without partially editing the activity', async t => {
+  const page = await openEditor(t, true);
+  const fixture = path.join(__dirname, 'fixtures', 'ambiguous-call-target');
+  await page.locator('#open-folder').setInputFiles(fixture);
+  await page.getByRole('status').filter({ hasText: 'caller.bpmn' }).waitFor();
+  await addElement(page, 'callActivity', 'caller');
+  await page.locator('[name="called-element"]').fill('review:uniqueTask');
+  await page.locator('[name="label"]').fill('Original call');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('status').filter({ hasText: 'Edited caller.bpmn.' }).waitFor();
+
+  await page.locator('[data-bpmn-id="callActivity_1"]').press('Enter');
+  await page.locator('[name="called-element"]').fill('review:duplicateTask');
+  await page.locator('[name="label"]').fill('Should not be applied');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('status').filter({ hasText: 'process or global task ID or QName from the bundle' }).waitFor();
+
+  await page.getByRole('button', { name: 'Export folder' }).click();
+  await page.getByRole('status').filter({ hasText: 'Exported 3 BPMN documents.' }).waitFor();
+  const caller = await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    return (await (await root.getFileHandle('caller.bpmn')).getFile()).text();
+  });
+  assert.match(caller, /calledElement="review:uniqueTask"/);
+  assert.match(caller, /name="Original call"/);
+  assert.doesNotMatch(caller, /duplicateTask|Should not be applied/);
+});
+
 test('importing and exporting a folder preserves local BPMN imports, notation, and opaque XML', async t => {
   const page = await openEditor(t, true);
   const fixtures = path.resolve(__dirname, '../fixtures/document');
