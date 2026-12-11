@@ -53,6 +53,10 @@ static void validate_engine_scope(const J& body,bool require_catalog=true){
 }
 static J assemble_engine_details(Db&,const J&,I);
 constexpr const char* decision_operation_id="decision-table-exact-match-v1";
+constexpr const char* decision_operation_default_id="decision-table-default-v1";
+static bool decision_operation_supported(const std::string& id){
+ return id==decision_operation_id||id==decision_operation_default_id;
+}
 namespace bundle=raftdb::workflow::publication;
 
 static bool uploading(const std::string& op){
@@ -707,17 +711,25 @@ static J ontology_bindings(Db& db,const J& raw,const J& graph,const J& draft,I r
   }
   if(has_operation){
    const auto& operation=task.at("operation");
-   require(operation.is_object()&&operation.size()==4&&operation.at("id")==decision_operation_id&&
+   const auto operation_id=operation.is_object()?operation.value("id",std::string()):std::string();
+   const bool default_profile=operation_id==decision_operation_default_id;
+   require(operation.is_object()&&operation.size()==(default_profile?5u:4u)&&
+           decision_operation_supported(operation_id)&&
            (operation.at("hitPolicy")=="unique"||operation.at("hitPolicy")=="first")&&
            operation.at("rules").is_array()&&!operation.at("rules").empty()&&operation.at("rules").size()<=64,
            "Invalid registered workflow operation");
    const auto output=sec_name(operation.at("result"));
    require(mapped.at("outputs").contains(output)&&mapped.at("outputs").at(output).at("type")=="string",
            "Registered decision result must map to a string output");
+   if(default_profile){
+    const auto fallback=sec_name(operation.at("default"));
+    require(steps.at(element).contains(fallback),
+            "Registered default transition must be outgoing from its task");
+   }
    require(mapped.at("inputs").is_object()&&!mapped.at("inputs").empty(),
-           "Registered exact-match operation requires string inputs");
+           "Registered decision operation requires string inputs");
    for(auto item=mapped.at("inputs").begin();item!=mapped.at("inputs").end();++item)
-    require(item.value().at("type")=="string","Registered exact-match operation requires string inputs");
+    require(item.value().at("type")=="string","Registered decision operation requires string inputs");
    J rules=J::array();
    for(const auto& row:operation.at("rules")){
     require(row.is_object()&&row.size()==2&&row.at("when").is_object()&&row.at("when").size()<=32,
@@ -734,8 +746,9 @@ static J ontology_bindings(Db& db,const J& raw,const J& graph,const J& draft,I r
     }
     rules.push_back({{"when",std::move(when)},{"result",result}});
    }
-   mapped["operation"]={{"id",decision_operation_id},{"hitPolicy",operation.at("hitPolicy")},
+   mapped["operation"]={{"id",operation_id},{"hitPolicy",operation.at("hitPolicy")},
                         {"result",output},{"rules",std::move(rules)}};
+   if(default_profile)mapped["operation"]["default"]=operation.at("default");
   }
   canonical["tasks"].push_back(std::move(mapped));
  }
@@ -1547,6 +1560,8 @@ static int execute(Host& host,const char* case_policy="WorkflowCase"){
   std::optional<std::string> result;
   try{result=raftdb::workflow::decide(rules,facts,operation.at("hitPolicy")=="first");}
   catch(const std::invalid_argument&){return rejected("workflow-invalid");}
+  if(!result&&operation.at("id")==decision_operation_default_id)
+   result=operation.at("default").get<std::string>();
   if(!result)return rejected("workflow-invalid");
   event=*result;
   decision={{"operation",operation.at("id")},
@@ -1633,7 +1648,7 @@ static J decision_explanation(Db& db,const J& query,const native_domain::Policy&
  }
  if(!binding||!binding->contains("inputs"))return nullptr;
  const auto& operation=binding->at("operation");
- if(operation.value("id",std::string())!=decision_operation_id||
+ if(!decision_operation_supported(operation.value("id",std::string()))||
     !operation.contains("hitPolicy")||
     (operation.at("hitPolicy")!="first"&&operation.at("hitPolicy")!="unique")||
     !operation.contains("result")||!operation.at("result").is_string()||!operation.contains("rules")||
@@ -1661,6 +1676,10 @@ static J decision_explanation(Db& db,const J& query,const native_domain::Policy&
   result=raftdb::workflow::decide(rules,facts,operation.at("hitPolicy")=="first");
  }catch(const std::invalid_argument&){return nullptr;}
  const auto from=event.at("from").get<std::string>();
+ const bool default_profile=operation.at("id")==decision_operation_default_id;
+ if(default_profile&&(operation.size()!=5||!operation.contains("default")||
+    !operation.at("default").is_string()))return nullptr;
+ if(!result&&default_profile)result=operation.at("default").get<std::string>();
  if(!result||event.at("event")!=*result||!visible_model.at("graph").at("steps").contains(from)||
     !visible_model.at("graph").at("steps").at(from).contains(*result)||
     event.at("to")!=visible_model.at("graph").at("steps").at(from).at(*result)||
@@ -1676,7 +1695,7 @@ static J decision_explanation(Db& db,const J& query,const native_domain::Policy&
   if(match){matched=&row;break;}
   ++matched_index;
  }
- if(!matched)return nullptr;
+ if(!matched&&!default_profile)return nullptr;
  J recorded={{"tenant",query.at("tenant")},{"instance",query.at("instance")},
              {"caseRevision",case_revision},{"recordingRevision",recording_revision},
              {"validTime",valid_from},{"definition",decision.at("definition")},
@@ -1685,12 +1704,12 @@ static J decision_explanation(Db& db,const J& query,const native_domain::Policy&
              {"event",decision.at("event")},{"outputs",decision.at("outputs")},
              {"nextStep",event.at("to")}};
  if(visible_case.contains("actor"))recorded["actor"]=visible_case.at("actor");
- return {{"recorded",std::move(recorded)},
-         {"evidence",{{"tableSource","workflow-definition"},
-                      {"matchedRule",{{"index",matched_index},{"when",matched->at("when")},
-                                      {"result",matched->at("result")}}},
-                      {"inputs",decision.at("inputs")}}},
-         {"reproduction","matched"}};
+ J evidence={{"tableSource","workflow-definition"},{"inputs",decision.at("inputs")}};
+ if(matched)evidence["matchedRule"]={{"index",matched_index},{"when",matched->at("when")},
+                                     {"result",matched->at("result")}};
+ else evidence["defaultTransition"]=operation.at("default");
+ return {{"recorded",std::move(recorded)},{"evidence",std::move(evidence)},
+         {"reproduction",matched?"matched":"defaulted"}};
 }
 
 
@@ -1791,7 +1810,7 @@ static J decision_preview(Db& db,const J& query,const native_domain::Policy& pol
  if(!binding||!binding->contains("inputs")||!binding->at("inputs").is_object()||
     decision.at("inputs").size()!=binding->at("inputs").size())return nullptr;
  const auto& operation=binding->at("operation");
- if(!operation.is_object()||operation.value("id",std::string())!=decision_operation_id||
+ if(!operation.is_object()||!decision_operation_supported(operation.value("id",std::string()))||
     !operation.contains("hitPolicy")||!operation.at("hitPolicy").is_string()||
     (operation.at("hitPolicy")!="first"&&operation.at("hitPolicy")!="unique")||
     !operation.contains("result")||!operation.at("result").is_string()||
@@ -1884,6 +1903,10 @@ static J decision_preview(Db& db,const J& query,const native_domain::Policy& pol
  std::optional<std::string> recorded_result;
  try{recorded_result=raftdb::workflow::decide(rules,original_facts,operation.at("hitPolicy")=="first");}
  catch(const std::invalid_argument&){return nullptr;}
+ const bool default_profile=operation.at("id")==decision_operation_default_id;
+ if(default_profile&&(operation.size()!=5||!operation.contains("default")||
+    !operation.at("default").is_string()))return nullptr;
+ if(!recorded_result&&default_profile)recorded_result=operation.at("default").get<std::string>();
  if(!recorded_result||!decision.at("event").is_string()||
     *recorded_result!=decision.at("event").get<std::string>()||
     decision.at("outputs")!=J{{operation.at("result").get<std::string>(),*recorded_result}})return nullptr;
@@ -1917,7 +1940,9 @@ static J decision_preview(Db& db,const J& query,const native_domain::Policy& pol
  std::optional<std::string> result;
  try{result=raftdb::workflow::decide(preview_rules,facts,operation.at("hitPolicy")=="first");}
  catch(const std::invalid_argument&){return nullptr;}
- J preview={{"outcome",result?"matched":"no-match"},{"selectedRevision",selected_revision},
+ const bool defaulted=!result&&default_profile;
+ if(defaulted)result=operation.at("default").get<std::string>();
+ J preview={{"outcome",defaulted?"defaulted":result?"matched":"no-match"},{"selectedRevision",selected_revision},
             {"validTime",valid_time},{"inputs",std::move(preview_inputs)},
             {"inputEvidence",std::move(preview_evidence)}};
  if(candidate_rows){
@@ -1941,9 +1966,12 @@ static J decision_preview(Db& db,const J& query,const native_domain::Policy& pol
    if(match){matched=&row;break;}
    ++matched_index;
   }
-  if(!matched||!next.is_string())return nullptr;
+  if((!matched&&!default_profile)||!next.is_string()||
+    (!matched&&*result!=operation.at("default").get<std::string>()))return nullptr;
   preview["operation"]=operation.at("id");
-  preview["matchedRule"]={{"index",matched_index},{"when",matched->at("when")},{"result",matched->at("result")}};
+  preview["matchedRule"]=matched?
+   J{{"index",matched_index},{"when",matched->at("when")},{"result",matched->at("result")}}:J();
+  if(!matched)preview["defaultTransition"]=operation.at("default");
   preview["outputs"]={{operation.at("result").get<std::string>(),*result}};
   preview["event"]=*result;preview["nextStep"]=next;
  }else{
