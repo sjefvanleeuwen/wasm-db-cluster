@@ -187,15 +187,22 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    check(first.outcome==='applied'&&corrected.outcome==='applied','typed writes replicated');
    check(amount(c,first.revision,150)==='0.10'&&amount(c,corrected.revision,150)==='0.20'&&
      amount(c,corrected.revision,200)==='0.10','exact decimal scale survives temporal correction');
-   const calendarWrite=c.commit({op:'temporal',valueFormat:'raftdb-scalar/v1',ts:1200,changes:[
-    {op:'set',table:'calendarTimes',key:'early',from:0,to:null,value:{name:'early',
-     calendar:typed('date','2024-02-28'),start:typed('time','01:02:03.09')}},
-    {op:'set',table:'calendarTimes',key:'middle',from:0,to:null,value:{name:'middle',
-     calendar:typed('date','2024-02-29'),start:typed('time','01:02:03.1')}},
-    {op:'set',table:'calendarTimes',key:'late',from:0,to:null,value:{name:'late',
-     calendar:typed('date','2024-03-01'),start:typed('time','01:02:03.11')}}
-   ]});
-   check(calendarWrite.outcome==='applied','typed calendar values replicated');
+   const calendarWrites=[
+    c.commit({op:'temporal',valueFormat:'raftdb-scalar/v1',ts:1200,changes:[
+     {op:'set',table:'calendarTimes',key:'early',from:0,to:null,value:{name:'early',
+      calendar:typed('date','2024-02-28'),start:typed('time','01:02:03.09')}}
+    ]}),
+    c.commit({op:'temporal',valueFormat:'raftdb-scalar/v1',ts:1201,changes:[
+     {op:'set',table:'calendarTimes',key:'middle',from:0,to:null,value:{name:'middle',
+      calendar:typed('date','2024-02-29'),start:typed('time','01:02:03.1')}}
+    ]}),
+    c.commit({op:'temporal',valueFormat:'raftdb-scalar/v1',ts:1202,changes:[
+     {op:'set',table:'calendarTimes',key:'late',from:0,to:null,value:{name:'late',
+      calendar:typed('date','2024-03-01'),start:typed('time','01:02:03.11')}}
+    ]})
+   ];
+   const calendarWrite=calendarWrites[2];
+   check(calendarWrites.every(write=>write.outcome==='applied'),'typed calendar values replicated');
    const calendarScan={op:'scan',table:'calendarTimes'};
    const calendarNames=field=>c.call(c.leader(),{op:'snapshot',revision:calendarWrite.revision,at:150,
     plan:{op:'sort',input:calendarScan,by:[{field}]}}).rows.map(row=>row.values.name);
