@@ -357,7 +357,9 @@ static bool project_external_details(const J& details,const std::string& engine,
   nodes.push_back(J::array({"external-definition",dependency.at("version"),dependency.at("definition")}));
   paths.push_back({{"nodes",std::move(nodes)},{"status","resolved"},{"step",step},
                    {"definitionRevision",found->second.at("revision")},{"engine",engine},
-                   {"checkpointSequence",checkpoint.at("sequence")},{"checkpointStatus",status}});
+                   {"checkpointSequence",checkpoint.at("sequence")},
+                   {"checkpointTime",checkpoint.at("checkpointTime")},
+                   {"checkpointStatus",status}});
  }
  if(affected.empty()){
   if(filtered)issues.insert("external-details-policy-filtered");

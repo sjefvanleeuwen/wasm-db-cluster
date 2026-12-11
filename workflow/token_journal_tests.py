@@ -367,10 +367,16 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
                    for item in current_feed['coverage']['externalCheckpoints']), current_feed
     external_path = next(item for item in current_feed['paths'] if item.get('engine') == 'impact-fresh')
     assert external_path['status'] == 'resolved' and external_path['step'] == 'checkSupplier', external_path
+    assert external_path['checkpointSequence'] == fresh_feed['sequence'] == 1, external_path
+    assert external_path['checkpointTime'] == fresh_feed['checkpointTime'] == 200, external_path
+    assert external_path['checkpointStatus'] == fresh_feed['status'] == 'current', external_path
     external_case = next(item for item in current_feed['cases'] if item.get('instance') == 'external-case-1')
     assert external_case['position'] == 'can-reach-affected-step', external_case
     assert external_case['migrationStatus'] == 'may-reach-affected-step', external_case
     assert external_case['engineSourceRevision'] == 'impact-fresh-revision-1', external_case
+    assert external_case['checkpointSequence'] == fresh_feed['sequence'] == 1, external_case
+    assert external_case['engineCheckpointTime'] == fresh_feed['checkpointTime'] == 200, external_case
+    assert external_case['checkpointStatus'] == fresh_feed['status'] == 'current', external_case
     assert external_case['sourceDataRevision'] == 9, external_case
     assert external_case['activeStepReachability'] == [
         {'element': 'start', 'status': 'can-reach-affected-step'}], external_case
@@ -489,6 +495,8 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
                     if item['engine'] == 'impact-fresh')
     assert gap_feed['status'] == 'incomplete', gap_feed
     assert 'external-engine-checkpoint-incomplete' in gap_report['coverage']['issues'], gap_report
+    assert not any(item.get('engine') == 'impact-fresh' for item in gap_report['paths']), gap_report
+    assert not any(item.get('engine') == 'impact-fresh' for item in gap_report['cases']), gap_report
 
     register_engine('impact-partial')
     engine_checkpoint('impact-partial', 1, 200, cases_complete=False, source_revision='partial-rev-1')
