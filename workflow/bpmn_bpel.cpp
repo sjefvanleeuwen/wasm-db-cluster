@@ -906,7 +906,7 @@ class Translator {
    }
   }
   if(messages.size()+timers.size()<2)
-   unsupported(node.xml,"Expected at least two correlated Message Catch or Timer Catch alternatives");
+   unsupported(node.xml,"Expected at least two branches with correlated Message Catch or Timer Catch alternatives");
   for(const auto* timer:timers){
    const auto parallel=attr(timer->xml,"parallelMultiple");
    if(!parallel.empty()&&parallel!="false"&&parallel!="0")
