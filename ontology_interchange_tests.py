@@ -250,6 +250,7 @@ def verify_interchange(api, token, leader, until, call, start, stop):
     verify_property_has_value(request, write, draft, publish)
     verify_datatype_in(request, write, draft, publish)
     verify_datatype_equals(request, write, draft, publish)
+    verify_datatype_less_than(request, write, draft, publish)
     verify_string_lengths(request, write, draft, publish)
     verify_in_constraint(request, write, draft, publish)
 
@@ -1806,6 +1807,127 @@ def verify_datatype_equals(request, write, draft, publish):
     assert request({"op": "query", "at": 45, "plan": {"op": "scan", "table": table,
                                                         "key": "equals-wide-integer-rejected"}})["rows"] == []
     print("PASS: typed-property sh:equals exact RDF terms, range checks, RDF round trip, snapshots and atomic writes")
+
+
+def verify_datatype_less_than(request, write, draft, publish):
+    catalog = "datatype-property-less-than"
+    scope = {"tenant": "A", "catalog": catalog, "version": "v1"}
+
+    def fixture(*, total_range=XSD + "decimal"):
+        model = {"@id": MODEL, "@graph": [
+            {"@id": BASE + "invoice", "@type": [OWL + "Class"]},
+            {"@id": BASE + "subtotal", "@type": [OWL + "DatatypeProperty"],
+             RDFS + "domain": [ref(BASE + "invoice")], RDFS + "range": [ref(XSD + "decimal")]},
+            {"@id": BASE + "total", "@type": [OWL + "DatatypeProperty"],
+             RDFS + "domain": [ref(BASE + "invoice")], RDFS + "range": [ref(total_range)]},
+            {"@id": BASE + "sequence", "@type": [OWL + "DatatypeProperty"],
+             RDFS + "domain": [ref(BASE + "invoice")], RDFS + "range": [ref(XSD + "integer")]},
+            {"@id": BASE + "sequence-limit", "@type": [OWL + "DatatypeProperty"],
+             RDFS + "domain": [ref(BASE + "invoice")], RDFS + "range": [ref(XSD + "integer")]},
+        ]}
+        return [model, {"@id": SHAPES, "@graph": [
+            {"@id": BASE + "invoice-shape", "@type": [SH + "NodeShape"],
+             SH + "targetClass": [ref(BASE + "invoice")],
+             SH + "property": [ref("_:subtotal-less"), ref("_:sequence-less")]},
+            {"@id": "_:subtotal-less", "@type": [SH + "PropertyShape"],
+             SH + "path": [ref(BASE + "subtotal")], SH + "datatype": [ref(XSD + "decimal")],
+             SH + "lessThan": [ref(BASE + "total")]},
+            {"@id": "_:sequence-less", "@type": [SH + "PropertyShape"],
+             SH + "path": [ref(BASE + "sequence")], SH + "datatype": [ref(XSD + "integer")],
+             SH + "lessThan": [ref(BASE + "sequence-limit")]},
+        ]}]
+
+    preview = draft("datatype-less-than", "v1", fixture(), catalog=catalog)
+    assert preview["supported"], preview
+    shapes = {shape["property"]: shape for shape in preview["shapes"]}
+    assert shapes["subtotal"]["lessThanProperty"] == "total"
+    assert shapes["sequence"]["lessThanProperty"] == "sequence-limit"
+    publish("datatype-less-than")
+    exported = request({"op": "ontologyExport", "tenant": "A", "catalog": catalog,
+                        "version": "v1", "format": "nquads-v1"})["document"]
+    roundtrip = draft("datatype-less-than-roundtrip", "v2", exported, "nquads-v1", catalog=catalog)
+    assert roundtrip == preview
+
+    mismatch = draft("datatype-less-than-mismatch", "bad-range",
+                     fixture(total_range=XSD + "integer"), catalog=catalog)
+    assert not mismatch["supported"], "SHACL datatype-property sh:lessThan must reject mixed XSD ranges"
+
+    schema_key = {"tenant": "A", "draft": "datatype-less-than-schema"}
+    write("ontologySchemaDraft", **{**scope, **schema_key}, parts=0)
+    plan = request({"op": "ontologySchemaPreview", **schema_key})
+    applied = write("ontologySchemaApply", **schema_key, base=plan["base"])
+    invoice = plan["classes"]["invoice"]
+    table = invoice["relation"]
+    fields = {prop["id"]: prop["field"] for prop in invoice["properties"]}
+
+    def scalar(kind, value):
+        return {"$raftdb.scalar/v1": {"type": kind, "value": value}}
+
+    def legacy_row(key, start, end, values):
+        row = {"tenant": "A"}
+        for property_id, value in values.items():
+            kind = "decimal" if property_id in ("subtotal", "total") else "bigint"
+            row[fields[property_id]] = scalar(kind, value)
+        return {"op": "set", "table": table, "key": key, "from": start, "to": end, "value": row}
+
+    baseline = 0
+    # Keep each setup command below the 512-byte replicated-command ceiling.
+    for change in (
+        legacy_row("less-decimal-equal", 0, 10, {"subtotal": "1.20", "total": "1.200"}),
+        legacy_row("less-decimal-valid", 10, 20, {"subtotal": "1.20", "total": "2.0"}),
+        legacy_row("less-decimal-right-missing", 0, 10, {"subtotal": "2.0"}),
+        legacy_row("less-wide-integer-reverse", 0, 10,
+                   {"sequence": "9007199254740993", "sequence-limit": "9007199254740992"}),
+        legacy_row("less-wide-integer-valid", 10, 20,
+                   {"sequence": "9007199254740992", "sequence-limit": "9007199254740993"}),
+    ):
+        baseline = write("secWrite", changes=[change])["revision"]
+
+    def report(revision, at):
+        return request({"op": "ontologyValidateSnapshot", "tenant": "A", "catalog": catalog,
+                        "version": "v1", "revision": revision, "at": at, "facts": "asserted"})
+
+    result = report(baseline, 5)
+    issues = [item for item in result["results"] if item["component"] == SH + "LessThanConstraintComponent"]
+    assert not result["conforms"] and len(issues) == 3, issues
+    assert {item["focus"] for item in issues} == {
+        "less-decimal-equal", "less-decimal-right-missing", "less-wide-integer-reverse",
+    }
+    assert report(baseline, 15)["conforms"], "Decimal scale and adjacent wide integers compare numerically"
+    assert report(baseline, 20)["conforms"], "Half-open intervals do not include their end"
+
+    graph = {"tenant": "A", "catalog": catalog, "version": "v1",
+             "schemaRevision": applied["schemaRevision"], "dataRevision": baseline,
+             "from": 20, "to": 30}
+    valid = write("ontologyGraphWrite", **graph, edits=[
+        ["create", "invoice", "less-valid-decimal", {
+            "subtotal": scalar("decimal", "1.0"), "total": scalar("decimal", "2.0"),
+        }]
+    ])["revision"]
+    rejected = write("ontologyGraphWrite", 409,
+        **{**graph, "dataRevision": valid, "from": 30, "to": 40},
+        edits=[["create", "invoice", "less-rejected-decimal", {
+            "subtotal": scalar("decimal", "2.0"), "total": scalar("decimal", "2.00"),
+        }]])
+    assert rejected["outcome"] == "rejected: ontology graph constraint"
+    assert request({"op": "query", "at": 35, "plan": {"op": "scan", "table": table,
+                                                        "key": "less-rejected-decimal"}})["rows"] == []
+
+    int_valid = write("ontologyGraphWrite", **{**graph, "dataRevision": valid, "from": 40, "to": 50},
+        edits=[["create", "invoice", "less-valid-wide-integer", {
+            "sequence": scalar("bigint", "9007199254740992"),
+            "sequence-limit": scalar("bigint", "9007199254740993"),
+        }]])["revision"]
+    int_rejected = write("ontologyGraphWrite", 409,
+        **{**graph, "dataRevision": int_valid, "from": 50, "to": 60},
+        edits=[["create", "invoice", "less-rejected-wide-integer", {
+            "sequence": scalar("bigint", "9007199254740993"),
+            "sequence-limit": scalar("bigint", "9007199254740992"),
+        }]])
+    assert int_rejected["outcome"] == "rejected: ontology graph constraint"
+    assert request({"op": "query", "at": 55, "plan": {"op": "scan", "table": table,
+                                                        "key": "less-rejected-wide-integer"}})["rows"] == []
+    print("PASS: typed-property sh:lessThan exact decimal/wide-integer order, snapshots and atomic writes")
 
 
 def verify_string_lengths(request, write, draft, publish):
