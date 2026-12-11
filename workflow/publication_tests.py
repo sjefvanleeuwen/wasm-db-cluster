@@ -482,7 +482,28 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert decision_state['state'] == 'ManualReview' and decision_state['decision'] == decided['decision']
     explain_args = {'op': 'workflowDecisionExplain', 'tenant': 'A', 'instance': decision_scope['instance'],
                     'caseRevision': decision_state['instanceRevision'], 'revision': decided['revision']}
+    explanation = request(explain_args)
+    assert explanation['recorded']['recordingRevision'] == decided['revision']
+    assert explanation['recorded']['caseRevision'] == decision_state['instanceRevision']
+    assert explanation['recorded']['inputSource'] == 'ontology-property'
+    assert explanation['recorded']['inputs'] == {'risk': 'high'}
+    assert explanation['recorded']['inputEvidence']['risk'] == source_evidence
+    assert explanation['recorded']['outputs'] == {'decisionResult': 'manual'}
+    assert explanation['recorded']['event'] == 'manual'
+    assert explanation['recorded']['actor'] == 'alice'
+    assert explanation['evidence']['matchedRule']['result'] == 'manual'
+    assert explanation['reproduction'] == 'matched'
+    after_explanation = request({'op': 'workflowState', 'tenant': 'A',
+                                 'instance': decision_scope['instance']})['state']
+    assert after_explanation['instanceRevision'] == decision_state['instanceRevision']
+    assert after_explanation['decision'] == decided['decision']
+    for action in ('read', 'history'):
+        submit('secPolicy', actor='root', key=f'workflow-property-explain-mask-{action}', value={
+            'effect': 'deny', 'action': action, 'subject': 'alice',
+            'table': order_binding['relation'], 'columns': [risk_field]})
     request(explain_args, status=404)
+    for action in ('read', 'history'):
+        submit('secPolicy', actor='root', key=f'workflow-property-explain-mask-{action}', value=None)
     request({**explain_args, 'caseRevision': decision_state['instanceRevision'] + 500}, status=404)
     request({**explain_args, 'revision': decided['revision'] - 1}, status=404)
     request(explain_args, outside, 403)

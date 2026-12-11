@@ -1590,6 +1590,8 @@ static int execute(Host& host,const char* case_policy="WorkflowCase"){
  return result.status==raftdb::workflow::Status::applied?0:1;
 }
 
+static J decision_preview(Db&,const J&,const native_domain::Policy&,I,I,const J* candidate_rows=nullptr,bool replay_only=false);
+
 static J decision_explanation(Db& db,const J& query,const native_domain::Policy& policy,I revision,I fence){
  const auto case_revision=query.at("caseRevision").get<I>();
  if(revision>fence)return nullptr;
@@ -1614,8 +1616,42 @@ static J decision_explanation(Db& db,const J& query,const native_domain::Policy&
  const auto& decision=visible_case.at("decision");
  for(const char* field:{"operation","definition","ontology","tableSource","inputSource","validTime","event","inputs","outputs"})
   if(!decision.contains(field))return nullptr;
- if(decision.at("tableSource")!="workflow-definition"||decision.at("inputSource")!="caller"||
+ if(!decision.at("tableSource").is_string()||!decision.at("inputSource").is_string()||
+    decision.at("tableSource")!="workflow-definition"||
     decision.at("validTime")!=valid_from||decision.at("event")!=event.at("event"))return nullptr;
+ const auto input_source=decision.at("inputSource").get<std::string>();
+ if(input_source=="ontology-property"||input_source=="mixed"){
+  if(!decision.contains("inputEvidence")||!decision.at("inputEvidence").is_object()||
+     !decision.contains("evaluator")||decision.at("evaluator")!=RAFTDB_WORKFLOW_PROPERTY_EVALUATOR||
+     !decision.at("definition").is_object())
+   return nullptr;
+  J replay_query=query;
+  replay_query["selectedRevision"]=0;
+  const auto replay=decision_preview(db,replay_query,policy,revision,fence,nullptr,true);
+  if(!replay.is_object()||!replay.contains("recorded")||!replay.contains("preview"))return nullptr;
+  const auto& original=replay.at("recorded");
+  const auto& reproduced=replay.at("preview");
+  if(!original.contains("recordingRevision")||original.at("recordingRevision")!=recording_revision||
+     !reproduced.contains("event")||reproduced.at("event")!=decision.at("event")||
+     !reproduced.contains("outputs")||reproduced.at("outputs")!=decision.at("outputs")||
+     !reproduced.contains("inputs")||reproduced.at("inputs")!=decision.at("inputs"))return nullptr;
+  J recorded=original;
+  recorded["ontology"]=decision.at("ontology");
+  recorded["inputSource"]=decision.at("inputSource");
+  recorded["outputs"]=decision.at("outputs");
+  recorded["inputEvidence"]=decision.at("inputEvidence");
+  recorded["evaluator"]=decision.at("evaluator");
+  if(visible_case.contains("actor"))recorded["actor"]=visible_case.at("actor");
+  J evidence={{"tableSource","workflow-definition"},{"inputSource",input_source},
+              {"inputEvidence",reproduced.value("inputEvidence",J::object())}};
+  if(reproduced.contains("matchedRule")&&!reproduced.at("matchedRule").is_null())
+   evidence["matchedRule"]=reproduced.at("matchedRule");
+  if(reproduced.contains("defaultTransition"))evidence["defaultTransition"]=reproduced.at("defaultTransition");
+  const auto reproduction=reproduced.value("outcome",std::string())=="defaulted"?"defaulted":"matched";
+  return {{"recorded",std::move(recorded)},{"evidence",std::move(evidence)},
+          {"reproduction",reproduction}};
+ }
+ if(input_source!="caller")return nullptr;
  if(!decision.at("definition").is_object()||decision.at("definition").size()!=3||
     decision.at("definition").value("id",std::string())!=event.at("definition").get<std::string>()||
     decision.at("definition").value("version",std::string())!=event.at("version").get<std::string>())return nullptr;
@@ -1713,7 +1749,7 @@ static J decision_explanation(Db& db,const J& query,const native_domain::Policy&
 }
 
 
-static J decision_preview(Db& db,const J& query,const native_domain::Policy& policy,I revision,I fence,const J* candidate_rows=nullptr){
+static J decision_preview(Db& db,const J& query,const native_domain::Policy& policy,I revision,I fence,const J* candidate_rows,bool replay_only){
  try{
  const I case_revision=query.at("caseRevision").get<I>();
  const I selected_revision=query.at("selectedRevision").get<I>();
@@ -1878,8 +1914,14 @@ static J decision_preview(Db& db,const J& query,const native_domain::Policy& pol
      original_evidence!=original)return nullptr;
   original_facts.emplace(name,original_value.get<std::string>());
   J selected_evidence;
-  const auto value=workflow_operation_registry::property_value(db,policy,registered,
-       original.at("entityKey").get<std::string>(),selected_revision,valid_time,&selected_evidence);
+  J value;
+  if(replay_only){
+   value=original_value;
+   selected_evidence=original_evidence;
+  }else{
+   value=workflow_operation_registry::property_value(db,policy,registered,
+        original.at("entityKey").get<std::string>(),selected_revision,valid_time,&selected_evidence);
+  }
   if(!value.is_string())return nullptr;
   facts.emplace(name,value.get<std::string>());preview_inputs[name]=value;
   preview_evidence[name]=std::move(selected_evidence);property_source=true;
