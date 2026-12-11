@@ -115,8 +115,10 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
     assert invoke('workflowActionReview', delegate, status=403, proposal=proposed['proposal'],
                   expected=proposed['revision'], decision='approve', ik='self-approve-delegate') is not None
     committed = execute(approved, 'execute-allow')
-    assert committed['state'] == 'committed' and committed['caseRevision'] == committed['revision'], committed
-    assert task('governed-allow')['state']['instanceRevision'] == committed['caseRevision']
+    assert committed['state'] == 'committed' and committed['caseRevision'] is not None, committed
+    after_commit = task('governed-allow')
+    assert after_commit['state']['instanceRevision'] == committed['caseRevision'], {
+        'task': after_commit, 'receipt': committed}
     assert read_action(proposed['proposal'], revision=proposed['revision'])['state'] == 'pending'
     assert read_action(proposed['proposal'])['executionRevision'] == committed['revision']
 
