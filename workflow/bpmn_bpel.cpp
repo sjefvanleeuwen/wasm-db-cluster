@@ -742,19 +742,19 @@ class Translator {
    if(!technology.empty()&&technology!="##WebService")unsupported(node,"Message tasks require the WSDL implementation");
    const auto instantiate=attr(node,"instantiate");
    if(!instantiate.empty()&&instantiate!="false"&&instantiate!="0")unsupported(node,"Only non-instantiating Receive Tasks are supported");
-   element_kinds(node,model,{"documentation","incoming","outgoing","ioSpecification","dataOutputAssociation","standardLoopCharacteristics"});
+   element_kinds(node,model,{"documentation","incoming","outgoing","ioSpecification","dataOutputAssociation","standardLoopCharacteristics","multiInstanceLoopCharacteristics"});
    emit_message(node,parent,nullptr,true);
   }else if(is(node,"sendTask")||is(node,"serviceTask")){
    const auto technology=attr(node,"implementation");
    if(!technology.empty()&&technology!="##WebService")unsupported(node,"Message tasks require the WSDL implementation");
    if(is(node,"serviceTask"))
-    element_kinds(node,model,{"documentation","incoming","outgoing","ioSpecification","dataInputAssociation","dataOutputAssociation","standardLoopCharacteristics"});
-   else element_kinds(node,model,{"documentation","incoming","outgoing","ioSpecification","dataInputAssociation","standardLoopCharacteristics"});
+    element_kinds(node,model,{"documentation","incoming","outgoing","ioSpecification","dataInputAssociation","dataOutputAssociation","standardLoopCharacteristics","multiInstanceLoopCharacteristics"});
+   else element_kinds(node,model,{"documentation","incoming","outgoing","ioSpecification","dataInputAssociation","standardLoopCharacteristics","multiInstanceLoopCharacteristics"});
    emit_message(node,parent,nullptr,false);
   }else if(is(node,"intermediateCatchEvent")){
    emit_timer(node,parent);
   }else{
-   element_kinds(node,model,{"documentation","incoming","outgoing","standardLoopCharacteristics"});
+   element_kinds(node,model,{"documentation","incoming","outgoing","standardLoopCharacteristics","multiInstanceLoopCharacteristics"});
    prop(add(parent,"empty"),"name",activity_name(node));
   }
  }
@@ -913,6 +913,41 @@ class Translator {
   prop(add(increment_copy,"to"),"variable",counter);
  }
 
+ void emit_multi_instance(xmlNode* node,xmlNode* parent) {
+  if(!is(node,"task")&&!is(node,"sendTask"))
+   unsupported(node,"Sequential multi-instance currently supports an abstract Task or one-way Send Task");
+  auto* loop=one(node,model,"multiInstanceLoopCharacteristics");
+  element_kinds(loop,model,{"documentation","loopCardinality"});
+  const auto sequential=attr(loop,"isSequential");
+  if(sequential!="true"&&sequential!="1")
+   unsupported(loop,"Only explicitly sequential multi-instance activities are supported");
+  auto* cardinality_element=one(loop,model,"loopCardinality");
+  const auto literal=trim(xpath(cardinality_element));
+  static const std::regex integer(R"([0-9]+)");
+  if(!std::regex_match(literal,integer))
+   unsupported(cardinality_element,"Expected a non-negative literal loopCardinality no greater than 1000");
+  unsigned long cardinality=0;
+  try {
+   cardinality=std::stoul(literal);
+  }catch(const std::exception&){
+   unsupported(cardinality_element,"Expected a non-negative literal loopCardinality no greater than 1000");
+  }
+  if(cardinality>1000)
+   unsupported(cardinality_element,"Expected a non-negative literal loopCardinality no greater than 1000");
+  if(cardinality==0){
+   prop(add(parent,"empty"),"name",activity_name(node));
+   return;
+  }
+  auto* loop_activity=add(parent,"forEach");
+  prop(loop_activity,"counterName",variable_name(checked_id(node)+"InstanceCounter","instanceCounter"));
+  prop(loop_activity,"parallel","no");
+  add(loop_activity,"startCounterValue","1");
+  add(loop_activity,"finalCounterValue",std::to_string(cardinality));
+  auto* scope=add(loop_activity,"scope");
+  auto* body=add(scope,"sequence");
+  leaf(node,body);
+ }
+
  void emit_event_race(const Node& node,const std::string& join,xmlNode* parent) {
   std::vector<const Node*> messages,timers;
   for(const auto& edge:node.outgoing){
@@ -999,8 +1034,12 @@ class Translator {
    }else{
     if(is(node.xml,"serviceTask")&&(!stop.empty()||terminal_branch))unsupported(node.xml,"Service Task response writes require a sequential path");
     if(continuation_receives_.count(current)&&(!stop.empty()||terminal_branch))unsupported(node.xml,"Correlated receives require a sequential path");
-    if(one(node.xml,model,"standardLoopCharacteristics",false))
-     emit_standard_loop(node.xml,sequence);
+    auto* standard_loop=one(node.xml,model,"standardLoopCharacteristics",false);
+    auto* multi_loop=one(node.xml,model,"multiInstanceLoopCharacteristics",false);
+    if(standard_loop&&multi_loop)
+     unsupported(node.xml,"Standard Loop and Multi-Instance characteristics cannot be combined");
+    if(standard_loop) emit_standard_loop(node.xml,sequence);
+    else if(multi_loop) emit_multi_instance(node.xml,sequence);
     else leaf(node.xml,sequence);
     if(node.outgoing.empty()){
      if(!stop.empty())unsupported(node.xml,"Gateway branch ended before its matching merge");
