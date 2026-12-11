@@ -62,7 +62,7 @@ void verify_legacy_fallback_bound(int property_count,bool expected_scan_limit){
  bool scan_limit=false;
  auto neighbors=graph.neighbors(Node{"class","legacy","part"},true,scan_limit);
  assert(scan_limit==expected_scan_limit);
- assert(neighbors.size()==512);
+ assert(neighbors.size()==static_cast<std::size_t>(property_count));
 }
 
 int main(){
