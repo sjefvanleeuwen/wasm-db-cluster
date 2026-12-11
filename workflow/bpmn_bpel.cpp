@@ -641,23 +641,33 @@ class Translator {
  void emit_timer(xmlNode* node,xmlNode* parent,bool alarm=false) {
   element_kinds(node,model,{"documentation","incoming","outgoing","timerEventDefinition"});
   auto* timer=one(node,model,"timerEventDefinition");
-  element_kinds(timer,model,{"documentation","timeDuration","timeDate"});
+  element_kinds(timer,model,{"documentation","timeDuration","timeDate","timeCycle"});
   auto* duration=one(timer,model,"timeDuration",false);
   auto* date=one(timer,model,"timeDate",false);
-  if((duration==nullptr)==(date==nullptr))unsupported(timer,"Expected exactly one duration or absolute date timer");
-  auto* expression=duration?duration:date;
+  auto* cycle=one(timer,model,"timeCycle",false);
+  const int timer_forms=(duration?1:0)+(date?1:0)+(cycle?1:0);
+  if(timer_forms!=1)unsupported(timer,"Expected exactly one duration, absolute date, or single cycle timer");
+  auto* expression=duration?duration:cycle?cycle:date;
   auto value=trim(xpath(expression));
   if(value.size()>1&&(value.front()=='\''||value.front()=='"')&&value.back()==value.front())
    value=value.substr(1,value.size()-2);
   static const std::regex day_time(R"(P(?:[0-9]+D)?(?:T(?:[0-9]+H)?(?:[0-9]+M)?(?:[0-9]+(?:\.[0-9]+)?S)?)?)");
   static const std::regex zoned_date(R"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2}))");
-  auto* type=xmlSchemaGetBuiltInType(duration?XML_SCHEMAS_DURATION:XML_SCHEMAS_DATETIME);
-  if(value.size()>64||!std::regex_match(value,duration?day_time:zoned_date)||
+  static const std::regex single_cycle(R"(R1/(P(?:[0-9]+D)?(?:T(?:[0-9]+H)?(?:[0-9]+M)?(?:[0-9]+(?:\.[0-9]+)?S)?)?))");
+  if(cycle){
+   std::smatch match;
+   if(!std::regex_match(value,match,single_cycle))
+    unsupported(expression,"Expected one literal ISO 8601 cycle in the form R1/duration");
+   value=match[1].str();
+  }
+  const bool duration_wait=duration||cycle;
+  auto* type=xmlSchemaGetBuiltInType(duration_wait?XML_SCHEMAS_DURATION:XML_SCHEMAS_DATETIME);
+  if(value.size()>64||!std::regex_match(value,duration_wait?day_time:zoned_date)||
      !type||xmlSchemaValidatePredefinedType(type,BAD_CAST value.c_str(),nullptr)!=0)
-   unsupported(expression,duration?"Expected a literal ISO 8601 day/time duration":"Expected a literal timezone-qualified ISO 8601 timestamp");
+   unsupported(expression,duration_wait?"Expected a literal ISO 8601 day/time duration":"Expected a literal timezone-qualified ISO 8601 timestamp");
   auto* wait=alarm?parent:add(parent,"wait");
   if(!alarm)prop(wait,"name",activity_name(node));
-  add(wait,duration?"for":"until","'"+value+"'");
+  add(wait,duration_wait?"for":"until","'"+value+"'");
  }
 
  void forbid_end_message(xmlNode* node,const std::string& diagnostic) const {

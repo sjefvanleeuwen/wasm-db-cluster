@@ -277,14 +277,49 @@ def check_timers(mapper, fixture, work):
         (model.replace('PT1S', "concat('PT','1S')"), 'ISO 8601 day/time duration'),
         (model.replace('2000-01-01T00:00:00Z', '2000-02-31T00:00:00Z'), 'timezone-qualified ISO 8601 timestamp'),
         (model.replace('2000-01-01T00:00:00Z', '2000-01-01T00:00:00'), 'timezone-qualified ISO 8601 timestamp'),
-        (model.replace('timeDuration', 'timeCycle'), 'Unsupported content in timerEventDefinition'),
+        (model.replace('timeDuration', 'timeCycle'), 'one literal ISO 8601 cycle'),
         (model.replace('</bpmn:timeDuration>', '</bpmn:timeDuration><bpmn:timeDate>2000-01-01T00:00:00Z</bpmn:timeDate>'),
-         'Expected exactly one duration or absolute date timer'),
+         'Expected exactly one duration, absolute date, or single cycle timer'),
     ])
 
     artifact = directory / 'intake.bpel'
     artifact.write_bytes(mapped)
     print('PASS: one-shot duration and deadline activity with calendar, cycle and expression checks')
+    return source, artifact
+
+
+def check_timecycle(mapper, fixture, work):
+    model = (fixture / 'intake.bpmn').read_text(encoding='utf-8')
+    model = model.replace('xmlns:tns=', 'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:tns=', 1)
+    task = '<bpmn:task id="finalize" name="Write &amp; audit"/>'
+    event = '''<bpmn:intermediateCatchEvent id="cycleTimer">
+      <bpmn:timerEventDefinition>
+        <bpmn:timeCycle xsi:type="bpmn:tFormalExpression">R1/PT1S</bpmn:timeCycle>
+      </bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>'''
+    assert model.count(task) == 1
+    model = model.replace(task, event)
+    model = model.replace('targetRef="finalize"', 'targetRef="cycleTimer"')
+    model = model.replace('sourceRef="finalize"', 'sourceRef="cycleTimer"')
+    directory = work / 'timecycle'
+    directory.mkdir()
+    shutil.copyfile(fixture / 'contract.wsdl', directory / 'contract.wsdl')
+    source = directory / 'intake.bpmn'
+    source.write_text(model, encoding='utf-8')
+    mapped = convert(mapper, source)
+    waits = ET.fromstring(mapped).findall(f'{BPEL}sequence/{BPEL}wait')
+    assert len(waits) == 1
+    assert (waits[0].get('name'), waits[0].findtext(BPEL + 'for')) == ('cycleTimer', "'PT1S'")
+    reject_models(mapper, directory, [
+        (model.replace('R1/PT1S', 'R2/PT1S'), 'one literal ISO 8601 cycle'),
+        (model.replace('R1/PT1S', 'PT1S'), 'one literal ISO 8601 cycle'),
+        (model.replace('R1/PT1S', 'R1/PT'), 'ISO 8601 day/time duration'),
+        (model.replace('</bpmn:timeCycle>', '</bpmn:timeCycle><bpmn:timeDuration>PT1S</bpmn:timeDuration>'),
+         'exactly one duration, absolute date, or single cycle timer'),
+    ])
+    artifact = directory / 'intake.bpel'
+    artifact.write_bytes(mapped)
+    print('PASS: a single-cycle BPMN timer emits the first BPEL wait duration with explicit refusal diagnostics')
     return source, artifact
 
 
@@ -823,7 +858,7 @@ def check_event_pick(mapper, fixture, work, existing_bindings):
         (timer_only, 'Expected one Message Catch and one Timer Catch'),
         (model.replace('<bpmn:timerEventDefinition><bpmn:timeDuration>PT4S</bpmn:timeDuration></bpmn:timerEventDefinition>',
                        '<bpmn:timerEventDefinition><bpmn:timeCycle>R/PT4S</bpmn:timeCycle></bpmn:timerEventDefinition>'),
-         'Unsupported content in timerEventDefinition'),
+         'one literal ISO 8601 cycle'),
         (model.replace('sourceRef="catchNotice" targetRef="complete"', 'sourceRef="catchNotice" targetRef="mergeNotice"')
               .replace('sourceRef="mergeNotice" targetRef="observeOriginal"', 'sourceRef="mergeNotice" targetRef="complete"')
               .replace('sourceRef="complete" targetRef="mergeNotice"', 'sourceRef="complete" targetRef="observeOriginal"'),
@@ -1301,7 +1336,7 @@ def verify_ode(archive, catalina, fixture, artifact, work, cases, final_delay=0,
                 instance = activity_events[starts[-1]][2]
                 ends = [(index, name) for index, (event, name, owner) in enumerate(activity_events)
                         if event == 'ActivityExecEndEvent' and owner == instance and name in
-                        ('west', 'central', 'east', 'durationTimer', 'deadlineTimer', 'enrich')]
+                        ('west', 'central', 'east', 'durationTimer', 'deadlineTimer', 'cycleTimer', 'enrich')]
                 assert sorted(name for _, name in ends) == sorted(branches), activity_events
                 assert all(index < starts[-1] for index, _ in ends), activity_events
                 if work.name == 'exclusive-routing':
@@ -1310,7 +1345,9 @@ def verify_ode(archive, catalina, fixture, artifact, work, cases, final_delay=0,
                     assert len(ends) == 1 and ends[0][1] == branches[0], activity_events
                     assert ends[0][0] < starts[-1], activity_events
                 if final_delay:
-                    assert [name for _, name in ends][-2:] == ['durationTimer', 'deadlineTimer'], activity_events
+                    timer_names = {'durationTimer', 'deadlineTimer', 'cycleTimer'}
+                    expected_timers = [name for name in branches if name in timer_names]
+                    assert [name for _, name in ends if name in timer_names] == expected_timers, activity_events
                 assert traffic.empty()
             print(f'PASS: Apache ODE completed {len(cases)} {work.name} case(s) with exact SOAP payloads and activity traces')
         except Exception:
@@ -1348,6 +1385,7 @@ def main():
         exclusive_source, exclusive_output = check_exclusive(args.mapper, args.fixture, work)
         standard_loop_source, standard_loop_output, post_loop_source, post_loop_output = check_standard_loop(args.mapper, args.fixture, work)
         timer_source, timer_output = check_timers(args.mapper, args.fixture, work)
+        cycle_source, cycle_output = check_timecycle(args.mapper, args.fixture, work)
         service_source, service_output = check_service(args.mapper, args.fixture, work)
         message_end_source, message_end_output = check_message_end(args.mapper, args.fixture, work)
         throw_source, throw_output = check_intermediate_message_throw(args.mapper, args.fixture, work)
@@ -1365,6 +1403,7 @@ def main():
             validate_schema(standard_loop_source, args.bpmn_schema)
             validate_schema(post_loop_source, args.bpmn_schema)
             validate_schema(timer_source, args.bpmn_schema)
+            validate_schema(cycle_source, args.bpmn_schema)
             validate_schema(service_source, args.bpmn_schema)
             validate_schema(message_end_source, args.bpmn_schema)
             validate_schema(throw_source, args.bpmn_schema)
@@ -1384,6 +1423,7 @@ def main():
             validate_schema(standard_loop_output, local)
             validate_schema(post_loop_output, local)
             validate_schema(timer_output, local)
+            validate_schema(cycle_output, local)
             validate_schema(service_output, local)
             validate_schema(message_end_output, local)
             validate_schema(throw_output, local)
@@ -1426,6 +1466,9 @@ def main():
             ])
             verify_ode(args.ode, args.catalina_home, args.fixture, timer_output, work / 'one-shot-timers', [
                 (SAMPLE, ['sendWest', 'sendEast', 'finish'], ['west', 'east', 'durationTimer', 'deadlineTimer']),
+            ], final_delay=0.95)
+            verify_ode(args.ode, args.catalina_home, args.fixture, cycle_output, work / 'single-cycle-timer', [
+                (SAMPLE, ['sendWest', 'sendEast', 'finish'], ['west', 'east', 'cycleTimer']),
             ], final_delay=0.95)
             verify_ode(args.ode, args.catalina_home, args.fixture, service_output, work / 'request-response', [
                 (SAMPLE, ['sendWest', 'sendEast', 'enrich', 'finish'], ['west', 'east', 'enrich']),
