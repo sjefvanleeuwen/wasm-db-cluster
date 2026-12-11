@@ -779,10 +779,10 @@ static Model compile(const Dataset& data){
  std::set<std::string> shape_ids,qualifiers,logical_operands;
  for(const auto& term:data){
   if(term.predicate==iri(shacl,"qualifiedValueShape")&&!term.literal)qualifiers.insert(term.object);
-  if(term.predicate==iri(shacl,"or")){
-   require(!term.literal,"SHACL sh:or must point to an RDF list");
+  if(term.predicate==iri(shacl,"or")||term.predicate==iri(shacl,"xone")){
+   require(!term.literal,"SHACL logical alternative must point to an RDF list");
    for(const auto* item:graph.literal_list(term.object,term.graph)){
-    require(!item->literal,"SHACL sh:or list members must be shape resources");
+    require(!item->literal,"SHACL logical alternative list members must be shape resources");
     logical_operands.insert(term_id(item->object,true));
    }
   }
@@ -812,6 +812,8 @@ static Model compile(const Dataset& data){
           "SHACL severity on NodeShape is unsupported; declare it on PropertyShape");
   require(graph.values(term,iri(shacl,"or")).empty(),
           "SHACL sh:or is supported only on a relationship PropertyShape");
+  require(graph.values(term,iri(shacl,"xone")).empty(),
+          "SHACL sh:xone is supported only on a relationship PropertyShape");
   auto fields=graph.values(term,iri(shacl,"property"));
   require(!fields.empty(),"SHACL node shape needs a property shape");
   for(const auto* field:fields){
@@ -819,11 +821,13 @@ static Model compile(const Dataset& data){
    const auto& property_shape=field->object;
    (void)graph.declaration(property_shape,iri(shacl,"PropertyShape"));
    const auto* disjunction=shape_parameter(graph,property_shape,iri(shacl,"or"),field->graph);
+   const auto* exclusive_disjunction=shape_parameter(graph,property_shape,iri(shacl,"xone"),field->graph);
    const auto* path=graph.one(property_shape,iri(shacl,"path"),true);
    require(path->graph==field->graph&&!path->literal,"SHACL path must be a named property in the shape graph");
    const bool numeric_property=properties.count(path->object)!=0;
    if(numeric_property){
     require(!disjunction,"SHACL sh:or is supported only on a relationship PropertyShape");
+    require(!exclusive_disjunction,"SHACL sh:xone is supported only on a relationship PropertyShape");
     require(target_class&&property_classes.at(properties.at(path->object))==focus_class,
             "SHACL datatype property requires a matching sh:targetClass");
    }else{
@@ -1009,6 +1013,35 @@ static Model compile(const Dataset& data){
      }
      shape["orClasses"]=std::move(alternatives);
     }
+    if(exclusive_disjunction){
+     require(!exclusive_disjunction->literal&&exclusive_disjunction->graph==field->graph,
+             "SHACL sh:xone must point to a list in the property shape graph");
+     std::vector<std::string> operands;
+     for(const auto* item:graph.literal_list(exclusive_disjunction->object,field->graph)){
+      require(!item->literal,"SHACL sh:xone list members must be shape resources");
+      operands.push_back(term_id(item->object,true));
+     }
+     require(operands.size()>=2&&operands.size()<=8,
+             "SHACL relationship sh:xone requires 2 through 8 class alternatives");
+     J alternatives=J::array();std::set<std::string> unique;
+     for(const auto& operand:operands){
+      for(const auto& statement:data)if(statement.subject==operand)
+       require(statement.graph==field->graph&&(statement.predicate==iri(rdf,"type")||statement.predicate==iri(shacl,"class")),
+               "SHACL sh:xone alternatives support only one named sh:class");
+      const auto kinds=graph.values(operand,iri(rdf,"type"));
+      require(kinds.empty()||(kinds.size()==1&&kinds.front()->graph==field->graph&&
+              !kinds.front()->literal&&kinds.front()->object==iri(shacl,"NodeShape")),
+              "SHACL sh:xone alternative must be a same-graph NodeShape");
+      const auto classes_for_operand=graph.values(operand,iri(shacl,"class"));
+      require(classes_for_operand.size()==1&&classes_for_operand.front()->graph==field->graph&&
+              !classes_for_operand.front()->literal&&classes.count(classes_for_operand.front()->object),
+              "SHACL sh:xone alternative requires exactly one named catalog class");
+      const auto class_id=classes.at(classes_for_operand.front()->object);
+      require(unique.emplace(class_id).second,"SHACL sh:xone class alternatives must be distinct");
+      alternatives.push_back(class_id);
+     }
+     shape["xoneClasses"]=std::move(alternatives);
+    }
     if(const auto* values=shape_parameter(graph,property_shape,iri(shacl,"in"),field->graph)){
      require(!values->literal,"SHACL sh:in must point to an RDF list");
      auto allowed=graph.iri_list(values->object,field->graph);
@@ -1075,7 +1108,7 @@ static Model compile(const Dataset& data){
     require(shape.value("qualifiedMinCount",0)<=shape.value("qualifiedMaxCount",64),
             "Invalid SHACL qualified count bounds");
    }
-   require((shape.contains("valueClass")||shape.contains("orClasses")||shape.contains("minCount")||shape.contains("maxCount")||
+   require((shape.contains("valueClass")||shape.contains("orClasses")||shape.contains("xoneClasses")||shape.contains("minCount")||shape.contains("maxCount")||
             shape.contains("qualifiedClass")||shape.contains("hasValue")||shape.contains("disjoint")||
             shape.contains("equals")||
             shape.contains("allowedValues")||shape.contains("equalsProperty")||shape.contains("lessThanProperty")||
