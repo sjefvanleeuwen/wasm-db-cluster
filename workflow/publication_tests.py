@@ -1228,7 +1228,8 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         'revision': loop_second['revision']})
     assert recovered_explanation['recorded']['activityOccurrenceId'] == 'A/risk-order-loop:5'
 
-    print('PASS: immutable BPMN publication, bound decision occurrence identity, same-key retry after leader loss, and receipt recovery')
+    print('PASS: large immutable BPMN publication, exact source and graph, minority retry and snapshot recovery')
+    print('PASS: bound decision occurrence identity, same-key retry after leader loss, and receipt recovery')
 
 
 if __name__ == '__main__':
