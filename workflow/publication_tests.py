@@ -1216,9 +1216,23 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     decision_leader = leader()
     assert decision_leader is not None
     stop(decision_leader)
-    replacement = until(leader)
+
+    def synchronized_replacement():
+        elected = leader()
+        if elected is None:
+            return None
+        status = call(elected, 'status')
+        if status['role'] != 2 or status['last'] != status['commit'] or status['applied'] != status['commit']:
+            return None
+        return elected
+
+    replacement = until(synchronized_replacement, 30)
     assert replacement != decision_leader
-    recovered_receipt = request(loop_second_command)
+    try:
+        recovered_receipt = request(loop_second_command)
+    except AssertionError as error:
+        survivors = {index: call(index, 'status') for index in range(3) if index != decision_leader}
+        raise AssertionError(f'bound decision retry after leader loss timed out; statuses={survivors}') from error
     assert recovered_receipt == loop_second
     recovered_state = request({'op': 'workflowState', 'tenant': 'A',
                                'instance': loop_scope['instance']})['state']
