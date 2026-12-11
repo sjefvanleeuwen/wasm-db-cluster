@@ -29,6 +29,8 @@ const scenarios = [
     actions: [1, 2, 3].map((iterationResult) => ({ node: 'review', output: { iterationResult } })) },
   { name: 'standard loop repeats an embedded subprocess three times in order', model: 'standard-loop-subprocess',
     actions: [1, 2, 3].map(() => ({ node: 'review' })) },
+  { name: 'sequential multi-instance subprocess starts one nested work item at a time', model: 'multi-instance-subprocess',
+    actions: [1, 2, 3].map((decision) => ({ node: 'review', output: { decision } })) },
   ...[['approve', 'check'], ['check', 'approve']].map((order) => ({
     name: `parallel ${order.join(' then ')}`,
     model: 'parallel',
@@ -109,8 +111,9 @@ function variableArguments(values = {}) {
 
 async function* native(scenario) {
   const { model, inputs, actions } = scenario;
+  const nativeModel = model === 'multi-instance-subprocess' ? 'multi-instance-sequential-subprocess' : model;
   const [command, ...prefix] = executable;
-  const path = `${nativeFixtures.replace(/[\\/]$/, '')}/${model}.bpmn`;
+  const path = `${nativeFixtures.replace(/[\\/]$/, '')}/${nativeModel}.bpmn`;
   const child = spawn(command, [...prefix, path, 'reference-v1', ...variableArguments(inputs)], {
     stdio: ['pipe', 'pipe', 'pipe'],
     signal: AbortSignal.timeout(15000),
@@ -153,9 +156,9 @@ async function* native(scenario) {
 async function* reference({ model, inputs, actions }) {
   const referenceModel = model === 'standard-loop' ? 'standard-loop-unrolled'
     : model === 'multi-instance-sequential' ? 'multi-instance-sequential-unrolled'
-    : model === 'standard-loop-subprocess' ? 'standard-loop-subprocess-unrolled' : model;
+    : (model === 'standard-loop-subprocess' || model === 'multi-instance-subprocess') ? 'standard-loop-subprocess-unrolled' : model;
   const source = await readFile(join(fixtures, `${referenceModel}.bpmn`), 'utf8');
-  const engine = new Engine(['timer', 'boundary', 'boundary-receive', 'subprocess', 'terminate-process', 'standard-loop-subprocess'].includes(model)
+  const engine = new Engine(['timer', 'boundary', 'boundary-receive', 'subprocess', 'terminate-process', 'standard-loop-subprocess', 'multi-instance-subprocess'].includes(model)
     ? { source } : { source, expressions });
   const listener = new EventEmitter();
   const events = [];
@@ -182,7 +185,7 @@ async function* reference({ model, inputs, actions }) {
   const referenceId = (id) => {
     if (model === 'standard-loop' && /^review/.test(id)) return 'review';
     if (model === 'multi-instance-sequential' && /^review/.test(id)) return 'review';
-    if (model === 'standard-loop-subprocess') {
+    if (model === 'standard-loop-subprocess' || model === 'multi-instance-subprocess') {
       if (/^reviewCycle[123]$/.test(id)) return 'reviewCycle';
       if (/^review[123]$/.test(id)) return 'review';
       if (/^cycleStart[123]$/.test(id)) return 'cycleStart';
@@ -195,7 +198,7 @@ async function* reference({ model, inputs, actions }) {
   const snapshot = () => ({
     events: events.splice(0).filter(([type, id]) => {
       if (model === 'multi-instance-sequential' && type === 'flow.take' && /^betweenInstances/.test(id)) return false;
-      if (model === 'standard-loop-subprocess' && type === 'flow.take' && /^betweenCycles/.test(id)) return false;
+      if ((model === 'standard-loop-subprocess' || model === 'multi-instance-subprocess') && type === 'flow.take' && /^betweenCycles/.test(id)) return false;
       return true;
     }).map(([type, id]) => [type, referenceId(id)]).sort(),
     work: postponed().filter(({ id }) => waits.has(id)).map(({ id, content }) => ({
@@ -214,12 +217,13 @@ async function* reference({ model, inputs, actions }) {
         ? (standardLoopIteration++ === 0 ? 'reviewFirst' : 'reviewSecond')
          : model === 'multi-instance-sequential'
           ? ['reviewFirst', 'reviewSecond', 'reviewThird'][sequentialMultiInstanceIteration++]
-          : model === 'standard-loop-subprocess'
+          : (model === 'standard-loop-subprocess' || model === 'multi-instance-subprocess')
             ? ['review1', 'review2', 'review3'][subprocessLoopIteration++]
             : action.node;
       const pending = postponed().find(({ id }) => id === referenceNode);
       assert(pending, `no reference pending work for ${referenceNode}`);
-      const dataOutputs = Object.entries(action.output ?? {}).map(([id, value]) => ({ id, value }));
+      const dataOutputs = model === 'multi-instance-subprocess' ? []
+        : Object.entries(action.output ?? {}).map(([id, value]) => ({ id, value }));
       if (model === 'timer') {
         const [timer] = engine.environment.timers.executing;
         assert(timer && Math.abs(timer.delay - 5250) < 250, 'reference schedules the fixture duration');

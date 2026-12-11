@@ -291,6 +291,79 @@ void sequential_multi_instance(const std::filesystem::path& fixture) {
  invalid_source.replace(literal,std::string(">3</bpmn:loopCardinality>").size(),">many</bpmn:loopCardinality>");
  rejects([&] { Program::compile(invalid_source,"expression-mi-unsupported"); });
 }
+void sequential_subprocess_multi_instance(const std::filesystem::path& fixture) {
+ const auto program=Program::load(fixture,"sequential-subprocess-mi-v1");
+ auto execution=Execution(program);
+ auto step=execution.start();
+ check(step.status==Status::waiting && step.work.size()==1 && step.work[0].element=="review",
+       "sequential Sub-Process multi-instance starts its first nested task");
+ auto loop_activation=[&](const ExecutionStep& current) {
+  const auto found=std::find_if(current.trace.rbegin(),current.trace.rend(),[](const TraceEvent& e) {
+   return e.type=="activity.start" && e.element=="reviewCycle";
+  });
+  return found==current.trace.rend()?std::uint64_t{0}:found->activation;
+ };
+ auto count=[&](const ExecutionStep& current,const std::string& type,const std::string& element) {
+  return std::count_if(current.trace.begin(),current.trace.end(),[&](const TraceEvent& e) {
+   return e.type==type && e.element==element;
+  });
+ };
+ std::size_t starts=count(step,"activity.start","reviewCycle");
+ std::size_t ends=0;
+ const auto first_loop=loop_activation(step);
+ check(first_loop!=0 && execution.checkpoint().work.at(first_loop).loop_counter==1,
+       "checkpoint records the first Sub-Process instance number");
+ auto restored=Execution::restore(program,checkpoint_json::decode(checkpoint_json::encode(execution.checkpoint())));
+ auto previous=step.work[0].activation;
+ step=restored.complete(previous,{{"decision",1.0}},100);
+ check(step.status==Status::waiting && step.work.size()==1 && step.work[0].element=="review" &&
+       step.work[0].activation!=previous && step.data.at("resultObject")==Scalar(1.0) &&
+       count(step,"activity.end","reviewCycle")==1,
+       "first Sub-Process instance commits its output before the next scope starts");
+ starts+=count(step,"activity.start","reviewCycle");
+ ends+=count(step,"activity.end","reviewCycle");
+ const auto second_loop=loop_activation(step);
+ check(second_loop!=first_loop && restored.checkpoint().scopes.count(second_loop)==1 &&
+       restored.checkpoint().work.at(second_loop).loop_counter==2 &&
+       restored.checkpoint().scopes.count(first_loop)==0,
+       "second Sub-Process activation has a fresh scope and checkpointed counter");
+ restored=Execution::restore(program,restored.checkpoint());
+ previous=step.work[0].activation;
+ step=restored.complete(previous,{{"decision",2.0}},200);
+ check(step.status==Status::waiting && step.work.size()==1 && step.work[0].activation!=previous &&
+       step.data.at("resultObject")==Scalar(2.0) &&
+       restored.checkpoint().work.at(loop_activation(step)).loop_counter==3,
+       "second sequential instance commits and checkpoints the third");
+ starts+=count(step,"activity.start","reviewCycle");
+ ends+=count(step,"activity.end","reviewCycle");
+ previous=step.work[0].activation;
+ step=restored.complete(previous,{{"decision",3.0}},300);
+ check(step.status==Status::completed && step.work.empty() &&
+       step.data.at("resultObject")==Scalar(3.0) && count(step,"activity.end","reviewCycle")==1 &&
+       event(step,"flow.take","complete"),
+       "last instance commits its output and releases the parent flow");
+ ends+=count(step,"activity.end","reviewCycle");
+ check(starts==3 && ends==3,"each sequential Sub-Process instance has one activity lifecycle");
+
+ auto zero_source=program.source();
+ const auto cardinality=zero_source.find(">3</bpmn:loopCardinality>");
+ check(cardinality!=std::string::npos,"fixture contains its literal cardinality");
+ zero_source.replace(cardinality,std::string(">3</bpmn:loopCardinality>").size(),">0</bpmn:loopCardinality>");
+ auto zero=Execution(Program::compile(zero_source,"subprocess-mi-zero")).start();
+ check(zero.status==Status::completed && zero.work.empty() &&
+       event(zero,"activity.loop.skip","reviewCycle") && event(zero,"flow.take","complete"),
+       "zero sequential Sub-Process instances skip the activity");
+
+ auto parallel_source=program.source();
+ const auto sequential=parallel_source.find("isSequential=\"true\"");
+ parallel_source.replace(sequential,std::string("isSequential=\"true\"").size(),"isSequential=\"false\"");
+ rejects([&] { Program::compile(parallel_source,"subprocess-parallel-mi-unsupported"); });
+ auto expression_source=program.source();
+ const auto literal=expression_source.find(">3</bpmn:loopCardinality>");
+ expression_source.replace(literal,std::string(">3</bpmn:loopCardinality>").size(),"$count");
+ rejects([&] { Program::compile(expression_source,"subprocess-expression-mi-unsupported"); });
+}
+
 void parallel(const std::filesystem::path& fixture) {
  for (const auto first : {0,1}) {
   auto process = Execution::load(fixture,"v1");
@@ -959,6 +1032,7 @@ int main(int argc, char** argv) {
   standard_loop(fixtures/"standard-loop.bpmn");
   standard_loop_subprocess(fixtures/"standard-loop-subprocess.bpmn");
   sequential_multi_instance(fixtures/"multi-instance-sequential.bpmn");
+  sequential_subprocess_multi_instance(fixtures/"multi-instance-sequential-subprocess.bpmn");
   parallel(fixtures/"parallel.bpmn");
   inclusive(fixtures/"inclusive.bpmn");
   event_based(fixtures/"event-based.bpmn");
