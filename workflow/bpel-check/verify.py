@@ -903,7 +903,28 @@ def check_event_pick(mapper, fixture, work, existing_bindings):
     first_catch = timer_only.index(marker)
     last_catch = timer_only.index('</bpmn:intermediateCatchEvent>', first_catch) + len('</bpmn:intermediateCatchEvent>')
     timer_only = timer_only[:first_catch] + timer.replace('id="noticeDeadline"', 'id="catchNotice"') + timer_only[last_catch:]
+    one_branch = model
+    for fragment in (
+        '    <bpmn:sequenceFlow id="waitAlarm" sourceRef="waitForNotice" targetRef="noticeDeadline"/>\n',
+        '    <bpmn:sequenceFlow id="waitAlarmLater" sourceRef="waitForNotice" targetRef="noticeDeadlineLater"/>\n',
+        '    <bpmn:sequenceFlow id="deadlineExpired" sourceRef="noticeDeadline" targetRef="expired"/>\n',
+        '    <bpmn:sequenceFlow id="deadlineLaterExpired" sourceRef="noticeDeadlineLater" targetRef="expiredLater"/>\n',
+        '    <bpmn:sequenceFlow id="expireMerge" sourceRef="expired" targetRef="mergeNotice"/>\n',
+        '    <bpmn:sequenceFlow id="expireLaterMerge" sourceRef="expiredLater" targetRef="mergeNotice"/>\n',
+        '    <bpmn:sequenceFlow id="finishObservation" sourceRef="mergeNotice" targetRef="observeOriginal"/>\n',
+        '    <bpmn:exclusiveGateway id="mergeNotice" gatewayDirection="Converging"/>\n',
+        '    <bpmn:task id="expired"/>',
+        '    <bpmn:task id="expiredLater"/>',
+        timer,
+        later_timer,
+    ):
+        if one_branch.count(fragment) != 1:
+            raise AssertionError(f'Expected one event-pick fixture fragment: {fragment}')
+        one_branch = one_branch.replace(fragment, '', 1)
+    one_branch = one_branch.replace('sourceRef="complete" targetRef="mergeNotice"',
+                                    'sourceRef="complete" targetRef="observeOriginal"')
     reject_models(mapper, directory, [
+        (one_branch, 'at least two branches'),
         (model.replace('id="waitForNotice"', 'id="waitForNotice" instantiate="true"'),
          'non-instantiating exclusive event split'),
         (model.replace('id="waitForNotice"', 'id="waitForNotice" eventGatewayType="Parallel"'),
