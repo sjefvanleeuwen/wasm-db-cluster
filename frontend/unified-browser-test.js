@@ -892,6 +892,57 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    if(typedLessRejected.outcome!=='rejected: ontology graph constraint'||
       client(c,{op:'query',at:25,plan:{op:'scan',table:typedLessTable,key:'typed-less-rejected'}}).rows.length)
     throw Error('Chromium numeric sh:lessThan atomic rejection failed');
+   const typedLeModel=iri('typed-le-model'),typedLeShapes=iri('typed-le-shapes');
+   const typedLeTerms=[
+    [iri('typed-le-invoice'),type,'<'+owl+'Class>',typedLeModel],
+    [iri('typed-le-start'),type,'<'+owl+'DatatypeProperty>',typedLeModel],
+    [iri('typed-le-start'),'<'+rdfs+'domain>',iri('typed-le-invoice'),typedLeModel],
+    [iri('typed-le-start'),'<'+rdfs+'range>','<'+xs+'integer>',typedLeModel],
+    [iri('typed-le-end'),type,'<'+owl+'DatatypeProperty>',typedLeModel],
+    [iri('typed-le-end'),'<'+rdfs+'domain>',iri('typed-le-invoice'),typedLeModel],
+    [iri('typed-le-end'),'<'+rdfs+'range>','<'+xs+'integer>',typedLeModel],
+    [iri('typed-le-shape'),type,'<'+sh+'NodeShape>',typedLeShapes],
+    [iri('typed-le-shape'),'<'+sh+'targetClass>',iri('typed-le-invoice'),typedLeShapes],
+    [iri('typed-le-shape'),'<'+sh+'property>','_:typed-le-property',typedLeShapes],
+    ['_:typed-le-property','<'+sh+'path>',iri('typed-le-start'),typedLeShapes],
+    ['_:typed-le-property','<'+sh+'lessThanOrEquals>',iri('typed-le-end'),typedLeShapes]
+   ].map(line=>line.join(' ')+' .').join('\n');
+   const typedLeScope={tenant:'A',catalog:'browser-typed-less-equal',version:'v1'};
+   const typedLePreview=stageTypedShape('typed-le','browser-typed-less-equal',typedLeTerms);
+   if(!typedLePreview.supported||
+      typedLePreview.shapes.find(shape=>shape.property==='typed-le-start')?.lessThanOrEqualsProperty!=='typed-le-end')
+    throw Error('Chromium SHACL numeric sh:lessThanOrEquals compile response: '+JSON.stringify(typedLePreview));
+   const typedLeDraft={tenant:'A',draft:'typed-le'};
+   for(const op of ['ontologyValidate','ontologyReview','ontologyPublish'])write(op,typedLeDraft);
+   const typedLeSchemaDraft={tenant:'A',draft:'typed-le-schema'};
+   write('ontologySchemaDraft',{...typedLeScope,...typedLeSchemaDraft,parts:0});
+   const typedLePlan=client(c,{op:'ontologySchemaPreview',...typedLeSchemaDraft});
+   const typedLeAdoption=write('ontologySchemaApply',{...typedLeSchemaDraft,base:typedLePlan.base});
+   const typedLeClass=typedLePlan.classes['typed-le-invoice'];
+   const typedLeTable=typedLeClass.relation;
+   const typedLeFields=Object.fromEntries(typedLeClass.properties.map(property=>[property.id,property.field]));
+   const typedLeScalar=value=>({'$raftdb.scalar/v1':{type:'bigint',value}});
+   const typedLeSeed=write('secWrite',{changes:[{op:'set',table:typedLeTable,key:'typed-le-snapshot-equal',
+    from:0,to:10,value:{tenant:'A',[typedLeFields['typed-le-start']]:typedLeScalar('9007199254740993'),
+     [typedLeFields['typed-le-end']]:typedLeScalar('9007199254740993')}}]});
+   const typedLeReport=(revision,at=5)=>client(c,{op:'ontologyValidateSnapshot',...typedLeScope,
+    revision,at,facts:'asserted'});
+   if(!typedLeReport(typedLeSeed.revision).conforms)
+    throw Error('Chromium sh:lessThanOrEquals must accept equal wide-integer snapshot values');
+   const typedLeGraph={...typedLeScope,schemaRevision:typedLeAdoption.schemaRevision,
+    dataRevision:typedLeSeed.revision,from:10,to:20};
+   const typedLeGood=write('ontologyGraphWrite',{...typedLeGraph,edits:[
+    ['create','typed-le-invoice','typed-le-equal-write',{
+     'typed-le-start':typedLeScalar('9007199254740993'),'typed-le-end':typedLeScalar('9007199254740993')}]
+   ]});
+   if(!typedLeReport(typedLeGood.revision,15).conforms)
+    throw Error('Chromium sh:lessThanOrEquals graph write must accept equality');
+   const typedLeRejected=write('ontologyGraphWrite',{...typedLeGraph,dataRevision:typedLeGood.revision,
+    from:20,to:30,edits:[['create','typed-le-invoice','typed-le-greater-write',{
+     'typed-le-start':typedLeScalar('9007199254740994'),'typed-le-end':typedLeScalar('9007199254740993')}]]},409);
+   if(typedLeRejected.outcome!=='rejected: ontology graph constraint'||
+      client(c,{op:'query',at:25,plan:{op:'scan',table:typedLeTable,key:'typed-le-greater-write'}}).rows.length)
+    throw Error('Chromium sh:lessThanOrEquals must atomically reject a greater wide integer');
    const equalsModel=iri('equals-model'),equalsShapes=iri('equals-shapes');
    const equalsTerms=[
     [iri('equals-order'),type,'<'+owl+'Class>',equalsModel],
