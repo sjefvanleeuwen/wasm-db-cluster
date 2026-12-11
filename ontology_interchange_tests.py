@@ -1407,10 +1407,10 @@ def verify_datatype_in(request, write, draft, publish):
                           legacy_fields["sequence"]: {"$raftdb.scalar/v1": {"type": "bigint", "value": sequence}}}}
 
     for legacy_change in (
-        legacy_row("in-valid", "approved", "0.10", "4"),
+        legacy_row("in-valid", "approved", "0.10", "9007199254740993"),
         legacy_row("in-invalid-string", "blocked", "0.10", "4"),
         legacy_row("in-invalid-decimal-lexical", "approved", "0.100", "4"),
-        legacy_row("in-invalid-integer-value", "approved", "0.10", "5"),
+        legacy_row("in-invalid-integer-value", "approved", "0.10", "9007199254740994"),
     ):
         write("secWrite", changes=[legacy_change])
 
@@ -1498,8 +1498,8 @@ def verify_datatype_in(request, write, draft, publish):
     assert issues["score"]["value"] == scalar("decimal", "0.100")
     assert issues["score"]["in"][0] == scalar("decimal", "0.10")
     assert issues["sequence"]["component"] == SH + "InConstraintComponent"
-    assert issues["sequence"]["value"] == scalar("bigint", "5")
-    assert issues["sequence"]["in"][0] == scalar("bigint", "4")
+    assert issues["sequence"]["value"] == scalar("bigint", "9007199254740994")
+    assert issues["sequence"]["in"] == [scalar("bigint", "4"), scalar("bigint", "9007199254740993")]
     assert report(recorded, 10)["conforms"]
 
     graph = {"tenant": "A", "catalog": catalog, "version": "v1",
@@ -1507,7 +1507,7 @@ def verify_datatype_in(request, write, draft, publish):
              "from": 10, "to": 20}
     valid = write("ontologyGraphWrite", **graph, edits=[
         ["create", "order", "in-graph-valid", {
-            "label": "approved", "score": scalar("decimal", "0.10"), "sequence": scalar("bigint", "4")
+            "label": "approved", "score": scalar("decimal", "0.10"), "sequence": scalar("bigint", "9007199254740993")
         }]
     ])["revision"]
     assert report(valid, 15)["conforms"] and not report(valid, 5)["conforms"]
@@ -1526,7 +1526,7 @@ def verify_datatype_in(request, write, draft, publish):
 
     for key, field, kind, value in (
         ("in-invalid-decimal-write", "score", "decimal", "0.30"),
-        ("in-invalid-integer-write", "sequence", "bigint", "5"),
+        ("in-invalid-integer-write", "sequence", "bigint", "9007199254740994"),
     ):
         rejected_typed = write("ontologyGraphWrite", 409,
             **{**graph, "dataRevision": valid, "from": 30, "to": 40},
