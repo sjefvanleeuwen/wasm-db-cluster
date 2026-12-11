@@ -64,10 +64,10 @@ def verify_gateway(native_port, ca_file, token, ontology_scope, workflow_scope, 
             for key in ('tenant', 'catalog', 'version')}}, token)
         assert status == 200 and ontology['publicationRevision'] > 0, (status, ontology)
         if expected_definition is not None:
-status, operations = request({'op': 'workflowOperations',
-                                         'tenant': ontology_scope['tenant'],
-                                         'catalog': ontology_scope['catalog'],
-                                         'ontologyVersion': ontology_scope['version']}, token)
+            status, operations = request({'op': 'workflowOperations',
+                                          'tenant': ontology_scope['tenant'],
+                                          'catalog': ontology_scope['catalog'],
+                                          'ontologyVersion': ontology_scope['version']}, token)
             assert status == 200 and operations['operations'], (status, operations)
             assert operations['revision'] == operations['checkpointRevision']
             assert all('publisher' not in row for row in operations['operations'])
