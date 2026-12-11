@@ -239,18 +239,33 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
 
     def engine_checkpoint(engine, sequence, checkpoint_time, *,
                           dependencies_complete=True, definitions_complete=True, cases_complete=True,
-                          details=None, catalog='impact-procurement', key=None, expected_status=200):
+                          details=None, catalog='impact-procurement', key=None, expected_status=200,
+                          part_order=None, omit_part=None, duplicate_part=False):
         details = details if details is not None else {'dependencies': [], 'definitions': [], 'cases': []}
-        digest = hashlib.sha256(json.dumps(details, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
-        return request({'op': 'workflowEngineCheckpoint', 'tenant': 'A', 'engine': engine,
+        encoded = json.dumps(details, sort_keys=True, separators=(',', ':'))
+        assert len(encoded.encode()) <= 96 * 128
+        digest = hashlib.sha256(encoded.encode()).hexdigest()
+        chunks = [encoded[i:i+96] for i in range(0, len(encoded), 96)]
+        order = part_order if part_order is not None else list(range(len(chunks)))
+        for index in order:
+            if index == omit_part:
+                continue
+            part = {'op': 'workflowEngineDetailPart', 'tenant': 'A', 'engine': engine,
+                    'catalog': catalog, 'sequence': sequence, 'partIndex': index,
+                    'partCount': len(chunks), 'detailDigest': digest, 'partData': chunks[index],
+                    'ik': f'wfdetail-{sequence}-{index}'}
+            request(part, 200, actor=engine_feed)
+            if duplicate_part and index == order[0]:
+                request(part, 200, actor=engine_feed)
+        return request({'op': 'workflowEngineCheckpointFinalize', 'tenant': 'A', 'engine': engine,
                         'catalog': catalog, 'sequence': sequence, 'checkpointTime': checkpoint_time,
                         'sourceRevision': f'{engine}-revision-{sequence}',
                         'dependenciesComplete': dependencies_complete,
                         'definitionsComplete': definitions_complete, 'casesComplete': cases_complete,
                         'dependencyCount': len(details['dependencies']),
                         'definitionCount': len(details['definitions']),
-                        'caseCount': len(details['cases']), 'details': details,
-                        'detailDigest': digest, 'ik': key or f'impact-engine-checkpoint-{engine}-{sequence}'},
+                        'caseCount': len(details['cases']), 'detailDigest': digest,
+                        'ik': key or f'impact-engine-checkpoint-{engine}-{sequence}'},
                        expected_status, actor=engine_feed)
 
     absent_registration = register_engine('impact-absent')
