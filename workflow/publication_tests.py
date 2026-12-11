@@ -315,13 +315,18 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
 
     # A bounded read-only migration preview uses its own simple linear definition.
     # This avoids changing the legacy publication fixture used by impact assertions.
+    migration_source_xml = (
+        b'<?xml version="1.0"?><bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL">'
+        b'<bpmn:process id="MigrationFixture" isExecutable="true"/></bpmn:definitions>')
+    migration_source = {'entry': 'migration.bpmn',
+                        'files': {'migration.bpmn': base64.b64encode(migration_source_xml).decode()}}
     migration_steps = ['migration-start', 'migration-review', 'migration-approved']
     migration_graph = {'id': 'MigrationPreview', 'version': 'v1', 'initial': migration_steps[0],
         'steps': {migration_steps[0]: {'submit': migration_steps[1]},
                   migration_steps[1]: {'approve': migration_steps[2]},
                   migration_steps[2]: {}}}
     migration_package = {'format': 'raftdb-bpmn-bundle-v1', 'graph': migration_graph,
-                         'source': manifest['source']}
+                         'source': migration_source}
     candidate(migration_package, 'migration-preview-v1', deploy_status=200)
     renamed_active_step = 'migration-review-v2'
     migration_target = json.loads(json.dumps(migration_package))
@@ -377,7 +382,7 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     # The current graph engine caps each definition at 24 steps and 24
     # outgoing signals per step. Preview accepts the 24-node/512-edge boundary,
     # terminates across cycles, and fails closed at 513 edges.
-    boundary_steps = [f'migration-step-{index}' for index in range(24)]
+    boundary_steps = [f'b{index:02d}' for index in range(24)]
     def edge_graph(version, extra_edge=False):
         graph_steps = {step: {} for step in boundary_steps}
         signals = 'abcdefghijklmnopqrstuvwx'
@@ -402,7 +407,7 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
                 'initial': boundary_steps[0], 'steps': graph_steps}
     boundary_graph = edge_graph('v1')
     boundary_package = {'format': 'raftdb-bpmn-bundle-v1', 'graph': boundary_graph,
-                        'source': manifest['source']}
+                        'source': migration_source}
     candidate(boundary_package, 'migration-boundary-v1', deploy_status=200)
     boundary_v2 = json.loads(json.dumps(boundary_package))
     boundary_v2['graph']['version'] = 'v2'
