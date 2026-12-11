@@ -1311,13 +1311,17 @@ def verify_timer_only_pick(endpoint, management, traffic, log):
     send_fields(endpoint, 'submit', 'Order', inputs)
     wait_until(lambda: instance_states(management) == ['COMPLETED'])
     observed = traffic.get(timeout=15)
-    expected = ('/audit', 'urn:raftdb:bpel:observeOriginal', f'{{{CONTRACT}}}Order', typed_fields(inputs))
-    assert observed[:4] == expected, observed
+    expected = ('/audit', 'urn:raftdb:bpel:observeOriginal', f'{{{CONTRACT}}}Order')
+    assert observed[:3] == expected and observed[3] is None, observed
     assert observed[-1] - submitted_at >= 1.9, observed
     events = activity_trace(log)
     fast = [owner for event, name, owner in events
             if (event, name) == ('ActivityExecStartEvent', 'expiredFast')]
     assert len(fast) == 1, events
+    fast_end = events.index(('ActivityExecEndEvent', 'expiredFast', fast[0]))
+    common = [index for index, (event, name, owner) in enumerate(events)
+              if owner == fast[0] and event == 'ActivityExecStartEvent' and name == 'observeOriginal']
+    assert len(common) == 1 and fast_end < common[0], events
     assert all(not any(event == 'ActivityExecStartEvent' and name == activity and owner == fast[0]
                        for event, name, owner in events)
                for activity in ('expired', 'expiredLater')), events
