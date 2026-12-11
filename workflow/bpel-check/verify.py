@@ -1385,6 +1385,65 @@ def verify_correlated_cases(endpoint, management, traffic, log):
     print('PASS: Apache ODE routed reverse-order follow-ups to all three composite-key instances and preserved both XML documents')
 
 
+def verify_multiple_message_pick(endpoint, management, traffic, log):
+    inputs = {
+        'north': [('account', 'north'), ('orderId', '42'), ('intro', 'North order')],
+        'south': [('account', 'south'), ('orderId', '42'), ('intro', 'South order')],
+    }
+    starts = []
+
+    def started(activity):
+        return [owner for event, name, owner in activity_trace(log)
+                if event == 'ActivityExecStartEvent' and name == activity]
+
+    for account in ('north', 'south'):
+        fields = inputs[account]
+        send_fields(endpoint, 'submit', 'Order', fields)
+        wait_until(lambda: len(started('waitForEither')) == len(starts) + 1)
+        starts.append(started('waitForEither')[-1])
+    assert len(set(starts)) == 2, starts
+    wait_until(lambda: len(instance_states(management)) == 2)
+    assert 'COMPLETED' not in instance_states(management)
+
+    # Deliver the second BPMN message operation to the south case first. The
+    # shared orderId intentionally overlaps, so matching both correlation keys
+    # is required before either onMessage branch may win.
+    deliveries = [
+        ('south', 'withdraw', 'withdraw branch'),
+        ('north', 'followUp', 'follow-up branch'),
+    ]
+    completed = 0
+    for account, operation, label in deliveries:
+        fields = inputs[account]
+        notice = [('customer', account), ('reference', fields[1][1]), ('notes', label)]
+        send_fields(endpoint, operation, 'Notice', notice)
+        actual = {traffic.get(timeout=15)[:4] for _ in range(2)}
+        assert actual == {
+            ('/audit', 'urn:raftdb:bpel:observeOriginal', f'{{{CONTRACT}}}Order', typed_fields(fields)),
+            ('/audit', 'urn:raftdb:bpel:finish', f'{{{CONTRACT}}}Notice', typed_fields(notice)),
+        }, actual
+        completed += 1
+        wait_until(lambda: instance_states(management).count('COMPLETED') == completed)
+        assert traffic.empty()
+
+    events = activity_trace(log)
+    north, south = starts
+    expected_winners = {north: 'complete', south: 'completeWithdraw'}
+    for owner, winner in expected_winners.items():
+        loser = 'completeWithdraw' if winner == 'complete' else 'complete'
+        assert events.count(('ActivityExecStartEvent', winner, owner)) == 1, events
+        assert ('ActivityExecStartEvent', loser, owner) not in events, events
+        assert events.count(('ActivityExecStartEvent', 'observeOriginal', owner)) == 1, events
+    assert instance_states(management) == ['COMPLETED', 'COMPLETED']
+    try:
+        send_fields(endpoint, 'followUp', 'Notice', [('customer', 'north'), ('reference', '42'), ('notes', 'late')])
+    except HTTPError as error:
+        assert error.code in (400, 404, 500), error
+        error.close()
+    assert traffic.empty()
+    print('PASS: Apache ODE selected each correlated Message Catch operation, routed to its own branch and rejoined once')
+
+
 def verify_event_pick(endpoint, management, traffic, log, *, timeout_activity='expired', timeout_floor=3.9):
     def started(activity):
         return [owner for event, name, owner in activity_trace(log)
@@ -1744,6 +1803,8 @@ def main():
         correlated_fixture = args.fixture / 'correlated'
         correlated_output, bindings = check_correlation(args.mapper, correlated_fixture, work)
         receive_source = check_receive_task(args.mapper, correlated_fixture, work, correlated_output, bindings)
+        multiple_message_source, multiple_message_output, multiple_message_bindings = check_multiple_message_pick(
+            args.mapper, correlated_fixture, work)
         event_source, event_output, event_bindings, second_timer_source, second_timer_output, second_timer_bindings, timer_only_source, timer_only_output = check_event_pick(args.mapper, correlated_fixture, work, bindings)
         if args.bpmn_schema:
             validate_schema(args.fixture / 'intake.bpmn', args.bpmn_schema)
@@ -1762,6 +1823,7 @@ def main():
             validate_schema(sole_terminate_source, args.bpmn_schema)
             validate_schema(correlated_fixture / 'intake.bpmn', args.bpmn_schema)
             validate_schema(receive_source, args.bpmn_schema)
+            validate_schema(multiple_message_source, args.bpmn_schema)
             validate_schema(event_source, args.bpmn_schema)
             validate_schema(second_timer_source, args.bpmn_schema)
             validate_schema(timer_only_source, args.bpmn_schema)
@@ -1784,6 +1846,7 @@ def main():
             validate_schema(fault_observer_output, local)
             validate_schema(terminate_output, local)
             validate_schema(correlated_output, local)
+            validate_schema(multiple_message_output, local)
             validate_schema(event_output, local)
             validate_schema(second_timer_output, local)
             validate_schema(timer_only_output, local)
@@ -1792,6 +1855,7 @@ def main():
             assert args.xml_schema
             properties = local_schema(args.varprop_schema, VARPROP_SHA256, args.xml_schema, work)
             validate_varprops(bindings, properties, work)
+            validate_varprops(multiple_message_bindings, properties, work)
             validate_varprops(event_bindings, properties, work)
             validate_varprops(second_timer_bindings, properties, work)
             print('PASS: generated WSDL properties and aliases conform to the OASIS variable-properties schema')
@@ -1838,6 +1902,8 @@ def main():
             ])
             verify_ode(args.ode, args.catalina_home, args.fixture, correlated_output, work / 'correlated-receive', [],
                        bindings=bindings, scenario=verify_correlated_cases)
+            verify_ode(args.ode, args.catalina_home, args.fixture, multiple_message_output, work / 'event-pick-multiple-message', [],
+                       bindings=multiple_message_bindings, scenario=verify_multiple_message_pick)
             verify_ode(args.ode, args.catalina_home, args.fixture, event_output, work / 'event-pick-first-timer', [],
                        bindings=event_bindings, scenario=verify_event_pick)
             verify_ode(args.ode, args.catalina_home, args.fixture, second_timer_output, work / 'event-pick-second-timer', [],
