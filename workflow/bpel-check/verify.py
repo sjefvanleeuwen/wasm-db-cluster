@@ -32,7 +32,7 @@ PROCESS = 'urn:raftdb:bpel:process'
 ERROR_END = 'OrderRejected'
 HELD_TERMINATE_CASE = 'hold this instance'
 SAMPLE = 'north & west <A17>'
-ODE_SHA256 = '176683123da69da750e687fce539dd0b94a8f0f262ccaf07861be2272f123294'
+ODE_SHA256 = 'a8e81c459ba146cd5eba1356c8a64e79e85d1633e6f94d34c04db767544c94ec'
 XSD_SHA256 = 'e28692b17c13bf1532224041b70d92cff13b0c98b3e0b1aa61dbd87dd33a2240'
 VARPROP_SHA256 = 'ef572cc9731cd360e1cec8670a3e0b0be043344c4fee4514c38edfd9f90d3ad3'
 XML_SCHEMA_SHA256 = '61960fb3131e38022caad5360e2f33a3382578ab3c80cd58bd74320ede61b20c'
@@ -1936,9 +1936,12 @@ def verify_ode(archive, catalina, fixture, artifact, work, cases, final_delay=0,
         (base / folder).mkdir()
     ode = base / 'webapps' / 'ode'
     ode.mkdir(parents=True)
-    with ZipFile(archive) as distribution:
-        with ZipFile(io.BytesIO(distribution.read('apache-ode-war-1.3.8/ode.war'))) as runtime:
-            runtime.extractall(ode)
+    with ZipFile(archive) as package:
+        if 'WEB-INF/web.xml' in package.namelist():
+            package.extractall(ode)
+        else:
+            with ZipFile(io.BytesIO(package.read('apache-ode-war-1.3.8/ode.war'))) as runtime:
+                runtime.extractall(ode)
     with (ode / 'WEB-INF' / 'conf' / 'ode-axis2.properties').open('a', encoding='utf-8') as config:
         config.write('\node-axis2.event.listeners=org.apache.ode.bpel.common.evt.DebugBpelEventListener\n'
                      'debugeventlistener.dumpToStdOut=true\n')
