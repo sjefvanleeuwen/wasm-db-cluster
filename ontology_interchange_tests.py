@@ -2041,7 +2041,7 @@ def verify_string_lengths(request, write, draft, publish):
         return request({"op": "ontologyValidateSnapshot", **{**scope, "version": "v2"},
                         "revision": revision, "at": at, "facts": "asserted"})
 
-    below = report(schema_revision, 5)
+    below = report(data_revision, 5)
     assert not below["conforms"] and below["results"][0]["component"] == SH + "MinLengthConstraintComponent"
     assert below["results"][0]["length"] == 1 and below["results"][0]["minLength"] == 2
     valid = write("secWrite", changes=[{"op": "set", "table": table, "key": "order-1", "from": 10,
@@ -2168,12 +2168,12 @@ def verify_string_patterns(request, write, draft, publish):
         return request({"op": "ontologyValidateSnapshot", **{**scope, "version": "v2"},
                         "revision": revision, "at": at, "facts": "asserted"})
 
-    old = report(schema_revision, 5)
+    old = report(data_revision, 5)
     assert not old["conforms"]
     pattern_issues = [issue for issue in old["results"] if issue["component"] == SH + "PatternConstraintComponent"]
     assert len(pattern_issues) == 1 and pattern_issues[0]["property"] == "note"
     assert pattern_issues[0]["pattern"] == "^[A-Z]+-[0-9]+$"
-    assert report(schema_revision, 5)["results"] == old["results"]
+    assert report(data_revision, 5)["results"] == old["results"]
 
     valid = write("secWrite", changes=[{"op": "set", "table": table, "key": "pattern-order-1",
                                         "from": 10, "to": 20,
@@ -2335,6 +2335,7 @@ def logical_or_fixture(include_shapes=True, *, singleton=False, nested=False, da
          SH + "targetClass": [ref(BASE + "order")], SH + "property": [ref("_:or-customer")]},
         {"@id": "_:or-customer", "@type": [SH + "PropertyShape"],
          SH + "path": [ref(BASE + ("code" if datatype else "customer"))],
+         **({SH + "datatype": [ref(XSD + "string")]} if datatype else {}),
          SH + "or": [ref("_:or-list-1")]},
         {"@id": "_:or-list-1", RDF + "first": [ref(operands[0])],
          RDF + "rest": [ref("_:or-list-2" if len(operands) > 1 else RDF + "nil")]},
@@ -2370,26 +2371,19 @@ def verify_logical_or(request, write, draft, publish):
     base_schema = {"tenant": "A", "draft": "or-schema-v0"}
     write("ontologySchemaDraft", **{**scope, **base_schema, "version": "v0"}, parts=0)
     base_plan = request({"op": "ontologySchemaPreview", **base_schema})
-    write("ontologySchemaApply", **base_schema, base=base_plan["base"])
+    base_schema_revision = write("ontologySchemaApply", **base_schema, base=base_plan["base"])["schemaRevision"]
     classes = base_plan["classes"]
-
-    def instance(class_id, key):
-        return {"op": "set", "table": classes[class_id]["relation"], "key": key, "from": 0, "to": 30,
-                "value": {"tenant": "A"}}
-
-    write("secWrite", changes=[instance("order", key) for key in
-                                ("bad-order", "person-order", "org-order", "write-order", "inferred-order")])
-    write("secWrite", changes=[instance("party", key) for key in ("party-bad", "party-person", "party-org")])
-    write("secWrite", changes=[instance("person", "party-person"), instance("organization", "party-org")])
-
-    def edge(assertion, subject, obj, start=0, stop=30, predicate="customer"):
-        return write("ontologyAssert", **{**scope, "version": "v0", "assertion": assertion,
-                    "predicate": predicate, "subject": subject, "object": obj, "source": "urn:or:test",
-                    "from": start, "to": stop})["revision"]
-
-    edge("bad-legacy", "bad-order", "party-bad")
-    edge("person-legacy", "person-order", "party-person")
-    edge("inferred-only", "party-bad", "inferred-order", predicate="customer-of")
+    base_data_revision = base_schema_revision
+    base_graph = {"tenant": "A", "catalog": catalog, "version": "v0", "schemaRevision": base_schema_revision,
+                  "from": 0, "to": 30, "source": "urn:or:test"}
+    for class_id, key in [
+        *[("order", key) for key in ("bad-order", "person-order", "org-order", "write-order", "inferred-order")],
+        *[("party", key) for key in ("party-bad", "party-person", "party-org")],
+        ("person", "party-person"), ("organization", "party-org"),
+    ]:
+        created = write("ontologyGraphWrite", **{**base_graph, "dataRevision": base_data_revision},
+                        edits=[["create", class_id, key, {}]])
+        base_data_revision = created["revision"]
 
     profile = logical_or_fixture()
     preview = draft("or-profile", "v1", profile, catalog=catalog)
@@ -2406,24 +2400,34 @@ def verify_logical_or(request, write, draft, publish):
     plan = request({"op": "ontologySchemaPreview", **schema})
     schema_revision = write("ontologySchemaApply", **schema, base=plan["base"])["schemaRevision"]
 
+    def edge(assertion, subject, obj, start=0, stop=30, predicate="customer"):
+        return write("ontologyAssert", **{**scope, "version": "v1", "assertion": assertion,
+                    "predicate": predicate, "subject": subject, "object": obj, "source": "urn:or:test",
+                    "from": start, "to": stop})["revision"]
+
+    data_revision = schema_revision
+    data_revision = edge("bad-legacy", "bad-order", "party-bad")
+    data_revision = edge("person-legacy", "person-order", "party-person")
+    data_revision = edge("inferred-only", "party-bad", "inferred-order", predicate="customer-of")
+
     def report(revision, at, facts="asserted"):
         return request({"op": "ontologyValidateSnapshot", **scope, "revision": revision, "at": at, "facts": facts})
 
-    invalid = report(schema_revision, 5)
+    invalid = report(data_revision, 5)
     issue, = [result for result in invalid["results"] if result["focus"] == "bad-order"]
     assert not invalid["conforms"] and issue["component"] == SH + "OrConstraintComponent"
     assert issue["value"] == "party-bad"
-    asserted = report(schema_revision, 5, "asserted")
+    asserted = report(data_revision, 5, "asserted")
     assert not [issue for issue in asserted["results"] if issue["focus"] == "inferred-order"]
-    entailed = report(schema_revision, 5, "entailed")
+    entailed = report(data_revision, 5, "entailed")
     assert not entailed["conforms"] and any(issue["focus"] == "inferred-order" and
         issue["component"] == SH + "OrConstraintComponent" for issue in entailed["results"])
-    assert report(schema_revision, 5)["conforms"] is False
-    assert not [r for r in report(schema_revision, 5)["results"] if r["focus"] == "person-order"]
-    assert not [r for r in report(schema_revision, 5)["results"] if r["focus"] == "org-order"]
+    assert report(data_revision, 5)["conforms"] is False
+    assert not [r for r in report(data_revision, 5)["results"] if r["focus"] == "person-order"]
+    assert not [r for r in report(data_revision, 5)["results"] if r["focus"] == "org-order"]
 
     graph = {"tenant": "A", "catalog": catalog, "version": "v1", "schemaRevision": schema_revision,
-             "dataRevision": schema_revision, "from": 0, "to": 30}
+             "dataRevision": data_revision, "from": 0, "to": 30, "source": "urn:or:test"}
     valid_person = write("ontologyGraphWrite", **graph,
                          edits=[["connect", "customer", "person-write", "write-order", "party-person"]])["revision"]
     assert report(valid_person, 5)["conforms"] is False

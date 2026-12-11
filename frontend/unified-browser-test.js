@@ -1035,10 +1035,10 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     ['_:or-customer-shape',type,'<'+sh+'PropertyShape>',orShapes],
     ['_:or-customer-shape','<'+sh+'path>',iri('or-customer'),orShapes],
     ['_:or-customer-shape','<'+sh+'or>','_:or-list-1',orShapes],
-    ['_:or-list-1','<'+rdf+'first>','_:or-person-shape',orShapes],
-    ['_:or-list-1','<'+rdf+'rest>','_:or-list-2',orShapes],
-    ['_:or-list-2','<'+rdf+'first>','_:or-organization-shape',orShapes],
-    ['_:or-list-2','<'+rdf+'rest>','<'+rdf+'nil>',orShapes],
+    ['_:or-list-1','<'+rdfNs+'first>','_:or-person-shape',orShapes],
+    ['_:or-list-1','<'+rdfNs+'rest>','_:or-list-2',orShapes],
+    ['_:or-list-2','<'+rdfNs+'first>','_:or-organization-shape',orShapes],
+    ['_:or-list-2','<'+rdfNs+'rest>','<'+rdfNs+'nil>',orShapes],
     ['_:or-person-shape',type,'<'+sh+'NodeShape>',orShapes],
     ['_:or-person-shape','<'+sh+'class>',iri('or-person'),orShapes],
     ['_:or-organization-shape',type,'<'+sh+'NodeShape>',orShapes],
@@ -1056,9 +1056,11 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    const orSchemaPlan=client(c,{op:'ontologySchemaPreview',...orSchemaDraft});
    const orSchema=write('ontologySchemaApply',{...orSchemaDraft,base:orSchemaPlan.base});
    let orRevision=orSchema.revision;
+   const orGraph={tenant:'A',catalog:'browser-shacl-or',version:'v1',schemaRevision:orSchema.schemaRevision,
+    dataRevision:orRevision,from:0,to:30,source:'urn:or:browser'};
    const addOrEntity=(classId,key)=>{
-    const receipt=write('secWrite',{changes:[{op:'set',table:orSchemaPlan.classes[classId].relation,key,
-     from:0,to:30,value:{tenant:'A'}}]});
+    const receipt=write('ontologyGraphWrite',{...orGraph,dataRevision:orRevision,
+     edits:[['create',classId,key,{}]]});
     orRevision=receipt.revision;
    };
    for(const key of ['bad-order','person-order','org-order','write-order','inferred-order'])
@@ -1084,7 +1086,7 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    if(badOrSnapshot.conforms||!badOrSnapshot.results.some(result=>
       result.focus==='bad-order'&&result.value==='party-bad'&&result.component===sh+'OrConstraintComponent'))
     throw Error('Chromium SHACL sh:or snapshot must reject a value in neither class');
-   const orGraph={...orScope,schemaRevision:orSchema.schemaRevision,dataRevision:orRevision,from:0,to:30};
+
    const personOrWrite=write('ontologyGraphWrite',{...orGraph,
     edits:[['connect','or-customer','person-or-write','person-order','party-person']]});
    orRevision=personOrWrite.revision;
