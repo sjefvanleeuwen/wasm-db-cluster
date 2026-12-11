@@ -22,6 +22,8 @@ Temporal snapshots preserve the wrapper and its original decimal scale or time p
 
 The shared query engine supports typed equality, filters, ordering and joins. Comparison uses the exact value within a type. For example, decimals `0.1` and `0.10` join as equal, while the two encodings remain distinct in stored history. A `bigint` is a distinct type from an ordinary JSON number. Existing row and columnar aggregation can group these values and count rows. Legacy numeric aggregates report an error when passed an exact typed operand.
 
+Calendar dates compare in Gregorian date order and are not shifted by a zone. Local times compare as wall-clock values; fractional trailing zeros do not affect equality, so `01:02:03.1` and `01:02:03.100` compare as equal. A local time has no offset by itself. Use `resolveZone` with a pinned rule set to resolve it to an instant; UTC instants compare as absolute UTC values.
+
 A `project` field can compute exact `add`, `subtract`, or `multiply`. Each operand selects an input field through `{"field":"amount"}` or provides a tagged value through `{"value":...}`. Both operands must be decimals or both must be bigints. A null operand returns null. Decimal addition and subtraction keep the larger input scale, and multiplication adds the scales. An operation that exceeds the precision, scale, or query work limit returns an error.
 
 ```json
@@ -65,3 +67,4 @@ Use the `resolveZone` projection function with typed date, time and zone operand
 ```
 
 The rule payload accepts up to 512 ordered, whole-second UTC transitions within the stated half-open coverage interval. If a local time appears twice, choose `earlier` or `later`. The default `reject` reports ambiguity. A local time skipped by a forward transition produces an error. Conversion also requires enough rule coverage on both sides to account for every supported offset. A missing or mismatched rule payload produces an error. This makes conversion independent of the host time-zone database. The example uses the EU rules from the pinned [IANA 2024a data](https://data.iana.org/time-zones/tzdb-2024a/europe).
+
