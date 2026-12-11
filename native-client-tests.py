@@ -7,16 +7,28 @@ def port_range():
     for _ in range(100):
         ss=[socket.socket() for i in range(6)]
         try:
+            for s in ss:s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
             ss[0].bind(('127.0.0.1',0));p=ss[0].getsockname()[1]
-            if p>65529:continue
+            if p>65529:
+                for s in ss:s.close()
+                continue
             for i in range(1,6):ss[i].bind(('127.0.0.1',p+i))
-            return p
-        except OSError:pass
-        finally:
+            return p,ss
+        except OSError:
             for s in ss:s.close()
     raise RuntimeError('No ports')
+def reserve_port(port):
+    end=time.monotonic()+5
+    while time.monotonic()<end:
+        s=socket.socket()
+        s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+        try:
+            s.bind(('127.0.0.1',port));return s
+        except OSError:
+            s.close();time.sleep(.05)
+    raise RuntimeError(f'Cannot reserve localhost port {port}')
 with tempfile.TemporaryDirectory() as d:
-    p=Path(d);port=port_range();nodes={}
+    p=Path(d);port,reservations=port_range();nodes={}
     def openssl(*args):subprocess.run(['openssl',*map(str,args)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     openssl('req','-x509','-newkey','rsa:2048','-nodes','-days','2','-subj','/CN=Test CA','-keyout',p/'ca.key','-out',p/'ca.pem')
     graphql_test = '--ontology-graphql' in sys.argv[2:]
@@ -47,9 +59,18 @@ with tempfile.TemporaryDirectory() as d:
         line=q.stdout.readline();assert line,(q.poll(),q.stderr.read() if q.poll() is not None else '')
         return json.loads(line)
     def start(i):
+        needed=(i,3+i)
+        assert all(reservations[n] is not None for n in needed)
+        for n in needed:
+            reservations[n].close();reservations[n]=None
         a=[exe,str(p/f'node{i}.sqlite'),str(i),'3',str(port),'--tls',str(p/'ca.pem'),str(p/f'node{i}.pem'),str(p/f'node{i}.key'),str(p),'--api',str(port+3+i),str(p/f'node{i}.pem'),str(p/f'node{i}.key'),str(p/'jwt.pem'),'test-issuer','raftdb','test']
-        q=subprocess.Popen(a,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
-                           text=True,bufsize=1,start_new_session=True);nodes[i]=q
+        try:
+            q=subprocess.Popen(a,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                               text=True,bufsize=1,start_new_session=True)
+        except OSError:
+            for n in needed:reservations[n]=reserve_port(port+n)
+            raise
+        nodes[i]=q
         assert read(q)=={'ready':i}
     def call(i,line):
         q=nodes[i];q.stdin.write(line+'\n');q.stdin.flush();return read(q)
@@ -62,6 +83,7 @@ with tempfile.TemporaryDirectory() as d:
         except ProcessLookupError:
             pass
         q.wait(timeout=5);q.stdin.close();q.stdout.close();q.stderr.close()
+        for n in (i,3+i):reservations[n]=reserve_port(port+n)
     def until(f,seconds=12):
         end=time.monotonic()+seconds
         while time.monotonic()<end:
@@ -320,3 +342,5 @@ with tempfile.TemporaryDirectory() as d:
         print('PASS: native HTTPS JWT RS256, tenant/column authorization, temporal history denial, idempotency, leader failover and fresh quorum read fence')
     finally:
         for i in list(nodes):stop(i)
+        for s in reservations:
+            if s is not None:s.close()
