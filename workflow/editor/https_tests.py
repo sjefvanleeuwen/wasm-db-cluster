@@ -63,6 +63,13 @@ def verify_gateway(native_port, ca_file, token, ontology_scope, workflow_scope, 
         status, ontology = request({'op': 'ontologyGet', **{key: ontology_scope[key]
             for key in ('tenant', 'catalog', 'version')}}, token)
         assert status == 200 and ontology['publicationRevision'] > 0, (status, ontology)
+        status, operations = request({'op': 'workflowOperations',
+                                     'tenant': ontology_scope['tenant'],
+                                     'catalog': ontology_scope['catalog'],
+                                     'ontologyVersion': ontology_scope['version']}, token)
+        assert status == 200 and operations['operations'], (status, operations)
+        assert operations['revision'] == operations['checkpointRevision']
+        assert all('publisher' not in row for row in operations['operations'])
         if expected_definition is not None:
             status, published = request({'op': 'workflowDefinition', **workflow_scope}, token)
             assert status == 200 and published['bindings'] == expected_definition['bindings'], (status, published)
