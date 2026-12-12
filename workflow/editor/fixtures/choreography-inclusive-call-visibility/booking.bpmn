@@ -35,7 +35,7 @@
       </bpmn:choreographyTask>
     </bpmn:subChoreography>
     <bpmn:exclusiveGateway id="BeforeSplit" gatewayDirection="Mixed"/>
-    <bpmn:exclusiveGateway id="CallVisibilityGate" gatewayDirection="Diverging"/>
+    <bpmn:signal id="CallVisibilityContinue" name="Call visibility continuation"/>
     <bpmn:inclusiveGateway id="Choose" default="CallPath" gatewayDirection="Mixed"/>
     <bpmn:exclusiveGateway id="Relay"/>
     <bpmn:callChoreography id="PrecedingActivity" calledChoreographyRef="library:Reusable" initiatingParticipantRef="Carrier">
@@ -49,6 +49,9 @@
         <bpmn:outerParticipantRef>Broker</bpmn:outerParticipantRef>
       </bpmn:participantAssociation>
     </bpmn:callChoreography>
+    <bpmn:intermediateThrowEvent id="CallVisibilityThrow">
+      <bpmn:signalEventDefinition signalRef="CallVisibilityContinue"/>
+    </bpmn:intermediateThrowEvent>
     <bpmn:subChoreography id="VisibilityRelay" initiatingParticipantRef="Sender">
       <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef>
       <bpmn:choreographyTask id="VisibilityRelayExchange" initiatingParticipantRef="Sender">
@@ -88,9 +91,8 @@
     <bpmn:sequenceFlow id="OfferJoin" sourceRef="Offer" targetRef="BeforeSplit"/>
     <bpmn:sequenceFlow id="OpenChoice" sourceRef="BeforeSplit" targetRef="Choose"/>
     <bpmn:sequenceFlow id="OpenPrecedingActivity" sourceRef="BeforeSplit" targetRef="PrecedingActivity"/>
-    <bpmn:sequenceFlow id="PrecedingChoice" sourceRef="PrecedingActivity" targetRef="CallVisibilityGate"/>
-    <bpmn:sequenceFlow id="CallVisibilityRelay" sourceRef="CallVisibilityGate" targetRef="VisibilityRelay"/>
-    <bpmn:sequenceFlow id="CallVisibilityRelayDuplicate" sourceRef="CallVisibilityGate" targetRef="VisibilityRelay"/>
+    <bpmn:sequenceFlow id="PrecedingChoice" sourceRef="PrecedingActivity" targetRef="CallVisibilityThrow"/>
+    <bpmn:sequenceFlow id="CallVisibilityRelay" sourceRef="CallVisibilityThrow" targetRef="VisibilityRelay"/>
     <bpmn:sequenceFlow id="VisibilityRelayChoice" sourceRef="VisibilityRelay" targetRef="Choose"/>
     <bpmn:sequenceFlow id="DirectPath" sourceRef="Choose" targetRef="Relay">
       <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">$capacity &gt; 0</bpmn:conditionExpression>
