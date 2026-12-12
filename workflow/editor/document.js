@@ -180,7 +180,7 @@ const BpmnEditorDocument = (() => {
           bands.push({ ...base, geometry, owner: localDiReference(document, element, attribute(element, 'choreographyActivityShape')) });
           continue;
         }
-        const event = BpmnEditorEvents.descriptor(document, model);
+        const event = BpmnEditorEvents.descriptor(document, model, documents);
         if ((event ? event.known : SHAPES.has(model?.localName)) && bounds(geometry)) {
           entries.push({ ...base, geometry, event, kind: 'shape' });
           continue;

@@ -46,15 +46,17 @@ const BpmnEditorEvents = (() => {
     return node?.namespaceURI === MODEL && semanticTypes.has(node.localName);
   }
 
-  function descriptor(document, model) {
+  function descriptor(document, model, documents = new Map()) {
     if (!isEvent(model)) return null;
     const inline = Array.from(model.children).filter(node => node.namespaceURI === MODEL && node.localName.endsWith('EventDefinition'));
     const refs = children(model, MODEL, 'eventDefinitionRef');
-    const definitions = [...inline, ...refs.map(ref => resolve(document, ref, ref.textContent))];
+    const definitions = [...inline, ...refs.map(ref => BpmnEditorDocument.resolveImported(document, documents, ref, ref.textContent))];
     const count = definitions.length;
     const multiple = count > 1 && model.localName === 'startEvent' && model.parentElement.namespaceURI === MODEL &&
       ['choreography', 'subChoreography'].includes(model.parentElement.localName) &&
-      !['true', '1'].includes(attribute(model, 'parallelMultiple')) && definitions.every(definition => multipleStartTypes.has(triggerFor(definition)));
+      !['true', '1'].includes(attribute(model, 'parallelMultiple')) &&
+      definitions.every(definition => multipleStartTypes.has(triggerFor(definition))) &&
+      definitions.every(definition => triggerFor(definition) === triggerFor(definitions[0]));
     const definition = definitions[0];
     const trigger = multiple ? 'multiple' : triggerFor(definition);
     return {
@@ -95,10 +97,15 @@ const BpmnEditorEvents = (() => {
     if (trigger === 'link') definition.setAttribute('name', 'Link');
   }
 
-  function editorProperties(document, model) {
-    const event = descriptor(document, model);
+  function editorProperties(document, model, documents = new Map()) {
+    const event = descriptor(document, model, documents);
     if (event?.multiple) {
       const type = triggerFor(event.definition);
+      const references = children(model, MODEL, 'eventDefinitionRef');
+      if (!Array.from(model.children).some(node => node.namespaceURI === MODEL && node.localName.endsWith('EventDefinition')) &&
+        references.length === event.multiple.length)
+        return { multiple: { type, reference: true,
+          rows: references.map((node, source) => ({ source, value: node.textContent.trim() })) } };
       if (event.multiple.every(node => node.parentElement === model && triggerFor(node) === type)) return { multiple: {
         type, rows: event.multiple.map((node, source) => {
           const kind = timerKinds.find(key => child(node, MODEL, key)) ?? '';
@@ -145,6 +152,16 @@ const BpmnEditorEvents = (() => {
 
   function verifyMultipleStart(document, documents, model, values) {
     if (!multipleStartTypes.has(values.type) || values.rows.length < 2) throw new Error('Provide at least two timer or signal alternatives.');
+    if (values.reference) {
+      const expected = `${values.type}EventDefinition`;
+      for (const row of values.rows) {
+        const reference = children(model, MODEL, 'eventDefinitionRef')[row.source];
+        const definition = BpmnEditorDocument.resolveImported(document, documents, reference ?? model, row.value.trim());
+        if (!definition || definition.localName !== expected)
+          throw new Error(`Enter a ${values.type} event definition ID or QName from the bundle.`);
+      }
+      return;
+    }
     for (const row of values.rows) {
       if (values.type === 'timer') {
         if (row.kind && !timerKinds.includes(row.kind)) throw new Error('Choose a timer kind for each alternative.');
@@ -154,6 +171,18 @@ const BpmnEditorEvents = (() => {
   }
 
   function writeMultipleStart(model, values) {
+    if (values.reference) {
+      const references = children(model, MODEL, 'eventDefinitionRef');
+      const retained = new Set();
+      for (const row of values.rows) {
+        const reference = references[row.source] ?? model.appendChild(create(model, MODEL, 'bpmn', 'eventDefinitionRef'));
+        retained.add(reference);
+        const value = row.value.trim();
+        if (reference.textContent !== value) reference.textContent = value;
+      }
+      for (const reference of references) if (!retained.has(reference)) reference.remove();
+      return;
+    }
     const same = children(model, MODEL, `${values.type}EventDefinition`);
     const other = values.type === 'timer' ? 'signal' : 'timer';
     children(model, MODEL, `${other}EventDefinition`).forEach(node => node.remove());

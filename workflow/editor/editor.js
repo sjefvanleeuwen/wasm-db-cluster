@@ -699,7 +699,7 @@
       control('gateway-instantiation').hidden = !eventGateway;
       field('event-gateway-type').value = documentModel.attribute(entry.model, 'eventGatewayType') || 'Exclusive';
       field('gateway-instantiation').checked = ['true', '1'].includes(documentModel.attribute(entry.model, 'instantiate'));
-      const eventProperties = events.editorProperties(current, entry.model);
+      const eventProperties = events.editorProperties(current, entry.model, documents);
       control('trigger-timer-kind').hidden = eventProperties.trigger !== 'timer';
       control('trigger-link').hidden = eventProperties.trigger !== 'link';
       control('trigger-reference').hidden = !['message', 'signal', 'error', 'escalation'].includes(eventProperties.trigger);
@@ -747,17 +747,19 @@
     const rows = [...control('multiple-start-rows').children].map(row => ({
       kind: row.querySelector('select')?.value ?? '', value: row.querySelector('input').value, source: row.dataset.source
     }));
-    return { type, rows };
+    return { type, reference: control('multiple-start-rows').dataset.reference === 'true', rows };
   }
 
   function showMultipleStart(values) {
     field('multiple-start-type').value = values.type;
+    control('multiple-start-rows').dataset.reference = values.reference ? 'true' : 'false';
     const timers = values.type === 'timer';
+    const references = values.reference === true;
     control('multiple-start-rows').replaceChildren(...values.rows.map((item, index) => {
       const row = document.createElement('div');
       row.className = 'choreography-member';
       if (item.source !== undefined) row.dataset.source = item.source;
-      if (timers) {
+      if (timers && !references) {
         const label = document.createElement('label');
         label.textContent = `Timer ${index + 1} kind`;
         const select = document.createElement('select');
@@ -767,7 +769,8 @@
         row.append(label);
       }
       const label = document.createElement('label');
-      label.textContent = timers ? `Timer ${index + 1} expression` : `Signal ${index + 1} reference`;
+      label.textContent = references ? `${timers ? 'Timer' : 'Signal'} event definition ${index + 1} reference`
+        : timers ? `Timer ${index + 1} expression` : `Signal ${index + 1} reference`;
       const input = document.createElement('input');
       input.value = item.value;
       label.append(input);
@@ -1585,7 +1588,7 @@
   });
   field('multiple-start-type').addEventListener('change', () => {
     const values = readMultipleStart();
-    showMultipleStart({ type: values.type, rows: values.rows.map(() => ({ kind: '', value: '' })) });
+    showMultipleStart({ type: values.type, reference: values.reference, rows: values.rows.map(() => ({ kind: '', value: '' })) });
   });
   control('multiple-start-add').addEventListener('click', () => {
     const values = readMultipleStart();
@@ -1638,7 +1641,7 @@
       const conversation = authoring.isConversation(entry.model) && !callConversation;
       const sequence = entry.model.localName === 'sequenceFlow';
       const eventGateway = entry.model.localName === 'eventBasedGateway';
-      const eventProperties = events.editorProperties(current, entry.model);
+      const eventProperties = events.editorProperties(current, entry.model, documents);
       const eventChanges = { expressionType: field('trigger-timer-kind').value, expression: field('trigger-expression').value,
         ref: field('trigger-reference').value.trim(), linkName: field('trigger-link').value };
       const object = documentModel.resolve(current, entry.model, documentModel.attribute(entry.model, 'dataObjectRef'));
