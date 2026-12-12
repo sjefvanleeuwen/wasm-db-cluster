@@ -307,7 +307,7 @@ jobs:
 
   core:
     needs: scope
-    if: needs.scope.outputs.scope != 'ontology-fixture' && needs.scope.outputs.scope != 'ontology-ci-setup' && needs.scope.outputs.scope != 'workflow-migration' && needs.scope.outputs.scope != 'workflow-impact' && needs.scope.outputs.scope != 'ontology-xone-runtime' && needs.scope.outputs.scope != 'workflow-action-acceptance' && needs.scope.outputs.scope != 'workflow-feel-decimal-acceptance' && needs.scope.outputs.scope != 'ontology-pattern-runtime' && needs.scope.outputs.scope != 'ontology-rule-version'
+    if: needs.scope.outputs.scope != 'ontology-fixture' && needs.scope.outputs.scope != 'ontology-ci-setup' && needs.scope.outputs.scope != 'workflow-migration' && needs.scope.outputs.scope != 'workflow-impact' && needs.scope.outputs.scope != 'ontology-xone-runtime' && needs.scope.outputs.scope != 'workflow-action-acceptance' && needs.scope.outputs.scope != 'workflow-feel-decimal-acceptance' && needs.scope.outputs.scope != 'ontology-pattern-runtime' && needs.scope.outputs.scope != 'ontology-rule-version' && needs.scope.outputs.scope != 'workflow-draft-validation'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -407,3 +407,20 @@ jobs:
       - name: Verify governed action freshness, stale rejection and receipt replay
         run: python3 native-client-tests.py core-dist/raftdb-raft-local --workflow-publication --mcp --workflow-action-acceptance
 
+
+  workflow-draft-validation:
+    needs: scope
+    if: needs.scope.outputs.scope == 'workflow-draft-validation'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native workflow dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake g++ libsqlite3-dev libssl-dev nlohmann-json3-dev libxml2-dev
+      - name: Build the BPMN-enabled Raft runtime
+        run: |
+          cmake -S workflow -B build/workflow-draft-validation -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/workflow-draft-validation --target workflow_raftdb_cluster --parallel
+      - name: Check focused acceptance syntax
+        run: python3 -m py_compile native-client-tests.py workflow/publication_tests.py
+      - name: Verify tenant-scoped draft validation and editor gateway
+        run: python3 native-client-tests.py build/workflow-draft-validation/workflow_raftdb_cluster --workflow-draft-validation

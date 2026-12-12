@@ -1097,10 +1097,11 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
   const bool migrationLookup=native_ontology_migration::lookup(op);
   const bool validationLookup=native_ontology_validation::lookup(op);
   const bool workflowOperationLookup=secured_workflow::workflow_operation_registry::lookup(op);
+  const bool workflowDraftValidation=op=="workflowDraftValidate";
   const bool memoryLookup=native_ontology_memory::lookup(op);
   const bool entityLookup=native_ontology_read::lookup(op);
   bool reading=op=="query"||op=="export"||catalogLookup||schemaLookup||assertionLookup||dependencyLookup||
-               inferenceLookup||impactLookup||migrationLookup||validationLookup||workflowOperationLookup||memoryLookup||entityLookup||vaultLookup;
+               inferenceLookup||impactLookup||migrationLookup||validationLookup||workflowOperationLookup||workflowDraftValidation||memoryLookup||entityLookup||vaultLookup;
   if(b.contains("actor")||b.contains("ts")||b.contains("lc"))throw std::runtime_error("Reserved field");
   J cmd={{"actor",actor},{"ts",ts}};
 #if defined(RAFTDB_DYNAMIC_MEMBERSHIP)
@@ -1115,7 +1116,7 @@ static ClientJson client_begin(const std::string& actor,ClientJson b,I ts,std::v
 #endif
   if(op=="workflowActionGet"){
    b=workflow_actions::lookup_body(b);reading=true;cmd["op"]="secFence";
-  }else if(op=="workflowState"||op=="workflowTask"||op=="workflowDefinition"||op=="workflowDecisionExplain"||op=="workflowDecisionPreview"||op=="workflowDecisionCandidatePreview"||op=="workflowMigrationPreview"){
+  }else if(op=="workflowDraftValidate"||op=="workflowState"||op=="workflowTask"||op=="workflowDefinition"||op=="workflowDecisionExplain"||op=="workflowDecisionPreview"||op=="workflowDecisionCandidatePreview"||op=="workflowMigrationPreview"){
    secured_workflow::validate_lookup(b);reading=true;cmd["op"]="secFence";
   }else if(reading){
    cmd["op"]="secFence";
@@ -1371,6 +1372,12 @@ static ClientJson client_poll(int id,std::vector<ClientOperation>& pending,bool 
    auto operations=secured_workflow::workflow_operation_registry::read(node->db,b,policy,dataRev,rev,historical);
    return operations.is_null()?client_error(404,"Workflow operation catalog unavailable"):
                                client_result(200,std::move(operations));
+  }
+  if(b.at("op")=="workflowDraftValidate"){
+   bool authorizationDenied=false;
+   auto result=secured_workflow::draft_validation(node->db,b,policy,dataRev,rev,historical,&authorizationDenied);
+   if(authorizationDenied)return client_error(403,"Authorization denied");
+   return result.is_null()?client_error(404,"Workflow draft unavailable"):client_result(200,std::move(result));
   }
   if(b.at("op")=="workflowDefinition"){
    if(!policy.tenant_is(b.at("tenant").get<std::string>()))return client_error(403,"Authorization denied");

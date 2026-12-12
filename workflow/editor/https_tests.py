@@ -18,7 +18,8 @@ def free_port():
         return sock.getsockname()[1]
 
 
-def verify_gateway(native_port, ca_file, token, ontology_scope, workflow_scope, expected_definition, denied_token):
+def verify_gateway(native_port, ca_file, token, ontology_scope, workflow_scope, expected_definition, denied_token,
+                   validation_draft=None):
     root = Path(__file__).resolve().parents[2]
     server_entry = root / 'interfaces' / 'workflow-editor' / 'server.mjs'
     node = shutil.which('node')
@@ -71,6 +72,19 @@ def verify_gateway(native_port, ca_file, token, ontology_scope, workflow_scope, 
             assert status == 200 and operations['operations'], (status, operations)
             assert operations['revision'] == operations['checkpointRevision']
             assert all('publisher' not in row for row in operations['operations'])
+            if validation_draft is not None:
+                status, validation = request({'op': 'workflowDraftValidate', 'tenant': ontology_scope['tenant'],
+                                              'draft': validation_draft}, token)
+                assert status == 200, (status, validation)
+                assert validation['revision'] == validation['checkpointRevision']
+                codes = {item['code'] for item in validation['diagnostics']}
+                if 'bpmn-validation-unavailable' in codes:
+                    assert not validation['ready'], validation
+                else:
+                    assert validation['ready'] and not codes, validation
+                status, _ = request({'op': 'workflowDraftValidate', 'tenant': ontology_scope['tenant'],
+                                     'draft': validation_draft}, denied_token)
+                assert status == 403, status
     
             status, published = request({'op': 'workflowDefinition', **workflow_scope}, token)
             assert status == 200 and published['bindings'] == expected_definition['bindings'], (status, published)

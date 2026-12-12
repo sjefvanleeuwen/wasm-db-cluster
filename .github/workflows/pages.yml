@@ -63,7 +63,8 @@ jobs:
        needs.scope.outputs.scope != 'workflow-impact' &&
        needs.scope.outputs.scope != 'workflow-action-acceptance' &&
        needs.scope.outputs.scope != 'workflow-feel-decimal-acceptance' &&
-       needs.scope.outputs.scope != 'workflow-migration') ||
+       needs.scope.outputs.scope != 'workflow-migration' &&
+       needs.scope.outputs.scope != 'workflow-draft-validation') ||
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.head_repository.full_name == github.repository &&
        (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch'))
@@ -177,3 +178,15 @@ jobs:
         id: deployment
         if: steps.current-main.outputs.deploy == 'true'
         uses: actions/deploy-pages@v4
+
+  workflow-draft-validation:
+    needs: scope
+    if: needs.scope.outputs.scope == 'workflow-draft-validation'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test authenticated workflow editor gateway routing
+        run: node --test interfaces/workflow-editor/server.test.mjs
