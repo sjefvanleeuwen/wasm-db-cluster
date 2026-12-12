@@ -1522,8 +1522,27 @@ const BpmnEditorAuthoring = (() => {
     return found;
   }
 
+  function verifyGatewayDirectionsExport(document, flows) {
+    const gatewayNames = ['eventBasedGateway', 'exclusiveGateway', 'inclusiveGateway', 'parallelGateway', 'complexGateway'];
+    const gateways = gatewayNames.flatMap(name => semanticElements(document, name));
+    for (const gateway of gateways) {
+      const incoming = flows.filter(flow => resolve(document, flow, attribute(flow, 'targetRef')) === gateway).length;
+      const outgoing = flows.filter(flow => resolve(document, flow, attribute(flow, 'sourceRef')) === gateway).length;
+      const direction = attribute(gateway, 'gatewayDirection') || 'Unspecified';
+      if (incoming < 2 && outgoing < 2)
+        throw new Error('Gateways need at least two incoming or two outgoing sequence flows before BPMN export or publication.');
+      if (direction === 'Converging' && (incoming < 2 || outgoing > 1))
+        throw new Error('Converging gateways need at least two incoming and no more than one outgoing sequence flow before BPMN export or publication.');
+      if (direction === 'Diverging' && (outgoing < 2 || incoming > 1))
+        throw new Error('Diverging gateways need at least two outgoing and no more than one incoming sequence flow before BPMN export or publication.');
+      if (direction === 'Mixed' && (incoming < 2 || outgoing < 2))
+        throw new Error('Mixed gateways need at least two incoming and two outgoing sequence flows before BPMN export or publication.');
+    }
+  }
+
   function verifyEventGatewayExport(document) {
     const flows = semanticElements(document, 'sequenceFlow');
+    verifyGatewayDirectionsExport(document, flows);
     for (const model of semanticElements(document, 'eventBasedGateway')) {
       const outgoing = flows.filter(flow => resolve(document, flow, attribute(flow, 'sourceRef')) === model);
       if (outgoing.length < 2)
