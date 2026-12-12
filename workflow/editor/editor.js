@@ -745,31 +745,54 @@
   function readMultipleStart() {
     const type = field('multiple-start-type').value;
     const rows = [...control('multiple-start-rows').children].map(row => ({
-      kind: row.querySelector('select')?.value ?? '', value: row.querySelector('input').value, source: row.dataset.source
+      mode: row.dataset.mode ?? 'inline',
+      sourceKind: row.dataset.sourceKind || null,
+      source: row.dataset.source === undefined ? undefined : Number(row.dataset.source),
+      kind: row.querySelector('[data-role="timer-kind"]')?.value ?? '',
+      value: row.querySelector('input').value
     }));
-    return { type, reference: control('multiple-start-rows').dataset.reference === 'true', rows };
+    return { type, rows };
   }
 
   function showMultipleStart(values) {
     field('multiple-start-type').value = values.type;
-    control('multiple-start-rows').dataset.reference = values.reference ? 'true' : 'false';
     const timers = values.type === 'timer';
-    const references = values.reference === true;
     control('multiple-start-rows').replaceChildren(...values.rows.map((item, index) => {
       const row = document.createElement('div');
       row.className = 'choreography-member';
+      const mode = item.mode ?? (values.reference ? 'reference' : 'inline');
+      row.dataset.mode = mode;
       if (item.source !== undefined) row.dataset.source = item.source;
-      if (timers && !references) {
+      if (item.sourceKind) row.dataset.sourceKind = item.sourceKind;
+
+      const storageLabel = document.createElement('label');
+      storageLabel.textContent = `Alternative ${index + 1} storage`;
+      const storage = document.createElement('select');
+      storage.dataset.role = 'storage';
+      storage.append(option('inline', 'Inline definition'), option('reference', 'Shared definition'));
+      storage.value = mode;
+      storage.addEventListener('change', () => {
+        const current = readMultipleStart();
+        current.rows[index].mode = storage.value;
+        current.rows[index].kind = '';
+        current.rows[index].value = '';
+        showMultipleStart(current);
+      });
+      storageLabel.append(storage);
+      row.append(storageLabel);
+
+      if (timers && mode === 'inline') {
         const label = document.createElement('label');
         label.textContent = `Timer ${index + 1} kind`;
         const select = document.createElement('select');
+        select.dataset.role = 'timer-kind';
         select.append(option('', 'Unspecified'), option('timeDate', 'Date'), option('timeDuration', 'Duration'), option('timeCycle', 'Cycle'));
         select.value = item.kind;
         label.append(select);
         row.append(label);
       }
       const label = document.createElement('label');
-      label.textContent = references ? `${timers ? 'Timer' : 'Signal'} event definition ${index + 1} reference`
+      label.textContent = mode === 'reference' ? `${timers ? 'Timer' : 'Signal'} event definition ${index + 1} reference`
         : timers ? `Timer ${index + 1} expression` : `Signal ${index + 1} reference`;
       const input = document.createElement('input');
       input.value = item.value;
@@ -1588,11 +1611,11 @@
   });
   field('multiple-start-type').addEventListener('change', () => {
     const values = readMultipleStart();
-    showMultipleStart({ type: values.type, reference: values.reference, rows: values.rows.map(() => ({ kind: '', value: '' })) });
+    showMultipleStart({ type: values.type, rows: values.rows.map(row => ({ ...row, kind: '', value: '' })) });
   });
   control('multiple-start-add').addEventListener('click', () => {
     const values = readMultipleStart();
-    values.rows.push({ kind: '', value: '' });
+    values.rows.push({ mode: values.rows.at(-1)?.mode ?? 'inline', kind: '', value: '' });
     showMultipleStart(values);
   });
   field('message').addEventListener('change', refreshMessageName);
