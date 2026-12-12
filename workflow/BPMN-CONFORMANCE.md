@@ -55,7 +55,7 @@ The local Chromium test opens the OMG BPMN MIWG A.1.0 reference diagram in both 
 
 ## W8.7 token execution
 
-`workflow_bpmn_execute` loads a versioned BPMN document with one executable process, a None start, and one or more None, inline Terminate, or one explicitly declared data-free root Error End Event. The CLI emits JSON Lines with lifecycle events, tokens parked on sequence flows, pending work, scalar process data, and for this Error End profile a terminal `failed` status with its `errorCode`. Generic tasks advance automatically. User, manual, and unbound service tasks hold a token until the host completes their activation ID. An invalid completion leaves the marking and data intact.
+`workflow_bpmn_execute` loads a versioned BPMN document with one executable process, a None start, and one or more None, inline Terminate, or the bounded data-free Error End profile. One local Error declaration may be thrown by a root Error End (which produces terminal `failed` status and its `errorCode`) or by a nested Error End that matches an interrupting Error Boundary on an active embedded Subprocess or local Call Activity. The CLI emits JSON Lines with lifecycle events, tokens parked on sequence flows, pending work, scalar process data, and the terminal error code when no boundary catches it. Generic tasks advance automatically. User, manual, and unbound service tasks hold a token until the host completes their activation ID. An invalid completion leaves the marking and data intact.
 
 ```sh
 cmake -S workflow -B build/workflow
