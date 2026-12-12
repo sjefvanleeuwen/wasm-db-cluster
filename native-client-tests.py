@@ -37,7 +37,10 @@ with tempfile.TemporaryDirectory() as d:
     workflow_token_binding_acceptance = '--workflow-token-binding-acceptance' in sys.argv[2:]
     workflow_candidate_dmn = '--workflow-candidate-dmn-preview' in sys.argv[2:]
     workflow_external_checkpoint_acceptance = '--workflow-external-checkpoint-acceptance' in sys.argv[2:]
+    workflow_impact_focus = os.environ.get('WORKFLOW_IMPACT_FOCUS', '').lower() in ('1', 'true')
     workflow_operation_impact_mcp = os.environ.get('RAFTDB_TEST_WORKFLOW_OPERATION_IMPACT_MCP', '').lower() in ('1', 'true')
+    if workflow_impact_focus:
+        assert workflow_operation_impact_mcp, 'workflow-impact CI focus must run the MCP operation-impact HTTPS acceptance'
     workflow_editor_test = ('--workflow-publication' in sys.argv[2:] or workflow_draft_validation or
                             workflow_candidate_dmn or '--ontology-catalog' in sys.argv[2:])
     memory_mcp = '--ontology-memory' in sys.argv[2:] and '--mcp' in sys.argv[2:]

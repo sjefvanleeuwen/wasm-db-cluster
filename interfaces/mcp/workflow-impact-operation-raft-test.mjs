@@ -81,6 +81,7 @@ try {
     assert.equal(after.structuredContent.caseRevision, before.structuredContent.caseRevision,
       'read_workflow_impact changed the workflow case revision');
   }
+  console.log(`MCP operation-root workflow impact ${process.argv[2]} acceptance passed.`);
 } finally {
   await client.close();
 }
