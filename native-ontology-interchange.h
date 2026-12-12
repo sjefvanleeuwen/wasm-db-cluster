@@ -804,7 +804,7 @@ static Model compile(const Dataset& data){
                     (closed_values.front()->object=="true"||closed_values.front()->object=="1");
   if(!closed_values.empty()){
    const auto& value=*closed_values.front();
-   require(value.graph==target->graph,"SHACL sh:closed declaration must share the target's graph");
+   require(value.graph==target_class->graph,"SHACL sh:closed declaration must share the target's graph");
    require(value.literal&&value.datatype==iri(xsd,"boolean")&&
            (value.object=="true"||value.object=="false"||value.object=="1"||value.object=="0"),
            "SHACL sh:closed requires one xsd:boolean literal");
