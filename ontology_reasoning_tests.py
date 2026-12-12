@@ -108,6 +108,18 @@ def verify_reasoning(request, token, temporal_record):
                                 "value": {"tenant": "A"}} for node in "ABCE"])
     add("v2-A-B", "A", "B", 0, 20, predicate="reports", ontology_scope=scope_v2)
     pinned_v2 = add("v2-C-E", "C", "E", 12, 30, predicate="peer", ontology_scope=scope_v2)["revision"]
+    # A new v1 fact after publishing v2 must still refresh v1's index with v1 rules.
+    pinned_v1_peer = add("v1-after-v2", "A", "D", 12, 25, predicate="peer")["revision"]
+    v1_late_symmetric = derive("peer", "D", "A", at=15, revision=pinned_v1_peer)
+    assert v1_late_symmetric and any(
+        rule["id"] == "symmetry" and rule["publicationRevision"] == published["publicationRevision"]
+        for rule in v1_late_symmetric["values"]["proofs"][0]["rules"]
+    )
+    key_v1_peer = "A:reasoning:v1:peer"
+    stored_v1_peer = temporal_record("@ontology/derived", key_v1_peer, pinned_v1_peer)
+    assert stored_v1_peer["publicationRevision"] == published["publicationRevision"]
+    assert any(fact["subject"] == "D" and fact["object"] == "A" and
+               fact["from"] == 12 and fact["to"] == 25 for fact in stored_v1_peer["facts"])
 
     # v1 still applies its published symmetry rule at the new data revision;
     # v2 does not. Both versions retain their own rule provenance.
@@ -209,6 +221,12 @@ def verify_reasoning(request, token, temporal_record):
     def verify_after_snapshot():
         assert temporal_record("@ontology/derived", key, pinned) == stored
         assert temporal_record("@ontology/derived", key_v2, pinned_v2) == stored_v2
+        assert temporal_record("@ontology/derived", key_v1_peer, pinned_v1_peer) == stored_v1_peer
+        post_compaction_peer = derive("peer", "D", "A", at=15, revision=pinned_v1_peer)
+        assert post_compaction_peer and any(
+            rule["id"] == "symmetry" and rule["publicationRevision"] == published["publicationRevision"]
+            for rule in post_compaction_peer["values"]["proofs"][0]["rules"]
+        )
         latest = temporal_record("@ontology/derived", key, withdrawn)
         assert all(fact["subject"] != "A" or fact["object"] != "C" for fact in latest["facts"])
         assert derive("reachable", "A", "C") is None
