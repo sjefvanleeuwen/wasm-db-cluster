@@ -110,6 +110,17 @@ PATTERN_FEATURE_FILES = {
     "ontology_interchange_tests.py",
 }
 WORKFLOW_PATTERN_SETUP = WORKFLOW_IMPACT_SETUP
+RULE_VERSION_FILES = {"ontology_reasoning_tests.py", "ROADMAP.md"}
+RULE_VERSION_SETUP = RULE_VERSION_FILES | {
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    ".github/workflows/core.yml",
+    ".github/workflows/pages.yml",
+    ".github/workflows/wasi.yml",
+}
+RULE_VERSION_TARGET = {"native": False, "browser": False, "wasi": False, "ode": False,
+                       "migration_preview": False, "workflow_impact": False, "ontology_xone": False,
+                       "ontology_pattern": False, "ontology_rule_version": True}
 def is_editor_file(path: str) -> bool:
     return path.startswith("workflow/editor/") or path in {
         "workflow/browser_smoke.cjs",
@@ -156,6 +167,8 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
     if event == "pull_request" and normalized == ACTION_ACCEPTANCE_FILES:
         return {"native": False, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": False, "workflow_impact": False}
+    if event == "pull_request" and normalized == RULE_VERSION_SETUP:
+        return RULE_VERSION_TARGET.copy()
     pattern_bundle = WORKFLOW_PATTERN_SETUP | PATTERN_FEATURE_FILES
     if event == "pull_request" and normalized == pattern_bundle:
         return {"native": False, "browser": False, "wasi": False, "ode": False,
@@ -447,6 +460,13 @@ def self_test() -> None:
         (["workflow/editor/editor.test.cjs"], "workflow_dispatch", ALL),
         ([], "pull_request", ALL),
     ]
+    cases.extend([
+        (sorted(RULE_VERSION_SETUP), "pull_request", RULE_VERSION_TARGET),
+        (sorted(RULE_VERSION_SETUP), "push", ALL),
+        (sorted(RULE_VERSION_SETUP), "workflow_run", ALL),
+        (sorted(RULE_VERSION_SETUP - {"ontology_reasoning_tests.py"}), "pull_request", ALL),
+        (sorted(RULE_VERSION_SETUP | {"unknown-rule-file"}), "pull_request", ALL),
+    ])
     for paths, event, expected in cases:
         actual = route(paths, event)
         if actual != expected:
@@ -471,6 +491,7 @@ def main() -> int:
     selected = route(paths, event)
     selected.setdefault("workflow_impact", False)
     selected.setdefault("ontology_xone", False)
+    selected.setdefault("ontology_rule_version", False)
     selected.setdefault("ontology_pattern", False)
     selected.setdefault("workflow_migration_map", False)
     print(f"Changed paths: {paths}", file=sys.stderr)
