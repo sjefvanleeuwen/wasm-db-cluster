@@ -133,7 +133,14 @@ const BpmnEditorChoreography = (() => {
     }
     verifyRelativeTimers(document, source.parentElement, { connection: [source, target] });
     verifyBoundaryTimers(document, source.parentElement, { connection: [source, target] });
-    verifyEventGateways(document, source.parentElement, { connection: [source, target], documents });
+    const edit = { connection: [source, target], documents };
+    let scope = source.parentElement;
+    while (scope && isScope(scope)) {
+      verifyEventGateways(document, scope, edit);
+      let parent = scope.parentElement;
+      while (parent && !isScope(parent)) parent = parent.parentElement;
+      scope = parent;
+    }
     verifySynchronizingGateways(document, source.parentElement, { connection: [source, target] });
     verifyLinks(document, source.parentElement, { connection: [source, target] });
   }
@@ -294,8 +301,9 @@ const BpmnEditorChoreography = (() => {
     return { activities: [...activities], catches: [...catches], gateways: [...gateways], invalid: [...invalid] };
   }
 
-  function firstActivitiesInScope(document, scope) {
-    const connections = sequenceConnections(document, scope);
+  function firstActivitiesInScope(document, scope, edit) {
+    const extra = edit?.connection?.[0]?.parentElement === scope ? edit.connection : undefined;
+    const connections = sequenceConnections(document, scope, extra);
     const successors = new Map();
     const incoming = new Set();
     for (const [source, target] of connections) {
@@ -328,25 +336,33 @@ const BpmnEditorChoreography = (() => {
       return sender && receiver ? [{ sender: id(sender), receiver: id(receiver) }] : [];
     }
     if (isSub(activity)) {
-      return firstActivitiesInScope(document, activity).flatMap(first =>
+      const rows = firstActivitiesInScope(document, activity, edit).map(first =>
         exchangeRoles(document, first, documents, edit, nextVisiting));
+      return rows.length && rows.every(row => row.length) ? rows.flat() : [];
     }
     if (!isCall(activity)) return [];
     const callEntry = { document, documents, model: activity };
     let target;
     try {
-      target = targetFor(callEntry, attribute(activity, 'calledChoreographyRef'));
+      target = edit?.call?.activity === activity ? edit.call.target :
+        targetFor(callEntry, attribute(activity, 'calledChoreographyRef'));
     } catch (error) {
       return [];
     }
     if (!target || (!isGlobal(target) && !local(target, 'choreography'))) return [];
     const targetDocument = targetDefinition(callEntry, target);
     if (!targetDocument) return [];
-    const innerRoles = isGlobal(target)
-      ? exchangeRoles(targetDocument, target, documents, null, nextVisiting)
-      : firstActivitiesInScope(targetDocument, target).flatMap(first =>
+    const innerRows = isGlobal(target)
+      ? [exchangeRoles(targetDocument, target, documents, null, nextVisiting)]
+      : firstActivitiesInScope(targetDocument, target, edit).map(first =>
         exchangeRoles(targetDocument, first, documents, null, nextVisiting));
+    if (!innerRows.length || innerRows.some(row => !row.length)) return [];
+    const innerRoles = innerRows.flat();
     const mapped = participant => {
+      if (edit?.call?.activity === activity) {
+        const mapping = edit.call.mappings.find(([inner]) => inner === participant);
+        return mapping ? edit.call.callers[mapping[1]] ?? null : null;
+      }
       const inner = targetDocument.index.get(participant);
       const association = children(activity, MODEL, 'participantAssociation').find(pair => {
         try {
@@ -362,8 +378,8 @@ const BpmnEditorChoreography = (() => {
         return null;
       }
     };
-    return innerRoles.map(role => ({ sender: mapped(role.sender), receiver: mapped(role.receiver) }))
-      .filter(role => role.sender && role.receiver);
+    const mappedRoles = innerRoles.map(role => ({ sender: mapped(role.sender), receiver: mapped(role.receiver) }));
+    return mappedRoles.some(role => !role.sender || !role.receiver) ? [] : mappedRoles;
   }
 
   function verifyEventGateways(document, scope, edit) {
@@ -380,9 +396,19 @@ const BpmnEditorChoreography = (() => {
     const initiator = activity => activity === edit.activity ? edit.initiator : id(member(document, activity, 'initiatingParticipantRef'));
     const catchTrigger = node => local(node, 'intermediateCatchEvent') ? BpmnEditorEvents.descriptor(document, node)?.trigger : '';
     const affected = new Set(edit.connection ?? []);
-    if (edit.activity) for (const [source, target] of connections) {
-      if (source === edit.activity) affected.add(target);
-      if (target === edit.activity) affected.add(source);
+    if (edit.activity) {
+      affected.add(edit.activity);
+      for (const [source, target] of connections) {
+        if (source === edit.activity) affected.add(target);
+        if (target === edit.activity) affected.add(source);
+      }
+    }
+    for (const node of [...affected]) {
+      let parent = node?.parentElement;
+      while (parent && parent !== scope) {
+        if (isSub(parent)) affected.add(parent);
+        parent = parent.parentElement;
+      }
     }
     const affectedIds = new Set([...affected].map(id).filter(Boolean));
     const touches = node => affected.has(node) || affectedIds.has(id(node));
@@ -481,7 +507,7 @@ const BpmnEditorChoreography = (() => {
     verifyBoundaryTimers(document, host.parentElement, { boundaryHost: host });
   }
 
-  function verifyNeighbors(document, activity, participants, initiator, documents) {
+  function verifyNeighbors(document, activity, participants, initiator, documents, call) {
     const knownFlows = children(activity.parentElement, MODEL, 'sequenceFlow');
     for (const flow of knownFlows) {
       const source = member(document, flow, 'sourceRef'), target = member(document, flow, 'targetRef');
@@ -495,7 +521,14 @@ const BpmnEditorChoreography = (() => {
     }
     verifyRelativeTimers(document, activity.parentElement, { activity, participants, initiator });
     verifyBoundaryTimers(document, activity.parentElement, { activity, participants });
-    verifyEventGateways(document, activity.parentElement, { activity, participants, initiator, documents });
+    const edit = { activity, participants, initiator, documents, call };
+    let scope = activity.parentElement;
+    while (scope && isScope(scope)) {
+      verifyEventGateways(document, scope, edit);
+      let parent = scope.parentElement;
+      while (parent && !isScope(parent)) parent = parent.parentElement;
+      scope = parent;
+    }
     verifySynchronizingGateways(document, activity.parentElement, { activity, participants, initiator });
     verifyLinks(document, activity.parentElement, { activity, participants, initiator });
   }
@@ -729,6 +762,9 @@ const BpmnEditorChoreography = (() => {
       if (values.mappings.some(([inner, outer]) => (inner === id(initiating)) !== (outer === roster.initiator)))
         throw new Error('Map the called initiator to the initiating participant of this call.');
     }
+    const callers = roster.members.map(member => member.id);
+    verifyNeighbors(entry.document, entry.model, callers,
+      callers[roster.initiator], entry.documents, { activity: entry.model, target, mappings: values.mappings, callers });
     return target;
   }
 

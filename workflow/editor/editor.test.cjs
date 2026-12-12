@@ -1357,7 +1357,7 @@ test('create reusable choreography tasks and exchange linked calls with chor-js'
   await page.locator('[name="choreography-initiator"]').selectOption('top');
   await page.getByRole('button', { name: 'Apply changes' }).click();
   const { BpmnModdle: VerifyModdle } = await import('bpmn-moddle');
-  const verifyModdle = new VerifyModdle();
+  const verifyModdle = new VerifyModdle({ bpmn: await bpmnSchemaParticipantDescriptor() });
   const { rootElement: beforeGateway } = await verifyModdle.fromXML(await download(page));
   const rootChoreography = beforeGateway.rootElements.find(node => node.$type === 'bpmn:Choreography');
   const auditor = rootChoreography.participants.find(node => node.name === 'Auditor');
@@ -1461,11 +1461,26 @@ test('edit imported choreography call mappings and preserve QName and band geome
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'choreographyTask_1');
   const gatewayXml = await download(page);
   const gatewayModel = await gatewayModdle.fromXML(gatewayXml);
-  assert.deepEqual(gatewayModel.warnings, []);
+  assert.deepEqual(gatewayModel.warnings.map(warning => warning.message).sort(), [
+    'unresolved reference <library:Buyer>',
+    'unresolved reference <library:Provider>',
+    'unresolved reference <library:Reservation>'
+  ]);
   const gatewayCaller = gatewayModel.rootElement.rootElements.find(node => node.$type === 'bpmn:Choreography');
   const exchangeTask = gatewayCaller.flowElements.find(node => node.id === 'choreographyTask_1');
   assert.equal(exchangeTask.messageFlowRef[0].sourceRef.id, auditor.id);
   assert.equal(exchangeTask.messageFlowRef[0].targetRef.id, 'Sender');
+
+  await shape.locator('.shape').click();
+  await mappings.nth(0).selectOption('0');
+  await mappings.nth(1).selectOption('1');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('status').filter({
+    hasText: 'must share a sender or a receiver'
+  }).waitFor();
+  const afterRejectedCallEdit = await download(page);
+  assert.match(afterRejectedCallEdit, /<bpmn:innerParticipantRef>library:Buyer<\/bpmn:innerParticipantRef>\s*<bpmn:outerParticipantRef>Courier<\/bpmn:outerParticipantRef>/);
+  assert.match(afterRejectedCallEdit, /<bpmn:innerParticipantRef>library:Provider<\/bpmn:innerParticipantRef>\s*<bpmn:outerParticipantRef>Sender<\/bpmn:outerParticipantRef>/);
 
   await task.locator('.shape').click();
   await page.locator('[name="choreography-top"]').selectOption(auditor.id);
@@ -3919,6 +3934,22 @@ test('enforce event gateway roles through gateway-only chains and exchange with 
   const firstSubTask = nestedSub.flowElements.find(node => node.$type === 'bpmn:ChoreographyTask');
   assert.equal(firstSubTask.messageFlowRef[0].sourceRef.id, seller.id);
   assert.equal(firstSubTask.messageFlowRef[0].targetRef.id, buyer.id);
+
+  await inner.locator('.shape').click();
+  await page.locator('[name="choreography-top"]').selectOption(inspector.id);
+  await page.locator('[name="choreography-bottom"]').selectOption(seller.id);
+  await page.locator('[name="choreography-initiator"]').selectOption('top');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('status').filter({
+    hasText: 'must share a sender or a receiver'
+  }).waitFor();
+  const afterRejectedInnerEdit = await moddle.fromXML(await download(page));
+  assert.deepEqual(afterRejectedInnerEdit.warnings, []);
+  const retainedSub = afterRejectedInnerEdit.rootElement.rootElements.find(node => node.$type === 'bpmn:Choreography')
+    .flowElements.find(node => node.id === 'subChoreography_1');
+  const retainedFirst = retainedSub.flowElements.find(node => node.$type === 'bpmn:ChoreographyTask');
+  assert.equal(retainedFirst.messageFlowRef[0].sourceRef.id, seller.id);
+  assert.equal(retainedFirst.messageFlowRef[0].targetRef.id, buyer.id);
 
   await setTask('choreographyTask_3', '@new', '@new', { top: 'Proposed sender', bottom: 'Proposed receiver' }, 'top');
   await page.getByRole('status').filter({
