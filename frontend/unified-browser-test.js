@@ -660,9 +660,16 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     targetNodeReport(targetNodeMembership.revision,20),
     targetNodeReport(targetNodeRangeSeed.revision,10)
    ];
+   const expressOrderTable=targetNodePlan.classes['target-node-express-order-class'].relation;
+   const targetNodeMembershipRows=[
+    query(targetNodeMembership.revision,9,scan(expressOrderTable)),
+    query(targetNodeMembership.revision,10,scan(expressOrderTable)),
+    query(targetNodeMembership.revision,20,scan(expressOrderTable))
+   ].map(rows=>rows.some(row=>row.tenant==='A'));
    if(targetNodeMembershipStates.some(result=>result.checked!==0))
     throw Error('Chromium targetNode subclass membership must follow valid-time and recording snapshots: '+
-     JSON.stringify(targetNodeMembershipStates.map(({checked,conforms,results})=>({checked,conforms,results}))));
+     JSON.stringify({states:targetNodeMembershipStates.map(({checked,conforms,results})=>({checked,conforms,results})),
+                     membershipRowsAt9_10_20:targetNodeMembershipRows}));
    const targetNodeInitial=targetNodeReport(targetNodeMembership.revision,10);
    const targetNodeEntailed=targetNodeReport(targetNodeMembership.revision,10,'entailed');
    if(targetNodeInitial.conforms||targetNodeInitial.checked!==1||
@@ -677,6 +684,14 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     throw Error('Chromium targetNode was evaluated as targetObjectsOf');
    const targetNodeGraph={...targetNodeScope,schemaRevision:targetNodeAdoption.schemaRevision,
     dataRevision:unrelatedIncoming.revision,from:10,to:20,source:'urn:target-node:browser'};
+   const subclassObjectWrite=write('ontologyGraphWrite',{...targetNodeGraph,edits:[
+    ['connect','target-node-review-of','target-node-subclass-object','review-source',targetNodeKey]
+   ]});
+   const subclassObjectState=targetNodeReport(subclassObjectWrite.revision,15);
+   if(subclassObjectWrite.outcome!=='applied'||subclassObjectState.checked!==1||
+      subclassObjectState.results[0].focus!==targetNodeKey)
+    throw Error('Chromium ontology relationship range must accept a temporal subclass entity');
+   targetNodeGraph.dataRevision=subclassObjectWrite.revision;
    const unrelatedWrite=write('ontologyGraphWrite',{...targetNodeGraph,edits:[
     ['connect','target-node-approval','ordinary-approval','ordinary-order','approved-party']
    ]});
