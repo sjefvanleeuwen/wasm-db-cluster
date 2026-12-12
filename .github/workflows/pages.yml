@@ -65,6 +65,7 @@ jobs:
        needs.scope.outputs.scope != 'workflow-token-binding-acceptance' &&
        needs.scope.outputs.scope != 'workflow-decision-evidence-acceptance' &&
        needs.scope.outputs.scope != 'workflow-feel-decimal-acceptance' &&
+       needs.scope.outputs.scope != 'workflow-candidate-dmn-acceptance' &&
        needs.scope.outputs.scope != 'workflow-migration' &&
        needs.scope.outputs.scope != 'workflow-draft-validation') ||
       (github.event.workflow_run.conclusion == 'success' &&
