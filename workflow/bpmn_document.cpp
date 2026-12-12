@@ -926,7 +926,6 @@ BpmnInspection BpmnBundle::inspect() const {
       }
      }
     }
-   }
     struct LinkGroup { std::vector<xmlNode*> catches, throws; };
     std::map<std::string,LinkGroup> groups;
     for (auto* event=node->children; event; event=event->next) {
