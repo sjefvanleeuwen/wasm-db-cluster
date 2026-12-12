@@ -3270,6 +3270,15 @@ def verify_closed_shapes(request, write, draft, publish):
     closed_shape, = [shape for shape in preview["shapes"] if "closedProperties" in shape]
     assert closed_shape["closedProperties"] == ["active", "approved-note", "has-approved-supplier"]
 
+    disabled_closed = closed_fixture()
+    disabled_shape = next(node for node in disabled_closed[1]["@graph"]
+                          if node.get("@id") == BASE + "closed-order-shape")
+    disabled_shape[SH + "closed"] = [literal("false", XSD + "boolean")]
+    disabled_shape[SH + "ignoredProperties"] = [ref("_:ignored-property-list")]
+    disabled_preview = draft("closed-disabled", "disabled", disabled_closed, catalog=catalog)
+    assert disabled_preview["supported"] is True, disabled_preview
+    assert not any("closedProperties" in shape for shape in disabled_preview["shapes"])
+
     ignored = closed_fixture()
     next(node for node in ignored[1]["@graph"] if node.get("@id") == BASE + "closed-order-shape")[SH + "ignoredProperties"] = [ref("_:ignored-property-list")]
     unsupported = draft("closed-ignored-properties", "ignored", ignored, catalog=catalog)
@@ -3474,17 +3483,23 @@ def verify_closed_shapes(request, write, draft, publish):
         source="urn:closed:multiple-inheritance",
         edits=[["create", "mixed-order", "closed-mi", {}],
                ["create", "independent-owner", "closed-mi", {}]])["revision"]
+    owner_class = classes["independent-owner"]
+    owner_table = owner_class["relation"]
+    owner_field = next(prop["field"] for prop in owner_class["properties"] if prop["id"] == "independent-note")
     mixed_rejected = write("ontologyGraphWrite", 409, tenant="A", catalog=catalog, version="v1",
         schemaRevision=schema_revision, dataRevision=mixed_revision, **{"from": 32}, to=35,
         source="urn:closed:multiple-inheritance",
         edits=[["correct", "independent-owner", "closed-mi", {"independent-note": "omitted by closed target"}]])
     assert mixed_rejected["outcome"] == "rejected: ontology graph constraint"
-    owner_class = classes["independent-owner"]
-    owner_table = owner_class["relation"]
-    owner_field = next(prop["field"] for prop in owner_class["properties"] if prop["id"] == "independent-note")
     owner_rows = request({"op": "query", "at": 33, "revision": mixed_rejected["revision"],
                           "plan": {"op": "scan", "table": owner_table, "key": "closed-mi"}})["rows"]
     assert owner_rows and owner_field not in owner_rows[0]["values"]
+
+    mixed_seed = write("secWrite", changes=[{"op": "set", "table": owner_table, "key": "closed-mi",
+        "from": 30, "to": 40, "value": {"tenant": "A", owner_field: "legacy"}}])
+    mixed_snapshot = report(33, mixed_seed["revision"])
+    assert any(issue["focus"] == "closed-mi" and issue["property"] == "independent-note" and
+               issue["value"] == "legacy" for issue in mixed_snapshot["results"]), mixed_snapshot
 
     print("PASS: bounded SHACL sh:closed targetClass profile rejects undeclared adopted properties, "
           "reports pinned half-open snapshots, rolls back staged writes, and preserves RDF round trips")
