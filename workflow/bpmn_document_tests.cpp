@@ -377,6 +377,11 @@ int main(int argc,char** argv) {
   check(gateway_direction!=std::string::npos,"Expected the loopback gateway direction");
   loopback_xml.replace(gateway_direction,diverging_gateway.size(),
                        "<bpmn:inclusiveGateway id=\"Choose\" default=\"Standard\" gatewayDirection=\"Mixed\"/>");
+  const std::string finish_flow="<bpmn:sequenceFlow id=\"Finish\" sourceRef=\"Join\" targetRef=\"Confirm\"/>";
+  const auto finish_position=loopback_xml.find(finish_flow);
+  check(finish_position!=std::string::npos,"Expected the post-merge flow");
+  loopback_xml.replace(finish_position,finish_flow.size(),
+                       "<bpmn:sequenceFlow id=\"Finish\" sourceRef=\"Confirm\" targetRef=\"Join\"/>");
   const auto loopback_path=scratch.directory/"choreography-inclusive-loopback.bpmn";
   std::ofstream(loopback_path,std::ios::binary)<<loopback_xml;
   auto loopback_gateway=BpmnBundle::read(loopback_path,"choreography-inclusive-loopback");
