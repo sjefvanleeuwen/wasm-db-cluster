@@ -892,12 +892,15 @@ static Model compile(const Dataset& data){
    const auto* exclusive_disjunction=shape_parameter(graph,property_shape,iri(shacl,"xone"),field->graph);
    const auto* conjunction=shape_parameter(graph,property_shape,iri(shacl,"and"),field->graph);
    const auto* negated_shape=shape_parameter(graph,property_shape,iri(shacl,"not"),field->graph);
-   const auto* path=graph.one(property_shape,iri(shacl,"path"),true);
-   require(path->graph==field->graph&&!path->literal,"SHACL path must be a named property in the shape graph");
+   // Check every declaration before graph.one selects a representative.
+   // Duplicate RDF statements can be otherwise identical except for graph, and
+   // the representative's sort order must not decide whether a closed shape is accepted.
    if(closed)for(const auto& statement:data)
     if(statement.subject==property_shape&&statement.predicate==iri(shacl,"path"))
      require(statement.graph==field->graph,
              "SHACL closed path declarations must share one graph");
+   const auto* path=graph.one(property_shape,iri(shacl,"path"),true);
+   require(path->graph==field->graph&&!path->literal,"SHACL path must be a named property in the shape graph");
    if(closed)require(path->object.compare(0,2,"_:")!=0,
                      "SHACL closed path must be a named property IRI");
    const bool numeric_property=properties.count(path->object)!=0;
