@@ -1068,10 +1068,10 @@ test('trace choreography event gateway roles and catches through gateway-only ch
   await page.locator('[name="choreography-bottom"]').selectOption('participant_2');
   await page.getByRole('button', { name: 'Apply changes' }).click();
 
-  const beforeUnsupportedCatch = await page.locator('[data-bpmn-id^="sequenceFlow_"]').count();
+  const beforeConditionalCatch = await page.locator('[data-bpmn-id^="sequenceFlow_"]').count();
   await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'intermediateCatchEvent_2');
-  await page.getByRole('status').filter({ hasText: 'another gateway, a timer catch or a signal catch' }).waitFor();
-  assert.equal(await page.locator('[data-bpmn-id^="sequenceFlow_"]').count(), beforeUnsupportedCatch);
+  assert.equal(await page.locator('[data-bpmn-id^="sequenceFlow_"]').count(), beforeConditionalCatch + 1,
+    'Table 11.7 permits a Conditional catch in a choreography event gateway');
 
   const { BpmnModdle } = await import('bpmn-moddle');
   const xml = await download(page);
@@ -1083,11 +1083,13 @@ test('trace choreography event gateway roles and catches through gateway-only ch
   [['choreographyTask_1', 'eventBasedGateway_1'], ['eventBasedGateway_1', 'exclusiveGateway_1'],
     ['eventBasedGateway_1', 'intermediateCatchEvent_3'],
     ['exclusiveGateway_1', 'choreographyTask_2'], ['exclusiveGateway_1', 'choreographyTask_3'],
-    ['exclusiveGateway_1', 'intermediateCatchEvent_1']]);
+    ['exclusiveGateway_1', 'intermediateCatchEvent_1'],
+    ['exclusiveGateway_1', 'intermediateCatchEvent_2']]);
 
   const invalidXml = xml.replace('</bpmn:choreography>',
-    '<bpmn:sequenceFlow id="importedUnsupportedCatch" sourceRef="exclusiveGateway_1" targetRef="intermediateCatchEvent_2"/></bpmn:choreography>');
-  assert.notEqual(invalidXml, xml, 'fixture contains an imported unsupported catch behind the gateway chain');
+    '<bpmn:intermediateCatchEvent id="unsupportedErrorCatch"><bpmn:errorEventDefinition id="unsupportedErrorDefinition"/></bpmn:intermediateCatchEvent>' +
+    '<bpmn:sequenceFlow id="importedUnsupportedCatch" sourceRef="exclusiveGateway_1" targetRef="unsupportedErrorCatch"/></bpmn:choreography>');
+  assert.notEqual(invalidXml, xml, 'fixture contains an imported unsupported Error catch behind the gateway chain');
   await page.locator('#open-file').setInputFiles({
     name: 'unsupported-gateway-catch.bpmn', mimeType: 'application/xml', buffer: Buffer.from(invalidXml)
   });
