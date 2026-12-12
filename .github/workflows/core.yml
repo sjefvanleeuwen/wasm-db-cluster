@@ -307,7 +307,7 @@ jobs:
 
   core:
     needs: scope
-    if: needs.scope.outputs.scope != 'ontology-fixture' && needs.scope.outputs.scope != 'ontology-ci-setup' && needs.scope.outputs.scope != 'workflow-migration' && needs.scope.outputs.scope != 'workflow-impact' && needs.scope.outputs.scope != 'ontology-xone-runtime' && needs.scope.outputs.scope != 'workflow-action-acceptance' && needs.scope.outputs.scope != 'ontology-pattern-runtime'
+    if: needs.scope.outputs.scope != 'ontology-fixture' && needs.scope.outputs.scope != 'ontology-ci-setup' && needs.scope.outputs.scope != 'workflow-migration' && needs.scope.outputs.scope != 'workflow-impact' && needs.scope.outputs.scope != 'ontology-xone-runtime' && needs.scope.outputs.scope != 'workflow-action-acceptance' && needs.scope.outputs.scope != 'workflow-feel-decimal-acceptance' && needs.scope.outputs.scope != 'ontology-pattern-runtime'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -361,6 +361,24 @@ jobs:
             -pthread -lsqlite3 -lssl -lcrypto -o core-dist/raftdb-raft-local
       - name: Verify native ontology interchange acceptance
         run: python3 native-client-tests.py core-dist/raftdb-raft-local --ontology-interchange
+  workflow-feel-decimal-acceptance:
+    needs: scope
+    if: needs.scope.outputs.scope == 'workflow-feel-decimal-acceptance'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build native RaftDB node for focused FEEL acceptance
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libsqlite3-dev libssl-dev libcurl4-openssl-dev \
+            libp11-kit-dev nlohmann-json3-dev
+          mkdir -p core-dist
+          clang++ -O2 -std=c++17 native-raft-runtime.cpp raft-node.cpp query-kernel.cpp \
+            -pthread -lsqlite3 -lssl -lcrypto -o core-dist/raftdb-raft-local
+      - name: Check focused acceptance syntax
+        run: python3 -m py_compile workflow/publication_tests.py native-client-tests.py
+      - name: Verify typed FEEL decision, preview, invalid-value rejection and replay
+        run: python3 native-client-tests.py core-dist/raftdb-raft-local --workflow-publication --workflow-feel-decimal-acceptance
   workflow-action-acceptance:
     needs: scope
     if: needs.scope.outputs.scope == 'workflow-action-acceptance'

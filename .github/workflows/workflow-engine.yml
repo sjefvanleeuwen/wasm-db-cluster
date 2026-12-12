@@ -52,6 +52,7 @@ jobs:
       workflow_impact: ${{ steps.route.outputs.workflow_impact }}
       ontology_xone: ${{ steps.route.outputs.ontology_xone }}
       ontology_pattern: ${{ steps.route.outputs.ontology_pattern }}
+      workflow_feel_decimal: ${{ steps.route.outputs.workflow_feel_decimal }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -144,8 +145,11 @@ jobs:
       - name: Run focused workflow impact acceptance or the full native suite
         env:
           WORKFLOW_IMPACT_FOCUS: ${{ needs.changes.outputs.workflow_impact }}
+          WORKFLOW_FEEL_DECIMAL_FOCUS: ${{ needs.changes.outputs.workflow_feel_decimal }}
         run: |
-          if [[ "$WORKFLOW_IMPACT_FOCUS" == "true" ]]; then
+          if [[ "$WORKFLOW_FEEL_DECIMAL_FOCUS" == "true" ]]; then
+            ctest --test-dir build/workflow --output-on-failure -R '^workflow_kernel$'
+          elif [[ "$WORKFLOW_IMPACT_FOCUS" == "true" ]]; then
             ctest --test-dir build/workflow --output-on-failure -R '^workflow_bpmn_token_journal$'
           else
             ctest --test-dir build/workflow --output-on-failure

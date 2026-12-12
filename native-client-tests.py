@@ -38,6 +38,7 @@ with tempfile.TemporaryDirectory() as d:
     workflow_mcp = '--workflow-mcp' in sys.argv[2:]
     workflow_publication_mcp = '--workflow-publication' in sys.argv[2:] and '--mcp' in sys.argv[2:]
     workflow_action_acceptance = '--workflow-action-acceptance' in sys.argv[2:]
+    workflow_feel_decimal_acceptance = '--workflow-feel-decimal-acceptance' in sys.argv[2:]
     vault_fixture = '--vault-fixture' in sys.argv[2:]
     for i in range(3):
         openssl('req','-newkey','rsa:2048','-nodes','-subj',f'/CN=node{i}','-keyout',p/f'node{i}.key','-out',p/f'node{i}.csr')
@@ -150,7 +151,8 @@ with tempfile.TemporaryDirectory() as d:
                 verify_gateway(port+3+until(leader),p/'ca.pem',alice,ontology_scope,workflow_scope,definition,denied)
             verify_publication(api,submit,token,leader,until,call,start,stop,verify_editor_gateway,
                               decision_mcp=(p/'ca.pem', port+3) if workflow_publication_mcp else None,
-                              focus_actions=workflow_action_acceptance)
+                              focus_actions=workflow_action_acceptance,
+                              focus_feel_decimal=workflow_feel_decimal_acceptance)
             sys.exit(0)
         if '--bpmn-token-journal' in sys.argv[2:]:
             from workflow.token_journal_tests import verify_token_journal

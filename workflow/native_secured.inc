@@ -57,8 +57,54 @@ static void validate_engine_scope(const J& body,bool require_catalog=true){
 static J assemble_engine_details(Db&,const J&,I);
 constexpr const char* decision_operation_id="decision-table-exact-match-v1";
 constexpr const char* decision_operation_default_id="decision-table-default-v1";
+constexpr const char* decision_operation_feel_decimal_id="decision-table-feel-decimal-v1";
+static bool decision_operation_feel_decimal(const std::string& id){
+ return id==decision_operation_feel_decimal_id;
+}
 static bool decision_operation_supported(const std::string& id){
- return id==decision_operation_id||id==decision_operation_default_id;
+ return id==decision_operation_id||id==decision_operation_default_id||
+        decision_operation_feel_decimal(id);
+}
+static std::optional<std::string> decision_result(const J& operation,
+ const std::map<std::string,std::string>& facts,const J* candidate_rows=nullptr){
+ std::vector<raftdb::workflow::Rule> rules;
+ const J& rows=candidate_rows?*candidate_rows:operation.at("rules");
+ for(const auto& row:rows){
+  if(!row.is_object()||!row.contains("when")||!row.at("when").is_object()||
+     !row.contains("result")||!row.at("result").is_string())
+   throw std::invalid_argument("invalid registered decision row");
+  raftdb::workflow::Rule rule;rule.result=row.at("result").get<std::string>();
+  for(auto condition=row.at("when").begin();condition!=row.at("when").end();++condition){
+   if(!condition.value().is_string())throw std::invalid_argument("invalid registered decision condition");
+   rule.when.emplace(condition.key(),condition.value().get<std::string>());
+  }
+  rules.push_back(std::move(rule));
+ }
+ if(decision_operation_feel_decimal(operation.value("id",std::string())))
+  return raftdb::workflow::feel_decimal::decide(rules,facts,operation.at("hitPolicy")=="first");
+ return raftdb::workflow::decide(rules,facts,operation.at("hitPolicy")=="first");
+}
+static bool decision_rule_matches(const J& operation,const J& row,
+ const std::map<std::string,std::string>& facts){
+ for(auto condition=row.at("when").begin();condition!=row.at("when").end();++condition){
+  const auto found=facts.find(condition.key());
+  if(found==facts.end())return false;
+  if(decision_operation_feel_decimal(operation.value("id",std::string()))){
+   if(!raftdb::workflow::feel_decimal::matches(condition.value().get<std::string>(),found->second))return false;
+  }else if(found->second!=condition.value().get<std::string>())return false;
+ }
+ return true;
+}
+static bool decision_input_valid(const J& operation,const J& bindings,
+ const std::string& name,const std::string& value){
+ if(decision_operation_feel_decimal(operation.value("id",std::string()))){
+  if(!operation.contains("inputTypes")||!operation.at("inputTypes").is_object()||
+     !operation.at("inputTypes").contains(name)||operation.at("inputTypes").at(name)!="decimal"||
+     !bindings.contains(name)||bindings.at(name).value("type",std::string())!="decimal")return false;
+  try{(void)raftdb::workflow::feel_decimal::parse(value);return true;}
+  catch(const std::invalid_argument&){return false;}
+ }
+ return bindings.contains(name)&&bindings.at(name).value("type",std::string())=="string";
 }
 namespace bundle=raftdb::workflow::publication;
 
@@ -193,12 +239,9 @@ static J mutation_body(Db& db,J input){
  if(migration_mutation(op)){
   const bool proposing=op=="workflowMigrationPropose",reviewing=op=="workflowMigrationReview";
   const bool has_mapping=input.contains("relationshipMapping"),has_upload=input.contains("relationshipMappingUpload");
-  const bool token_mapping=input.contains("tokenProgramMapping");
   require(!(has_mapping&&has_upload),"Use either inline or uploaded relationship mapping");
-  require(!token_mapping||(!has_mapping&&!has_upload&&!input.contains("allowAdditiveFlows")),
-          "Token-program migration does not accept graph or ontology mappings");
   require(input.is_object()&&input.size()==(proposing?(13u+(input.contains("allowAdditiveFlows")?1u:0u)+
-          (has_mapping||has_upload?1u:0u)+(token_mapping?1u:0u)):reviewing?7u:6u),
+          (has_mapping||has_upload?1u:0u)):reviewing?7u:6u),
           "Invalid workflow migration command fields");
   sec_name(input.at("actor"));sec_name(input.at("tenant"));sec_name(input.at("migrationId"));
   native_domain::client_key(input.at("ik"));native_query::instant(input.at("ts"));
@@ -216,13 +259,8 @@ static J mutation_body(Db& db,J input){
      ref.at("entryCount").get<double>()>0&&ref.at("entryCount").get<double>()<=24&&ref.at("digest").is_string()&&
      ref.at("digest").get_ref<const std::string&>().size()==64,"Invalid workflow relationship-map reference");
     sec_name(ref.at("uploadId"));}
-   if(token_mapping)
-    require(input.at("tokenProgramMapping").is_string()&&
-            input.at("tokenProgramMapping")=="identical-source-v1",
-            "Unsupported BPMN token migration mapping");
    const auto& steps=input.at("steps");
-   require(steps.is_object()&&(token_mapping||!steps.empty())&&steps.size()<=24,
-           "Invalid workflow step mapping");
+   require(steps.is_object()&&!steps.empty()&&steps.size()<=24,"Invalid workflow step mapping");
    std::set<std::string> targets;
    for(auto item=steps.begin();item!=steps.end();++item)
     require(targets.insert(sec_name(item.value())).second,"Workflow step mappings must be distinct");
@@ -550,18 +588,11 @@ static J mutation_body(Db& db,J input){
 static void validate_lookup(const J& input){
  if(input.at("op")=="workflowMigrationPreview"){
   const bool has_upload=input.contains("relationshipMappingUpload");
-  const bool token_mapping=input.contains("tokenProgramMapping");
   require(input.size()==9+(input.contains("allowAdditiveFlows")?1u:0u)+
-          (input.contains("relationshipMapping")?1u:0u)+(has_upload?2u:0u)+(token_mapping?1u:0u),
-          "Invalid workflow migration preview");
+          (input.contains("relationshipMapping")?1u:0u)+(has_upload?2u:0u),"Invalid workflow migration preview");
   require(!(has_upload&&input.contains("relationshipMapping")),"Use either inline or uploaded relationship mapping");
   if(input.contains("allowAdditiveFlows"))
    require(input.at("allowAdditiveFlows").is_boolean(),"Invalid additive workflow-flow option");
-  if(token_mapping)
-   require(input.at("tokenProgramMapping").is_string()&&
-           input.at("tokenProgramMapping")=="identical-source-v1"&&
-           !input.contains("relationshipMapping")&&!has_upload&&!input.contains("allowAdditiveFlows"),
-           "Unsupported BPMN token migration mapping");
   validate_relationship_mapping_request(input);
   for(const char* item:{"tenant","instance","definition","fromVersion","toVersion"})sec_name(input.at(item));
   if(has_upload){sec_name(input.at("migrationId"));const auto& ref=input.at("relationshipMappingUpload");
@@ -574,8 +605,7 @@ static void validate_lookup(const J& input){
   require(dr.is_number_integer()&&dr.get<double>()>=0&&dr.get<double>()<=SAFE,"Invalid workflow data revision");
   require(input.at("fromVersion")!=input.at("toVersion"),"Migration requires different workflow versions");
   const auto& steps=input.at("steps");
-  require(steps.is_object()&&(token_mapping||!steps.empty())&&steps.size()<=24,
-          "Invalid workflow step mapping");
+  require(steps.is_object()&&!steps.empty()&&steps.size()<=24,"Invalid workflow step mapping");
   std::set<std::string> targets;
   for(auto item=steps.begin();item!=steps.end();++item)
    require(targets.insert(sec_name(item.value())).second,"Workflow step mappings must be distinct");
@@ -795,7 +825,8 @@ static J ontology_bindings(Db& db,const J& raw,const J& graph,const J& draft,I r
    const auto& operation=task.at("operation");
    const auto operation_id=operation.is_object()?operation.value("id",std::string()):std::string();
    const bool default_profile=operation_id==decision_operation_default_id;
-   require(operation.is_object()&&operation.size()==(default_profile?5u:4u)&&
+   const bool feel_decimal_profile=decision_operation_feel_decimal(operation_id);
+   require(operation.is_object()&&operation.size()==((default_profile||feel_decimal_profile)?5u:4u)&&
            decision_operation_supported(operation_id)&&
            (operation.at("hitPolicy")=="unique"||operation.at("hitPolicy")=="first")&&
            operation.at("rules").is_array()&&!operation.at("rules").empty()&&operation.at("rules").size()<=64,
@@ -810,7 +841,17 @@ static J ontology_bindings(Db& db,const J& raw,const J& graph,const J& draft,I r
    }
    require(mapped.at("inputs").is_object()&&!mapped.at("inputs").empty(),
            "Registered decision operation requires string inputs");
-   for(auto item=mapped.at("inputs").begin();item!=mapped.at("inputs").end();++item)
+   if(feel_decimal_profile){
+    require(operation.contains("inputTypes")&&operation.at("inputTypes").is_object()&&
+            !operation.at("inputTypes").empty()&&
+            operation.at("inputTypes").size()==mapped.at("inputs").size(),
+            "FEEL decimal operation requires declared input types");
+    for(auto item=mapped.at("inputs").begin();item!=mapped.at("inputs").end();++item){
+     require(item.value().at("type")=="decimal"&&operation.at("inputTypes").contains(item.key())&&
+             operation.at("inputTypes").at(item.key())=="decimal",
+             "FEEL decimal operation input type mismatch");
+    }
+   }else for(auto item=mapped.at("inputs").begin();item!=mapped.at("inputs").end();++item)
     require(item.value().at("type")=="string","Registered decision operation requires string inputs");
    J rules=J::array();
    for(const auto& row:operation.at("rules")){
@@ -819,11 +860,15 @@ static J ontology_bindings(Db& db,const J& raw,const J& graph,const J& draft,I r
     const auto result=sec_name(row.at("result"));
     require(steps.at(element).contains(result),"Registered decision result is not a task transition");
     J when=J::object();
+    if(feel_decimal_profile)require(row.at("when").size()==mapped.at("inputs").size(),
+                                    "FEEL decimal rule must test every declared input");
     for(auto condition=row.at("when").begin();condition!=row.at("when").end();++condition){
      sec_name(condition.key());
      require(mapped.at("inputs").contains(condition.key())&&condition.value().is_string()&&
              condition.value().get_ref<const std::string&>().size()<=256,
              "Registered decision condition does not match a string input");
+     if(feel_decimal_profile)
+      (void)raftdb::workflow::feel_decimal::parse_tests(condition.value().get<std::string>());
      when[condition.key()]=condition.value();
     }
     rules.push_back({{"when",std::move(when)},{"result",result}});
@@ -831,6 +876,7 @@ static J ontology_bindings(Db& db,const J& raw,const J& graph,const J& draft,I r
    mapped["operation"]={{"id",operation_id},{"hitPolicy",operation.at("hitPolicy")},
                         {"result",output},{"rules",std::move(rules)}};
    if(default_profile)mapped["operation"]["default"]=operation.at("default");
+   if(feel_decimal_profile)mapped["operation"]["inputTypes"]=operation.at("inputTypes");
   }
   canonical["tasks"].push_back(std::move(mapped));
  }
@@ -966,91 +1012,6 @@ static J migration_preview(Db& db,const J& query,const native_domain::Policy& po
   const auto source=publication(db,from_scope,data_revision),target=publication(db,to_scope,data_revision);
   if(source.is_null()||target.is_null())return nullptr;
   const auto old_model=policy.read("WorkflowDefinition",source,false),new_model=policy.read("WorkflowDefinition",target,false);
-  if(query.contains("tokenProgramMapping")){
-#if defined(RAFTDB_BPMN_EXECUTION)
-   using namespace raftdb::workflow::bpmn;
-   namespace codec=raftdb::workflow::bpmn::checkpoint_json;
-   auto incompatible=[](const char* code){return J{{"kind","workflow-migration-preview"},{"ready",false},{"code",code}};};
-   if(query.at("tokenProgramMapping")!="identical-source-v1")
-    return incompatible("unsupported-workflow-profile");
-   if(visible.at("definition")!=query.at("definition")||visible.at("version")!=query.at("fromVersion")||
-      visible.at("instanceRevision")!=query.at("expectedInstanceRevision")||
-      visible.at("dataRevision")!=query.at("expectedDataRevision"))
-    return incompatible("stale-case-checkpoint");
-   if(visible.at("terminal").get<bool>())
-    return incompatible("case-terminal");
-   for(const auto* model:{&old_model,&new_model})
-    for(const char* field:{"tenant","definition","version","format","revision","program"})
-     if(!model->is_object()||!model->contains(field))return nullptr;
-   if(old_model.at("format")!=bundle::token_format||new_model.at("format")!=bundle::token_format||
-      !old_model.at("program").is_object()||!new_model.at("program").is_object()||
-      !old_model.at("program").contains("sourceXml")||!new_model.at("program").contains("sourceXml")||
-      !old_model.at("program").contains("fingerprint")||!new_model.at("program").contains("fingerprint"))
-    return incompatible("unsupported-workflow-profile");
-   if(old_model.at("tenant")!=tenant||new_model.at("tenant")!=tenant||
-      old_model.at("definition")!=query.at("definition")||new_model.at("definition")!=query.at("definition")||
-      old_model.at("version")!=query.at("fromVersion")||new_model.at("version")!=query.at("toVersion"))
-    return nullptr;
-   if((source.contains("bindings")&&!old_model.contains("bindings"))||
-      (target.contains("bindings")&&!new_model.contains("bindings")))return nullptr;
-   if(old_model.value("bindings",J())!=new_model.value("bindings",J()))
-    return incompatible("incompatible-workflow-binding");
-   const auto& old_program_data=old_model.at("program");
-   const auto& new_program_data=new_model.at("program");
-   if(!old_program_data.at("sourceXml").is_string()||!new_program_data.at("sourceXml").is_string()||
-      old_program_data.at("sourceXml")!=new_program_data.at("sourceXml"))
-    return incompatible("incompatible-token-program");
-   const auto source_program=Program::compile(old_program_data.at("sourceXml").get<std::string>(),
-                                              query.at("fromVersion").get<std::string>());
-   const auto target_program=Program::compile(new_program_data.at("sourceXml").get<std::string>(),
-                                              query.at("toVersion").get<std::string>());
-   if(source_program.process()!=query.at("definition").get<std::string>()||
-      target_program.process()!=query.at("definition").get<std::string>()||
-      source_program.fingerprint()!=old_program_data.at("fingerprint")||
-      target_program.fingerprint()!=new_program_data.at("fingerprint"))
-    return nullptr;
-   if(!visible.contains("programFingerprint")||
-      visible.at("programFingerprint")!=source_program.fingerprint())
-    return incompatible("stale-token-checkpoint");
-   const auto expected=query.at("expectedInstanceRevision").get<std::uint64_t>();
-   const auto previous=record(db,events,case_key(query)+":"+std::to_string(expected),data_revision);
-   if(previous.is_null()||!previous.contains("checkpoint")||!previous.contains("projection")||
-      previous.value("instance",std::string())!=case_key(query)||
-      previous.value("revision",std::uint64_t(0))!=expected)
-    return incompatible("stale-token-checkpoint");
-   auto saved=codec::decode(previous.at("checkpoint"));
-   if(saved.program!=source_program.fingerprint())return incompatible("stale-token-checkpoint");
-   (void)Execution::restore(source_program,saved);
-   saved.program=target_program.fingerprint();
-   const auto target_execution=Execution::restore(target_program,saved);
-   const auto target_snapshot=target_execution.snapshot();
-   if(codec::status_name(target_snapshot.status)!=visible.at("state").get<std::string>())
-    return incompatible("incompatible-token-checkpoint");
-   const auto relationship_check=migration_relationship_mapping(db,query,old_model,new_model,policy,data_revision,fence);
-   if(!relationship_check.is_object())return nullptr;
-   if(!relationship_check.value("ready",false))
-    return {{"kind","workflow-migration-preview"},{"ready",false},
-     {"code",relationship_check.value("code",std::string("incompatible-workflow-binding"))}};
-   return {{"kind","workflow-migration-preview"},{"ready",true},
-    {"tokenProgramMapping","identical-source-v1"},
-    {"sourceProgramFingerprint",source_program.fingerprint()},
-    {"targetProgramFingerprint",target_program.fingerprint()},
-    {"tokenState",visible.at("state")},{"observedRevision",data_revision},
-    {"checkpoint",{{"instanceRevision",visible.at("instanceRevision")},
-                   {"dataRevision",visible.at("dataRevision")},{"fenceRevision",fence}}},
-    {"source",{{"definition",visible.at("definition")},{"version",visible.at("version")},
-               {"revision",old_model.at("revision")}}},
-    {"target",{{"definition",new_model.at("definition")},{"version",new_model.at("version")},
-               {"revision",new_model.at("revision")}}},
-    {"steps",J::object()},{"relationshipBound",relationship_check.value("bound",false)},
-    {"relationshipMapping",relationship_check.value("mapping",J::object())},
-    {"relationshipMappingUpload",query.value("relationshipMappingUpload",J())},
-    {"relationshipSourcePublicationRevision",relationship_check.value("sourcePublicationRevision",J())},
-    {"relationshipTargetPublicationRevision",relationship_check.value("targetPublicationRevision",J())}};
-#else
-   return {{"kind","workflow-migration-preview"},{"ready",false},{"code","unsupported-workflow-profile"}};
-#endif
-  }
   if(!migration_visible_model(old_model)||!migration_visible_model(new_model))return nullptr;
   if((source.contains("bindings")&&!old_model.contains("bindings"))||
      (target.contains("bindings")&&!new_model.contains("bindings")))return nullptr;
@@ -1180,7 +1141,6 @@ static J migration_query(const J& proposal){
          {"expectedDataRevision",proposal.at("expectedDataRevision")},{"steps",proposal.at("steps")},
          {"allowAdditiveFlows",proposal.value("allowAdditiveFlows",false)},
          {"relationshipMapping",proposal.value("relationshipMapping",J::object())}};
- if(proposal.contains("tokenProgramMapping"))query["tokenProgramMapping"]=proposal.at("tokenProgramMapping");
  if(proposal.contains("relationshipMappingUpload")){
   query["migrationId"]=proposal.at("migrationId");
   query["relationshipMappingUpload"]=proposal.at("relationshipMappingUpload");
@@ -1213,11 +1173,6 @@ static bool migration_preview_ready(Db& db,const J& proposal,const native_domain
  if(proposal.contains("relationshipSourcePublicationRevision")&&
     result.value("relationshipSourcePublicationRevision",J())!=
       proposal.at("relationshipSourcePublicationRevision"))return false;
- if(proposal.contains("tokenProgramMapping")&&
-    (result.value("tokenProgramMapping",std::string())!=proposal.at("tokenProgramMapping")||
-     result.value("sourceProgramFingerprint",std::string())!=proposal.value("sourceProgramFingerprint",std::string())||
-     result.value("targetProgramFingerprint",std::string())!=proposal.value("targetProgramFingerprint",std::string())))
-  return false;
  if(proposal.contains("relationshipTargetPublicationRevision")&&
     result.value("relationshipTargetPublicationRevision",J())!=
       proposal.at("relationshipTargetPublicationRevision"))return false;
@@ -1233,7 +1188,6 @@ static J migration_proposal_record(const J& body,const std::string& actor,I revi
          {"relationshipMapping",body.value("relationshipMapping",J::object())},
          {"relationshipMappingRequest",body.value("relationshipMapping",J::object())},
          {"author",actor},{"createdRevision",revision}};
- if(body.contains("tokenProgramMapping"))proposal["tokenProgramMapping"]=body.at("tokenProgramMapping");
  if(body.contains("relationshipMappingUpload"))proposal["relationshipMappingUpload"]=body.at("relationshipMappingUpload");
  return proposal;
 }
@@ -1654,8 +1608,7 @@ static int execute_migration(Host& host,const native_domain::Policy& policy){
    if(!stored.contains("relationshipMappingRequest"))
     stored["relationshipMappingRequest"]=stored.value("relationshipMapping",J::object());
    for(const char* field:{"createdRevision","relationshipMapping","relationshipBound",
-       "relationshipSourcePublicationRevision","relationshipTargetPublicationRevision",
-       "sourceProgramFingerprint","targetProgramFingerprint"}){
+       "relationshipSourcePublicationRevision","relationshipTargetPublicationRevision"}){
     stored.erase(field);requested.erase(field);
    }
    if(requested==stored){host.outcome="workflow-duplicate";return 1;}
@@ -1672,10 +1625,6 @@ static int execute_migration(Host& host,const native_domain::Policy& policy){
     preview.value("relationshipSourcePublicationRevision",J());
   proposal["relationshipTargetPublicationRevision"]=
     preview.value("relationshipTargetPublicationRevision",J());
-  if(proposal.contains("tokenProgramMapping")){
-   proposal["sourceProgramFingerprint"]=preview.at("sourceProgramFingerprint");
-   proposal["targetProgramFingerprint"]=preview.at("targetProgramFingerprint");
-  }
   store(host,migration_proposals,key,proposal);return 0;
  }
  const auto proposal=record(host.db,migration_proposals,key,host.previous);
@@ -1730,77 +1679,9 @@ static int execute_migration(Host& host,const native_domain::Policy& policy){
  const auto targetQuery=J{{"tenant",proposal.at("tenant")},{"definition",proposal.at("definition")},
                           {"version",proposal.at("toVersion")}};
  const auto target=publication(host.db,targetQuery,host.previous);
- const I effective=visible.at("validFrom").get<I>();
- if(proposal.contains("tokenProgramMapping")){
-#if defined(RAFTDB_BPMN_EXECUTION)
-  namespace codec=raftdb::workflow::bpmn::checkpoint_json;
-  if(!target.is_object()||!target.contains("program")||!target.at("program").is_object())
-   return reject(host,"workflow-invalid");
-  const auto source_query=J{{"tenant",proposal.at("tenant")},{"definition",proposal.at("definition")},
-                            {"version",proposal.at("fromVersion")}};
-  const auto source=publication(host.db,source_query,host.previous);
-  if(!source.is_object()||!source.contains("program")||!source.at("program").is_object())
-   return reject(host,"workflow-invalid");
-  const auto source_program=raftdb::workflow::bpmn::Program::compile(
-    source.at("program").at("sourceXml").get<std::string>(),proposal.at("fromVersion").get<std::string>());
-  const auto target_program=raftdb::workflow::bpmn::Program::compile(
-    target.at("program").at("sourceXml").get<std::string>(),targetVersion);
-  if(source_program.fingerprint()!=proposal.value("sourceProgramFingerprint",std::string())||
-     target_program.fingerprint()!=proposal.value("targetProgramFingerprint",std::string()))
-   return reject(host,"workflow-conflict");
-  const auto previous=record(host.db,events,case_key(proposal)+":"+std::to_string(expected),host.previous);
-  if(previous.is_null()||!previous.contains("checkpoint")||!previous.contains("projection"))
-   return reject(host,"workflow-conflict");
-  auto checkpoint=codec::decode(previous.at("checkpoint"));
-  if(checkpoint.program!=source_program.fingerprint())return reject(host,"workflow-conflict");
-  (void)raftdb::workflow::bpmn::Execution::restore(source_program,checkpoint);
-  checkpoint.program=target_program.fingerprint();
-  const auto migrated=raftdb::workflow::bpmn::Execution::restore(target_program,checkpoint);
-  const auto snapshot=migrated.snapshot();
-  const auto status=std::string(codec::status_name(snapshot.status));
-  if(status!=visible.at("state").get<std::string>()||
-     status!=preview.value("tokenState",std::string()))
-   return reject(host,"workflow-conflict");
-  auto target_scope=migration_case_scope(proposal,"toVersion");
-  target_scope["programFingerprint"]=target_program.fingerprint();
-  target_scope["state"]=status;
-  if(!author_policy.write("WorkflowCase",target_scope))
-   return reject(host,"rejected: authorization denied");
-  if(!policy.write("WorkflowCase",target_scope))
-   return reject(host,"rejected: authorization denied");
-  const auto next_revision=expected+1;
-  J row={{"instance",case_key(proposal)},{"definition",proposal.at("definition")},
-         {"version",targetVersion},{"actor",actor},{"command",std::to_string(host.request)},
-         {"event","migration"},{"revision",next_revision},{"from",visible.at("state")},
-         {"to",status},{"terminal",0},{"checkpoint",codec::encode(checkpoint)},
-         {"projection",previous.at("projection")}};
-  if(row.dump().size()>bundle::max_bytes)return reject(host,"workflow-invalid");
-  Statement append(host.db.db,R"SQL(INSERT INTO temporal_versions(relation,entity_key,valid_from,valid_to,tx_from,tx_to,value_json)
- VALUES(?,?,?,NULL,?,NULL,?))SQL");
-  append.text(1,events);append.text(2,case_key(proposal)+":"+std::to_string(next_revision));
-  append.integer(3,effective);append.integer(4,host.revision);append.text(5,row.dump());append.done();
-  const J audit={{"tenant",proposal.at("tenant")},{"migrationId",proposal.at("migrationId")},
-    {"instance",proposal.at("instance")},{"author",proposal.at("author")},{"reviewer",actor},
-    {"applyActor",actor},{"proposal",proposal},{"review",review},{"source",preview.at("source")},
-    {"target",preview.at("target")},{"mapping",proposal.at("steps")},
-    {"tokenProgramMapping",proposal.at("tokenProgramMapping")},
-    {"sourceProgramFingerprint",proposal.at("sourceProgramFingerprint")},
-    {"targetProgramFingerprint",proposal.at("targetProgramFingerprint")},
-    {"relationshipBound",proposal.value("relationshipBound",preview.value("relationshipBound",false))},
-    {"relationshipSourcePublicationRevision",proposal.value("relationshipSourcePublicationRevision",
-      preview.value("relationshipSourcePublicationRevision",J()))},
-    {"relationshipTargetPublicationRevision",proposal.value("relationshipTargetPublicationRevision",
-      preview.value("relationshipTargetPublicationRevision",J()))},
-    {"sourceActiveStep",visible.at("state")},{"targetState",status},
-    {"caseRevision",next_revision},{"dataRevision",host.revision},
-    {"validTime",effective},{"migrationRevision",host.revision}};
-  store(host,migration_audit,key,audit);return 0;
-#else
-  return reject(host,"workflow-invalid");
-#endif
- }
  if(!target.is_object()||!target.contains("graph")||!target.contains("revision"))
   return reject(host,"workflow-invalid");
+ const I effective=visible.at("validFrom").get<I>();
  workflow_replication::Command command{host.proposed,effective,static_cast<I>(expected),
   case_key(proposal),"migration",target.at("graph").dump()};
  workflow_replication::Journal journal(host.db,command,host.revision,events,actor);
@@ -1887,6 +1768,7 @@ static int execute(Host& host,const char* case_policy="WorkflowCase"){
    return rejected("workflow-invalid");
   const auto& inputMap=binding->at("inputs");
   const auto& supplied=body.at("values");
+  const auto& operation=binding->at("operation");
   if(supplied.size()!=inputMap.size())return rejected("workflow-invalid");
   std::map<std::string,std::string> facts;
   J effectiveInputs=J::object(),inputEvidence=J::object(),inputSources=J::object();
@@ -1899,6 +1781,7 @@ static int execute(Host& host,const char* case_policy="WorkflowCase"){
        (!item.value().value("allowProposedLiteral",false)||!host.governedWorkflowAction))
      return rejected("workflow-invalid");
     const auto value=suppliedValue.get<std::string>();
+    if(!decision_input_valid(operation,inputMap,item.key(),value))return rejected("workflow-invalid");
     facts.emplace(item.key(),value);effectiveInputs[item.key()]=value;
     inputSources[item.key()]="caller";callerSourced=true;
    }else if(item.value().contains("sourceOperation")&&suppliedValue.is_object()&&
@@ -1911,23 +1794,16 @@ static int execute(Host& host,const char* case_policy="WorkflowCase"){
     J witness;
     const auto value=workflow_operation_registry::property_value(host.db,policy,registered,entity,
                                                                   host.previous,cmd.effective,&witness);
-    if(!value.is_string())return rejected("workflow-invalid");
+    if(!value.is_string()||!decision_input_valid(operation,inputMap,item.key(),value.get<std::string>()))
+     return rejected("workflow-invalid");
     facts.emplace(item.key(),value.get<std::string>());
     effectiveInputs[item.key()]=value;
     inputEvidence[item.key()]=std::move(witness);
     inputSources[item.key()]="ontology-property";propertySourced=true;
    }else return rejected("workflow-invalid");
   }
-  const auto& operation=binding->at("operation");
-  std::vector<raftdb::workflow::Rule> rules;
-  for(const auto& row:operation.at("rules")){
-   raftdb::workflow::Rule rule;rule.result=row.at("result").get<std::string>();
-   for(auto item=row.at("when").begin();item!=row.at("when").end();++item)
-    rule.when.emplace(item.key(),item.value().get<std::string>());
-   rules.push_back(std::move(rule));
-  }
   std::optional<std::string> result;
-  try{result=raftdb::workflow::decide(rules,facts,operation.at("hitPolicy")=="first");}
+  try{result=decision_result(operation,facts);}
   catch(const std::invalid_argument&){return rejected("workflow-invalid");}
   if(!result&&operation.at("id")==decision_operation_default_id)
    result=operation.at("default").get<std::string>();
@@ -2069,23 +1945,14 @@ static J decision_explanation(Db& db,const J& query,const native_domain::Policy&
  std::map<std::string,std::string> facts;
  for(auto input=binding->at("inputs").begin();input!=binding->at("inputs").end();++input){
   const auto name=input.key();
-  if(!decision.at("inputs").contains(name)||!decision.at("inputs").at(name).is_string())return nullptr;
+  if(!decision.at("inputs").contains(name)||!decision.at("inputs").at(name).is_string()||
+     !decision_input_valid(operation,binding->at("inputs"),name,
+                           decision.at("inputs").at(name).get<std::string>()))return nullptr;
   facts.emplace(name,decision.at("inputs").at(name).get<std::string>());
- }
- std::vector<raftdb::workflow::Rule> rules;
- for(const auto& row:operation.at("rules")){
-  if(!row.is_object()||!row.contains("when")||!row.at("when").is_object()||
-     !row.contains("result")||!row.at("result").is_string())return nullptr;
-  raftdb::workflow::Rule rule;rule.result=row.at("result").get<std::string>();
-  for(auto condition=row.at("when").begin();condition!=row.at("when").end();++condition){
-   if(!condition.value().is_string())return nullptr;
-   rule.when.emplace(condition.key(),condition.value().get<std::string>());
-  }
-  rules.push_back(std::move(rule));
  }
  std::optional<std::string> result;
  try{
-  result=raftdb::workflow::decide(rules,facts,operation.at("hitPolicy")=="first");
+  result=decision_result(operation,facts);
  }catch(const std::invalid_argument&){return nullptr;}
  const auto from=event.at("from").get<std::string>();
  const bool default_profile=operation.at("id")==decision_operation_default_id;
@@ -2099,12 +1966,7 @@ static J decision_explanation(Db& db,const J& query,const native_domain::Policy&
  std::size_t matched_index=0;
  const J* matched=nullptr;
  for(const auto& row:operation.at("rules")){
-  bool match=true;
-  for(auto condition=row.at("when").begin();condition!=row.at("when").end();++condition){
-   auto value=facts.find(condition.key());
-   if(value==facts.end()||value->second!=condition.value().get<std::string>()){match=false;break;}
-  }
-  if(match){matched=&row;break;}
+  if(decision_rule_matches(operation,row,facts)){matched=&row;break;}
   ++matched_index;
  }
  if(!matched&&!default_profile)return nullptr;
@@ -2237,7 +2099,9 @@ static J decision_preview(Db& db,const J& query,const native_domain::Policy& pol
     decision.at("inputSources").size()!=binding->at("inputs").size()))return nullptr;
  for(auto input=binding->at("inputs").begin();input!=binding->at("inputs").end();++input){
   const auto name=input.key();
-  if(!decision.at("inputs").contains(name)||!decision.at("inputs").at(name).is_string())return nullptr;
+  if(!decision.at("inputs").contains(name)||!decision.at("inputs").at(name).is_string()||
+     !decision_input_valid(operation,binding->at("inputs"),name,
+                           decision.at("inputs").at(name).get<std::string>()))return nullptr;
   const bool has_source_operation=input.value().is_object()&&input.value().contains("sourceOperation");
   bool input_is_property=false;
   if(explicit_input_sources){
@@ -2309,19 +2173,8 @@ static J decision_preview(Db& db,const J& query,const native_domain::Policy& pol
   const auto expected_source=caller_source?"mixed":"ontology-property";
   if(decision.at("inputSource")!=expected_source)return nullptr;
  }else if(decision.at("inputSource")!="ontology-property")return nullptr;
- std::vector<raftdb::workflow::Rule> rules;
- for(const auto& row:operation.at("rules")){
-  if(!row.is_object()||!row.contains("when")||!row.at("when").is_object()||
-     !row.contains("result")||!row.at("result").is_string())return nullptr;
-  raftdb::workflow::Rule rule;rule.result=row.at("result").get<std::string>();
-  for(auto condition=row.at("when").begin();condition!=row.at("when").end();++condition){
-   if(!condition.value().is_string())return nullptr;
-   rule.when.emplace(condition.key(),condition.value().get<std::string>());
-  }
-  rules.push_back(std::move(rule));
- }
  std::optional<std::string> recorded_result;
- try{recorded_result=raftdb::workflow::decide(rules,original_facts,operation.at("hitPolicy")=="first");}
+ try{recorded_result=decision_result(operation,original_facts);}
  catch(const std::invalid_argument&){return nullptr;}
  const bool default_profile=operation.at("id")==decision_operation_default_id;
  if(default_profile&&(operation.size()!=5||!operation.contains("default")||
@@ -2335,30 +2188,31 @@ static J decision_preview(Db& db,const J& query,const native_domain::Policy& pol
     !visible_model.at("graph").at("steps").contains(recorded_from)||
     !visible_model.at("graph").at("steps").at(recorded_from).contains(*recorded_result)||
     event.at("to")!=visible_model.at("graph").at("steps").at(recorded_from).at(*recorded_result))return nullptr;
- std::vector<raftdb::workflow::Rule> preview_rules=rules;
  const J& preview_rows=candidate_rows?*candidate_rows:operation.at("rules");
  if(candidate_rows){
   if(!candidate_rows->is_array()||candidate_rows->empty()||candidate_rows->size()>64||
      candidate_rows->dump().size()>4096)return nullptr;
   const auto& declared_inputs=binding->at("inputs");
   const auto& transitions=visible_model.at("graph").at("steps").at(recorded_from);
-  preview_rules.clear();
   for(const auto& row:*candidate_rows){
    if(!row.is_object()||row.size()!=2||!row.contains("when")||!row.at("when").is_object()||
       row.at("when").size()>32||!row.contains("result")||!row.at("result").is_string())return nullptr;
    const auto event_name=sec_name(row.at("result"));
    if(!transitions.contains(event_name))return nullptr;
-   raftdb::workflow::Rule rule;rule.result=event_name;
+   if(decision_operation_feel_decimal(operation.value("id",std::string()))&&
+      row.at("when").size()!=declared_inputs.size())return nullptr;
    for(auto condition=row.at("when").begin();condition!=row.at("when").end();++condition){
     if(!declared_inputs.contains(condition.key())||!condition.value().is_string()||
        condition.value().get_ref<const std::string&>().size()>256)return nullptr;
-    rule.when.emplace(condition.key(),condition.value().get<std::string>());
+    if(decision_operation_feel_decimal(operation.value("id",std::string()))){
+     try{(void)raftdb::workflow::feel_decimal::parse_tests(condition.value().get<std::string>());}
+     catch(const std::invalid_argument&){return nullptr;}
+    }
    }
-   preview_rules.push_back(std::move(rule));
   }
  }
  std::optional<std::string> result;
- try{result=raftdb::workflow::decide(preview_rules,facts,operation.at("hitPolicy")=="first");}
+ try{result=decision_result(operation,facts,candidate_rows);}
  catch(const std::invalid_argument&){return nullptr;}
  const bool defaulted=!result&&default_profile;
  if(defaulted)result=operation.at("default").get<std::string>();
@@ -2378,12 +2232,7 @@ static J decision_preview(Db& db,const J& query,const native_domain::Policy& pol
   const auto next=visible_model.at("graph").at("steps").at(from).at(*result);
   std::size_t matched_index=0;const J* matched=nullptr;
   for(const auto& row:preview_rows){
-   bool match=true;
-   for(auto condition=row.at("when").begin();condition!=row.at("when").end();++condition){
-    const auto value=facts.find(condition.key());
-    if(value==facts.end()||value->second!=condition.value().get<std::string>()){match=false;break;}
-   }
-   if(match){matched=&row;break;}
+   if(decision_rule_matches(operation,row,facts)){matched=&row;break;}
    ++matched_index;
   }
   if((!matched&&!default_profile)||!next.is_string()||
@@ -2451,3 +2300,4 @@ static J receipt(Db& db,const std::string& actor,const J& body){
  return receipt;
 }
 }
+
