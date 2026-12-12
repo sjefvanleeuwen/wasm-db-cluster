@@ -377,6 +377,21 @@ int main(int argc,char** argv) {
   auto loopback_gateway=BpmnBundle::read(loopback_path,"choreography-inclusive-loopback");
   check(has_issue(loopback_gateway.inspect().diagnostics,"Choose","invalid-choreography-inclusive-gateway-data-visibility"),
         "A downstream message reached through a loop-back cannot prove visibility before the gateway's first evaluation");
+  const std::string nested_visibility_file="choreography-inclusive-nested-visibility.bpmn";
+  auto nested_visible=BpmnBundle::read(choreography_path.parent_path()/nested_visibility_file,"choreography-inclusive-nested-visibility");
+  check(nested_visible.inspect().diagnostics.empty(),
+        "A nested conditional gateway inherits participants visible in its enclosing choreography");
+  auto nested_hidden_xml=nested_visible.xml_documents().at(nested_visibility_file);
+  const std::string broker_upstream_ref="<bpmn:messageFlowRef>StartBrokerMessage</bpmn:messageFlowRef>";
+  const auto broker_upstream=nested_hidden_xml.find(broker_upstream_ref);
+  check(broker_upstream!=std::string::npos,"Expected the enclosing choreography's broker message reference");
+  nested_hidden_xml.erase(broker_upstream,broker_upstream_ref.size());
+  const auto nested_hidden_path=scratch.directory/"choreography-inclusive-nested-hidden.bpmn";
+  std::ofstream(nested_hidden_path,std::ios::binary)<<nested_hidden_xml;
+  auto nested_hidden=BpmnBundle::read(nested_hidden_path,"choreography-inclusive-nested-hidden");
+  check(has_issue(nested_hidden.inspect().diagnostics,"InnerChoose","invalid-choreography-inclusive-gateway-data-visibility"),
+        "A nested conditional gateway rejects a broker who received no upstream message in its enclosing choreography");
+
   auto descriptive_xml=hidden_gateway.xml_documents().at(hidden_data_path.filename().string());
   const std::string condition="<bpmn:conditionExpression xsi:type=\"bpmn:tFormalExpression\">$capacity &gt; 0</bpmn:conditionExpression>";
   const auto condition_start=descriptive_xml.find(condition);
