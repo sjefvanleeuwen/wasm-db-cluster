@@ -810,8 +810,10 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
       typedEqualsPreview.shapes.find(shape=>shape.property==='typed-equals-subtotal')?.equalsProperty!=='typed-equals-total'||
       typedEqualsPreview.shapes.find(shape=>shape.property==='typed-equals-memo')?.equalsProperty!=='typed-equals-memo-copy')
     throw Error('Chromium typed-property sh:equals must compile same-range decimal and string properties');
-   const typedEqualsCrossFocusTerms=typedEqualsTerms.filter(line=>
-    !(line[0]==='_:typed-equals-property'&&line[1]==='<'+sh+'equals>')).concat([
+   const typedEqualsSubtotalEqualsQuad=['_:typed-equals-property','<'+sh+'equals>',
+    iri('typed-equals-total'),typedEqualsShapes].join(' ')+' .';
+   const typedEqualsCrossFocusTerms=typedEqualsTerms.split('\\n')
+    .filter(line=>line!==typedEqualsSubtotalEqualsQuad).concat([
     [iri('typed-equals-other'),type,'<'+owl+'Class>',typedEqualsModel],
     [iri('typed-equals-cross-total'),type,'<'+owl+'DatatypeProperty>',typedEqualsModel],
     [iri('typed-equals-cross-total'),'<'+rdfs+'domain>',iri('typed-equals-other'),typedEqualsModel],
@@ -872,7 +874,7 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
      'typed-equals-memo':'approved','typed-equals-memo-copy':'approved '}]]},409);
    if(typedEqualsStringRejected.outcome!=='rejected: ontology graph constraint'||
       client(c,{op:'query',at:35,plan:{op:'scan',table:typedEqualsTable,key:'typed-equals-string-rejected'}}).rows.length||
-      !typedEqualsReport(typedEqualsGood.revision,35).conforms)
+      !typedEqualsReport(typedEqualsStringRejected.revision,35).conforms)
     throw Error('Chromium typed-property string sh:equals atomic rollback or temporal snapshot failed');
    const typedLessModel=iri('typed-less-model'),typedLessShapes=iri('typed-less-shapes');
    const typedLessTerms=[
