@@ -1458,6 +1458,47 @@ test('check conditional inclusive gateway participants against upstream message 
     `Unexpected loopback export status: ${loopbackStatus.join(' | ')}`);
 });
 
+test('resolve called choreography exchanges when checking inclusive gateway visibility', async t => {
+  const fixtures = path.join(__dirname, 'fixtures', 'choreography-inclusive-call-visibility');
+  const booking = await fs.readFile(path.join(fixtures, 'booking.bpmn'), 'utf8');
+  const library = await fs.readFile(path.join(fixtures, 'library.bpmn'), 'utf8');
+  const mapping = `<bpmn:participantAssociation id="VisibilityMapCarrier">
+        <bpmn:innerParticipantRef>library:InnerCarrier</bpmn:innerParticipantRef>
+        <bpmn:outerParticipantRef>Broker</bpmn:outerParticipantRef>
+      </bpmn:participantAssociation>`;
+  assert.ok(booking.includes(mapping), 'The imported call fixture maps both message endpoints');
+  const unresolved = booking.replace(mapping, '');
+  assert.notEqual(unresolved, booking);
+  const makeBundle = async xml => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'inclusive-call-visibility-'));
+    t.after(() => fs.rm(directory, { recursive: true, force: true }));
+    await fs.writeFile(path.join(directory, 'booking.bpmn'), xml);
+    await fs.writeFile(path.join(directory, 'library.bpmn'), library);
+    return directory;
+  };
+  const importBundle = async (page, directory) => {
+    await page.locator('#open-folder').setInputFiles(directory);
+    await page.locator('#document').selectOption('booking.bpmn');
+  };
+  const visibleDirectory = await makeBundle(booking);
+  const visiblePage = await openEditor(t);
+  await importBundle(visiblePage, visibleDirectory);
+  const exported = await download(visiblePage);
+  assert.match(exported, /calledChoreographyRef="library:Reusable"/);
+  assert.match(exported, /VisibilityMapCarrier/);
+
+  const hiddenDirectory = await makeBundle(unresolved);
+  const hiddenPage = await openEditor(t);
+  await importBundle(hiddenPage, hiddenDirectory);
+  const downloadStarted = hiddenPage.waitForEvent('download', { timeout: 1000 }).then(() => true, () => false);
+  await hiddenPage.getByRole('button', { name: 'Save BPMN' }).click();
+  assert.equal(await downloadStarted, false, 'An unresolved called exchange cannot silently skip visibility validation');
+  await hiddenPage.waitForTimeout(100);
+  const visibilityStatus = (await hiddenPage.getByRole('status').allTextContents()).join(' | ');
+  assert.ok(visibilityStatus.includes('The activities preceding an inclusive split must have resolvable message senders and receivers'),
+    `Unexpected fail-closed visibility status: ${visibilityStatus}`);
+});
+
 test('check normal-flow conditional event data visibility against prior choreography messages', async t => {
   const page = await openEditor(t);
   const fixtures = path.join(__dirname, 'fixtures');
