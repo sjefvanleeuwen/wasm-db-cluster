@@ -1303,8 +1303,13 @@ test('check conditional inclusive gateway participants against upstream message 
   const looped = hidden.replace(
     '<bpmn:sequenceFlow id="EscalateJoin" sourceRef="Escalate" targetRef="Join"/>',
     '<bpmn:sequenceFlow id="EscalateJoin" sourceRef="Escalate" targetRef="Choose"/>');
+  const loopedGatewayDirection = '<bpmn:inclusiveGateway id="Choose" default="Standard" gatewayDirection="Diverging"/>';
+  assert.ok(looped.includes(loopedGatewayDirection));
+  const mixedLoopback = looped.replace(loopedGatewayDirection,
+    '<bpmn:inclusiveGateway id="Choose" default="Standard" gatewayDirection="Mixed"/>');
   assert.notEqual(looped, hidden);
-  await page.locator('#open-file').setInputFiles({ name: 'inclusive-loopback.bpmn', mimeType: 'application/xml', buffer: Buffer.from(looped) });
+  assert.notEqual(mixedLoopback, hidden);
+  await page.locator('#open-file').setInputFiles({ name: 'inclusive-loopback.bpmn', mimeType: 'application/xml', buffer: Buffer.from(mixedLoopback) });
   const loopbackDownload = page.waitForEvent('download', { timeout: 1000 }).then(() => true, () => false);
   await page.getByRole('button', { name: 'Save BPMN' }).click();
   assert.equal(await loopbackDownload, false, 'A branch message reached by looping back cannot make gateway data visible on its first evaluation');
