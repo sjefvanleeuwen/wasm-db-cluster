@@ -3334,17 +3334,24 @@ def verify_closed_shapes(request, write, draft, publish):
     parent_table = classes["parent-order"]["relation"]
     allowed_field = next(prop["field"] for prop in classes["order"]["properties"] if prop["id"] == "approved-note")
     parent_private_field = next(prop["field"] for prop in classes["parent-order"]["properties"] if prop["id"] == "private-note")
+    # Keep each secured write within the replicated command's 512-byte envelope.
     baseline = write("secWrite", changes=[
         {"op": "set", "table": parent_table, "key": "closed-good", "from": 0, "to": 30,
          "value": {"tenant": "A"}},
         {"op": "set", "table": parent_table, "key": "closed-parent-only", "from": 0, "to": 30,
          "value": {"tenant": "A"}},
+    ])["revision"]
+    baseline = write("secWrite", changes=[
         {"op": "set", "table": parent_table, "key": "closed-legacy", "from": 10, "to": 20,
          "value": {"tenant": "A", parent_private_field: "legacy"}},
+    ])["revision"]
+    baseline = write("secWrite", changes=[
         {"op": "set", "table": order_table, "key": "closed-good", "from": 0, "to": 30,
          "value": {"tenant": "A", allowed_field: "approved"}},
         {"op": "set", "table": order_table, "key": "closed-legacy", "from": 10, "to": 20,
          "value": {"tenant": "A", allowed_field: "ok"}},
+    ])["revision"]
+    baseline = write("secWrite", changes=[
         {"op": "set", "table": classes["supplier"]["relation"], "key": "closed-supplier", "from": 0,
          "value": {"tenant": "A"}},
     ])["revision"]
