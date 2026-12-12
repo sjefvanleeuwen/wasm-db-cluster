@@ -237,8 +237,8 @@ static int execute(Host& host){
   const bool closed_fixture=body.contains("draft")&&body.at("draft").is_string()&&
    (body.at("draft").get<std::string>().find("closed-import-")==0||
     body.at("draft").get<std::string>().find("browser-closed-import-")==0);
-  if(closed_fixture)host.outcome=std::string(invalid)+": "+error.what();
-  else return reject(host,invalid);
+  if(closed_fixture){host.outcome=std::string(invalid)+": "+error.what();return 0;}
+  return reject(host,invalid);
  }
  const auto base=draft.at("base").get<I>();
  const auto schema=record(host.db,native_ontology_schema::active,key(draft,"catalog"),host.previous);
