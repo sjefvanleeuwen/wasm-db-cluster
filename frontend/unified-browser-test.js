@@ -1914,9 +1914,9 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     write('ontologyAssertionImportDraft',{...closedScope,...draft,format:'nquads-v1',base,parts});
     for(let index=0;index<parts;index++){
      const hex=Array.from(bytes.slice(index*96,(index+1)*96),b=>b.toString(16).padStart(2,'0')).join('');
-     write('ontologyAssertionImportPart',{...draft,index,hex});
+     write('ontologyAssertionImportPart',{...closedScope,...draft,index,hex});
     }
-    return write('ontologyAssertionImportApply',draft,status);
+    return write('ontologyAssertionImportApply',{...closedScope,...draft},status);
    };
    const closedAllowedImport=importClosedAssertions(
     closedAssertionExport.replace('"closed-approved-edge"','"closed-approved-edge-import"'),
