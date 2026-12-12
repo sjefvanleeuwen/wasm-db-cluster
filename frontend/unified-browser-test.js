@@ -620,13 +620,6 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    }
    const targetNodeScope={tenant:'A',catalog:'target-node-catalog',version:'v1'};
    const targetNodeDraft={tenant:'A',draft:'target-node-profile'};
-   write('ontologyDraft',{...targetNodeScope,...targetNodeDraft,format:'nquads-v1',source:'urn:target-node:browser',
-    parts:Math.ceil(new TextEncoder().encode(targetNodeRdf).length/96)});
-   const targetNodeBytes=new TextEncoder().encode(targetNodeRdf);
-   for(let index=0;index*96<targetNodeBytes.length;index++){
-    const hex=Array.from(targetNodeBytes.slice(index*96,(index+1)*96),b=>b.toString(16).padStart(2,'0')).join('');
-    write('ontologyPart',{...targetNodeDraft,index,hex});
-   }
    for(const op of ['ontologyValidate','ontologyReview','ontologyPublish'])write(op,targetNodeDraft);
    const targetNodeExport=client(c,{op:'ontologyExport',...targetNodeScope,format:'nquads-v1'}).document;
    const targetNodeRoundtrip=stageTypedShape('target-node-roundtrip','target-node-roundtrip-catalog',targetNodeExport);
@@ -643,11 +636,13 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     set(targetNodePlan.classes['target-node-order-class'].relation,targetNodeKey),
     set(targetNodePlan.classes['target-node-order-class'].relation,'ordinary-order'),
     set(targetNodePlan.classes['target-node-review-class'].relation,'review-source'),
-    set(targetNodePlan.classes['target-node-approver-class'].relation,'approved-party'),
+    set(targetNodePlan.classes['target-node-approver-class'].relation,'approved-party')
+   ]});
+   const targetNodeRangeSeed=write('secWrite',{changes:[
     set(targetNodePlan.classes['target-node-approver-class'].relation,targetNodeKey)
    ]});
    const targetNodeReport=(revision,at)=>client(c,{op:'ontologyValidateSnapshot',...targetNodeScope,revision,at,facts:'asserted'});
-   const targetNodeInitial=targetNodeReport(targetNodeSeed.revision,10);
+   const targetNodeInitial=targetNodeReport(targetNodeRangeSeed.revision,10);
    if(targetNodeInitial.conforms||targetNodeInitial.checked!==1||
       targetNodeInitial.results[0].focus!==targetNodeKey||targetNodeInitial.results[0].component!==sh+'MinCountConstraintComponent')
     throw Error('Chromium targetNode must focus its exact key without a targetObjectsOf trigger');
