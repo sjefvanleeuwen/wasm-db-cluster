@@ -198,9 +198,10 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
             for table in ("WorkflowDefinition", "WorkflowCase"):
                 submit("secPolicy", actor="root", key=f"migration-preview-{table}-{action}", value={
                     "effect": "allow", "action": action, "role": "writer", "table": table, "columns": "*"})
-        submit("secPolicy", actor="root", key="migration-preview-OntologyAssertions-write", value={
-            "effect": "allow", "action": "write", "role": "writer",
-            "table": "OntologyAssertions", "columns": "*"})
+        for action in ("read", "history", "write"):
+            submit("secPolicy", actor="root", key=f"migration-preview-OntologyAssertions-{action}", value={
+                "effect": "allow", "action": action, "role": "writer",
+                "table": "OntologyAssertions", "columns": "*"})
         alice = token("alice")
         serial = 0
 
@@ -252,9 +253,21 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
         assert [item["id"] for item in v1["definition"]["relationships"]] == ["supplier-link"]
         assert {item["id"] for item in v2["definition"]["relationships"]} == {
             "primary-supplier", "backup-supplier"}
+        write("ontologySchemaDraft", tenant="A", catalog="supplier-model", draft="install-v1",
+              version="v1", parts=0)
+        schema_preview = request({"op": "ontologySchemaPreview", "tenant": "A", "draft": "install-v1"})
+        write("ontologySchemaApply", tenant="A", draft="install-v1", base=schema_preview["base"])
+        order_table = schema_preview["classes"]["order"]["relation"]
+        supplier_table = schema_preview["classes"]["supplier"]["relation"]
+        submit("secWrite", actor="root", changes=[
+            {"op": "set", "table": order_table, "key": "order-1", "from": 0,
+             "value": {"tenant": "A"}},
+            {"op": "set", "table": supplier_table, "key": "supplier-1", "from": 0,
+             "value": {"tenant": "A"}},
+        ])
         # Give the pinned v1 relationship a real, versioned assertion so this is
         # not only a catalogue-shape test.
-        request({"op": "ontologyAssert", "tenant": "A", "catalog": "supplier-model",
+        live_relationship = request({"op": "ontologyAssert", "tenant": "A", "catalog": "supplier-model",
                  "version": "v1", "predicate": "supplier-link", "subject": "order-1",
                  "object": "supplier-1", "assertion": "supplier-of",
                  "source": "urn:migration-preview:order-1", "from": 0,
@@ -306,6 +319,13 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
         before = request(scope)
         before_state = before["state"]
         assert before_state["version"] == "v1" and before_state["state"] == "review", before_state
+        edge = request({"op": "ontologyAssertions", "tenant": "A", "catalog": "supplier-model",
+                        "version": "v1", "predicate": "supplier-link", "entity": "order-1",
+                        "direction": "outgoing", "at": 151,
+                        "revision": before_state["dataRevision"]})
+        assert any(row["values"]["object"] == "supplier-1" and
+                   row["values"]["recordingRevision"] == live_relationship["revision"]
+                   for row in edge["rows"]), edge
 
         compatible = request({
             "op": "workflowMigrationPreview", "tenant": "A", "instance": instance,
