@@ -855,7 +855,7 @@ def verify_target_nodes(request, write, draft, publish):
     target_write = write("ontologyGraphWrite", **{**graph, "dataRevision": unrelated_write["revision"]},
                          edits=[["connect", "approved-by", "target-approval", target_key, "approver"]])
     assert report(target_write["revision"], 10)["conforms"]
-    assert report(target_write["revision"], 20)["results"][0]["focus"] == target_key
+    assert report(target_write["revision"], 20)["checked"] == 0  # targetNode membership ends at 20
     target_failure(report(unrelated_write["revision"], 15))
     rejected = write("ontologyGraphWrite", 409,
                      **{**graph, "dataRevision": target_write["revision"], "from": 12, "to": 14},
