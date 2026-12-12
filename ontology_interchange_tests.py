@@ -241,6 +241,7 @@ def verify_interchange(api, token, leader, until, call, start, stop):
     verify_graph_write(request, write, scope, adoption, inherited, table_order, table_supplier, amount,
                        order_properties["note"], reviewer, api, token, leader, until, call, start, stop)
     verify_qualified_counts(request, write, draft, publish)
+    verify_qualified_disjoint(request, write, draft, publish)
     verify_subject_targets(request, write, draft, publish)
     verify_object_targets(request, write, draft, publish)
     verify_target_nodes(request, write, draft, publish)
@@ -291,10 +292,6 @@ def qualified_fixture():
 def verify_qualified_counts(request, write, draft, publish):
     scope = {"tenant": "A", "catalog": "qualified", "version": "v1"}
     model = qualified_fixture()
-    skipped = qualified_fixture()
-    skipped[1]["@graph"][1][SH + "qualifiedValueShapesDisjoint"] = [literal("true", XSD + "boolean")]
-    unsupported = draft("qualified-disjoint", "bad-disjoint", skipped, catalog=scope["catalog"])
-    assert unsupported["supported"] is False and SH + "qualifiedValueShapesDisjoint" in unsupported["diagnostic"]
     missing = qualified_fixture()
     missing[1]["@graph"][2].pop(SH + "class")
     unsupported = draft("qualified-no-class", "bad-class", missing, catalog=scope["catalog"])
@@ -379,6 +376,169 @@ def verify_qualified_counts(request, write, draft, publish):
     assert report(over, 18)["conforms"] and report(certified, 15)["conforms"]
     print("PASS: class-qualified SHACL bounds, canonical JSON-LD/N-Quads round trips, asserted and entailed "
           "bitemporal counts, distinct values and staged classification/edge rollback")
+
+
+def qualified_disjoint_fixture():
+    model = qualified_fixture()
+    owner = model[1]["@graph"][0]
+    owner[SH + "property"].append(ref("_:preferred-source-count"))
+    owner2 = {"@id": BASE + "preferred-source-shape", "@type": [SH + "NodeShape"],
+              SH + "targetClass": [ref(BASE + "order")],
+              SH + "property": [ref("_:certified-source-count"), ref("_:preferred-review-count")]}
+    model[1]["@graph"].extend([
+        owner2,
+        {"@id": "_:preferred-source-count", SH + "path": [ref(BASE + "supplied-by")],
+         SH + "qualifiedValueShape": [ref("_:preferred-type")],
+         SH + "qualifiedMinCount": [literal("1", XSD + "integer")]},
+        {"@id": "_:preferred-review-count", SH + "path": [ref(BASE + "supplied-by")],
+         SH + "qualifiedValueShape": [ref("_:preferred-review-type")],
+         SH + "qualifiedMinCount": [literal("1", XSD + "integer")]},
+        {"@id": "_:preferred-type", "@type": [SH + "NodeShape"], SH + "class": [ref(BASE + "preferred")]},
+        {"@id": "_:preferred-review-type", "@type": [SH + "NodeShape"], SH + "class": [ref(BASE + "preferred")]},
+    ])
+    model[1]["@graph"][1][SH + "qualifiedValueShapesDisjoint"] = [literal("true", XSD + "boolean")]
+    return model
+
+
+def verify_qualified_disjoint(request, write, draft, publish):
+    scope = {"tenant": "A", "catalog": "qualified-disjoint", "version": "v1"}
+    model = qualified_disjoint_fixture()
+    preview = draft("qualified-disjoint-model", "v1", model, catalog=scope["catalog"])
+    by_shape = {item["propertyShape"]: item for item in preview["shapes"]}
+    qualified = by_shape["_:certified-source-count"]
+    assert qualified["qualifiedValueShapesDisjoint"] is True
+    assert qualified["qualifiedDisjointClasses"] == ["preferred"]
+    assert by_shape["_:preferred-source-count"]["qualifiedClass"] == "preferred"
+
+    whitespace_boolean = qualified_disjoint_fixture()
+    whitespace_boolean[1]["@graph"][1][SH + "qualifiedValueShapesDisjoint"] = [literal(" \ttrue\r\n", XSD + "boolean")]
+    whitespace_preview = draft("qualified-disjoint-boolean-whitespace", "whitespace", whitespace_boolean,
+                               catalog=scope["catalog"])
+    whitespace_shape = {item["propertyShape"]: item for item in whitespace_preview["shapes"]}["_:certified-source-count"]
+    assert whitespace_shape["qualifiedValueShapesDisjoint"] is True
+
+    invalid_type = qualified_disjoint_fixture()
+    invalid_type[1]["@graph"][1][SH + "qualifiedValueShapesDisjoint"] = [literal("true", XSD + "string")]
+    rejected = draft("qualified-disjoint-type", "invalid-type", invalid_type, catalog=scope["catalog"])
+    assert rejected["supported"] is False and "xsd:boolean" in rejected["diagnostic"]
+    invalid_lexical = qualified_disjoint_fixture()
+    invalid_lexical[1]["@graph"][1][SH + "qualifiedValueShapesDisjoint"] = [literal("yes", XSD + "boolean")]
+    rejected = draft("qualified-disjoint-lexical", "invalid-lexical", invalid_lexical, catalog=scope["catalog"])
+    assert rejected["supported"] is False and "xsd:boolean" in rejected["diagnostic"]
+    duplicate = qualified_disjoint_fixture()
+    duplicate[1]["@graph"][1][SH + "qualifiedValueShapesDisjoint"].append(literal("false", XSD + "boolean"))
+    rejected = draft("qualified-disjoint-duplicate", "duplicate", duplicate, catalog=scope["catalog"])
+    assert rejected["supported"] is False and "occur once" in rejected["diagnostic"]
+    unbound = qualified_disjoint_fixture()
+    unbound[1]["@graph"][1].pop(SH + "qualifiedValueShape")
+    unbound[1]["@graph"][1].pop(SH + "qualifiedMinCount")
+    unbound[1]["@graph"][1].pop(SH + "qualifiedMaxCount")
+    unbound[1]["@graph"] = [item for item in unbound[1]["@graph"]
+                             if item.get("@id") != "_:certified-type"]
+    unbound[1]["@graph"][1][SH + "qualifiedValueShapesDisjoint"] = [literal("true", XSD + "boolean")]
+    rejected = draft("qualified-disjoint-unbound", "unbound", unbound, catalog=scope["catalog"])
+    assert rejected["supported"] is False and "qualified" in rejected["diagnostic"].lower(), rejected
+    cross_graph = qualified_disjoint_fixture()
+    flag = cross_graph[1]["@graph"][1].pop(SH + "qualifiedValueShapesDisjoint")
+    cross_graph[0]["@graph"].append({"@id": "_:certified-source-count", SH + "qualifiedValueShapesDisjoint": flag})
+    rejected = draft("qualified-disjoint-cross-graph", "cross-graph", cross_graph, catalog=scope["catalog"])
+    assert rejected["supported"] is False and "shape graph" in rejected["diagnostic"]
+    untargeted_parent = qualified_disjoint_fixture()
+    untargeted_parent[1]["@graph"][3].pop(SH + "targetClass")
+    untargeted_parent[1]["@graph"][3].pop("@type")
+    rejected = draft("qualified-disjoint-untargeted-parent", "untargeted-parent", untargeted_parent,
+                     catalog=scope["catalog"])
+    assert rejected["supported"] is False and "sibling parent" in rejected["diagnostic"]
+    nested_sibling = qualified_disjoint_fixture()
+    preferred_type = next(item for item in nested_sibling[1]["@graph"] if item.get("@id") == "_:preferred-type")
+    preferred_type[SH + "property"] = [ref("_:nested-preferred-property")]
+    rejected = draft("qualified-disjoint-nested-sibling", "nested-sibling", nested_sibling,
+                     catalog=scope["catalog"])
+    assert rejected["supported"] is False and "only one named class" in rejected["diagnostic"]
+    nested_qualifier = qualified_disjoint_fixture()
+    certified_type = next(item for item in nested_qualifier[1]["@graph"]
+                          if item.get("@id") == "_:certified-type")
+    certified_type[SH + "targetClass"] = [ref(BASE + "order")]
+    certified_type[SH + "property"] = [ref("_:certified-source-count"), ref("_:preferred-source-count")]
+    rejected = draft("qualified-disjoint-nested-qualifier", "nested-qualifier", nested_qualifier,
+                     catalog=scope["catalog"])
+    assert rejected["supported"] is False
+    over_limit = qualified_fixture()
+    owner = over_limit[1]["@graph"][0]
+    over_limit[1]["@graph"][1][SH + "qualifiedValueShapesDisjoint"] = [literal("true", XSD + "boolean")]
+    for index in range(17):
+        property_shape = f"_:qualified-sibling-{index}"
+        value_shape = f"_:qualified-sibling-type-{index}"
+        owner[SH + "property"].append(ref(property_shape))
+        over_limit[1]["@graph"].extend([
+            {"@id": property_shape, SH + "path": [ref(BASE + "supplied-by")],
+             SH + "qualifiedValueShape": [ref(value_shape)],
+             SH + "qualifiedMinCount": [literal("1", XSD + "integer")]},
+            {"@id": value_shape, "@type": [SH + "NodeShape"], SH + "class": [ref(BASE + "preferred")]},
+        ])
+    rejected = draft("qualified-disjoint-limit", "over-limit", over_limit, catalog=scope["catalog"])
+    assert rejected["supported"] is False and "sibling shape limit" in rejected["diagnostic"]
+    false_value = qualified_fixture()
+    false_value[1]["@graph"][1][SH + "qualifiedValueShapesDisjoint"] = [literal("false", XSD + "boolean")]
+    false_preview = draft("qualified-disjoint-false", "false-value", false_value, catalog=scope["catalog"])
+    false_shape, = false_preview["shapes"]
+    assert "qualifiedValueShapesDisjoint" not in false_shape
+
+    publication = publish("qualified-disjoint-model")
+    export = {"op": "ontologyExport", **scope, "format": "nquads-v1", "revision": publication}
+    nquads = request(export)["document"]
+    assert f'<{SH}qualifiedValueShapesDisjoint> "true"^^<{XSD}boolean>' in nquads
+    roundtrip = draft("qualified-disjoint-nquads", "v2", nquads, "nquads-v1", catalog=scope["catalog"])
+    assert roundtrip == preview
+    publish("qualified-disjoint-nquads")
+    jsonld = {"op": "ontologyExport", **scope, "format": "jsonld-expanded-v1"}
+    document = request(jsonld)["document"]
+    assert request({**jsonld, "version": "v2"})["document"] == document
+    assert draft("qualified-disjoint-jsonld", "v3", document, "jsonld-expanded-v1", catalog=scope["catalog"]) == preview
+
+    adoption = {"tenant": "A", "draft": "qualified-disjoint-schema"}
+    write("ontologySchemaDraft", **{**scope, **adoption}, parts=0)
+    plan = request({"op": "ontologySchemaPreview", **adoption})
+    adopted = write("ontologySchemaApply", **adoption, base=plan["base"])["schemaRevision"]
+    classes = plan["classes"]
+
+    def instance(class_id, key, start=0, stop=None):
+        return {"op": "set", "table": classes[class_id]["relation"], "key": key, "from": start,
+                "value": {"tenant": "A"}, **({"to": stop} if stop is not None else {})}
+
+    def named(id_, subject, object_, start=0, stop=None):
+        return write("ontologyAssert", **scope, assertion=id_, subject=subject, object=object_,
+                     predicate="supplied-by", source="urn:qualified-disjoint:test",
+                     **{"from": start, **({"to": stop} if stop is not None else {})})["revision"]
+
+    def report(revision, at, facts="asserted"):
+        result = request({"op": "ontologyValidateSnapshot", **scope, "revision": revision, "at": at, "facts": facts})
+        assert result["at"] == at and result["revision"] == revision and result["facts"] == facts
+        assert result["publicationRevision"] == publication and result["schemaRevision"] == adopted
+        return result
+
+    write("secWrite", changes=[instance("order", "order"), *(instance("supplier", s) for s in ("a", "b", "c"))])
+    write("secWrite", changes=[instance("preferred", "a")])
+    write("secWrite", changes=[instance("certified", "b")])
+    named("qd-a", "order", "a")
+    revision = named("qd-b", "order", "b")
+    assert report(revision, 14)["conforms"]
+    assert report(revision, 14, "entailed")["conforms"]
+
+    graph = {**scope, "schemaRevision": adopted, "dataRevision": revision, "from": 15, "to": 20}
+    failed = write("ontologyGraphWrite", 409, **graph, edits=[["create", "preferred", "b", {}]])
+    assert failed["outcome"] == "rejected: ontology graph constraint"
+    assert report(failed["revision"], 15)["conforms"]
+    graph_revision = write("ontologyGraphWrite", source="urn:qualified-disjoint:test", **graph, edits=[
+        ["create", "preferred", "b", {}], ["create", "certified", "c", {}],
+        ["connect", "supplied-by", "qd-c", "order", "c"],
+    ])["revision"]
+    assert report(graph_revision, 14)["conforms"]
+    assert report(graph_revision, 15)["conforms"]
+    assert report(graph_revision, 15, "entailed")["conforms"]
+    assert report(graph_revision, 20)["conforms"]
+    print("PASS: SHACL qualified sibling exclusion across shared parent shapes, subclass closure, RDF round trip, "
+          "asserted/entailed snapshots and atomic temporal classification/edge writes")
 
 
 def subject_target_fixture():

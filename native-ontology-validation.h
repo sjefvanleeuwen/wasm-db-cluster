@@ -533,10 +533,16 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
    if(shape.contains("qualifiedClass")){
     const auto type=shape.at("qualifiedClass").get<std::string>();
     std::size_t qualified_count=count;
-    if(count&&!classes_by_type.count({range,type})){
-     const auto& accepted=members(type);
+    if(count){
+     const auto matches=[&](const std::string& value,const std::string& candidate){
+      return classes_by_type.count({range,candidate})!=0||members(candidate).count(value)!=0;
+     };
      qualified_count=std::count_if(values->second.begin(),values->second.end(),[&](const std::string& value){
-      return accepted.count(value)!=0;
+      if(!matches(value,type))return false;
+      if(shape.contains("qualifiedValueShapesDisjoint"))
+       for(const auto& sibling:shape.at("qualifiedDisjointClasses"))
+        if(matches(value,sibling.get<std::string>()))return false;
+      return true;
      });
     }
     if(shape.contains("qualifiedMinCount")&&qualified_count<shape.at("qualifiedMinCount").get<std::size_t>())
