@@ -255,13 +255,13 @@ static int execute(Host& host){
    std::size_t work=0;
    for(const auto& slice:batch.slices)for(const auto& shape:publication.at("shapes")){
     if(shape.value("closedOnly",false)){
-     if(slice.edge.at("op")!="ontologyAssert"||
-        std::find(shape.at("closedProperties").begin(),shape.at("closedProperties").end(),
-                  slice.edge.at("predicate"))!=shape.at("closedProperties").end())continue;
-     const auto spans=native_ontology_graph_write::membership_spans(host,classes,types,
-       shape.at("class").get<std::string>(),slice.edge.at("subject").get<std::string>(),
+     if(slice.edge.at("op")=="ontologyAssert"){
+      std::set<std::string> allowed;
+      for(const auto& property:shape.at("closedProperties"))allowed.insert(property.get<std::string>());
+      native_ontology_graph_write::check_closed_subject(host,publication,classes,
+       shape.at("class").get<std::string>(),allowed,slice.edge.at("subject").get<std::string>(),
        slice.from,slice.to,work);
-     if(!spans.empty())throw Reject{native_ontology_graph_write::invalid_graph};
+     }
      continue;
     }
     if(shape.contains("property"))continue;
