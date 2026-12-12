@@ -3366,6 +3366,8 @@ def verify_closed_shapes(request, write, draft, publish):
         "entity": "closed-good", "direction": "outgoing", "at": 15, "revision": baseline,
         "format": "nquads-v1"})["document"]
 
+    assert assertion_export.count("AssertionSlice") == 1, assertion_export
+
     def import_closed_assertions(document, draft_name, base, status=200):
         raw = document.encode("utf-8")
         chunks = [raw[offset:offset+96].hex() for offset in range(0, len(raw), 96)]
@@ -3376,14 +3378,12 @@ def verify_closed_shapes(request, write, draft, publish):
             write("ontologyAssertionImportPart", **{**scope, **key}, index=index, hex=chunk)
         return write("ontologyAssertionImportApply", status, **{**scope, **key})
 
-    allowed_import_document = assertion_export.replace('"closed-approved-edge"', '"closed-approved-edge-import"')
-    allowed_import = import_closed_assertions(allowed_import_document, "closed-import-allowed", baseline)
+    allowed_import = import_closed_assertions(assertion_export, "closed-import-allowed", baseline)
     assert allowed_import["outcome"] == "applied", allowed_import
     # Assertion-export rows encode predicate and entity values as typed string literals,
     # not RDF resource IRIs. Rewrite the literal fields so the denial case remains a
     # valid export profile and reaches the closed-shape gate.
     unauthorized_import_document = assertion_export.replace(
-        '"closed-approved-edge"', '"closed-private-edge-import"').replace(
         '"has-approved-supplier"', '"has-private-supplier"')
     rejected_import = import_closed_assertions(
         unauthorized_import_document, "closed-import-unauthorized", allowed_import["revision"], 409)
@@ -3393,8 +3393,7 @@ def verify_closed_shapes(request, write, draft, publish):
         "revision": rejected_import["revision"]})["rows"]
     assert not denied_rows
     allowed_import_on_invalid_focus = import_closed_assertions(
-        assertion_export.replace('"closed-approved-edge"', '"closed-approved-legacy-edge"')
-                        .replace('"closed-good"', '"closed-legacy"'),
+        assertion_export.replace('"closed-good"', '"closed-legacy"'),
         "closed-import-allowed-on-invalid-focus", allowed_import["revision"], 409)
     assert allowed_import_on_invalid_focus["outcome"] == "rejected: ontology graph constraint"
     baseline = allowed_import["revision"]
