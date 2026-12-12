@@ -681,7 +681,7 @@ def verify_object_targets(request, write, draft, publish):
     older = request({**transfer, "at": 15})["document"]
     assert f'<urn:raftdb:vocab:object> "alpha"' in older
     rejected_import = import_assertion("review-object-rejected", older.replace('"alpha"', '"beta"'), retargeted, 409)
-    assert rejected_import["outcome"] == "rejected: ontology graph constraint"
+    assert rejected_import["outcome"] == "rejected: ontology graph constraint", rejected_import
     visible = {field: value for field, value in transfer.items() if field not in ("format", "revision")}
     assert request({**visible, "at": 15})["rows"][0]["values"]["object"] == "alpha"
     exported = request({**transfer, "from": 13, "to": 14})["document"]
