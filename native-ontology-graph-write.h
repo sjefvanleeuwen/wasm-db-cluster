@@ -475,7 +475,10 @@ static void check_imported_shapes(Host& host,const J& publication,const J& class
     if(object)affected.insert(edit.at(4).get<std::string>());
    }
   }
-  for(const auto& subject:affected)check_shape(host,host.body,shape,classes,types,range,subject,from,to,work);
+  for(const auto& subject:affected){
+   if(shape.contains("targetNode")&&subject!=shape.at("targetNode").get<std::string>())continue;
+   check_shape(host,host.body,shape,classes,types,range,subject,from,to,work);
+  }
  }
 }
 
