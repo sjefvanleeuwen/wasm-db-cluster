@@ -14,6 +14,7 @@ WORKFLOW_IMPACT_SETUP = {
     ".github/workflows/workflow-engine.yml",
     ".github/scripts/ontology_ci_paths.py",
     ".github/workflows/core.yml",
+    ".github/workflows/pages.yml",
 }
 WORKFLOW_IMPACT_FEATURE = {
     "workflow/native_impact.inc",
