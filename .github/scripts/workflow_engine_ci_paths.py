@@ -317,7 +317,6 @@ CHOREOGRAPHY_INCLUSIVE_VISIBILITY_ACCEPTANCE_FILES = {
 }
 CHOREOGRAPHY_INCLUSIVE_VISIBILITY_ACCEPTANCE_SETUP = CHOREOGRAPHY_INCLUSIVE_VISIBILITY_ACCEPTANCE_FILES | {
     ".github/scripts/workflow_engine_ci_paths.py",
-    ".github/workflows/workflow-engine.yml",
 }
 CHOREOGRAPHY_INCLUSIVE_VISIBILITY_ACCEPTANCE = {
     "native": True, "browser": True, "wasi": False, "ode": False,
