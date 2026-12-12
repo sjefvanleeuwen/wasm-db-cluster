@@ -553,7 +553,8 @@ static J mutation_body(Db& db,J input){
  }
 #endif
  const bool publishing=op=="workflowPublish",starting=op=="workflowStart",decision=op=="workflowDecision";
- const auto fields=op=="workflowDraft"?9u:op=="workflowPart"?8u:op=="workflowDeploy"?6u:publishing?6u:starting?9u:11u;
+ const auto fields=op=="workflowDraft"?9u:op=="workflowPart"?8u:op=="workflowDeploy"?6u:
+                  publishing?6u:starting?9u:11u+(decision&&input.contains("rationale")?1u:0u);
  require(input.is_object()&&input.size()==fields,"Invalid workflow command fields");
  sec_name(input.at("actor"));sec_name(input.at("tenant"));
  native_domain::client_key(input.at("ik"));
@@ -578,6 +579,14 @@ static J mutation_body(Db& db,J input){
    const auto& expected=input.at("expected");
    require(expected.is_number_integer()&&expected.get<double>()>=1&&expected.get<double>()<=SAFE,"Invalid workflow revision");
    if(decision){
+    if(input.contains("rationale")){
+     const auto& rationale=input.at("rationale");
+     require(rationale.is_string(),"Invalid workflow decision rationale");
+     const auto& text=rationale.get_ref<const std::string&>();
+     require(text.size()<=128&&text.find_first_not_of(" \\t\\r\\n")!=std::string::npos,
+             "Invalid workflow decision rationale");
+     for(unsigned char c:text)require(c>=0x20&&c!=0x7f,"Invalid workflow decision rationale");
+    }
     const auto& values=input.at("values");
     require(values.is_object()&&!values.empty()&&values.size()<=32,"Invalid workflow operation inputs");
     for(auto item=values.begin();item!=values.end();++item){
@@ -2198,6 +2207,7 @@ static int execute(Host& host,const char* case_policy="WorkflowCase"){
             {"inputSources",inputSources},{"ontology",pin},
             {"validTime",cmd.effective},{"event",event},{"inputs",effectiveInputs},
             {"outputs",{{operation.at("result").get<std::string>(),event}}}};
+  if(body.contains("rationale"))decision["rationale"]=body.at("rationale");
   if(propertySourced){
    decision["inputEvidence"]=std::move(inputEvidence);
    decision["evaluator"]=RAFTDB_WORKFLOW_PROPERTY_EVALUATOR;
@@ -2275,6 +2285,7 @@ static J decision_explanation(Db& db,const J& query,const native_domain::Policy&
   recorded["evaluator"]=decision.at("evaluator");
   if(decision.contains("activityId"))recorded["activityId"]=decision.at("activityId");
   if(decision.contains("activityOccurrenceId"))recorded["activityOccurrenceId"]=decision.at("activityOccurrenceId");
+  if(decision.contains("rationale"))recorded["rationale"]=decision.at("rationale");
   if(visible_case.contains("actor"))recorded["actor"]=visible_case.at("actor");
   J evidence={{"tableSource","workflow-definition"},{"inputSource",input_source},
               {"inputEvidence",reproduced.value("inputEvidence",J::object())}};
@@ -2361,6 +2372,7 @@ static J decision_explanation(Db& db,const J& query,const native_domain::Policy&
              {"nextStep",event.at("to")}};
  if(decision.contains("activityId"))recorded["activityId"]=decision.at("activityId");
  if(decision.contains("activityOccurrenceId"))recorded["activityOccurrenceId"]=decision.at("activityOccurrenceId");
+ if(decision.contains("rationale"))recorded["rationale"]=decision.at("rationale");
  if(visible_case.contains("actor"))recorded["actor"]=visible_case.at("actor");
  J evidence={{"tableSource","workflow-definition"},{"inputs",decision.at("inputs")}};
  if(matched)evidence["matchedRule"]={{"index",matched_index},{"when",matched->at("when")},
