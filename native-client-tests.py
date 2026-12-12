@@ -35,13 +35,15 @@ with tempfile.TemporaryDirectory() as d:
     workflow_draft_validation = '--workflow-draft-validation' in sys.argv[2:]
     workflow_decision_evidence = '--workflow-decision-evidence-acceptance' in sys.argv[2:]
     workflow_token_binding_acceptance = '--workflow-token-binding-acceptance' in sys.argv[2:]
-    workflow_editor_test = '--workflow-publication' in sys.argv[2:] or workflow_draft_validation or '--ontology-catalog' in sys.argv[2:]
+    workflow_editor_test = ('--workflow-publication' in sys.argv[2:] or workflow_draft_validation or
+                            workflow_candidate_dmn or '--ontology-catalog' in sys.argv[2:])
     memory_mcp = '--ontology-memory' in sys.argv[2:] and '--mcp' in sys.argv[2:]
     impact_mcp = '--ontology-impact' in sys.argv[2:] and '--mcp' in sys.argv[2:]
     workflow_mcp = '--workflow-mcp' in sys.argv[2:]
     workflow_publication_mcp = '--workflow-publication' in sys.argv[2:] and '--mcp' in sys.argv[2:]
     workflow_action_acceptance = '--workflow-action-acceptance' in sys.argv[2:]
     workflow_feel_decimal_acceptance = '--workflow-feel-decimal-acceptance' in sys.argv[2:]
+    workflow_candidate_dmn = '--workflow-candidate-dmn-preview' in sys.argv[2:]
     vault_fixture = '--vault-fixture' in sys.argv[2:]
     for i in range(3):
         openssl('req','-newkey','rsa:2048','-nodes','-subj',f'/CN=node{i}','-keyout',p/f'node{i}.key','-out',p/f'node{i}.csr')
@@ -147,7 +149,7 @@ with tempfile.TemporaryDirectory() as d:
         for action in ['read','write']:
             submit('secPolicy',actor='root',key=action,value={'effect':'allow','action':action,'role':'writer','table':'records','columns':'*'})
         submit('secPolicy',actor='root',key='deny-secret',value={'effect':'deny','action':'read','role':'writer','table':'records','columns':['secret']})
-        if '--workflow-publication' in sys.argv[2:] or workflow_draft_validation or workflow_decision_evidence:
+        if '--workflow-publication' in sys.argv[2:] or workflow_draft_validation or workflow_decision_evidence or workflow_candidate_dmn:
             from workflow.publication_tests import verify_publication
             def verify_editor_gateway(alice, ontology_scope, workflow_scope, definition, denied, draft_id=None):
                 from workflow.editor.https_tests import verify_gateway
@@ -158,7 +160,8 @@ with tempfile.TemporaryDirectory() as d:
                               focus_actions=workflow_action_acceptance,
                               focus_feel_decimal=workflow_feel_decimal_acceptance,
                               draft_validation_only=workflow_draft_validation,
-                              focus_decision_evidence=workflow_decision_evidence)
+                              focus_decision_evidence=workflow_decision_evidence,
+                              focus_candidate_dmn=workflow_candidate_dmn)
             sys.exit(0)
         if workflow_token_binding_acceptance:
             from workflow.token_journal_tests import verify_token_binding_outputs
