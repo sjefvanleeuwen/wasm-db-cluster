@@ -307,7 +307,7 @@ jobs:
 
   core:
     needs: scope
-    if: needs.scope.outputs.scope != 'ontology-fixture' && needs.scope.outputs.scope != 'ontology-ci-setup' && needs.scope.outputs.scope != 'workflow-migration' && needs.scope.outputs.scope != 'workflow-impact' && needs.scope.outputs.scope != 'ontology-xone-runtime' && needs.scope.outputs.scope != 'workflow-action-acceptance' && needs.scope.outputs.scope != 'ontology-pattern-runtime'
+    if: needs.scope.outputs.scope != 'ontology-fixture' && needs.scope.outputs.scope != 'ontology-ci-setup' && needs.scope.outputs.scope != 'workflow-migration' && needs.scope.outputs.scope != 'workflow-impact' && needs.scope.outputs.scope != 'ontology-xone-runtime' && needs.scope.outputs.scope != 'workflow-action-acceptance' && needs.scope.outputs.scope != 'ontology-pattern-runtime' && needs.scope.outputs.scope != 'ontology-rule-version'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -347,7 +347,7 @@ jobs:
 
   ontology-fixture:
     needs: scope
-    if: needs.scope.outputs.scope == 'ontology-fixture' || needs.scope.outputs.scope == 'ontology-ci-setup' || needs.scope.outputs.scope == 'ontology-xone-runtime' || needs.scope.outputs.scope == 'ontology-pattern-runtime'
+    if: needs.scope.outputs.scope == 'ontology-fixture' || needs.scope.outputs.scope == 'ontology-ci-setup' || needs.scope.outputs.scope == 'ontology-xone-runtime' || needs.scope.outputs.scope == 'ontology-pattern-runtime' || needs.scope.outputs.scope == 'ontology-rule-version'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -359,7 +359,11 @@ jobs:
           mkdir -p core-dist
           clang++ -O2 -std=c++17 native-raft-runtime.cpp raft-node.cpp query-kernel.cpp \
             -pthread -lsqlite3 -lssl -lcrypto -o core-dist/raftdb-raft-local
+      - name: Verify native ontology rule-version acceptance
+        if: needs.scope.outputs.scope == 'ontology-rule-version'
+        run: python3 native-client-tests.py core-dist/raftdb-raft-local --ontology-catalog
       - name: Verify native ontology interchange acceptance
+        if: needs.scope.outputs.scope != 'ontology-rule-version'
         run: python3 native-client-tests.py core-dist/raftdb-raft-local --ontology-interchange
   workflow-action-acceptance:
     needs: scope
