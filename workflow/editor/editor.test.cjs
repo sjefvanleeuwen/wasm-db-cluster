@@ -1135,6 +1135,7 @@ test('preserve choreography participation across parallel forks, joins and gatew
   assert.equal(await page.locator('[data-bpmn-id="sequenceFlow_8"]').count(), 1);
   await addElement(page, 'endEvent');
   await flow('exclusiveGateway_1', 'endEvent_1');
+  await flow('exclusiveGateway_2', 'endEvent_1');
   await participants(4, { initiator: 'bottom' });
   await reject();
   await participants(1, { bottom: '@new', bottomName: 'Auditor' });
@@ -4225,10 +4226,16 @@ test('enforce event gateway roles through gateway-only chains and exchange with 
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'intermediateCatchEvent_2');
   const { BpmnModdle } = await import('bpmn-moddle');
   const moddle = new BpmnModdle();
-  const participant = name => ({ id: ({ Seller: 'participant_1', Buyer: 'participant_2',
-    Auditor: 'participant_3', Inspector: 'participant_4' })[name] });
-  const seller = participant('Seller');
-  const buyer = participant('Buyer');
+  const participant = async name => {
+    await page.locator('[data-bpmn-id="choreographyTask_2"] .shape').click();
+    const id = await page.locator('[name="choreography-top"] option').evaluateAll((options, expected) =>
+      options.find(option => option.textContent.trim() === expected)?.value, name);
+    await page.getByRole('button', { name: 'Apply changes' }).click();
+    assert.ok(id, `Could not find choreography participant ${name}`);
+    return { id };
+  };
+  const seller = await participant('Seller');
+  const buyer = await participant('Buyer');
   await setTask('choreographyTask_3', seller.id, '@new', { bottom: 'Auditor' });
   const auditor = await participant('Auditor');
   await setTask('choreographyTask_4', seller.id, '@new', { bottom: 'Inspector' });
