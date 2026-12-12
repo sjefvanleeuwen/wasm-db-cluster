@@ -1837,7 +1837,10 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
              [iri('closed-active'),'<'+rdfs+'range>','<'+xs+'string>',closedModel].join(' ')+' .')
     .replace('"true"^^<'+xs+'boolean>','"false"^^<'+xs+'boolean>')
     .replace([iri('closed-shape'),'<'+sh+'property>','_:closed-active-shape',closedShapes].join(' ')+' .','')
-    .replace([iri('closed-shape'),'<'+sh+'property>','_:closed-approved-link-shape',closedShapes].join(' ')+' .','')+'\n'+
+    .replace([iri('closed-shape'),'<'+sh+'property>','_:closed-approved-link-shape',closedShapes].join(' ')+' .','')
+    .replace(['_:closed-active-shape','<'+sh+'path>',iri('closed-active'),closedShapes].join(' ')+' .','')
+    .replace(['_:closed-active-shape','<'+rdfs+'label>','"Active flag"^^<'+xs+'string>',closedShapes].join(' ')+' .','')
+    .replace(['_:closed-approved-link-shape','<'+sh+'path>',iri('closed-approved-link'),closedShapes].join(' ')+' .','')+'\n'+
     ['_:closed-approved-shape','<'+sh+'datatype>','<'+xs+'string>',closedShapes].join(' ')+' .\n'+
     [iri('closed-shape'),'<'+sh+'ignoredProperties>','_:closed-ignored-properties',closedShapes].join(' ')+' .';
    const disabledClosedPreview=stageTypedShape('browser-closed-disabled','browser-shacl-closed-disabled',disabledClosedRdf);
