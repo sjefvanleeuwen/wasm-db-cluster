@@ -1884,6 +1884,8 @@ async function addElement(page, type, scope) {
 }
 
 async function connect(page, type, source, target) {
+  const panel = page.locator('details').filter({ hasText: 'Connect elements' });
+  if (!(await panel.evaluate(details => details.open))) await panel.locator('summary').click();
   await page.locator('#edge-kind').selectOption(type);
   for (const [side, id] of [['source', source], ['target', target]]) {
     const select = page.locator(`#edge-${side}`);
@@ -2466,6 +2468,159 @@ test('exchange multiple data object references to one declaration', async t => {
   assert.deepEqual(reopened.declaration, first.declaration);
   assert.deepEqual(reopened.references, first.references);
   assert.deepEqual(reopened.drawings, first.drawings);
+});
+
+test('validate process event gateway catch-definition combinations per BPMN 2.0.2', async t => {
+  const page = await openEditor(t);
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  for (const kind of ['eventBasedGateway', 'timerCatch', 'signalCatch', 'timerCatch', 'timerCatch',
+    'messageCatch', 'receiveTask', 'exclusiveGateway']) await addElement(page, kind, 'Process_1');
+
+  const { BpmnModdle } = await import('bpmn-moddle');
+  const moddle = new BpmnModdle();
+  const addDefinition = async (xml, eventId, type) => {
+    const serialized = await page.evaluate(({ source, id, definition }) => {
+      const modelNs = 'http://www.omg.org/spec/BPMN/20100524/MODEL';
+      const document = new DOMParser().parseFromString(source, 'application/xml');
+      const event = [...document.getElementsByTagNameNS(modelNs, 'intermediateCatchEvent')]
+        .find(node => node.getAttribute('id') === id);
+      if (!event) throw new Error(`Missing intermediate catch event ${id}`);
+      const definitionName = definition[0].toLowerCase() + definition.slice(1);
+      event.append(document.createElementNS(modelNs, `${event.prefix || 'bpmn'}:${definitionName}`));
+      return new XMLSerializer().serializeToString(document);
+    }, { source: xml, id: eventId, definition: type });
+    const reopened = await moddle.fromXML(serialized);
+    assert.deepEqual(reopened.warnings, []);
+    const process = reopened.rootElement.rootElements.find(node => node.$type === 'bpmn:Process');
+    assert.equal(process.flowElements.find(node => node.id === eventId).eventDefinitions.length, 2);
+    return serialized;
+  };
+  const eventGatewayProfile = xml => page.evaluate(async sourceXml => {
+    const sourceFile = new File([sourceXml], 'profile.bpmn', { type: 'application/xml' });
+    const parsed = await BpmnEditorDocument.parse('profile.bpmn', sourceFile);
+    const target = parsed.index.get('intermediateCatchEvent_1');
+    const gateway = parsed.index.get('eventBasedGateway_1');
+    const definitions = Array.from(target.children)
+      .filter(node => node.namespaceURI === BpmnEditorDocument.MODEL && node.localName.endsWith('EventDefinition'))
+      .map(node => node.localName);
+    const siblings = Array.from(parsed.index.values())
+      .filter(node => node.localName === 'sequenceFlow' &&
+        BpmnEditorDocument.resolve(parsed, node, node.getAttribute('sourceRef')) === gateway)
+      .map(node => BpmnEditorDocument.resolve(parsed, node, node.getAttribute('targetRef')));
+    return {
+      targetType: target.localName,
+      definitions,
+      siblings: siblings.map(node => node?.getAttribute('id') ?? ''),
+      accepted: BpmnEditorEvents.isEventGatewayTarget(parsed, target, siblings, new Map())
+    };
+  }, xml);
+  const openXml = async (xml, name) => {
+    await page.locator('#open-file').setInputFiles({
+      name, mimeType: 'application/xml', buffer: Buffer.from(xml)
+    });
+    // The file input starts an asynchronous bpmn-moddle parse. Wait for setDocuments()
+    // to publish this file before querying rendered shapes or editing its flows.
+    await page.locator(`#document option[value="${name}"]`).waitFor({ state: 'attached' });
+  };
+  const gatewayOutgoingCount = xml => page.evaluate(sourceXml => {
+    const modelNs = 'http://www.omg.org/spec/BPMN/20100524/MODEL';
+    const document = new DOMParser().parseFromString(sourceXml, 'application/xml');
+    return [...document.getElementsByTagNameNS(modelNs, 'sequenceFlow')]
+      .filter(flow => flow.getAttribute('sourceRef') === 'eventBasedGateway_1').length;
+  }, xml);
+  const base = await download(page);
+  const validMultiple = await addDefinition(base, 'intermediateCatchEvent_1', 'SignalEventDefinition');
+  await openXml(validMultiple, 'valid-multiple-catch.bpmn');
+  const multipleProfile = await eventGatewayProfile(validMultiple);
+  assert.deepEqual(multipleProfile, { targetType: 'intermediateCatchEvent',
+    definitions: ['timerEventDefinition', 'signalEventDefinition'], siblings: [], accepted: true });
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'intermediateCatchEvent_1');
+  const firstGatewayStatus = await page.getByRole('status').textContent();
+  assert.ok(firstGatewayStatus.startsWith('valid-multiple-catch.bpmn · ') && firstGatewayStatus.endsWith(' diagram elements'),
+    `Expected a connected BPMN branch; received: ${firstGatewayStatus}`);
+
+  const messageMultiple = await addDefinition(await download(page), 'intermediateCatchEvent_3', 'MessageEventDefinition');
+  const messageModel = await moddle.fromXML(messageMultiple);
+  const messageProcess = messageModel.rootElement.rootElements.find(node => node.$type === 'bpmn:Process');
+  const messageCatch = messageProcess.flowElements.find(node => node.id === 'intermediateCatchEvent_3');
+  assert.equal(await gatewayOutgoingCount(messageMultiple), 1);
+  assert.deepEqual(messageCatch.eventDefinitions.map(definition => definition.$type).sort(),
+    ['bpmn:MessageEventDefinition', 'bpmn:TimerEventDefinition']);
+  await openXml(messageMultiple, 'message-multiple-catch.bpmn');
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'intermediateCatchEvent_3');
+  await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'receiveTask_1');
+  assert.equal(await gatewayOutgoingCount(await download(page)), 3);
+  await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'intermediateCatchEvent_5');
+  const messageReceiveStatus = await page.getByRole('status').textContent();
+  assert.ok(messageReceiveStatus.includes('Connect the event-based gateway to a receive task or compatible intermediate catch event.'),
+    `Expected BPMN §10.6.6 to reject a Message Intermediate Event plus Receive Task; received: ${messageReceiveStatus}`);
+
+  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'intermediateCatchEvent_1');
+  await page.getByRole('status').filter({ hasText: 'cannot have other incoming sequence flows' }).waitFor();
+
+  const invalidMultiple = await addDefinition(base, 'intermediateCatchEvent_3', 'ErrorEventDefinition');
+  await openXml(invalidMultiple, 'invalid-multiple-catch.bpmn');
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'intermediateCatchEvent_3');
+  await page.getByRole('status').filter({ hasText: 'to a receive task or compatible intermediate catch event' }).waitFor();
+});
+
+test('resolve imported event gateway catch definitions from the loaded BPMN bundle', async t => {
+  const page = await openEditor(t);
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  for (const kind of ['eventBasedGateway', 'timerCatch', 'signalCatch', 'timerCatch',
+    'receiveTask', 'exclusiveGateway']) await addElement(page, kind, 'Process_1');
+  const source = await download(page);
+  const processXml = await page.evaluate(sourceXml => {
+    const modelNs = 'http://www.omg.org/spec/BPMN/20100524/MODEL';
+    const foreignNs = 'urn:raftdb:event-gateway-definitions';
+    const xml = new DOMParser().parseFromString(sourceXml, 'application/xml');
+    const definitions = xml.documentElement;
+    const imported = xml.createElementNS(modelNs, 'bpmn:import');
+    imported.setAttribute('namespace', foreignNs);
+    imported.setAttribute('location', 'definitions.bpmn');
+    imported.setAttribute('importType', modelNs);
+    definitions.insertBefore(imported, definitions.firstElementChild);
+    for (const [eventId, definitionId] of [
+      ['intermediateCatchEvent_1', 'ExternalSignalDefinition'],
+      ['intermediateCatchEvent_3', 'ExternalMessageDefinition']
+    ]) {
+      const event = [...xml.getElementsByTagNameNS(modelNs, 'intermediateCatchEvent')]
+        .find(node => node.getAttribute('id') === eventId);
+      if (!event) throw new Error('Missing fixture catch event ' + eventId);
+      for (const child of [...event.children]) {
+        if (child.namespaceURI === modelNs && child.localName.endsWith('EventDefinition')) child.remove();
+      }
+      const reference = xml.createElementNS(modelNs, 'bpmn:eventDefinitionRef');
+      reference.setAttributeNS('http://www.w3.org/2000/xmlns/', 'xmlns:defs', foreignNs);
+      reference.textContent = 'defs:' + definitionId;
+      event.append(reference);
+    }
+    return new XMLSerializer().serializeToString(xml);
+  }, source);
+  const fixture = await fs.mkdtemp(path.join(require('node:os').tmpdir(), 'raftdb-event-gateway-'));
+  t.after(() => fs.rm(fixture, { recursive: true, force: true }));
+  await fs.writeFile(path.join(fixture, 'process.bpmn'), processXml);
+  await fs.writeFile(path.join(fixture, 'definitions.bpmn'), `<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  id="ImportedEventDefinitions" targetNamespace="urn:raftdb:event-gateway-definitions">
+  <bpmn:signal id="ExternalSignal"/>
+  <bpmn:message id="ExternalMessage"/>
+  <bpmn:signalEventDefinition id="ExternalSignalDefinition" signalRef="ExternalSignal"/>
+  <bpmn:messageEventDefinition id="ExternalMessageDefinition" messageRef="ExternalMessage"/>
+</bpmn:definitions>`);
+  await page.locator('#open-folder').setInputFiles(fixture);
+  await page.locator('#document option[value="process.bpmn"]').waitFor({ state: 'attached' });
+  await page.locator('#document').selectOption('process.bpmn');
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'intermediateCatchEvent_1');
+  await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'intermediateCatchEvent_3');
+  await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'receiveTask_1');
+  await page.getByRole('status').filter({ hasText: 'to a receive task or compatible intermediate catch event' }).waitFor();
+  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'intermediateCatchEvent_1');
+  await page.getByRole('status').filter({ hasText: 'cannot have other incoming sequence flows' }).waitFor();
 });
 
 test('exchange analytic flow conditions, loop markers and event-based gateway settings', async t => {
