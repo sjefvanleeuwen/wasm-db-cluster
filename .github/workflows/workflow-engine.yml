@@ -121,7 +121,7 @@ jobs:
           g++ -O1 -g -std=c++17 -DRAFTDB_LINKED_HOST \
             native-raft-runtime.cpp raft-node.cpp query-kernel.cpp \
             -pthread -lsqlite3 -lssl -lcrypto -o build/migration-preview/raftdb-native
-      - name: Reject unmapped relationship split without advancing the case
+      - name: Verify reviewed metadata-only relationship migration and historical fact preservation
         run: python3 workflow/migration-preview/acceptance.py build/migration-preview/raftdb-native
 
   native-tests:
