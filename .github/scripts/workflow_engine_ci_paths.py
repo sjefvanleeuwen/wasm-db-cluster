@@ -332,11 +332,27 @@ CHOREOGRAPHY_INCLUSIVE_VISIBILITY_ACCEPTANCE_FILES = {
     "workflow/editor/fixtures/choreography-inclusive-visibility.bpmn",
     "workflow/editor/fixtures/choreography-inclusive-nested-visibility.bpmn",
     "workflow/editor/fixtures/choreography-inclusive-gateways.bpmn",
+    "workflow/editor/fixtures/choreography-inclusive-split-roles.bpmn",
 }
 CHOREOGRAPHY_INCLUSIVE_VISIBILITY_ACCEPTANCE_SETUP = CHOREOGRAPHY_INCLUSIVE_VISIBILITY_ACCEPTANCE_FILES | {
     ".github/scripts/workflow_engine_ci_paths.py",
 }
 CHOREOGRAPHY_INCLUSIVE_VISIBILITY_ACCEPTANCE = {
+    "native": True, "browser": True, "wasi": False, "ode": False,
+    "migration_preview": False, "workflow_document_focus": True,
+}
+CHOREOGRAPHY_INCLUSIVE_SPLIT_ACCEPTANCE_FILES = {
+    ".github/scripts/workflow_engine_ci_paths.py",
+    "workflow/bpmn_document.cpp",
+    "workflow/bpmn_document_tests.cpp",
+    "workflow/editor/MODELING-COVERAGE.md",
+    "workflow/editor/README.md",
+    "workflow/editor/choreography.js",
+    "workflow/editor/editor.test.cjs",
+    "workflow/editor/fixtures/README.md",
+    "workflow/editor/fixtures/choreography-inclusive-split-roles.bpmn",
+}
+CHOREOGRAPHY_INCLUSIVE_SPLIT_ACCEPTANCE = {
     "native": True, "browser": True, "wasi": False, "ode": False,
     "migration_preview": False, "workflow_document_focus": True,
 }
@@ -396,6 +412,8 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
     normalized = {path.replace("\\", "/") for path in paths}
     if len(normalized) != len(paths):
         return ALL.copy()
+    if event == "pull_request" and normalized == CHOREOGRAPHY_INCLUSIVE_SPLIT_ACCEPTANCE_FILES:
+        return CHOREOGRAPHY_INCLUSIVE_SPLIT_ACCEPTANCE.copy()
     if event == "pull_request" and normalized == CHOREOGRAPHY_INCLUSIVE_VISIBILITY_ACCEPTANCE_SETUP:
         return CHOREOGRAPHY_INCLUSIVE_VISIBILITY_ACCEPTANCE.copy()
     if event == "pull_request" and normalized == CHOREOGRAPHY_CONDITIONAL_EVENT_VISIBILITY_ACCEPTANCE_SETUP:
@@ -916,6 +934,10 @@ def self_test() -> None:
         (sorted(RULE_VERSION_SETUP | {"unknown-rule-file"}), "pull_request", ALL),
     ])
     cases.extend([
+        (sorted(CHOREOGRAPHY_INCLUSIVE_SPLIT_ACCEPTANCE_FILES), "pull_request", CHOREOGRAPHY_INCLUSIVE_SPLIT_ACCEPTANCE),
+        (sorted(CHOREOGRAPHY_INCLUSIVE_SPLIT_ACCEPTANCE_FILES), "push", ALL),
+        (sorted(CHOREOGRAPHY_INCLUSIVE_SPLIT_ACCEPTANCE_FILES - {"workflow/editor/editor.test.cjs"}), "pull_request", ALL),
+        (sorted(CHOREOGRAPHY_INCLUSIVE_SPLIT_ACCEPTANCE_FILES | {"workflow/editor/unrelated.mjs"}), "pull_request", ALL),
         (sorted(CHOREOGRAPHY_CONDITIONAL_EVENT_VISIBILITY_ACCEPTANCE_SETUP), "pull_request", CHOREOGRAPHY_CONDITIONAL_EVENT_VISIBILITY_ACCEPTANCE),
         (sorted(CHOREOGRAPHY_CONDITIONAL_EVENT_VISIBILITY_ACCEPTANCE_SETUP), "push", ALL),
         (sorted(CHOREOGRAPHY_CONDITIONAL_EVENT_VISIBILITY_ACCEPTANCE_SETUP - {"workflow/editor/editor.test.cjs"}), "pull_request", ALL),
