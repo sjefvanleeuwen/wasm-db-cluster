@@ -1781,6 +1781,150 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     throw Error('Chromium SHACL equals temporal correction or history preservation failed');
    console.log('PASS: Chromium SHACL equals symmetric value-set reporting, bitemporal snapshots and atomic graph writes');
 
+   const closedModel=iri('closed-model'),closedShapes=iri('closed-shapes');
+   const closedRdf=[
+    [iri('closed-parent-order'),type,'<'+owl+'Class>',closedModel],
+    [iri('closed-order'),type,'<'+owl+'Class>',closedModel],
+    [iri('closed-order'),'<'+rdfs+'subClassOf>',iri('closed-parent-order'),closedModel],
+    [iri('closed-supplier'),type,'<'+owl+'Class>',closedModel],
+    [iri('closed-approved'),type,'<'+owl+'DatatypeProperty>',closedModel],
+    [iri('closed-approved'),'<'+rdfs+'domain>',iri('closed-order'),closedModel],
+    [iri('closed-approved'),'<'+rdfs+'range>','<'+xs+'string>',closedModel],
+    [iri('closed-private'),type,'<'+owl+'DatatypeProperty>',closedModel],
+    [iri('closed-private'),'<'+rdfs+'domain>',iri('closed-parent-order'),closedModel],
+    [iri('closed-private'),'<'+rdfs+'range>','<'+xs+'string>',closedModel],
+    [iri('closed-active'),type,'<'+owl+'DatatypeProperty>',closedModel],
+    [iri('closed-active'),'<'+rdfs+'domain>',iri('closed-order'),closedModel],
+    [iri('closed-active'),'<'+rdfs+'range>','<'+xs+'boolean>',closedModel],
+    [iri('closed-approved-link'),type,'<'+owl+'ObjectProperty>',closedModel],
+    [iri('closed-approved-link'),'<'+rdfs+'domain>',iri('closed-parent-order'),closedModel],
+    [iri('closed-approved-link'),'<'+rdfs+'range>',iri('closed-supplier'),closedModel],
+    [iri('closed-private-link'),type,'<'+owl+'ObjectProperty>',closedModel],
+    [iri('closed-private-link'),'<'+rdfs+'domain>',iri('closed-parent-order'),closedModel],
+    [iri('closed-private-link'),'<'+rdfs+'range>',iri('closed-supplier'),closedModel],
+    [iri('closed-shape'),type,'<'+sh+'NodeShape>',closedShapes],
+    [iri('closed-shape'),'<'+sh+'targetClass>',iri('closed-order'),closedShapes],
+    [iri('closed-shape'),'<'+sh+'closed>','"true"^^<'+xs+'boolean>',closedShapes],
+    [iri('closed-shape'),'<'+sh+'property>','_:closed-approved-shape',closedShapes],
+    ['_:closed-approved-shape','<'+sh+'path>',iri('closed-approved'),closedShapes],
+    [iri('closed-shape'),'<'+sh+'property>','_:closed-active-shape',closedShapes],
+    ['_:closed-active-shape','<'+sh+'path>',iri('closed-active'),closedShapes],
+    [iri('closed-shape'),'<'+sh+'property>','_:closed-approved-link-shape',closedShapes],
+    ['_:closed-approved-link-shape','<'+sh+'path>',iri('closed-approved-link'),closedShapes],
+    ['_:closed-active-shape','<'+rdfs+'label>','"Active flag"^^<'+xs+'string>',closedShapes]
+   ].map(line=>line.join(' ')+' .').join('\n');
+   const closedScope={tenant:'A',catalog:'browser-shacl-closed',version:'v1'};
+   const closedPreview=stageTypedShape('browser-closed','browser-shacl-closed',closedRdf);
+   const [closedShape]=closedPreview.shapes.filter(shape=>shape.closedProperties);
+   if(!closedPreview.supported||closedShape.closedProperties.join(',')!=='closed-active,closed-approved,closed-approved-link')
+    throw Error('Chromium SHACL closed profile did not pin the adopted allow-list: '+JSON.stringify(closedPreview));
+   const closedIgnored=closedRdf.replace(
+    [iri('closed-shape'),'<'+sh+'property>','_:closed-approved-shape',closedShapes].join(' ')+' .',
+    [iri('closed-shape'),'<'+sh+'ignoredProperties>','_:closed-ignored-list',closedShapes].join(' ')+' .\n'+
+    [iri('closed-shape'),'<'+sh+'property>','_:closed-approved-shape',closedShapes].join(' ')+' .');
+   const ignoredClosed=stageTypedShape('browser-closed-ignored','browser-shacl-closed-ignored',closedIgnored);
+   if(ignoredClosed.supported||!ignoredClosed.diagnostic.includes('ignoredProperties'))
+    throw Error('Chromium SHACL closed profile must reject ignoredProperties');
+   const alternateClosed=closedRdf.replace(
+    [iri('closed-shape'),'<'+sh+'targetClass>',iri('closed-order'),closedShapes].join(' ')+' .',
+    [iri('closed-shape'),'<'+sh+'targetSubjectsOf>',iri('closed-approved'),closedShapes].join(' ')+' .');
+   const alternatePreview=stageTypedShape('browser-closed-alternate','browser-shacl-closed-alternate',alternateClosed);
+   if(alternatePreview.supported||!alternatePreview.diagnostic.includes('targetClass'))
+    throw Error('Chromium SHACL closed profile must reject alternate targets');
+   const duplicateTarget=stageTypedShape('browser-closed-duplicate-target','browser-shacl-closed-duplicate-target',
+    closedRdf+'\n'+[iri('closed-shape'),'<'+sh+'targetClass>',iri('closed-order'),closedModel].join(' ')+' .');
+   if(duplicateTarget.supported||!duplicateTarget.diagnostic.includes('targetClass declarations must share one graph'))
+    throw Error('Chromium SHACL closed profile must reject duplicate cross-graph targetClass');
+   const duplicatePath=stageTypedShape('browser-closed-duplicate-path','browser-shacl-closed-duplicate-path',
+    closedRdf+'\n'+['_:closed-active-shape','<'+sh+'path>',iri('closed-active'),closedModel].join(' ')+' .');
+   if(duplicatePath.supported||!duplicatePath.diagnostic.includes('path declarations must share one graph'))
+    throw Error('Chromium SHACL closed profile must reject duplicate cross-graph sh:path');
+   write('ontologyValidate',{tenant:'A',draft:'browser-closed'});
+   write('ontologyReview',{tenant:'A',draft:'browser-closed'});
+   const complexPathClosed=closedRdf.replace(
+    ['_:closed-approved-shape','<'+sh+'path>',iri('closed-approved'),closedShapes].join(' ')+' .',
+    ['_:closed-approved-shape','<'+sh+'path>','_:closed-complex-path',closedShapes].join(' ')+' .');
+   const complexPathPreview=stageTypedShape('browser-closed-complex-path','browser-shacl-closed-complex-path',complexPathClosed);
+   if(complexPathPreview.supported||!complexPathPreview.diagnostic.includes('named property IRI'))
+    throw Error('Chromium SHACL closed profile must reject non-named paths');
+   const nodeTypeTriple=[iri('closed-shape'),type,'<'+sh+'NodeShape>',closedShapes].join(' ')+' .';
+   const nodeTypeCrossGraph=stageTypedShape('browser-closed-node-type-cross-graph','browser-shacl-closed-node-type-cross-graph',
+    closedRdf.replace(nodeTypeTriple,'')+ '\n' +[iri('closed-shape'),type,'<'+sh+'NodeShape>',closedModel].join(' ')+' .');
+   if(nodeTypeCrossGraph.supported||!nodeTypeCrossGraph.diagnostic.includes('NodeShape declaration'))
+    throw Error('Chromium SHACL closed profile must reject cross-graph NodeShape declarations');
+   const propTypeTriple=['_:closed-approved-shape',type,'<'+sh+'PropertyShape>',closedShapes].join(' ')+' .';
+   const propertyTypeCrossGraph=stageTypedShape('browser-closed-property-type-cross-graph','browser-shacl-closed-property-type-cross-graph',
+    closedRdf+ '\n' +propTypeTriple.replace('closed-shapes','closed-model'));
+   if(propertyTypeCrossGraph.supported||!propertyTypeCrossGraph.diagnostic.includes('PropertyShape declaration'))
+    throw Error('Chromium SHACL closed profile must reject cross-graph PropertyShape declarations');
+   const closedPublication=write('ontologyPublish',{tenant:'A',draft:'browser-closed'});
+   const closedSchemaDraft={tenant:'A',draft:'browser-closed-schema'};
+   write('ontologySchemaDraft',{...closedScope,...closedSchemaDraft,parts:0});
+   const closedPlan=client(c,{op:'ontologySchemaPreview',...closedSchemaDraft});
+   const closedAdoption=write('ontologySchemaApply',{...closedSchemaDraft,base:closedPlan.base});
+   const closedClass=closedPlan.classes['closed-order'];
+   const closedParent=closedPlan.classes['closed-parent-order'];
+   const closedFields=Object.fromEntries(closedClass.properties.map(property=>[property.id,property.field]));
+   const closedParentFields=Object.fromEntries(closedParent.properties.map(property=>[property.id,property.field]));
+   const closedLegacy=write('secWrite',{changes:[
+    {op:'set',table:closedParent.relation,key:'closed-legacy',from:10,to:20,
+     value:{tenant:'A',[closedParentFields['closed-private']]:'legacy'}},
+    {op:'set',table:closedParent.relation,key:'closed-good',from:0,to:30,value:{tenant:'A'}},
+    {op:'set',table:closedClass.relation,key:'closed-legacy',from:10,to:20,
+     value:{tenant:'A',[closedFields['closed-approved']]:'ok'}},
+    {op:'set',table:closedClass.relation,key:'closed-good',from:0,to:30,
+     value:{tenant:'A',[closedFields['closed-approved']]:'ok'}},
+    {op:'set',table:closedPlan.classes['closed-supplier'].relation,key:'closed-supplier',from:0,to:null,
+     value:{tenant:'A'}}
+   ]});
+   const closedReport=(revision,at)=>client(c,{op:'ontologyValidateSnapshot',...closedScope,revision,at,facts:'asserted'});
+   if(!closedReport(closedLegacy.revision,9).conforms)
+    throw Error('Chromium SHACL closed profile changed before the excluded interval');
+   const closedDuring=closedReport(closedLegacy.revision,15);
+   if(closedDuring.conforms||closedDuring.results.length!==1||
+      closedDuring.results[0].component!==sh+'ClosedConstraintComponent'||
+      closedDuring.results[0].focus!=='closed-legacy'||closedDuring.results[0].property!=='closed-private')
+    throw Error('Chromium SHACL closed profile did not report the omitted adopted property: '+JSON.stringify(closedDuring));
+   if(!closedReport(closedLegacy.revision,20).conforms)
+    throw Error('Chromium SHACL closed profile did not respect the half-open end boundary');
+   const closedAllowedEdge=write('ontologyAssert',{...closedScope,predicate:'closed-approved-link',subject:'closed-good',
+    assertion:'closed-approved-edge',object:'closed-supplier',source:'urn:closed:browser',from:0,to:30});
+   const closedPrivateEdge=write('ontologyAssert',{...closedScope,predicate:'closed-private-link',subject:'closed-legacy',
+    assertion:'closed-private-edge',object:'closed-supplier',source:'urn:closed:browser',from:12,to:16});
+   const closedEdgeReport=closedReport(closedPrivateEdge.revision,15);
+   if(closedEdgeReport.conforms||closedEdgeReport.results.length!==2||
+      !closedEdgeReport.results.some(issue=>issue.property==='closed-private-link'&&issue.value==='closed-supplier')||
+      closedReport(closedPrivateEdge.revision,17).results.length!==1)
+    throw Error('Chromium SHACL closed relationship allow-list or temporal boundary failed');
+   const closedGraph={...closedScope,schemaRevision:closedAdoption.schemaRevision,
+    dataRevision:closedPrivateEdge.revision,from:10,to:20,source:'urn:closed:browser'};
+   const closedRejected=write('ontologyGraphWrite',{...closedGraph,to:20,edits:[
+    ['correct','closed-order','closed-legacy',{'closed-approved':'should rollback'}]
+   ]},409);
+   const closedUnchanged=client(c,{op:'query',revision:closedRejected.revision,at:15,
+    plan:{op:'scan',table:closedClass.relation,key:'closed-legacy'}});
+   if(closedRejected.outcome!=='rejected: ontology graph constraint'||
+      closedUnchanged.rows[0].values[closedFields['closed-approved']]!=='ok'||
+      client(c,{op:'query',revision:closedRejected.revision,at:15,
+       plan:{op:'scan',table:closedParent.relation,key:'closed-legacy'}}).rows[0].values[closedParentFields['closed-private']]!=='legacy')
+    throw Error('Chromium SHACL closed staged graph-write rollback failed');
+   const closedEdgeRejected=write('ontologyGraphWrite',{...closedGraph,from:20,to:25,edits:[
+    ['connect','closed-private-link','closed-private-graph-edge','closed-good','closed-supplier']
+   ]},409);
+   if(closedEdgeRejected.outcome!=='rejected: ontology graph constraint'||!closedReport(closedEdgeRejected.revision,22).conforms)
+    throw Error('Chromium SHACL closed relationship graph-write rollback failed');
+   const closedFixed=write('ontologyGraphWrite',{...closedGraph,dataRevision:closedPrivateEdge.revision,from:20,to:25,edits:[
+    ['correct','closed-order','closed-good',{'closed-approved':'updated'}]
+   ]});
+   if(!closedReport(closedFixed.revision,22).conforms||closedReport(closedPrivateEdge.revision,15).conforms)
+    throw Error('Chromium SHACL closed correction or revision preservation failed');
+   const closedExport=client(c,{op:'ontologyExport',...closedScope,format:'nquads-v1',revision:closedPublication.publicationRevision});
+   if(!closedExport.document.includes('<'+sh+'closed>'))throw Error('Chromium SHACL closed RDF export omitted the declaration');
+   const closedRoundtrip=stageTypedShape('browser-closed-roundtrip','browser-shacl-closed-roundtrip',closedExport.document);
+   if(!closedRoundtrip.supported||!closedRoundtrip.shapes.some(shape=>shape.closedProperties?.join(',')==='closed-active,closed-approved,closed-approved-link'))
+    throw Error('Chromium SHACL closed RDF round trip lost the allow-list');
+   console.log('PASS: Chromium bounded SHACL sh:closed allow-list, unsupported forms, snapshots, rollback and RDF round trip');
+
   }finally{c.close();}
  });
  console.log('PASS: Chromium named assertions, bitemporal provenance, cardinality and checkpoint');
@@ -1858,5 +2002,7 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
  assert.equal(count,100);assert.deepEqual(errors,[]);
  await page.evaluate(()=>globalThis.parityCluster.close());
 }finally{await browser.close()}})().catch(e=>{console.error(e);process.exitCode=1});
+
+
 
 
