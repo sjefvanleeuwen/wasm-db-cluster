@@ -8,7 +8,8 @@ import sys
 
 
 ALL = {"native": True, "browser": True, "wasi": True, "ode": True,
-       "migration_preview": True, "workflow_migration_map": False}
+       "migration_preview": True, "workflow_migration_map": False,
+       "workflow_token_binding": True}
 FEEL_DECIMAL_ACCEPTANCE = "workflow-feel-decimal-acceptance"
 FEEL_DECIMAL_ACCEPTANCE_FILES = {
     "ROADMAP.md",
@@ -29,6 +30,21 @@ ACTION_RETRY_ACCEPTANCE_FILES = {
     ".github/scripts/ontology_ci_paths.py",
     ".github/scripts/workflow_engine_ci_paths.py",
     "workflow/action_tests.py",
+}
+TOKEN_BINDING_ACCEPTANCE = "workflow-token-binding-acceptance"
+TOKEN_BINDING_ACCEPTANCE_FILES = {
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    ".github/workflows/core.yml",
+    ".github/workflows/pages.yml",
+    ".github/workflows/workflow-engine.yml",
+    "native-client-tests.py",
+    "workflow/README.md",
+    "workflow/native_secured.inc",
+    "workflow/native_token_journal.inc",
+    "workflow/token_journal_tests.py",
+    "workflow/fixtures/execution/token-output.bpmn",
+    "ROADMAP.md",
 }
 DECISION_EVIDENCE_ACCEPTANCE = "workflow-decision-evidence-acceptance"
 DECISION_EVIDENCE_ACCEPTANCE_FILES = {
@@ -211,6 +227,10 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
     if event == "pull_request" and normalized == ACTION_RETRY_ACCEPTANCE_FILES:
         return {"native": False, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": False, "workflow_impact": False}
+    if event == "pull_request" and normalized == TOKEN_BINDING_ACCEPTANCE_FILES:
+        return {"native": False, "browser": False, "wasi": False, "ode": False,
+                "migration_preview": False, "workflow_impact": False,
+                "workflow_token_binding": True}
     if event == "pull_request" and normalized == DECISION_EVIDENCE_ACCEPTANCE_FILES:
         return {"native": False, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": False, "workflow_impact": False}
@@ -363,6 +383,20 @@ def self_test() -> None:
         (sorted(ACTION_RETRY_ACCEPTANCE_FILES - {"workflow/action_tests.py"}), "pull_request", ALL),
         (sorted(ACTION_RETRY_ACCEPTANCE_FILES | {"workflow/unrelated.cpp"}), "pull_request", ALL),
         (sorted(ACTION_RETRY_ACCEPTANCE_FILES) + ["workflow/action_tests.py"], "pull_request", ALL),
+        (
+            sorted(TOKEN_BINDING_ACCEPTANCE_FILES),
+            "pull_request",
+            {"native": False, "browser": False, "wasi": False, "ode": False,
+             "migration_preview": False, "workflow_impact": False,
+             "workflow_token_binding": True},
+        ),
+        (sorted(TOKEN_BINDING_ACCEPTANCE_FILES), "push", ALL),
+        (sorted(TOKEN_BINDING_ACCEPTANCE_FILES), "workflow_run", ALL),
+        (sorted(TOKEN_BINDING_ACCEPTANCE_FILES), "workflow_dispatch", ALL),
+        (sorted(TOKEN_BINDING_ACCEPTANCE_FILES - {"workflow/token_journal_tests.py"}), "pull_request", ALL),
+        (sorted(TOKEN_BINDING_ACCEPTANCE_FILES - {"workflow/native_token_journal.inc"}), "pull_request", ALL),
+        (sorted(TOKEN_BINDING_ACCEPTANCE_FILES | {"workflow/unrelated.cpp"}), "pull_request", ALL),
+        (sorted(TOKEN_BINDING_ACCEPTANCE_FILES) + ["workflow/token_journal_tests.py"], "pull_request", ALL),
         (
             sorted(DECISION_EVIDENCE_ACCEPTANCE_FILES),
             "pull_request",
@@ -575,6 +609,7 @@ def main() -> int:
     selected.setdefault("ontology_rule_version", False)
     selected.setdefault("ontology_pattern", False)
     selected.setdefault("workflow_migration_map", False)
+    selected.setdefault("workflow_token_binding", False)
     print(f"Changed paths: {paths}", file=sys.stderr)
     print(f"Selected jobs: {selected}", file=sys.stderr)
     output = os.environ.get("GITHUB_OUTPUT")

@@ -35,6 +35,21 @@ ACTION_RETRY_ACCEPTANCE_FILES = {
     ".github/scripts/workflow_engine_ci_paths.py",
     "workflow/action_tests.py",
 }
+TOKEN_BINDING_ACCEPTANCE = "workflow-token-binding-acceptance"
+TOKEN_BINDING_ACCEPTANCE_FILES = {
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    ".github/workflows/core.yml",
+    ".github/workflows/pages.yml",
+    ".github/workflows/workflow-engine.yml",
+    "native-client-tests.py",
+    "workflow/README.md",
+    "workflow/native_secured.inc",
+    "workflow/native_token_journal.inc",
+    "workflow/token_journal_tests.py",
+    "workflow/fixtures/execution/token-output.bpmn",
+    "ROADMAP.md",
+}
 DECISION_EVIDENCE_ACCEPTANCE = "workflow-decision-evidence-acceptance"
 DECISION_EVIDENCE_ACCEPTANCE_FILES = {
     "workflow/publication_tests.py",
@@ -199,6 +214,8 @@ def route(paths: list[str], event: str) -> str:
         return FEEL_DECIMAL_ACCEPTANCE
     if normalized == ACTION_RETRY_ACCEPTANCE_FILES:
         return ACTION_RETRY_ACCEPTANCE
+    if normalized == TOKEN_BINDING_ACCEPTANCE_FILES:
+        return TOKEN_BINDING_ACCEPTANCE
     if normalized == DECISION_EVIDENCE_ACCEPTANCE_FILES:
         return DECISION_EVIDENCE_ACCEPTANCE
     if normalized == ACTION_ACCEPTANCE_FILES:
@@ -286,6 +303,14 @@ def self_test() -> None:
         (sorted(ACTION_RETRY_ACCEPTANCE_FILES - {"workflow/action_tests.py"}), "pull_request", FULL),
         (sorted(ACTION_RETRY_ACCEPTANCE_FILES | {"workflow/unrelated.cpp"}), "pull_request", FULL),
         (sorted(ACTION_RETRY_ACCEPTANCE_FILES) + ["workflow/action_tests.py"], "pull_request", FULL),
+        (sorted(TOKEN_BINDING_ACCEPTANCE_FILES), "pull_request", TOKEN_BINDING_ACCEPTANCE),
+        (sorted(TOKEN_BINDING_ACCEPTANCE_FILES), "push", FULL),
+        (sorted(TOKEN_BINDING_ACCEPTANCE_FILES), "workflow_run", FULL),
+        (sorted(TOKEN_BINDING_ACCEPTANCE_FILES), "workflow_dispatch", FULL),
+        (sorted(TOKEN_BINDING_ACCEPTANCE_FILES - {"workflow/token_journal_tests.py"}), "pull_request", FULL),
+        (sorted(TOKEN_BINDING_ACCEPTANCE_FILES - {"workflow/native_token_journal.inc"}), "pull_request", FULL),
+        (sorted(TOKEN_BINDING_ACCEPTANCE_FILES | {"workflow/unrelated.cpp"}), "pull_request", FULL),
+        (sorted(TOKEN_BINDING_ACCEPTANCE_FILES) + ["workflow/token_journal_tests.py"], "pull_request", FULL),
         (sorted(DECISION_EVIDENCE_ACCEPTANCE_FILES), "pull_request", DECISION_EVIDENCE_ACCEPTANCE),
         (sorted(DECISION_EVIDENCE_ACCEPTANCE_FILES), "push", FULL),
         (sorted(DECISION_EVIDENCE_ACCEPTANCE_FILES), "workflow_run", FULL),

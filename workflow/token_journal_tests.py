@@ -951,3 +951,195 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     request(query, 403, outside)
     start(original_leader)
     print('PASS: durable BPMN scope markings, boundary and correlation waits, receipts and history across snapshot catch-up and failover')
+def verify_token_binding_outputs(executor, api, submit, token, leader, until):
+    """Prove token completion enforces its immutable ontology-bound output contract."""
+    alice = token('alice')
+    no_ontology_reader = token('token-output-no-ontology')
+    def request(body, status=200, actor=alice):
+        def once():
+            elected = leader()
+            if elected is None:
+                return None
+            actual, result = api(elected, body, actor)
+            if actual == 503 and result.get('error') in (
+                'Leader/quorum unavailable', 'Quorum unavailable; retry with same idempotency key'
+            ):
+                return None
+            assert actual == status, (body, actual, result)
+            return result
+        return until(once)
+
+    submit('secIdentity', actor='root', subject='alice', value={
+        'tenant': 'A',
+        'roles': ['writer', 'ontology-author', 'ontology-reviewer', 'ontology-publisher'],
+    })
+    submit('secIdentity', actor='root', subject='token-output-no-ontology',
+           value={'tenant': 'A', 'roles': ['writer']})
+    for table in ('WorkflowDefinition', 'WorkflowCase'):
+        for action in ('read', 'write'):
+            submit('secPolicy', actor='root', key=f'token-output-{table}-{action}',
+                   value={'effect': 'allow', 'action': action, 'role': 'writer',
+                          'table': table, 'columns': '*'})
+
+    catalog = 'token-output-contract'
+    ontology_v1 = {
+        'classes': [
+            {'id': 'order', 'name': 'Purchase order'},
+            {'id': 'organization', 'name': 'Organization'},
+        ],
+        'properties': [
+            {'id': 'approval-status', 'name': 'Approval status', 'class': 'order', 'type': 'string'},
+            {'id': 'approval-flag', 'name': 'Approved', 'class': 'order', 'type': 'boolean'},
+            {'id': 'approval-score', 'name': 'Approval score', 'class': 'order', 'type': 'number'},
+            {'id': 'approval-count', 'name': 'Approval count', 'class': 'order', 'type': 'integer'},
+            {'id': 'order-total', 'name': 'Order total', 'class': 'order', 'type': 'decimal'},
+        ],
+        'relationships': [],
+        'rules': [
+            {'id': 'supplier-rule', 'kind': 'subclass', 'child': 'order', 'parent': 'organization'},
+        ],
+    }
+
+    def publish(version, document, draft):
+        encoded = json.dumps(document, separators=(',', ':')).encode()
+        parts = [encoded[i:i + 96].hex() for i in range(0, len(encoded), 96)]
+        request({'op': 'ontologyDraft', 'tenant': 'A', 'catalog': catalog, 'version': version,
+                 'draft': draft, 'parts': len(parts), 'source': f'urn:test:{draft}',
+                 'ik': f'{draft}-draft'})
+        for index, chunk in enumerate(parts):
+            request({'op': 'ontologyPart', 'tenant': 'A', 'draft': draft, 'index': index,
+                     'hex': chunk, 'ik': f'{draft}-part-{index}'})
+        for operation in ('ontologyValidate', 'ontologyReview', 'ontologyPublish'):
+            request({'op': operation, 'tenant': 'A', 'draft': draft, 'ik': f'{draft}-{operation}'})
+        return request({'op': 'ontologyGet', 'tenant': 'A', 'catalog': catalog, 'version': version})
+
+    v1 = publish('v1', ontology_v1, 'token-output-v1')
+    definition = 'token-output'
+    version = 'v1'
+    raw = subprocess.check_output(
+        [executor, '--package', str(Path(__file__).parent / 'fixtures' / 'execution' / 'token-output.bpmn'), version]
+    ).strip()
+    package = json.loads(raw)
+    assert package['format'] == 'raftdb-bpmn-token-bundle-v1'
+    package['bindings'] = {
+        'ontology': {'catalog': catalog, 'version': 'v1'},
+        'tasks': [{
+            'element': 'approve',
+            'rule': 'supplier-rule',
+            'inputs': {},
+            'outputs': {
+                'approvalStatus': {'property': 'approval-status', 'type': 'string'},
+                'approvalFlag': {'property': 'approval-flag', 'type': 'boolean'},
+                'approvalScore': {'property': 'approval-score', 'type': 'number'},
+                'approvalCount': {'property': 'approval-count', 'type': 'integer'},
+            },
+        }],
+    }
+    encoded = json.dumps(package, separators=(',', ':')).encode()
+    chunks = [encoded[i:i + 96].hex() for i in range(0, len(encoded), 96)]
+    draft = 'token-output-package'
+    scope = {'tenant': 'A', 'definition': definition, 'version': version}
+    request({'op': 'workflowDraft', **scope, 'draft': draft,
+             'parts': len(chunks), 'ik': f'{draft}-draft'})
+    for index, chunk in enumerate(chunks):
+        request({'op': 'workflowPart', 'tenant': 'A', 'draft': draft, 'index': index,
+                 'hex': chunk, 'ik': f'{draft}-part-{index}'})
+    deployed = request({'op': 'workflowDeploy', 'tenant': 'A', 'draft': draft,
+                        'ik': f'{draft}-deploy'})
+    pinned = request({'op': 'workflowDefinition', **scope})
+    expected_pin = {
+        'catalog': catalog,
+        'version': 'v1',
+        'publicationRevision': v1['publicationRevision'],
+    }
+    assert pinned['bindings']['ontology'] == expected_pin, pinned['bindings']
+
+    decimal_version = 'decimal-output'
+    decimal_raw = subprocess.check_output([
+        executor, '--package', str(Path(__file__).parent / 'fixtures' / 'execution' / 'token-output.bpmn'),
+        decimal_version,
+    ]).strip()
+    decimal_package = json.loads(decimal_raw)
+    decimal_package['bindings'] = {
+        'ontology': {'catalog': catalog, 'version': 'v1'},
+        'tasks': [{
+            'element': 'approve',
+            'rule': 'supplier-rule',
+            'inputs': {},
+            'outputs': {'decimalAmount': {'property': 'order-total', 'type': 'decimal'}},
+        }],
+    }
+    decimal_encoded = json.dumps(decimal_package, separators=(',', ':')).encode()
+    decimal_chunks = [decimal_encoded[i:i + 96].hex() for i in range(0, len(decimal_encoded), 96)]
+    decimal_draft = 'token-decimal-output-package'
+    decimal_scope = {'tenant': 'A', 'definition': definition, 'version': decimal_version}
+    request({'op': 'workflowDraft', **decimal_scope, 'draft': decimal_draft,
+             'parts': len(decimal_chunks), 'ik': f'{decimal_draft}-draft'})
+    for index, chunk in enumerate(decimal_chunks):
+        request({'op': 'workflowPart', 'tenant': 'A', 'draft': decimal_draft, 'index': index,
+                 'hex': chunk, 'ik': f'{decimal_draft}-part-{index}'})
+    decimal_validation = request({'op': 'workflowDraftValidate', 'tenant': 'A', 'draft': decimal_draft})
+    assert not decimal_validation['ready'], decimal_validation
+    assert any(item['code'] == 'token-output-type-unsupported'
+               for item in decimal_validation['diagnostics']), decimal_validation
+    rejected_decimal = request({'op': 'workflowDeploy', 'tenant': 'A', 'draft': decimal_draft,
+                                'ik': f'{decimal_draft}-deploy'}, 409)
+    assert rejected_decimal['outcome'] == 'workflow-invalid', rejected_decimal
+    request({'op': 'workflowDefinition', **decimal_scope}, 404)
+
+    ontology_v2 = json.loads(json.dumps(ontology_v1))
+    ontology_v2['classes'][0]['name'] = 'Purchase order, revised label'
+    ontology_v2['properties'][0]['name'] = 'Review status'
+    v2 = publish('v2', ontology_v2, 'token-output-v2')
+    assert v2['publicationRevision'] > v1['publicationRevision']
+    pinned_after_publication = request({'op': 'workflowDefinition', **scope})
+    assert pinned_after_publication['bindings']['ontology'] == expected_pin
+    assert pinned_after_publication['revision'] == deployed['publicationRevision']
+
+    instance = 'typed-token-completion'
+    case = {**scope, 'instance': instance}
+    query = {'op': 'workflowState', 'tenant': 'A', 'instance': instance}
+    request({'op': 'workflowTokenStart', **case, 'at': 100, 'ik': 'token-output-start',
+             'values': {}})
+    before = request(query)['state']
+    approval, = [work for work in before['work'] if work['element'] == 'approve']
+
+    complete = {'op': 'workflowTokenComplete', **case, 'at': 200,
+                'expected': before['instanceRevision'], 'activation': approval['activation']}
+    valid_values = {
+        'approvalStatus': 'approved',
+        'approvalFlag': True,
+        # This is a binary64 number, not an exact xsd:decimal value.
+        'approvalScore': 0.1,
+        'approvalCount': 9007199254740991,
+    }
+    missing_values = {k: v for k, v in valid_values.items() if k != 'approvalFlag'}
+    missing = request({**complete, 'ik': 'token-output-missing', 'values': missing_values}, 409)
+    assert missing['outcome'] == 'workflow-invalid', missing
+    invalid_values = [
+        {'approvalStatus': 17, **{k: v for k, v in valid_values.items() if k != 'approvalStatus'}},
+        {'approvalFlag': 'true', **{k: v for k, v in valid_values.items() if k != 'approvalFlag'}},
+        {'approvalScore': '0.1', **{k: v for k, v in valid_values.items() if k != 'approvalScore'}},
+        {'approvalCount': 2.5, **{k: v for k, v in valid_values.items() if k != 'approvalCount'}},
+        {'approvalCount': 9007199254740992,
+         **{k: v for k, v in valid_values.items() if k != 'approvalCount'}},
+        {'approvalCount': 9007199254740993,
+         **{k: v for k, v in valid_values.items() if k != 'approvalCount'}},
+    ]
+    for index, values in enumerate(invalid_values):
+        result = request({**complete, 'ik': f'token-output-wrong-type-{index}', 'values': values}, 409)
+        assert result['outcome'] == 'workflow-invalid', result
+    assert request({**complete, 'ik': 'token-output-no-catalog',
+                    'values': valid_values}, 403, no_ontology_reader)
+    assert request(query)['state'] == before
+
+    accepted = request({**complete, 'ik': 'token-output-valid', 'values': valid_values})
+    assert request({**complete, 'ik': 'token-output-valid', 'values': valid_values}) == accepted
+    current = request(query)['state']
+    assert current['instanceRevision'] == before['instanceRevision'] + 1, current
+    assert current['data']['approvalStatusObject'] == 'approved', current['data']
+    assert current['data']['approvalFlagObject'] is True, current['data']
+    assert current['data']['approvalScoreObject'] == 0.1, current['data']
+    assert current['data']['approvalCountObject'] == 9007199254740991, current['data']
+    assert 'approve' not in {work['element'] for work in current['work']}, current['work']
+

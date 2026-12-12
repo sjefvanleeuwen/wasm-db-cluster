@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <map>
 #include <set>
@@ -899,6 +900,23 @@ static J ontology_bindings(Db& db,const J& raw,const J& graph,const J& draft,I r
  return canonical;
 }
 
+static void validate_token_output_bindings(const J& bindings){
+ require(bindings.is_object()&&bindings.contains("tasks")&&bindings.at("tasks").is_array(),
+         "Invalid workflow token bindings");
+ for(const auto& task:bindings.at("tasks")){
+  require(task.is_object()&&task.contains("outputs")&&task.at("outputs").is_object(),
+          "Invalid workflow token output bindings");
+  for(auto output=task.at("outputs").begin();output!=task.at("outputs").end();++output){
+   const auto& mapping=output.value();
+   require(mapping.is_object()&&mapping.contains("type")&&mapping.at("type").is_string(),
+           "Invalid workflow token output type");
+   const auto type=mapping.at("type").get<std::string>();
+   binding_require(type=="string"||type=="boolean"||type=="number"||type=="integer",
+                   "token-output-type-unsupported");
+  }
+ }
+}
+
 static J assembled(Db& db,const J& draft,I revision,J* bindingLookup=nullptr,
                     const native_domain::Policy* operationPolicy=nullptr,bool historical=true,
                     J* definitionMetadata=nullptr){
@@ -971,6 +989,7 @@ static J assembled(Db& db,const J& draft,I revision,J* bindingLookup=nullptr,
     graph["steps"][element]=J::object();
    }
    package["bindings"]=ontology_bindings(db,package.at("bindings"),graph,draft,revision,operationPolicy,historical);
+   validate_token_output_bindings(package["bindings"]);
   }
   package["program"]={{"fingerprint",program.fingerprint()},{"sourceXml",program.source()}};
  }
@@ -1487,14 +1506,30 @@ static bool allowed(Host& host,const native_domain::Policy& policy,const char* c
   scope["graph"]=body.at("graph");
   return policy.write("WorkflowDefinition",scope);
  }
+ auto token_binding_readable=[&](const J& definition){
+  if(!definition.is_object()||!definition.contains("bindings"))return true;
+  if(!definition.at("bindings").is_object()||!definition.at("bindings").contains("ontology"))return false;
+  const auto& pin=definition.at("bindings").at("ontology");
+  if(!pin.is_object()||!pin.contains("catalog")||!pin.contains("version"))return false;
+  const J lookup={{"op","ontologyGet"},{"tenant",body.at("tenant")},
+                  {"catalog",pin.at("catalog")},{"version",pin.at("version")}};
+  return native_ontology::allowed(policy,lookup);
+ };
  // Check the actual pin of an existing case as well as the requested pin.
  // This keeps an unrelated definition from granting access to the case.
  scope["instance"]=body.at("instance");
  if(!policy.write(case_policy,scope))return false;
  auto prior=case_state(host.db,body,host.previous,TIME);
- if(prior.is_null())return true;
+ if(prior.is_null()){
+  if(token_mutation(op))return token_binding_readable(publication(host.db,body,host.previous));
+  return true;
+ }
  scope["definition"]=prior.at("definition");scope["version"]=prior.at("version");
  if(!policy.write(case_policy,scope))return false;
+ if(token_mutation(op)){
+  J actual=body;actual["definition"]=prior.at("definition");actual["version"]=prior.at("version");
+  if(!token_binding_readable(publication(host.db,actual,host.previous)))return false;
+ }
  if(body.at("op")=="workflowDecision"){
   const auto definition=publication(host.db,body,host.previous);
   if(definition.is_null()||!definition.contains("bindings"))return false;

@@ -53,6 +53,7 @@ jobs:
       ontology_xone: ${{ steps.route.outputs.ontology_xone }}
       ontology_pattern: ${{ steps.route.outputs.ontology_pattern }}
       workflow_feel_decimal: ${{ steps.route.outputs.workflow_feel_decimal }}
+      workflow_token_binding: ${{ steps.route.outputs.workflow_token_binding }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -108,6 +109,29 @@ jobs:
           path: build/workflow-native-build.tar.gz
           if-no-files-found: error
           retention-days: 1
+
+  token-binding-acceptance:
+    needs: changes
+    if: always() && needs.changes.outputs.workflow_token_binding == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Install native token workflow dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake g++ libsqlite3-dev libssl-dev nlohmann-json3-dev libxml2-dev openssl
+      - name: Build the BPMN-enabled Raft runtime and package compiler
+        run: |
+          cmake -S workflow -B build/token-binding -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/token-binding --target workflow_raftdb_cluster workflow_bpmn_execute --parallel
+      - name: Check focused acceptance syntax
+        run: python3 -m py_compile native-client-tests.py workflow/token_journal_tests.py
+      - name: Verify pinned ontology output types, permission fence and token checkpoint
+        run: >-
+          python3 native-client-tests.py
+          build/token-binding/workflow_raftdb_cluster
+          --workflow-token-binding-acceptance
+          build/token-binding/workflow_bpmn_execute
 
   migration-preview-tests:
     needs: changes
@@ -402,7 +426,7 @@ jobs:
   verify-selected-targets:
     name: Verify selected workflow targets
     if: always()
-    needs: [changes, native, browser-wasm, wasi-wasmer, migration-preview, mainline-smoke]
+    needs: [changes, native, browser-wasm, wasi-wasmer, migration-preview, token-binding-acceptance, mainline-smoke]
     runs-on: ubuntu-24.04
     steps:
       - name: Require each selected target to pass
@@ -420,6 +444,8 @@ jobs:
           ODE_COMPLETED: ${{ needs.native.outputs.ode_completed }}
           MIGRATION_PREVIEW_EXPECTED: ${{ needs.changes.outputs.migration_preview }}
           MIGRATION_PREVIEW_RESULT: ${{ needs.migration-preview.result }}
+          TOKEN_BINDING_EXPECTED: ${{ needs.changes.outputs.workflow_token_binding }}
+          TOKEN_BINDING_RESULT: ${{ needs.token-binding-acceptance.result }}
         run: |
           set -euo pipefail
           test "$CHANGES_RESULT" = success
@@ -447,6 +473,10 @@ jobs:
           fi
           if [[ "$MIGRATION_PREVIEW_EXPECTED" == "true" && "$MIGRATION_PREVIEW_RESULT" != "success" ]]; then
             echo "Selected migration preview acceptance did not pass (result: $MIGRATION_PREVIEW_RESULT)" >&2
+            exit 1
+          fi
+          if [[ "$TOKEN_BINDING_EXPECTED" == "true" && "$TOKEN_BINDING_RESULT" != "success" ]]; then
+            echo "Selected token-binding acceptance did not pass (result: $TOKEN_BINDING_RESULT)" >&2
             exit 1
           fi
 
