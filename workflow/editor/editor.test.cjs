@@ -4281,6 +4281,64 @@ test('compare task subtype markers with independent bpmn-js rendering', async t 
 });
 
 
+test('validate role alternatives across reconverging event gateway layers without path explosion', { timeout: 10000 }, async t => {
+  const page = await openEditor(t);
+  const elapsed = await page.evaluate(async () => {
+    const model = 'http://www.omg.org/spec/BPMN/20100524/MODEL';
+    const depth = 20;
+    const elements = [
+      '<bpmn:participant id="senderA" name="Sender A"/>',
+      '<bpmn:participant id="senderC" name="Sender C"/>',
+      '<bpmn:participant id="receiver" name="Receiver"/>',
+      '<bpmn:choreographyTask id="previous" initiatingParticipantRef="senderA">',
+      '<bpmn:participantRef>senderA</bpmn:participantRef><bpmn:participantRef>receiver</bpmn:participantRef>',
+      '<bpmn:messageFlowRef>previousMessage</bpmn:messageFlowRef></bpmn:choreographyTask>',
+      '<bpmn:eventBasedGateway id="eventGateway" eventGatewayType="Exclusive"/>',
+      '<bpmn:choreographyTask id="branchA" initiatingParticipantRef="senderA">',
+      '<bpmn:participantRef>senderA</bpmn:participantRef><bpmn:participantRef>receiver</bpmn:participantRef>',
+      '<bpmn:messageFlowRef>messageA</bpmn:messageFlowRef></bpmn:choreographyTask>',
+      '<bpmn:choreographyTask id="branchC" initiatingParticipantRef="senderC">',
+      '<bpmn:participantRef>senderC</bpmn:participantRef><bpmn:participantRef>receiver</bpmn:participantRef>',
+      '<bpmn:messageFlowRef>messageC</bpmn:messageFlowRef></bpmn:choreographyTask>'
+    ];
+    const flow = [];
+    let sequence = 0;
+    const connect = (source, target) => flow.push(
+      `<bpmn:sequenceFlow id="flow${sequence++}" sourceRef="${source}" targetRef="${target}"/>`);
+    const gateway = (layer, index) => `gateway${layer}_${index}`;
+    for (let layer = 0; layer < depth; layer++)
+      for (let index = 0; index < 2; index++)
+        elements.push(`<bpmn:exclusiveGateway id="${gateway(layer,index)}"/>`);
+    connect('previous', 'eventGateway');
+    connect('eventGateway', gateway(0,0));
+    connect('eventGateway', gateway(0,1));
+    for (let layer = 0; layer < depth - 1; layer++)
+      for (let from = 0; from < 2; from++)
+        for (let to = 0; to < 2; to++) connect(gateway(layer,from), gateway(layer+1,to));
+    for (let from = 0; from < 2; from++) {
+      connect(gateway(depth-1,from), 'branchA');
+      connect(gateway(depth-1,from), 'branchC');
+    }
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+      <bpmn:definitions xmlns:bpmn="${model}" id="gatewayStress" targetNamespace="urn:gateway-stress">
+       <bpmn:choreography id="stressChoreography" isClosed="false">
+        ${elements.join('')}
+        ${flow.join('')}
+        <bpmn:messageFlow id="previousMessage" sourceRef="senderA" targetRef="receiver"/>
+        <bpmn:messageFlow id="messageA" sourceRef="senderA" targetRef="receiver"/>
+        <bpmn:messageFlow id="messageC" sourceRef="senderC" targetRef="receiver"/>
+       </bpmn:choreography>
+      </bpmn:definitions>`;
+    const document = await BpmnEditorDocument.parse('gateway-stress.bpmn', new Blob([xml]));
+    const begin = performance.now();
+    BpmnEditorChoreography.verifySequence(document, document.index.get('previous'),
+      document.index.get('eventGateway'));
+    return performance.now() - begin;
+  });
+  assert.ok(elapsed < 1500,
+    `20 reconverging gateway layers should validate without enumerating every path (took ${elapsed.toFixed(1)} ms)`);
+});
+
 test('enforce event gateway roles through gateway-only chains and exchange with chor-js', async t => {
   const page = await openEditor(t);
   await page.locator('#new-type').selectOption('choreography');
