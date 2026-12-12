@@ -20,6 +20,17 @@ void rejects(Fn action) {
  throw std::runtime_error("invalid execution action should fail");
 }
 
+template<class Fn>
+void rejects_with(Fn action, const std::string& message_fragment) {
+ try { action(); }
+ catch (const std::invalid_argument& failure) {
+  if (std::string(failure.what()).find(message_fragment)==std::string::npos)
+   throw std::runtime_error("invalid execution action failed for an unexpected reason");
+  return;
+ }
+ throw std::runtime_error("invalid execution action should fail");
+}
+
 bool event(const ExecutionStep& result, const std::string& type, const std::string& id) {
  return std::any_of(result.trace.begin(),result.trace.end(),
                     [&](const TraceEvent& e) { return e.type==type && e.element==id; });
@@ -657,9 +668,9 @@ void event_based(const std::filesystem::path& fixture) {
  const auto process_close=invalid.find("</bpmn:process>");
  check(process_close!=std::string::npos,"event-based process close tag is present");
  invalid.insert(process_close,
-                 "<bpmn:task id=\"unexpected\"/>\n"
-                 "<bpmn:sequenceFlow id=\"extraReady\" sourceRef=\"unexpected\" targetRef=\"ready\"/>\n");
- rejects([&] { Program::compile(invalid,"event-target-with-extra-incoming"); });
+                 "<bpmn:sequenceFlow id=\"extraReady\" sourceRef=\"choose\" targetRef=\"ready\"/>\n");
+ rejects_with([&] { (void)Program::compile(invalid,"event-target-with-extra-incoming"); },
+              "exclusively attached");
  invalid=source;
  const auto close=invalid.find("</bpmn:definitions>");
  check(close!=std::string::npos,"definitions close tag is present");
