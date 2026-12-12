@@ -418,6 +418,19 @@ int main(int argc,char** argv) {
   check(!has_issue(descriptive_model.diagnostics,"Choose","invalid-choreography-inclusive-gateway-data-visibility"),
         "A gateway without condition expressions does not require condition-data visibility evidence");
 
+  const std::string conditional_visibility_file="choreography-conditional-event-visibility.bpmn";
+  auto visible_conditional=BpmnBundle::read(choreography_path.parent_path()/conditional_visibility_file,
+                                             "choreography-conditional-event-visibility");
+  check(!has_issue(visible_conditional.inspect().diagnostics,"WaitForUpdate",
+                   "invalid-choreography-conditional-event-data-visibility"),
+        "A normal-flow conditional event accepts data previously sent to every choreography participant");
+  const std::string hidden_conditional_file="choreography-conditional-event-hidden.bpmn";
+  auto hidden_conditional=BpmnBundle::read(choreography_path.parent_path()/hidden_conditional_file,
+                                            "choreography-conditional-event-hidden");
+  check(has_issue(hidden_conditional.inspect().diagnostics,"WaitForUpdate",
+                  "invalid-choreography-conditional-event-data-visibility"),
+        "A normal-flow conditional event rejects data that was not previously sent to every participant");
+
   const std::string complex_gateway_file="choreography-complex-gateway.bpmn";
   auto complex_gateway=BpmnBundle::read(choreography_path.parent_path()/complex_gateway_file,"choreography-complex-gateway");
   const auto complex_model=complex_gateway.inspect();

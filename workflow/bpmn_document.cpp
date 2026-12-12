@@ -797,7 +797,7 @@ BpmnInspection BpmnBundle::inspect() const {
      }
      return visited;
     };
-    auto upstream_message_visibility=[&](xmlNode* start_node) {
+    auto upstream_message_visibility=[&](xmlNode* start_node,bool* unresolved_call=nullptr) {
      std::set<xmlNode*> visible;
      std::set<xmlNode*> after;
      const auto first=successors.find(start_node);
@@ -815,9 +815,13 @@ BpmnInspection BpmnBundle::inspect() const {
       if (before==predecessors.end()) continue;
       for (auto* source:before->second) {
        if (!source || source==start_node || after.count(source)) continue;
-       if (choreography_activity(source) && !activity_contains_call(source)) {
-        const auto endpoints=activity_message_participants(source);
-        visible.insert(endpoints.begin(),endpoints.end());
+       if (choreography_activity(source)) {
+        if (activity_contains_call(source)) {
+         if (unresolved_call) *unresolved_call=true;
+        } else {
+         const auto endpoints=activity_message_participants(source);
+         visible.insert(endpoints.begin(),endpoints.end());
+        }
        }
        pending.push_back(source);
       }
@@ -935,6 +939,49 @@ BpmnInspection BpmnBundle::inspect() const {
          "Every participant affected by a conditional inclusive gateway must send or receive an upstream choreography message"});
       }
      }
+    }
+    std::set<xmlNode*> scope_participants;
+    if (semantic(node,"choreography")) {
+     for (auto* participant=node->children; participant; participant=participant->next)
+      if (semantic(participant,"participant")) scope_participants.insert(participant);
+    } else {
+     for (auto* ref=node->children; ref; ref=ref->next)
+      if (semantic(ref,"participantRef")) {
+       auto* participant=target_of(ref,trim_space(content(ref)));
+       if (semantic(participant,"participant")) scope_participants.insert(participant);
+      }
+    }
+    for (auto* event=node->children; event; event=event->next) {
+     if (!semantic(event,"intermediateCatchEvent") || !event_definition(event,"conditionalEventDefinition")) continue;
+     const auto incoming=predecessors.find(event);
+     if (incoming==predecessors.end() || incoming->second.empty()) continue;
+     bool event_gateway_alternative=false;
+     std::set<xmlNode*> visited;
+     std::vector<xmlNode*> pending=incoming->second;
+     while (!pending.empty() && !event_gateway_alternative) {
+      auto* previous=pending.back();
+      pending.pop_back();
+      if (!previous || !visited.insert(previous).second) continue;
+      if (semantic(previous,"eventBasedGateway")) {
+       event_gateway_alternative=true;
+       break;
+      }
+      const std::string kind=reinterpret_cast<const char*>(previous->name);
+      const bool gateway=kind.size()>=7 && kind.compare(kind.size()-7,7,"Gateway")==0;
+      if (!gateway) continue;
+      const auto prior=predecessors.find(previous);
+      if (prior!=predecessors.end()) pending.insert(pending.end(),prior->second.begin(),prior->second.end());
+     }
+     if (event_gateway_alternative) continue;
+     bool unresolved_call=false;
+     const auto prior=upstream_message_visibility(event,&unresolved_call);
+     if (unresolved_call) continue;
+     auto visible=choreography_inherited_visibility[node];
+     visible.insert(prior.begin(),prior.end());
+     if (!scope_participants.empty() &&
+         !std::includes(visible.begin(),visible.end(),scope_participants.begin(),scope_participants.end(),std::less<xmlNode*>{}))
+      result.diagnostics.push_back({address(file,event),"invalid-choreography-conditional-event-data-visibility",
+       "Every participant in a normal-flow conditional choreography event must receive an upstream choreography message"});
     }
     struct LinkGroup { std::vector<xmlNode*> catches, throws; };
     std::map<std::string,LinkGroup> groups;
