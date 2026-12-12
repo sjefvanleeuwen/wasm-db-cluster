@@ -37,7 +37,8 @@ try {
 
   if (externalMode && !unavailableMode) {
     const expected = mode.slice('external-'.length);
-    assert.ok(['current', 'stale', 'incomplete'].includes(expected));
+    assert.ok(['current', 'stale', 'incomplete', 'gap'].includes(expected));
+    const expectedFreshness = expected === 'gap' ? 'incomplete' : expected;
     const observation = current.structuredContent;
     assert.equal(observation.state.state, 'review');
     assert.equal(observation.state.definition, 'ExternalApproval');
@@ -46,11 +47,12 @@ try {
     assert.deepEqual(observation.processVersion, { definition: 'ExternalApproval', version: 'v1' });
     assert.equal(observation.caseRevision, 1);
     assert.equal(observation.checkpoint.kind, 'external-engine');
-    assert.equal(observation.checkpoint.sourceFreshness, expected);
-    assert.equal(observation.checkpoint.freshness, expected);
-    assert.equal(observation.freshness.status, expected);
+    assert.equal(observation.checkpoint.sourceFreshness, expectedFreshness);
+    assert.equal(observation.checkpoint.freshness, expectedFreshness);
+    assert.equal(observation.freshness.status, expectedFreshness);
     assert.equal(observation.checkpoint.engine, 'approval-engine');
-    assert.equal(observation.checkpoint.sourceRevision, 'source-' + (expected === 'current' ? '1' : expected === 'stale' ? '2' : '3'));
+    const expectedSourceSequence = expected === 'current' ? '1' : expected === 'stale' ? '2' : expected === 'gap' ? '5' : '3';
+    assert.equal(observation.checkpoint.sourceRevision, 'source-' + expectedSourceSequence);
     assert.equal(observation.checkpoint.sourceDataRevision, 17);
     assert.equal(observation.asOfRevision, observation.checkpoint.observedRevision);
     assert.ok(observation.checkpoint.fenceRevision >= observation.checkpoint.observedRevision);
@@ -60,7 +62,7 @@ try {
     assert.ok(task.structuredContent, JSON.stringify(task.content));
     assert.deepEqual(task.structuredContent.actions, []);
     assert.deepEqual(task.structuredContent.proposalActions, []);
-    assert.equal(task.structuredContent.checkpoint.sourceFreshness, expected);
+    assert.equal(task.structuredContent.checkpoint.sourceFreshness, expectedFreshness);
   } else if (mode === 'readable') {
     const { state, asOfRevision } = current.structuredContent;
     assert.equal(state.state, 'review');
