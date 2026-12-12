@@ -639,8 +639,8 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     decision_command = {'op': 'workflowDecision', **decision_scope, 'at': 202, 'expected': 2,
                         'values': {'risk': {'entity': 'order-1'}}, 'ik': 'decision-high',
                         'rationale': rationale}
-    for label, invalid in [('empty', ''), ('blank', ' \\t'), ('unicode-blank', '\\u00a0'),
-                           ('control', 'line\\nbreak'), ('c1-control', 'before\\u0085after'),
+    for label, invalid in [('empty', ''), ('blank', ' \t'), ('unicode-blank', '\u00a0'),
+                           ('control', 'line\nbreak'), ('c1-control', 'before\u0085after'),
                            ('bytes', 'é' * 65), ('null', None), ('object', {'actor': 'root'})]:
         malformed_rationale = request({**decision_command, 'ik': f'decision-rationale-{label}',
                                        'rationale': invalid}, status=400)
