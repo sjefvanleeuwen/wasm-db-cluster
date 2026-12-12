@@ -55,6 +55,7 @@ const scenarios = [
   ...[['approve', 'check'], ['check', 'approve']].map((order) => ({
     name: `parallel ${order.join(' then ')}`,
     model: 'parallel',
+    inputs: { orderTotal: 125.5 },
     actions: order.map((node) => ({ node })),
   })),
   ...[[true, true], [true, false], [false, true], [false, false]].map(([needLegal, needFinance]) => ({
@@ -517,6 +518,7 @@ test('W8.11 unbound BPMN survives independent round-trip and keeps its execution
     const scenario = {
       name: 'independent round-trip parallel BPMN',
       model: 'parallel',
+      inputs: { orderTotal: 125.5 },
       actions: [{ node: 'approve' }, { node: 'check' }],
     };
     await compareScenario(scenario, { fixturePath: roundTripPath, referenceSource: exported.xml });

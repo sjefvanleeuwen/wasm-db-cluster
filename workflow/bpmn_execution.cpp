@@ -50,6 +50,7 @@ struct Node {
  std::map<std::string,std::string> input_map, output_map;
  std::map<std::string,ScalarType> input_types, output_types;
  std::string activation_condition, trigger, reply;
+ bool event_gateway_instantiate = false;
  std::optional<Trigger> trigger_type;
  std::optional<Instant> duration;
  std::string loop_condition;
@@ -602,11 +603,24 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
  const bool catches = node.kind == Kind::catch_event || node.kind == Kind::boundary;
  for (const auto* flag : {"isForCompensation","instantiate","parallelMultiple"}) {
   const auto value = attr(element,flag);
+  if (std::string(flag) == "instantiate" && node.kind == Kind::event_based) {
+   if (value == "true" || value == "1") node.event_gateway_instantiate = true;
+   else if (!value.empty() && value != "false" && value != "0")
+    reject(element,"event-based gateway instantiate must be a boolean");
+   continue;
+  }
   if (std::string(flag) == "isForCompensation" && (value == "true" || value == "1")) {
    if (node.kind != Kind::work) reject(element,"only a User, Manual, or Service Task can be a compensation handler");
    node.compensation_handler = true;
   } else if (!value.empty() && value != "false" && value != "0")
    reject(element,std::string("unsupported executable attribute ") + flag);
+ }
+ if (node.kind == Kind::event_based) {
+  const auto type = attr(element,"eventGatewayType");
+  if (!type.empty() && type != "Exclusive" && type != "Parallel")
+   reject(element,"event-based gateway type must be Exclusive or Parallel");
+  if (type == "Parallel")
+   reject(element,"Parallel Event-Based Gateway behavior is not supported by this execution profile");
  }
  for (const auto* quantity : {"startQuantity","completionQuantity"}) {
   const auto value = attr(element,quantity);
@@ -849,7 +863,7 @@ void load_scope(Process& model, xmlNode* element, std::size_t container, std::si
  if (depth > max_scope_depth) reject(element,"embedded subprocess nesting limit exceeded");
  auto& scope = model.scopes[container];
  const bool choreography = is(element,"choreography");
- std::size_t starts = 0, ends = 0;
+ std::size_t starts = 0, instantiated_event_gateway_starts = 0, ends = 0;
  for (auto* child : elements(element)) {
   if (choreography && (is(child,"participant") || is(child,"messageFlow"))) continue;
   if (container != process_scope && (is(child,"incoming") || is(child,"outgoing"))) continue;
@@ -889,6 +903,9 @@ void load_scope(Process& model, xmlNode* element, std::size_t container, std::si
    scope.initial = index;
    ++starts;
   }
+  if (kind == Kind::event_based && is(element,"process") &&
+      (attr(child,"instantiate") == "true" || attr(child,"instantiate") == "1"))
+   ++instantiated_event_gateway_starts;
   if (kind == Kind::end) ++ends;
   scope.nodes.push_back(index);
   model.node_ids.emplace(id,index);
@@ -917,7 +934,11 @@ void load_scope(Process& model, xmlNode* element, std::size_t container, std::si
               process_definitions,global_task_ids,called_processes);
   }
  }
- if (starts != 1 || ends == 0) reject(element,"one None start and at least one end event per scope are required");
+ if (is(element,"process")) {
+  if (starts > 1 || starts + instantiated_event_gateway_starts == 0 || ends == 0)
+   reject(element,"a process needs at least one supported start source and one end event");
+ } else if (starts != 1 || ends == 0)
+  reject(element,"one None start and at least one end event per scope are required");
 }
 
 void choreography_exchange(xmlNode* element, Node& node, const std::map<std::string,std::string>& senders) {
@@ -1178,9 +1199,16 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
   } else if (node.compensation_handler) {
    if (!node.incoming.empty() || !node.outgoing.empty())
     reject(nodes[i],"compensation handlers stay outside normal sequence flow");
-  } else if (node.incoming.empty() != (node.kind == Kind::start) ||
-      node.outgoing.empty() != (node.kind == Kind::end))
-   reject(nodes[i],"start has no incoming flow, end has no outgoing flow, and all other sides require a flow");
+  } else {
+   const bool event_gateway_start = node.kind == Kind::event_based && node.event_gateway_instantiate;
+   if (event_gateway_start &&
+       (node.container != process_scope || !node.incoming.empty()))
+    reject(nodes[i],"an instantiated Event-Based Gateway must be a process-level start with no incoming flow");
+   const bool start_source = node.kind == Kind::start || event_gateway_start;
+   if (node.incoming.empty() != start_source ||
+       node.outgoing.empty() != (node.kind == Kind::end))
+    reject(nodes[i],"start has no incoming flow, end has no outgoing flow, and all other sides require a flow");
+  }
   if (node.kind == Kind::event_based) {
    bool receives = false, catches_messages = false;
    if (node.outgoing.size() < 2) reject(nodes[i],"event-based gateway needs at least two alternatives");
@@ -1561,7 +1589,11 @@ struct Execution::Impl {
   }
   for (const auto& [activation,race] : saved.races) {
    const auto at = model.node_ids.find(race.element);
-   if (activation < 2 || activation >= loaded.next || at == model.node_ids.end() ||
+   const bool root_start_race = activation == 1 && race.scope == 0 && at != model.node_ids.end() &&
+       model.nodes[at->second].kind == Kind::event_based &&
+       model.nodes[at->second].event_gateway_instantiate &&
+       model.nodes[at->second].container == process_scope;
+   if ((activation < 2 && !root_start_race) || activation >= loaded.next || at == model.node_ids.end() ||
        model.nodes[at->second].kind != Kind::event_based || saved.work.count(activation) ||
        !in_scope(loaded,race.scope,activation,model.nodes[at->second]))
     throw std::invalid_argument("invalid event race in BPMN checkpoint");
@@ -2176,8 +2208,42 @@ const std::string& Execution::version() const { return impl_->model.version; }
 Checkpoint Execution::checkpoint() const { return impl_->checkpoint(); }
 ExecutionStep Execution::snapshot() const { return impl_->snapshot(impl_->state); }
 
+ExecutionStep Execution::start_from_event_gateway(const std::string& gateway, const Values& input,
+                                                           Instant effective) {
+ if (impl_->state.started) throw std::logic_error("BPMN process has already started");
+ const auto source = impl_->model.node_ids.find(gateway);
+ if (source == impl_->model.node_ids.end())
+  throw std::invalid_argument("unknown Event-Based Gateway start source " + gateway);
+ const auto& node = impl_->model.nodes[source->second];
+ if (node.kind != Kind::event_based || !node.event_gateway_instantiate ||
+     node.container != process_scope || !node.incoming.empty())
+  throw std::invalid_argument("selected element is not an instantiated process-level Event-Based Gateway");
+ if (input.size() > max_nodes) throw std::invalid_argument("too many initial BPMN variables");
+ auto next = impl_->state;
+ auto& data = next.scopes.at(0).data;
+ for (const auto& [key,value] : input) {
+  if (!identifier(key)) throw std::invalid_argument("invalid BPMN variable name");
+  check_value(value);
+  const auto reference = impl_->model.data_refs.find(key);
+  if (reference != impl_->model.data_refs.end() && !matches_type(value,reference->second.type))
+   throw std::invalid_argument("initial BPMN value violates its declared ItemDefinition " + key);
+  if (reference != impl_->model.data_refs.end() && reference->second.container != process_scope)
+   throw std::invalid_argument("initial BPMN variables cannot address a nested data object or reference");
+  const auto& canonical = reference == impl_->model.data_refs.end() ? key : reference->second.object;
+  if (!data.emplace(canonical,value).second)
+   throw std::invalid_argument("BPMN variable supplied twice: " + canonical);
+ }
+ std::vector<TraceEvent> trace;
+ next.started = true;
+ impl_->enter(next,trace,source->second,effective,0);
+ return impl_->settle(std::move(next),std::move(trace),effective);
+}
+
 ExecutionStep Execution::start(const Values& input, Instant effective) {
  if (impl_->state.started) throw std::logic_error("BPMN process has already started");
+ const auto& root_scope = impl_->model.scopes.at(process_scope);
+ if (impl_->model.nodes.at(root_scope.initial).kind != Kind::start)
+  throw std::invalid_argument("BPMN process has no ordinary None Start Event; select an instantiated Event-Based Gateway start source");
  if (input.size() > max_nodes) throw std::invalid_argument("too many initial BPMN variables");
  auto next = impl_->state;
  auto& data = next.scopes.at(0).data;

@@ -550,7 +550,7 @@ void sequential_subprocess_multi_instance(const std::filesystem::path& fixture) 
 void parallel(const std::filesystem::path& fixture) {
  for (const auto first : {0,1}) {
   auto process = Execution::load(fixture,"v1");
-  const auto started = process.start();
+  const auto started = process.start({{"orderTotal",125.5}});
   check(started.status==Status::waiting && started.tokens.empty() && started.work.size()==2 &&
         started.work[0].element=="approve" && started.work[1].element=="check","fork starts both activities");
   const auto partial = process.complete(started.work[first].activation);
@@ -658,6 +658,131 @@ void event_based(const std::filesystem::path& fixture) {
  check(close!=std::string::npos,"definitions close tag is present");
  invalid.insert(close,"  <bpmn:messageEventDefinition id=\"MessageDefinition_Cancel\" messageRef=\"cancelRequest\" />\n");
  rejects([&] { Program::compile(invalid,"duplicate-shared-message"); });
+}
+
+void event_gateway_start_sources(const std::filesystem::path& fixture) {
+ std::ifstream input(fixture,std::ios::binary);
+ check(input.is_open(),"event-based gateway fixture can be read");
+ std::string source((std::istreambuf_iterator<char>(input)),std::istreambuf_iterator<char>());
+ const auto process=source.find("<bpmn:process id=\"eventRace\"");
+ check(process!=std::string::npos,"event-based process declaration is present");
+ source.insert(process,
+  "<bpmn:signal id=\"startSignalA1\"/><bpmn:signal id=\"startSignalA2\"/>"
+  "<bpmn:signal id=\"startSignalB1\"/><bpmn:signal id=\"startSignalB2\"/>");
+ const auto close=source.find("</bpmn:process>");
+ check(close!=std::string::npos,"event-based process close tag is present");
+ const std::string starts=R"xml(
+    <bpmn:eventBasedGateway id="startChoiceA" instantiate="true" eventGatewayType="Exclusive"/>
+    <bpmn:intermediateCatchEvent id="startA1"><bpmn:signalEventDefinition signalRef="startSignalA1"/></bpmn:intermediateCatchEvent>
+    <bpmn:intermediateCatchEvent id="startA2"><bpmn:signalEventDefinition signalRef="startSignalA2"/></bpmn:intermediateCatchEvent>
+    <bpmn:endEvent id="startA1Done"/>
+    <bpmn:endEvent id="startA2Done"/>
+    <bpmn:eventBasedGateway id="startChoiceB" instantiate="true" eventGatewayType="Exclusive"/>
+    <bpmn:intermediateCatchEvent id="startB1"><bpmn:signalEventDefinition signalRef="startSignalB1"/></bpmn:intermediateCatchEvent>
+    <bpmn:intermediateCatchEvent id="startB2"><bpmn:signalEventDefinition signalRef="startSignalB2"/></bpmn:intermediateCatchEvent>
+    <bpmn:endEvent id="startB1Done"/>
+    <bpmn:endEvent id="startB2Done"/>
+    <bpmn:sequenceFlow id="startA1Path" sourceRef="startChoiceA" targetRef="startA1"/>
+    <bpmn:sequenceFlow id="startA2Path" sourceRef="startChoiceA" targetRef="startA2"/>
+    <bpmn:sequenceFlow id="startA1End" sourceRef="startA1" targetRef="startA1Done"/>
+    <bpmn:sequenceFlow id="startA2End" sourceRef="startA2" targetRef="startA2Done"/>
+    <bpmn:sequenceFlow id="startB1Path" sourceRef="startChoiceB" targetRef="startB1"/>
+    <bpmn:sequenceFlow id="startB2Path" sourceRef="startChoiceB" targetRef="startB2"/>
+    <bpmn:sequenceFlow id="startB1End" sourceRef="startB1" targetRef="startB1Done"/>
+    <bpmn:sequenceFlow id="startB2End" sourceRef="startB2" targetRef="startB2Done"/>
+)xml";
+ source.insert(close,starts);
+ const auto program=Program::compile(source,"event-gateway-start-v1");
+
+ auto ordinary=Execution(program);
+ const auto ordinary_waiting=ordinary.start();
+ check(ordinary_waiting.status==Status::waiting && ordinary_waiting.work.size()==2 &&
+       ordinary_waiting.work[0].element=="ready" && ordinary_waiting.work[1].element=="cancel",
+       "ordinary Start Event remains independently selectable with multiple event-start gateways present");
+
+ auto ambiguous=Execution(program);
+ rejects([&] { ambiguous.start_from_event_gateway("choose"); });
+ check(ambiguous.snapshot().status==Status::ready,
+       "a non-instantiating gateway cannot be selected as a process start");
+ const auto ordinary_after_rejection=ambiguous.start();
+ check(ordinary_after_rejection.work.size()==2,
+       "rejected start-source selection leaves the execution unstarted");
+
+ auto first_gateway=Execution(program);
+ const auto first_armed=first_gateway.start_from_event_gateway("startChoiceA");
+ check(first_armed.status==Status::waiting && first_armed.work.size()==2 &&
+       first_armed.work[0].element=="startA1" && first_armed.work[1].element=="startA2" &&
+       !event(first_armed,"activity.wait","startB1"),
+       "selected first gateway arms only its own event alternatives");
+ const auto losing=first_armed.work[1];
+ const auto first_done=first_gateway.trigger(first_armed.work[0].activation,"startSignalA1");
+ check(first_done.status==Status::completed && first_done.work.empty() &&
+       event(first_done,"activity.catch","startA1") && event(first_done,"flow.take","startA1End") &&
+       event(first_done,"activity.discard","startA2") &&
+       !event(first_done,"flow.take","startA2End"),
+       "first start event instantiates the chosen route and withdraws its competitor");
+ rejects([&] { first_gateway.trigger(losing.activation,"startSignalA2"); });
+
+ auto second_gateway=Execution(program);
+ const auto second_armed=second_gateway.start_from_event_gateway("startChoiceB");
+ check(second_armed.status==Status::waiting && second_armed.work.size()==2 &&
+       second_armed.work[0].element=="startB1" && second_armed.work[1].element=="startB2",
+       "a second instantiated gateway is independently selectable");
+ const auto second_done=second_gateway.trigger(second_armed.work[1].activation,"startSignalB2");
+ check(second_done.status==Status::completed && event(second_done,"activity.catch","startB2") &&
+       event(second_done,"flow.take","startB2End") &&
+       !event(second_done,"flow.take","startB1End"),
+       "the selected event in the second gateway reaches its own continuation");
+
+ const std::string gateway_only=R"xml(<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" id="gatewayOnlyDefinitions" targetNamespace="urn:raftdb:event-gateway-only">
+ <bpmn:signal id="onlySignalA"/><bpmn:signal id="onlySignalB"/>
+ <bpmn:process id="gatewayOnly" isExecutable="true">
+  <bpmn:eventBasedGateway id="onlyGateway" instantiate="true" eventGatewayType="Exclusive"/>
+  <bpmn:intermediateCatchEvent id="onlyCatchA"><bpmn:signalEventDefinition signalRef="onlySignalA"/></bpmn:intermediateCatchEvent>
+  <bpmn:intermediateCatchEvent id="onlyCatchB"><bpmn:signalEventDefinition signalRef="onlySignalB"/></bpmn:intermediateCatchEvent>
+  <bpmn:endEvent id="onlyDoneA"/><bpmn:endEvent id="onlyDoneB"/>
+  <bpmn:sequenceFlow id="onlyPathA" sourceRef="onlyGateway" targetRef="onlyCatchA"/>
+  <bpmn:sequenceFlow id="onlyPathB" sourceRef="onlyGateway" targetRef="onlyCatchB"/>
+  <bpmn:sequenceFlow id="onlyEndA" sourceRef="onlyCatchA" targetRef="onlyDoneA"/>
+  <bpmn:sequenceFlow id="onlyEndB" sourceRef="onlyCatchB" targetRef="onlyDoneB"/>
+ </bpmn:process>
+</bpmn:definitions>)xml";
+ const auto only_program=Program::compile(gateway_only,"event-gateway-only-start");
+ Execution only(only_program);
+ rejects([&] { (void)only.start(); });
+ const auto only_armed=only.start_from_event_gateway("onlyGateway");
+ check(only_armed.status==Status::waiting && only_armed.work.size()==2 &&
+       only_armed.work[0].element=="onlyCatchA",
+       "a process with only an instantiated Exclusive Event-Based Gateway is selectable and arms its catches");
+ const auto waiting_checkpoint=only.checkpoint();
+ check(waiting_checkpoint.races.size()==1 && waiting_checkpoint.races.begin()->first==1 &&
+       waiting_checkpoint.races.begin()->second.element=="onlyGateway",
+       "the instantiated root gateway race is checkpointed with activation one");
+ auto restored_only=Execution::restore(only_program,
+  checkpoint_json::decode(checkpoint_json::encode(waiting_checkpoint)));
+ const auto restored_waiting=restored_only.snapshot();
+ check(restored_waiting.status==Status::waiting && restored_waiting.work.size()==2 &&
+       restored_waiting.work[0].element=="onlyCatchA",
+       "a gateway-start event race with activation one survives checkpoint restore");
+ const auto only_done=restored_only.trigger(restored_waiting.work[0].activation,"onlySignalA");
+ check(only_done.status==Status::completed && event(only_done,"activity.catch","onlyCatchA") &&
+       event(only_done,"flow.take","onlyEndA") && !event(only_done,"flow.take","onlyEndB"),
+       "the restored gateway-start race accepts the winning catch and completes its route");
+
+ auto parallel=source;
+ const auto exclusive=parallel.find("id=\"startChoiceB\" instantiate=\"true\" eventGatewayType=\"Exclusive\"");
+ check(exclusive!=std::string::npos,"second start gateway has explicit exclusive type");
+ parallel.replace(exclusive,std::string("id=\"startChoiceB\" instantiate=\"true\" eventGatewayType=\"Exclusive\"").size(),
+                  "id=\"startChoiceB\" instantiate=\"true\" eventGatewayType=\"Parallel\"");
+ rejects([&] { (void)Program::compile(parallel,"unsupported-parallel-start-gateway"); });
+
+ auto incoming=source;
+ const auto process_close=incoming.find("</bpmn:process>");
+ check(process_close!=std::string::npos,"process close tag for invalid incoming test is present");
+ incoming.insert(process_close,
+                 "<bpmn:sequenceFlow id=\"invalidGatewayIncoming\" sourceRef=\"start\" targetRef=\"startChoiceA\"/>");
+ rejects([&] { (void)Program::compile(incoming,"event-gateway-start-with-incoming"); });
 }
 
 void complex(const std::filesystem::path& fixture) {
@@ -1599,6 +1724,7 @@ int main(int argc, char** argv) {
   parallel(fixtures/"parallel.bpmn");
   inclusive(fixtures/"inclusive.bpmn");
   event_based(fixtures/"event-based.bpmn");
+  event_gateway_start_sources(fixtures/"event-based.bpmn");
   signal_throw_broadcast(fixtures/"signal-throw.bpmn");
   escalation_boundary_noninterrupt(fixtures/"escalation-boundary-noninterrupt.bpmn");
   escalation_boundary_interrupt(fixtures/"escalation-boundary-interrupt.bpmn");

@@ -232,7 +232,10 @@ SYNTRIQ_PUBLISH_ACCEPTANCE_TARGET = {
 }
 WORKFLOW_EXECUTION_FOCUS_FILES = {
     "workflow/bpmn_execution.cpp",
+    "workflow/bpmn_execution.hpp",
     "workflow/bpmn_execution_tests.cpp",
+    "workflow/editor/MODELING-COVERAGE.md",
+    "workflow/execution-check/trace.test.js",
     "workflow/editor/MODELING-COVERAGE.md",
 }
 WORKFLOW_EXECUTION_FOCUS_SETUP = WORKFLOW_EXECUTION_FOCUS_FILES | {
