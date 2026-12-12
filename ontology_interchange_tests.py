@@ -3265,7 +3265,7 @@ def verify_closed_shapes(request, write, draft, publish):
     scope = {"tenant": "A", "catalog": catalog, "version": "v1"}
     model = closed_fixture()
     preview = draft("closed-model", "v1", model, catalog=catalog)
-    assert preview["supported"] is True
+    assert preview["supported"] is True, preview
     closed_shape, = [shape for shape in preview["shapes"] if "closedProperties" in shape]
     assert closed_shape["closedProperties"] == ["active", "approved-note", "has-approved-supplier"]
 
