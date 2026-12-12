@@ -1545,8 +1545,8 @@ const BpmnEditorAuthoring = (() => {
   function verifyGatewayDefaultsExport(document, flows) {
     const gateways = [...semanticElements(document, 'exclusiveGateway'), ...semanticElements(document, 'inclusiveGateway')];
     for (const gateway of gateways) {
+      if (!gateway.hasAttribute('default')) continue;
       const reference = attribute(gateway, 'default');
-      if (!reference) continue;
       const defaultFlow = resolve(document, gateway, reference);
       const isOutgoing = defaultFlow && flows.some(flow =>
         flow === defaultFlow && resolve(document, flow, attribute(flow, 'sourceRef')) === gateway);
