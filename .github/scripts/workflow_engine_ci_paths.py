@@ -92,6 +92,19 @@ XONE_FEATURE_FILES = {
     "ontology_interchange_tests.py",
 }
 WORKFLOW_XONE_SETUP = WORKFLOW_IMPACT_SETUP
+OR_ONLY_ACCEPTANCE_FILES = {
+    "ONTOLOGY-CATALOG.md",
+    "ROADMAP.md",
+    "frontend/unified-browser-test.js",
+    "ontology_interchange_tests.py",
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+}
+OR_ONLY_ACCEPTANCE_TARGET = {
+    "native": False, "browser": False, "wasi": False, "ode": False,
+    "migration_preview": False, "workflow_impact": False, "ontology_xone": True,
+    "ontology_pattern": False, "ontology_rule_version": False,
+}
 AND_FEATURE_FILES = XONE_FEATURE_FILES
 WORKFLOW_AND_SETUP = AND_FEATURE_FILES | {
     ".github/scripts/ontology_ci_paths.py",
@@ -194,6 +207,8 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
         return WORKFLOW_DRAFT_VALIDATION_TARGET.copy()
     if event == "pull_request" and normalized == RULE_VERSION_SETUP:
         return RULE_VERSION_TARGET.copy()
+    if event == "pull_request" and normalized == OR_ONLY_ACCEPTANCE_FILES:
+        return OR_ONLY_ACCEPTANCE_TARGET.copy()
     pattern_bundle = WORKFLOW_PATTERN_SETUP | PATTERN_FEATURE_FILES
     if event == "pull_request" and normalized == pattern_bundle:
         return {"native": False, "browser": False, "wasi": False, "ode": False,
@@ -286,7 +301,15 @@ def self_test() -> None:
     pattern_target = {"native": False, "browser": False, "wasi": False, "ode": False,
                       "migration_preview": False, "workflow_impact": False, "ontology_xone": False,
                       "ontology_pattern": True}
+    or_bundle = OR_ONLY_ACCEPTANCE_FILES
     cases = [
+        (sorted(or_bundle), "pull_request", OR_ONLY_ACCEPTANCE_TARGET),
+        (sorted(or_bundle), "push", ALL),
+        (sorted(or_bundle), "workflow_run", ALL),
+        (sorted(or_bundle), "workflow_dispatch", ALL),
+        (sorted(or_bundle - {"ontology_interchange_tests.py"}), "pull_request", ALL),
+        (sorted(or_bundle | {"unknown-or-file"}), "pull_request", ALL),
+        (sorted(or_bundle) + ["ontology_interchange_tests.py"], "pull_request", ALL),
         (sorted(token_program_bundle), "pull_request",
          {"native": False, "browser": False, "wasi": False, "ode": False,
           "migration_preview": True}),
