@@ -926,6 +926,100 @@ test('model choreography event-based gateway branches with shared roles', async 
   assert.match(profile.exported, /<bpmn:eventBasedGateway id="eventBasedGateway_1"/);
 });
 
+
+test('retain timer branch participants across a choreography gateway chain', async t => {
+  const page = await openEditor(t);
+  await page.locator('#new-type').selectOption('choreography');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  for (const kind of ['choreographyTask', 'eventBasedGateway', 'exclusiveGateway',
+    'choreographyTask', 'choreographyTask', 'timerCatch']) await addElement(page, kind);
+
+  const setTask = async (id, top, bottom, names = {}) => {
+    await page.locator(`[data-bpmn-id="${id}"] .shape`).click();
+    await page.locator('[name="choreography-top"]').selectOption(top);
+    await page.locator('[name="choreography-bottom"]').selectOption(bottom);
+    if (names.top) await page.locator('[name="choreography-top-name"]').fill(names.top);
+    if (names.bottom) await page.locator('[name="choreography-bottom-name"]').fill(names.bottom);
+    await page.getByRole('button', { name: 'Apply changes' }).click();
+  };
+  await setTask('choreographyTask_1', '@new', '@new', { top: 'Supplier', bottom: 'Buyer' });
+  await setTask('choreographyTask_2', 'participant_1', 'participant_2');
+  await setTask('choreographyTask_3', 'participant_1', '@new', { bottom: 'Carrier' });
+
+  const timer = page.locator('[data-bpmn-id="intermediateCatchEvent_1"] .shape');
+  await timer.click();
+  await page.getByLabel('Timer kind').selectOption('timeDuration');
+  await page.getByLabel('Trigger expression').fill('PT5M');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+
+  const { BpmnModdle } = await import('bpmn-moddle');
+  const moddle = new BpmnModdle();
+  const readModel = async () => {
+    const { rootElement, warnings } = await moddle.fromXML(await download(page));
+    assert.deepEqual(warnings, []);
+    return rootElement.rootElements.find(node => node.$type === 'bpmn:Choreography');
+  };
+  const actorsModel = await readModel();
+  const taskTwoActors = actorsModel.flowElements.find(node => node.id === 'choreographyTask_2').participantRef.map(node => node.id);
+  const taskThreeActors = actorsModel.flowElements.find(node => node.id === 'choreographyTask_3').participantRef.map(node => node.id);
+  const carrier = taskThreeActors.find(id => !taskTwoActors.includes(id));
+  assert.ok(carrier, 'the second exchange introduces the third participant');
+
+  await addElement(page, 'expandedSubChoreography');
+  const sub = page.locator('[data-bpmn-id="subChoreography_1"]');
+  await sub.locator('.shape').click();
+  await page.getByRole('button', { name: 'Add participant band' }).click();
+  const members = page.locator('#subchoreography-members .choreography-member');
+  await members.nth(0).locator('select').selectOption('participant_1');
+  await members.nth(1).locator('select').selectOption('participant_2');
+  await members.nth(2).locator('select').selectOption(carrier);
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await addElement(page, 'choreographyTask', 'subChoreography_1');
+  const inner = page.locator('[data-bpmn-id="choreographyTask_4"] .shape');
+  await inner.click();
+  await page.locator('[name="choreography-top"]').selectOption(taskTwoActors[0]);
+  await page.locator('[name="choreography-bottom"]').selectOption(taskTwoActors[1]);
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+
+  const beforeConnections = await readModel();
+  assert.deepEqual(beforeConnections.flowElements.find(node => node.id === 'subChoreography_1')
+    .participantRef.map(participant => participant.id), [...taskTwoActors, carrier]);
+  assert.deepEqual(beforeConnections.flowElements.find(node => node.id === 'choreographyTask_2')
+    .participantRef.map(participant => participant.id), taskTwoActors);
+  assert.deepEqual(beforeConnections.flowElements.find(node => node.id === 'choreographyTask_3')
+    .participantRef.map(participant => participant.id), [taskTwoActors[0], carrier]);
+
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'subChoreography_1', 'eventBasedGateway_1');
+  await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'exclusiveGateway_1');
+  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'choreographyTask_2');
+  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'choreographyTask_3');
+  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'intermediateCatchEvent_1');
+
+  const wiredModel = await readModel();
+  assert.deepEqual(wiredModel.flowElements.filter(node => node.$type === 'bpmn:SequenceFlow')
+    .map(flow => [flow.sourceRef.id, flow.targetRef.id]),
+  [['subChoreography_1', 'eventBasedGateway_1'], ['eventBasedGateway_1', 'exclusiveGateway_1'],
+    ['exclusiveGateway_1', 'choreographyTask_2'], ['exclusiveGateway_1', 'choreographyTask_3'],
+    ['exclusiveGateway_1', 'intermediateCatchEvent_1']],
+    `Timer branch status: ${await page.getByRole('status').textContent()}`);
+  assert.deepEqual(wiredModel.flowElements.find(node => node.id === 'choreographyTask_2')
+    .participantRef.map(participant => participant.id), taskTwoActors);
+  assert.deepEqual(wiredModel.flowElements.find(node => node.id === 'choreographyTask_3')
+    .participantRef.map(participant => participant.id), [taskTwoActors[0], carrier]);
+  assert.ok(wiredModel.flowElements.find(node => node.id === 'intermediateCatchEvent_1')
+    .eventDefinitions.some(definition => definition.$type === 'bpmn:TimerEventDefinition'));
+  const readSub = async () => (await readModel()).flowElements.find(node => node.id === 'subChoreography_1');
+  assert.deepEqual((await readSub()).participantRef.map(participant => participant.id), [...taskTwoActors, carrier]);
+
+  await sub.locator('.shape').click();
+  await members.nth(2).getByRole('button', { name: 'Remove band' }).click();
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  const removalStatus = (await page.getByRole('status').textContent())?.trim() ?? '';
+  assert.match(removalStatus, /its branch participants must take part in the preceding activity/i);
+  assert.deepEqual((await readSub()).participantRef.map(participant => participant.id), [...taskTwoActors, carrier]);
+});
+
 test('trace choreography event gateway roles and catches through gateway-only chains', async t => {
   const page = await openEditor(t);
   await page.locator('#new-type').selectOption('choreography');
