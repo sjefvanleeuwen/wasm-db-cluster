@@ -845,6 +845,10 @@ def verify_target_nodes(request, write, draft, publish):
 
     graph = {**scope, "schemaRevision": adoption, "dataRevision": unrelated_trigger,
              "from": 10, "to": 20, "source": "urn:target-node:atomic"}
+    subclass_object_write = write("ontologyGraphWrite", **graph, edits=[
+        ["connect", "review-of", "subclass-object-review", "review-source", target_key]])
+    target_failure(report(subclass_object_write["revision"], 15))
+    graph["dataRevision"] = subclass_object_write["revision"]
     unrelated_write = write("ontologyGraphWrite", **graph, edits=[
         ["connect", "approved-by", "ordinary-approval", "ordinary", "approver"]])
     assert report(unrelated_write["revision"], 15)["results"][0]["focus"] == target_key
