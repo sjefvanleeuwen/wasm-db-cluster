@@ -1829,12 +1829,12 @@ void error_boundary(const std::filesystem::path& fixture, const std::filesystem:
  replace_fixture_text(unmatched_source,
   "    <bpmn:boundaryEvent id=\"recoverOrder\" attachedToRef=\"reviewSub\">\n      <bpmn:errorEventDefinition errorRef=\"OrderError\"/>\n    </bpmn:boundaryEvent>\n","");
  replace_fixture_text(unmatched_source,
-  "    <bpmn:sequenceFlow id=\"recoverFlow\" sourceRef=\"recoverOrder\" targetRef=\"handler\" />\n","");
+  "    <bpmn:sequenceFlow id=\"recoverFlow\" sourceRef=\"recoverOrder\" targetRef=\"handler\"/>\n","");
  replace_fixture_text(unmatched_source,
-  "    <bpmn:userTask id=\"handler\" name=\"Review rejected order\" />\n","");
+  "    <bpmn:userTask id=\"handler\" name=\"Review rejected order\"/>\n","");
  replace_fixture_text(unmatched_source,
-  "    <bpmn:sequenceFlow id=\"recoveryDone\" sourceRef=\"handler\" targetRef=\"handled\" />\n","");
- replace_fixture_text(unmatched_source,"    <bpmn:endEvent id=\"handled\" />\n","");
+  "    <bpmn:sequenceFlow id=\"recoveryDone\" sourceRef=\"handler\" targetRef=\"handled\"/>\n","");
+ replace_fixture_text(unmatched_source,"    <bpmn:endEvent id=\"handled\"/>\n","");
  const auto unmatched_program=Program::compile(unmatched_source,"unmatched-nested-error");
  Execution unmatched(unmatched_program);
  const auto unmatched_start=unmatched.start({},1300);
