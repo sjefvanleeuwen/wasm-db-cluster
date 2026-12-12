@@ -399,14 +399,24 @@ const BpmnEditorChoreography = (() => {
       const left = firstEventGatewayNodes(predecessors.get(gateway) ?? [], predecessors);
       if (right.invalid.length || right.catches.some(event => !['timer', 'signal'].includes(catchTrigger(event))))
         throw new Error('A choreography event gateway branch must lead through gateway-only paths to an activity, another gateway, a timer catch or a signal catch.');
-      const exchangeRows = right.activities.map(activity =>
-        exchangeRoles(document, activity, edit.documents ?? documents, edit));
-      const exchanges = exchangeRows.flat();
-      const senders = new Set(exchanges.map(exchange => exchange.sender));
-      const receiverSets = exchanges.map(exchange => new Set([exchange.receiver]));
+      const roleRows = right.activities.map(activity => {
+        if (!isSub(activity) && !isCall(activity)) {
+          const participants = activity === edit.activity ? edit.participants :
+            refs(document, activity, 'participantRef').map(id);
+          const sender = activity === edit.activity ? edit.initiator :
+            id(member(document, activity, 'initiatingParticipantRef'));
+          return { senders: sender ? new Set([sender]) : new Set(),
+            receivers: new Set(participants.filter(party => party !== sender)) };
+        }
+        const exchanges = exchangeRoles(document, activity, edit.documents, edit);
+        return { senders: new Set(exchanges.map(exchange => exchange.sender)),
+          receivers: new Set(exchanges.map(exchange => exchange.receiver)), resolvable: exchanges.length > 0 };
+      });
+      const senders = new Set(roleRows.flatMap(row => [...row.senders]));
+      const receiverSets = roleRows.map(row => row.receivers).filter(receivers => receivers.size);
       const commonReceiver = receiverSets.length > 0 &&
         [...receiverSets[0]].some(receiver => receiverSets.every(candidates => candidates.has(receiver)));
-      if (exchangeRows.some(rows => !rows.length))
+      if (roleRows.some(row => row.resolvable === false))
         throw new Error('The first choreography exchange on each event-gateway activity branch must be resolvable.');
       if (senders.size > 1 && !commonReceiver)
         throw new Error('The task branches of a choreography event gateway must share a sender or a receiver.');

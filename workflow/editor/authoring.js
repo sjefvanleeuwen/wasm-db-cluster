@@ -1127,7 +1127,7 @@ const BpmnEditorAuthoring = (() => {
     return participant;
   }
 
-  function addConnection(document, diagramIndex, type, source, target) {
+  function addConnection(document, diagramIndex, type, source, target, documents) {
     const { scope, plane } = diagramScope(document, diagramIndex);
     if (!source || !target || source.kind !== 'shape' || target.kind !== 'shape')
       throw new Error('Select two diagram shapes.');
@@ -1166,7 +1166,7 @@ const BpmnEditorAuthoring = (() => {
       if (parent !== target.model.parentElement || (!local(parent, 'process') && !isSubProcess(parent) && !choreography.isScope(parent)))
         throw new Error(choreography.isScope(parent) || choreography.isScope(target.model.parentElement)
           ? 'Sequence flows must stay within one choreography.' : 'Sequence flows must stay within one process or subprocess.');
-      if (choreography.isScope(parent)) choreography.verifySequence(document, source.model, target.model);
+      if (choreography.isScope(parent)) choreography.verifySequence(document, source.model, target.model, documents);
     } else if (type === 'messageFlow') {
       const supported = (entry, throwing) => local(entry.model, 'participant') || activities.has(entry.model.localName) ||
         (entry.event?.trigger === 'message' && entry.event.throwing === throwing);
