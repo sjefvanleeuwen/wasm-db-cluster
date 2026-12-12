@@ -151,6 +151,9 @@ public:
  Checkpoint checkpoint() const;
  ExecutionStep snapshot() const;
  ExecutionStep start(const Values& input = {}, Instant effective = 0);
+ // Selects an instantiated Exclusive Event-Based Gateway as this execution's start source.
+ ExecutionStep start_from_event_gateway(const std::string& gateway, const Values& input = {},
+                                        Instant effective = 0);
  ExecutionStep complete(std::uint64_t activation, const Values& output = {}, Instant effective = 0);
  ExecutionStep trigger(std::uint64_t activation, const std::string& reference, Instant effective = 0);
  ExecutionStep deliver(const std::string& message, const Values& payload, Instant effective = 0);
