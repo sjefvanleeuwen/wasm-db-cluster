@@ -1,4 +1,40 @@
 // Included in secured_workflow. Only the authoritative apply transaction can append a marking.
+static bool token_output_value_matches(const J& value,const J& mapping){
+ if(!mapping.is_object()||!mapping.contains("type")||!mapping.at("type").is_string())return false;
+ const auto type=mapping.at("type").get<std::string>();
+ if(type=="string")return value.is_string();
+ if(type=="boolean")return value.is_boolean();
+ if(type=="number")return value.is_number()&&std::isfinite(value.get<double>());
+ if(type=="integer"){
+  if(!value.is_number_integer()&&!value.is_number_unsigned())return false;
+  const long double number=value.get<long double>();
+  constexpr long double exact_integer_limit=9007199254740991.0L;
+  return number>=-exact_integer_limit&&number<=exact_integer_limit;
+ }
+ return false;
+}
+static bool token_bound_outputs_valid(const J& definition,const bpmn::Execution& execution,
+                                      std::uint64_t activation,const J& supplied){
+ if(!definition.contains("bindings"))return true;
+ const auto& bindings=definition.at("bindings");
+ if(!bindings.is_object()||!bindings.contains("tasks")||!bindings.at("tasks").is_array()||
+    !supplied.is_object())return false;
+ const auto snapshot=execution.snapshot();
+ const bpmn::Work* active=nullptr;
+ for(const auto& item:snapshot.work)if(item.activation==activation){active=&item;break;}
+ if(!active)return false;
+ for(const auto& task:bindings.at("tasks")){
+  if(!task.is_object()||!task.contains("element")||!task.at("element").is_string())return false;
+  if(task.at("element").get<std::string>()!=active->element)continue;
+  if(!task.contains("outputs")||!task.at("outputs").is_object())return false;
+  for(auto output=task.at("outputs").begin();output!=task.at("outputs").end();++output)
+   if(!supplied.contains(output.key())||!token_output_value_matches(supplied.at(output.key()),output.value()))
+    return false;
+  return true;
+ }
+ return true;
+}
+
 static int execute_token(Host& host,const J& definition,const native_domain::Policy& policy){
  namespace bpmn=raftdb::workflow::bpmn;
  namespace codec=bpmn::checkpoint_json;
@@ -21,6 +57,19 @@ static int execute_token(Host& host,const J& definition,const native_domain::Pol
   if(prior.at("terminal")==true)return reject(host,"workflow-finished");
  }
 
+ if(definition.contains("bindings")){
+  const auto& bindings=definition.at("bindings");
+  if(!bindings.is_object()||!bindings.contains("ontology")||!bindings.at("ontology").is_object())
+   return reject(host,"workflow-invalid");
+  const auto& pin=bindings.at("ontology");
+  if(!pin.contains("catalog")||!pin.contains("version")||!pin.contains("publicationRevision"))
+   return reject(host,"workflow-invalid");
+  J ontologyScope={{"tenant",body.at("tenant")},{"catalog",pin.at("catalog")},{"version",pin.at("version")}};
+  const auto ontology=native_ontology::record(host.db,native_ontology::versions,
+                          native_ontology::version_key(ontologyScope),host.previous);
+  if(ontology.is_null()||ontology.at("publicationRevision")!=pin.at("publicationRevision"))
+   return reject(host,"workflow-invalid");
+ }
  const auto& immutable=definition.at("program");
  const auto program=bpmn::Program::compile(immutable.at("sourceXml").get_ref<const std::string&>(),
                                            body.at("version").get<std::string>());
@@ -40,8 +89,11 @@ static int execute_token(Host& host,const J& definition,const native_domain::Pol
    step=execution.deliver(body.at("ref").get<std::string>(),codec::values(body.at("values")),effective);
   else {
    const auto activation=codec::unsigned_number(body.at("activation"));
-   if(op=="workflowTokenComplete")step=execution.complete(activation,codec::values(body.at("values")),effective);
-   else if(op=="workflowTokenTrigger")step=execution.trigger(activation,body.at("ref").get<std::string>(),effective);
+   if(op=="workflowTokenComplete"){
+    if(!token_bound_outputs_valid(definition,execution,activation,body.at("values")))
+     return reject(host,"workflow-invalid");
+    step=execution.complete(activation,codec::values(body.at("values")),effective);
+   }else if(op=="workflowTokenTrigger")step=execution.trigger(activation,body.at("ref").get<std::string>(),effective);
    else step=execution.fire_timer(activation,effective,host.at);
   }
  }catch(const std::invalid_argument&){return reject(host,"workflow-invalid");}

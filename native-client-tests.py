@@ -34,6 +34,7 @@ with tempfile.TemporaryDirectory() as d:
     graphql_test = '--ontology-graphql' in sys.argv[2:]
     workflow_draft_validation = '--workflow-draft-validation' in sys.argv[2:]
     workflow_decision_evidence = '--workflow-decision-evidence-acceptance' in sys.argv[2:]
+    workflow_token_binding_acceptance = '--workflow-token-binding-acceptance' in sys.argv[2:]
     workflow_editor_test = '--workflow-publication' in sys.argv[2:] or workflow_draft_validation or '--ontology-catalog' in sys.argv[2:]
     memory_mcp = '--ontology-memory' in sys.argv[2:] and '--mcp' in sys.argv[2:]
     impact_mcp = '--ontology-impact' in sys.argv[2:] and '--mcp' in sys.argv[2:]
@@ -158,6 +159,11 @@ with tempfile.TemporaryDirectory() as d:
                               focus_feel_decimal=workflow_feel_decimal_acceptance,
                               draft_validation_only=workflow_draft_validation,
                               focus_decision_evidence=workflow_decision_evidence)
+            sys.exit(0)
+        if workflow_token_binding_acceptance:
+            from workflow.token_journal_tests import verify_token_binding_outputs
+            executor = sys.argv[sys.argv.index('--workflow-token-binding-acceptance')+1]
+            verify_token_binding_outputs(executor,api,submit,token,leader,until)
             sys.exit(0)
         if '--bpmn-token-journal' in sys.argv[2:]:
             from workflow.token_journal_tests import verify_token_journal
