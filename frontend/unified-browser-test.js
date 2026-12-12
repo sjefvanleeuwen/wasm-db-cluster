@@ -1269,6 +1269,86 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     throw Error('Chromium SHACL sh:and half-open atomic class edit boundaries failed: '+JSON.stringify({andMid,andEnd}));
    console.log('PASS: Chromium bounded SHACL relationship sh:and zero/two matches, snapshot validation, and atomic edge/class writes');
 
+   const notTerms=orTerms.split('\n').filter(line=>
+    !line.includes('<'+sh+'or>')&&!line.includes('<'+sh+'xone>')&&
+    !line.includes('_:or-list-')&&!line.includes('_:or-person-shape')&&
+    !line.includes('_:or-organization-shape')).join('\n')+
+    [
+     ['_:or-customer-shape','<'+sh+'not>','_:not-organization-shape',orShapes],
+     ['_:not-organization-shape','<'+rdfNs+'type>','<'+sh+'NodeShape>',orShapes],
+     ['_:not-organization-shape','<'+sh+'class>',iri('or-organization'),orShapes]
+    ].map(line=>line.join(' ')+' .').join('\n');
+   const notPreview=stageTypedShape('browser-not-profile','browser-shacl-not',notTerms);
+   if(!notPreview.supported||notPreview.shapes.length!==1||
+      notPreview.shapes[0].notClass!=='or-organization')
+    throw Error('Chromium bounded SHACL sh:not compile response: '+JSON.stringify(notPreview));
+   const notScope={tenant:'A',catalog:'browser-shacl-not',version:'v1'};
+   const notDraft={tenant:'A',draft:'browser-not-profile'};
+   for(const op of ['ontologyValidate','ontologyReview','ontologyPublish'])write(op,notDraft);
+   const notSchemaDraft={tenant:'A',draft:'browser-not-schema'};
+   write('ontologySchemaDraft',{...notScope,...notSchemaDraft,parts:0});
+   const notPlan=client(c,{op:'ontologySchemaPreview',...notSchemaDraft});
+   const notSchema=write('ontologySchemaApply',{...notSchemaDraft,base:notPlan.base});
+   let notRevision=notSchema.revision;
+   const notGraph={...notScope,schemaRevision:notSchema.schemaRevision,dataRevision:notRevision,
+    from:0,to:30,source:'urn:not:browser'};
+   for(const [classId,key] of [
+    ['or-order','not-order'],['or-order','not-org-order'],['or-order','not-hybrid-order'],
+    ['or-order','not-write-order'],['or-order','not-edge-order'],['or-order','not-empty-order'],
+    ['or-party','not-person'],['or-party','not-organization'],['or-party','not-hybrid'],['or-party','not-plain']
+   ]){
+    const receipt=write('ontologyGraphWrite',{...notGraph,dataRevision:notRevision,
+     edits:[['create',classId,key,{}]]});
+    notRevision=receipt.revision;
+   }
+   for(const [classId,key] of [
+    ['or-person','not-person'],['or-organization','not-organization'],['or-hybrid','not-hybrid']
+   ]){
+    const receipt=write('ontologyGraphWrite',{...notGraph,dataRevision:notRevision,
+     edits:[['create',classId,key,{}]]});
+    notRevision=receipt.revision;
+   }
+   for(const [assertion,subject,object,from,to] of [
+    ['not-person-legacy','not-order','not-person',0,30],
+    ['not-org-legacy','not-org-order','not-organization',0,30],
+    ['not-hybrid-legacy','not-hybrid-order','not-hybrid',0,30],
+    ['not-temporal-legacy','not-write-order','not-organization',10,20]
+   ]){
+    const receipt=write('ontologyAssert',{...notScope,assertion,predicate:'or-customer',
+     subject,object,source:'urn:not:browser',from,to});
+    notRevision=receipt.revision;
+   }
+   const notReport=(revision,at=5)=>client(c,{op:'ontologyValidateSnapshot',...notScope,revision,at,facts:'asserted'});
+   const notInitial=notReport(notRevision);
+   const notIssues=notInitial.results.filter(result=>result.component===sh+'NotConstraintComponent');
+   if(notInitial.conforms||JSON.stringify(notIssues.map(result=>result.focus).sort())!==
+      JSON.stringify(['not-hybrid-order','not-org-order'])||
+      JSON.stringify(notIssues.map(result=>result.value).sort())!==
+      JSON.stringify(['not-hybrid','not-organization'])||
+      notInitial.results.some(result=>result.focus==='not-empty-order'))
+    throw Error('Chromium SHACL sh:not subclass/empty snapshot failed: '+JSON.stringify(notInitial));
+   const notDuring=notReport(notRevision,15);
+   if(!notDuring.results.some(result=>result.focus==='not-write-order'&&
+      result.component===sh+'NotConstraintComponent'&&result.value==='not-organization'))
+    throw Error('Chromium SHACL sh:not temporal violation missing: '+JSON.stringify(notDuring));
+   const notAtEnd=notReport(notRevision,20);
+   if(notAtEnd.results.some(result=>result.focus==='not-write-order'&&
+      result.component===sh+'NotConstraintComponent'))
+    throw Error('Chromium SHACL sh:not half-open end boundary failed: '+JSON.stringify(notAtEnd));
+   const badNotEdge=write('ontologyGraphWrite',{...notGraph,dataRevision:notRevision,from:10,to:20,
+    edits:[['connect','or-customer','not-bad-edge','not-edge-order','not-organization']]},409);
+   if(badNotEdge.outcome!=='rejected: ontology graph constraint'||
+      notReport(badNotEdge.revision,15).results.some(result=>result.focus==='not-edge-order'&&
+       result.component===sh+'NotConstraintComponent'))
+    throw Error('Chromium SHACL sh:not atomic edge rejection failed: '+JSON.stringify(badNotEdge));
+   const badNotClass=write('ontologyGraphWrite',{...notGraph,dataRevision:notRevision,from:10,to:20,
+    edits:[['create','or-organization','not-person',{}]]},409);
+   if(badNotClass.outcome!=='rejected: ontology graph constraint'||
+      notReport(badNotClass.revision,15).results.some(result=>result.focus==='not-order'&&
+       result.component===sh+'NotConstraintComponent'))
+    throw Error('Chromium SHACL sh:not atomic linked-class edit rejection failed: '+JSON.stringify(badNotClass));
+   console.log('PASS: Chromium bounded SHACL relationship sh:not subclass closure, empty values, snapshots and atomic edge/class writes');
+
    const orScope={tenant:'A',catalog:'browser-shacl-or',version:'v1'};
    const orDraft={tenant:'A',draft:'browser-or-profile'};
    for(const op of ['ontologyValidate','ontologyReview','ontologyPublish'])write(op,orDraft);
