@@ -429,6 +429,10 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
     assert decision_proposal['state'] == 'pending', decision_proposal
     assert invoke('workflowActionPropose', proposer, **decision_fields,
                   action=decision_action, ik='decision-action-proposal') == decision_proposal
+    changed_key_reuse = invoke('workflowActionPropose', proposer, status=409, **decision_fields,
+                               action={**decision_action, 'value': {'entity': 'order-3'}},
+                               ik='decision-action-proposal')
+    assert changed_key_reuse['outcome'] == 'rejected: idempotency key conflict', changed_key_reuse
     assert read_action(decision_proposal['proposal'])['value'] == {'entity': 'order-1'}
     decision_approval = review(decision_proposal)
     decision_receipt = execute(decision_approval, 'decision-action-execute')

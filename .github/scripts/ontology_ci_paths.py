@@ -31,6 +31,12 @@ FEEL_DECIMAL_ACCEPTANCE_FILES = {
     ".github/workflows/workflow-engine.yml",
     ".github/workflows/pages.yml",
 }
+ACTION_RETRY_ACCEPTANCE = "workflow-action-acceptance"
+ACTION_RETRY_ACCEPTANCE_FILES = {
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    "workflow/action_tests.py",
+}
 ACTION_ACCEPTANCE = "workflow-action-acceptance"
 ACTION_ACCEPTANCE_FILES = {
     ".github/scripts/ontology_ci_paths.py",
@@ -144,6 +150,8 @@ def route(paths: list[str], event: str) -> str:
         return FULL
     if normalized == FEEL_DECIMAL_ACCEPTANCE_FILES:
         return FEEL_DECIMAL_ACCEPTANCE
+    if normalized == ACTION_RETRY_ACCEPTANCE_FILES:
+        return ACTION_RETRY_ACCEPTANCE
     if normalized == ACTION_ACCEPTANCE_FILES:
         return ACTION_ACCEPTANCE
     if normalized == NOT_SETUP_FILES:
@@ -205,6 +213,13 @@ def self_test() -> None:
         (sorted(FEEL_DECIMAL_ACCEPTANCE_FILES), "workflow_dispatch", FULL),
         (sorted(FEEL_DECIMAL_ACCEPTANCE_FILES) + ["ROADMAP.md"], "pull_request", FULL),
         (sorted(FEEL_DECIMAL_ACCEPTANCE_FILES - {"workflow/tests.cpp"}), "pull_request", FULL),
+        (sorted(ACTION_RETRY_ACCEPTANCE_FILES), "pull_request", ACTION_RETRY_ACCEPTANCE),
+        (sorted(ACTION_RETRY_ACCEPTANCE_FILES), "push", FULL),
+        (sorted(ACTION_RETRY_ACCEPTANCE_FILES), "workflow_run", FULL),
+        (sorted(ACTION_RETRY_ACCEPTANCE_FILES), "workflow_dispatch", FULL),
+        (sorted(ACTION_RETRY_ACCEPTANCE_FILES - {"workflow/action_tests.py"}), "pull_request", FULL),
+        (sorted(ACTION_RETRY_ACCEPTANCE_FILES | {"workflow/unrelated.cpp"}), "pull_request", FULL),
+        (sorted(ACTION_RETRY_ACCEPTANCE_FILES) + ["workflow/action_tests.py"], "pull_request", FULL),
         (sorted(ACTION_ACCEPTANCE_FILES), "pull_request", ACTION_ACCEPTANCE),
         (sorted(ACTION_ACCEPTANCE_FILES), "push", FULL),
         (sorted(ACTION_ACCEPTANCE_FILES), "workflow_run", FULL),
