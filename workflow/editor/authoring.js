@@ -1540,7 +1540,7 @@ const BpmnEditorAuthoring = (() => {
     }
   }
 
-  function verifyEventGatewayExport(document) {
+  function verifyGatewayExport(document) {
     const flows = semanticElements(document, 'sequenceFlow');
     verifyGatewayDirectionsExport(document, flows);
     for (const model of semanticElements(document, 'eventBasedGateway')) {
@@ -1560,7 +1560,7 @@ const BpmnEditorAuthoring = (() => {
     isCompensationActivity, verifyCompensationChange,
     choreographyCollaboration, choreographyChoices, attachChoreography, choreographyMappingOptions, setChoreographyMapping,
     verifyPoolChange, setPool, deletion, verifyCalledElement, dataStores, setDataStore, sequenceProperties, verifySequenceProperties,
-    setSequenceProperties, verifyEventGateway, setEventGateway, verifyEventGatewayExport, verifyGatewayDirection, messages, setMessage, isActivity: model => activities.has(model?.localName),
+    setSequenceProperties, verifyEventGateway, setEventGateway, verifyGatewayExport, verifyGatewayDirection, messages, setMessage, isActivity: model => activities.has(model?.localName),
     loopType, setLoop, setDocumentation, isConversation, incompleteConversations, verifyCalledCollaboration,
     availableConversationMessages, selectedConversationMessages: (document, node) => conversationMembers(document, node, 'messageFlowRef'),
     setConversationMessages, addActivityPort: (document, activity, output) => dataPort(document, activity, output).port,
