@@ -116,6 +116,13 @@ EXTERNAL_CHECKPOINT_ACCEPTANCE = {
     "workflow/native_impact.inc",
     "workflow/secured_tests.py",
 }
+EXTERNAL_REACHABILITY_ACCEPTANCE = {
+    ".github/scripts/workflow_engine_ci_paths.py",
+    "ROADMAP.md",
+    "workflow/native_impact.inc",
+    "workflow/token_journal_tests.py",
+    "workflow/IMPACT.md",
+}
 # Keep pending, stale, and forward-sequence-gap projection checks on the focused native acceptance route.
 EXTERNAL_CHECKPOINT_TEST_SETUP = {
     ".github/scripts/ontology_ci_paths.py",
@@ -578,6 +585,10 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
         return {"native": False, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": False, "workflow_impact": False, "ontology_xone": True}
 
+    if event == "pull_request" and normalized == EXTERNAL_REACHABILITY_ACCEPTANCE:
+        return {"native": True, "browser": False, "wasi": False, "ode": False,
+                "migration_preview": False, "workflow_impact": True}
+
     impact_bundle = WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE
     if event == "pull_request" and normalized == WORKFLOW_OPERATION_IMPACT_ACCEPTANCE:
         return {"native": True, "browser": False, "wasi": False, "ode": False,
@@ -691,6 +702,9 @@ def self_test() -> None:
     call_activity_standard_loop_bundle = CALL_ACTIVITY_STANDARD_LOOP_ACCEPTANCE_SETUP
     choreography_event_target_bundle = CHOREOGRAPHY_EVENT_TARGET_ACCEPTANCE_SETUP
     cases = [
+        (sorted(EXTERNAL_REACHABILITY_ACCEPTANCE), "pull_request",
+         {"native": True, "browser": False, "wasi": False, "ode": False,
+          "migration_preview": False, "workflow_impact": True}),
         (sorted(error_boundary_bundle), "pull_request", ERROR_BOUNDARY_ACCEPTANCE),
         (sorted(error_boundary_bundle - {"workflow/bpmn_execution_tests.cpp"}), "pull_request", ALL),
         (sorted(error_boundary_bundle | {"workflow/unrelated.cpp"}), "pull_request", ALL),

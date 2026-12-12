@@ -301,23 +301,33 @@ static J impact_cases(Db& db, const J& body, const Policy& policy, I revision, I
 }
 
 static std::string external_position(const J& steps,const std::vector<std::string>& active,
-                                     const std::set<std::string>& affected,
+                                     const std::set<std::string>& affected,std::size_t max_steps,
                                      std::map<std::string,std::string>* per_step=nullptr) {
  bool can=false, at=false;
  for(const auto& current:active) {
   std::string status="cannot-reach-affected-step";
   if(affected.count(current)){status="at-affected-step";at=true;}
   else {
-   std::vector<std::string> queue{current};
+   std::vector<std::pair<std::string,std::size_t>> queue{{current,0}};
    std::set<std::string> visited{current};
    bool found=false,limited=false;
    for(std::size_t i=0;i<queue.size()&&!found;++i) {
     if(queue.size()>4096){limited=true;break;}
-    if(!steps.contains(queue[i])||!steps.at(queue[i]).is_array()){limited=true;break;}
-    for(const auto& target:steps.at(queue[i])) {
+    const auto& element=queue[i].first;
+    const auto depth=queue[i].second;
+    if(!steps.contains(element)||!steps.at(element).is_array()){limited=true;break;}
+    for(const auto& target:steps.at(element)) {
      const auto next=target.get<std::string>();
-     if(affected.count(next)){found=true;break;}
-     if(visited.insert(next).second)queue.push_back(next);
+     const auto next_depth=depth+1;
+     if(affected.count(next)) {
+      if(next_depth<=max_steps)found=true;
+      else limited=true;
+      break;
+     }
+     if(visited.insert(next).second) {
+      if(next_depth>max_steps){limited=true;continue;}
+      queue.emplace_back(next,next_depth);
+     }
     }
    }
    if(limited)status="unknown";
@@ -424,7 +434,11 @@ static bool project_external_details(const J& details,const std::string& engine,
      !visible.at("activeSteps").is_array()||visible.at("activeSteps")!=active)
    {filtered=true;continue;}
   std::map<std::string,std::string> per_step;
-  const auto position=external_position(def->second.at("steps"),active_steps,impacted->second,&per_step);
+  const auto position=external_position(def->second.at("steps"),active_steps,impacted->second,
+                                    body.at("caseDepth").get<std::size_t>(),&per_step);
+  const bool partial_reachability=std::any_of(per_step.begin(),per_step.end(),
+      [](const auto& item){return item.second=="unknown";});
+  if(partial_reachability)issues.insert("external-case-reachability-incomplete");
   J reachability=J::array();
   for(const auto& step:active_steps)reachability.push_back({{"element",step},{"status",per_step.at(step)}});
   const auto migration=position=="cannot-reach-affected-step"?"safe-on-pinned-version":
@@ -440,7 +454,8 @@ static bool project_external_details(const J& details,const std::string& engine,
                                   {"schemaRevision",def->second.at("schemaRevision")}}},
                    {"step",visible.at("state")},{"activeSteps",visible.at("activeSteps")},
                    {"activeStepReachability",std::move(reachability)},{"position",position},
-                   {"migrationStatus",migration},{"reachability",position=="unknown"?"partial":"resolved"},
+                   {"migrationStatus",migration},
+                   {"reachability",position=="unknown"||partial_reachability?"partial":"resolved"},
                    {"instanceRevision",visible.at("instanceRevision")},{"sourceDataRevision",visible.at("dataRevision")},
                    {"checkpointSequence",checkpoint.at("sequence")},{"checkpointStatus",status}});
  }
