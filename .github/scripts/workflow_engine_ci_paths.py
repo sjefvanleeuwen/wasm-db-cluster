@@ -268,6 +268,19 @@ WORKFLOW_EXECUTION_FOCUS_TARGET = {
     "native": True, "browser": False, "wasi": False, "ode": False,
     "migration_preview": False, "workflow_execution_focus": True,
 }
+CHOREOGRAPHY_EVENT_TARGET_ACCEPTANCE_FILES = {
+    "workflow/bpmn_execution_tests.cpp",
+    "workflow/editor/MODELING-COVERAGE.md",
+    "workflow/editor/choreography.js",
+    "workflow/editor/editor.test.cjs",
+}
+CHOREOGRAPHY_EVENT_TARGET_ACCEPTANCE_SETUP = CHOREOGRAPHY_EVENT_TARGET_ACCEPTANCE_FILES | {
+    ".github/scripts/workflow_engine_ci_paths.py",
+}
+CHOREOGRAPHY_EVENT_TARGET_ACCEPTANCE = {
+    "native": True, "browser": True, "wasi": False, "ode": False,
+    "migration_preview": False, "workflow_execution_focus": True,
+}
 def is_editor_file(path: str) -> bool:
     return path.startswith("workflow/editor/") or path in {
         "workflow/browser_smoke.cjs",
@@ -305,6 +318,8 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
     normalized = {path.replace("\\", "/") for path in paths}
     if len(normalized) != len(paths):
         return ALL.copy()
+    if event == "pull_request" and normalized == CHOREOGRAPHY_EVENT_TARGET_ACCEPTANCE_SETUP:
+        return CHOREOGRAPHY_EVENT_TARGET_ACCEPTANCE.copy()
     if event == "pull_request" and normalized == WORKFLOW_EXECUTION_FOCUS_SETUP:
         return WORKFLOW_EXECUTION_FOCUS_TARGET.copy()
     if event == "pull_request" and normalized == WORKFLOW_EXECUTION_FOCUS_CODE_SETUP:
@@ -443,7 +458,13 @@ def self_test() -> None:
     target_node_bundle = TARGET_NODE_ACCEPTANCE_FILES
     workflow_execution_focus_bundle = WORKFLOW_EXECUTION_FOCUS_SETUP
     workflow_execution_code_bundle = WORKFLOW_EXECUTION_FOCUS_CODE_SETUP
+    choreography_event_target_bundle = CHOREOGRAPHY_EVENT_TARGET_ACCEPTANCE_SETUP
     cases = [
+        (sorted(choreography_event_target_bundle), "pull_request", CHOREOGRAPHY_EVENT_TARGET_ACCEPTANCE),
+        (sorted(choreography_event_target_bundle), "push", ALL),
+        (sorted(choreography_event_target_bundle) + ["workflow/editor/choreography.js"], "pull_request", ALL),
+        (sorted(choreography_event_target_bundle - {"workflow/editor/choreography.js"}), "pull_request", ALL),
+        (sorted(choreography_event_target_bundle | {"workflow/unrelated.cpp"}), "pull_request", ALL),
         (sorted(workflow_execution_focus_bundle), "pull_request", WORKFLOW_EXECUTION_FOCUS_TARGET),
         (sorted(workflow_execution_code_bundle), "pull_request", WORKFLOW_EXECUTION_FOCUS_TARGET),
         (sorted(workflow_execution_code_bundle), "push", ALL),

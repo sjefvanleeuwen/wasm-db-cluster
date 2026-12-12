@@ -914,6 +914,11 @@ test('model choreography event-based gateway branches with shared roles', async 
   await participants({ bottom: 'participant_2' });
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'intermediateCatchEvent_1');
   assert.ok(await page.locator('[data-bpmn-id="sequenceFlow_4"]').count());
+  const beforeExtraCatchInput = await page.locator('[data-bpmn-id^="sequenceFlow_"]').count();
+  await connect(page, 'sequenceFlow', 'choreographyTask_4', 'intermediateCatchEvent_1');
+  await page.getByRole('status').filter({ hasText: 'event-based gateway target cannot have other incoming sequence flows' }).waitFor();
+  assert.equal(await page.locator('[data-bpmn-id^="sequenceFlow_"]').count(), beforeExtraCatchInput,
+    'an Event-Based Gateway alternative cannot be activated by another sequence flow');
   const xml = await download(page);
   const { BpmnModdle } = await import('bpmn-moddle');
   const { rootElement, warnings } = await new BpmnModdle().fromXML(xml);
@@ -1075,6 +1080,12 @@ test('trace choreography event gateway roles and catches through gateway-only ch
   await page.getByRole('status').filter({ hasText: 'another gateway, a timer catch or a signal catch' }).waitFor();
   assert.equal(await page.locator('[data-bpmn-id^="sequenceFlow_"]').count(), beforeUnsupportedConditional,
     '§11.7.2 permits only Timer and Signal Intermediate Events in a choreography Event-Based Gateway');
+
+  const beforeExtraGatewayInput = await page.locator('[data-bpmn-id^="sequenceFlow_"]').count();
+  await connect(page, 'sequenceFlow', 'choreographyTask_4', 'exclusiveGateway_1');
+  await page.getByRole('status').filter({ hasText: 'event-based gateway target cannot have other incoming sequence flows' }).waitFor();
+  assert.equal(await page.locator('[data-bpmn-id^="sequenceFlow_"]').count(), beforeExtraGatewayInput,
+    'the Event-Based Gateway direct target remains exclusive even when it begins a gateway-only chain');
 
   const { BpmnModdle } = await import('bpmn-moddle');
   const xml = await download(page);

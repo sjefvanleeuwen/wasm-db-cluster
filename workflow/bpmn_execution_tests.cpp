@@ -654,6 +654,13 @@ void event_based(const std::filesystem::path& fixture) {
                  "<bpmn:signalEventDefinition id=\"MessageDefinition_Cancel\" signalRef=\"cancelRequest\" />");
  rejects([&] { Program::compile(invalid,"wrong-shared-message-type"); });
  invalid=source;
+ const auto process_close=invalid.find("</bpmn:process>");
+ check(process_close!=std::string::npos,"event-based process close tag is present");
+ invalid.insert(process_close,
+                 "<bpmn:task id=\"unexpected\"/>\n"
+                 "<bpmn:sequenceFlow id=\"extraReady\" sourceRef=\"unexpected\" targetRef=\"ready\"/>\n");
+ rejects([&] { Program::compile(invalid,"event-target-with-extra-incoming"); });
+ invalid=source;
  const auto close=invalid.find("</bpmn:definitions>");
  check(close!=std::string::npos,"definitions close tag is present");
  invalid.insert(close,"  <bpmn:messageEventDefinition id=\"MessageDefinition_Cancel\" messageRef=\"cancelRequest\" />\n");
