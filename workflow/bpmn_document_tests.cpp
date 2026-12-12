@@ -367,11 +367,11 @@ int main(int argc,char** argv) {
   check(has_issue(hidden_gateway.inspect().diagnostics,"Choose","invalid-choreography-inclusive-gateway-data-visibility"),
         "A conditional inclusive branch must not depend on participants who were not endpoints of any upstream message");
   auto loopback_xml=hidden_data_xml;
-  const std::string loopback_flow="<bpmn:sequenceFlow id="EscalateJoin" sourceRef="Escalate" targetRef="Join"/>";
+  const std::string loopback_flow="<bpmn:sequenceFlow id=\"EscalateJoin\" sourceRef=\"Escalate\" targetRef=\"Join\"/>";
   const auto loopback_position=loopback_xml.find(loopback_flow);
   check(loopback_position!=std::string::npos,"Expected the downstream broker exchange before the inclusive merge");
   loopback_xml.replace(loopback_position,loopback_flow.size(),
-                       "<bpmn:sequenceFlow id="EscalateJoin" sourceRef="Escalate" targetRef="Choose"/>");
+                       "<bpmn:sequenceFlow id=\"EscalateJoin\" sourceRef=\"Escalate\" targetRef=\"Choose\"/>");
   const auto loopback_path=scratch.directory/"choreography-inclusive-loopback.bpmn";
   std::ofstream(loopback_path,std::ios::binary)<<loopback_xml;
   auto loopback_gateway=BpmnBundle::read(loopback_path,"choreography-inclusive-loopback");
