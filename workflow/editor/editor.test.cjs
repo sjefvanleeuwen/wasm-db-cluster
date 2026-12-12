@@ -1505,7 +1505,7 @@ test('resolve called choreography exchanges when checking inclusive gateway visi
   assert.equal(await downloadStarted, false, 'An unresolved called exchange cannot silently skip visibility validation');
   await hiddenPage.waitForTimeout(100);
   const visibilityStatus = (await hiddenPage.getByRole('status').allTextContents()).join(' | ');
-  assert.ok(visibilityStatus.includes('The activities preceding an inclusive split must have resolvable message senders and receivers'),
+  assert.ok(visibilityStatus.includes('Cannot prove inclusive gateway data visibility because a called choreography target or participant mapping is unresolved'),
     `Unexpected fail-closed visibility status: ${visibilityStatus}`);
 });
 
