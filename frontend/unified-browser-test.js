@@ -1889,6 +1889,32 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     throw Error('Chromium SHACL closed profile did not respect the half-open end boundary');
    const closedAllowedEdge=write('ontologyAssert',{...closedScope,predicate:'closed-approved-link',subject:'closed-good',
     assertion:'closed-approved-edge',object:'closed-supplier',source:'urn:closed:browser',from:0,to:30});
+   write('secPolicy',{key:'closed-assertion-export',value:{
+    effect:'allow',action:'export',role:'security-admin',table:'*',columns:'*'
+   }});
+   const closedAssertionExport=client(c,{op:'ontologyAssertions',...closedScope,predicate:'closed-approved-link',
+    entity:'closed-good',direction:'outgoing',at:15,revision:closedAllowedEdge.revision,format:'nquads-v1'}).document;
+   const importClosedAssertions=(document,draftName,base,status=200)=>{
+    const bytes=new TextEncoder().encode(document),parts=Math.ceil(bytes.length/96),draft={tenant:'A',draft:draftName};
+    write('ontologyAssertionImportDraft',{...closedScope,...draft,format:'nquads-v1',base,parts});
+    for(let index=0;index<parts;index++){
+     const hex=Array.from(bytes.slice(index*96,(index+1)*96),b=>b.toString(16).padStart(2,'0')).join('');
+     write('ontologyAssertionImportPart',{...draft,index,hex});
+    }
+    return write('ontologyAssertionImportApply',draft,status);
+   };
+   const closedAllowedImport=importClosedAssertions(
+    closedAssertionExport.replace('"closed-approved-edge"','"closed-approved-edge-import"'),
+    'browser-closed-import-allowed',closedAllowedEdge.revision);
+   if(closedAllowedImport.outcome!=='applied')
+    throw Error('Chromium closed-profile trusted import rejected an adopted relationship');
+   const closedDeniedImport=importClosedAssertions(
+    closedAssertionExport.replace('"closed-approved-edge"','"closed-private-edge-import"')
+     .replace('"closed-approved-link"','"closed-private-link'),
+    'browser-closed-import-denied',closedAllowedImport.revision,409);
+   if(closedDeniedImport.outcome!=='rejected: ontology graph constraint'||
+      !closedReport(closedDeniedImport.revision,15).conforms)
+    throw Error('Chromium closed-profile trusted import did not reject atomically');
    const closedPrivateEdge=write('ontologyAssert',{...closedScope,predicate:'closed-private-link',subject:'closed-legacy',
     assertion:'closed-private-edge',object:'closed-supplier',source:'urn:closed:browser',from:12,to:16});
    const closedEdgeReport=closedReport(closedPrivateEdge.revision,15);
