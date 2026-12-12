@@ -7,14 +7,13 @@
     <bpmn:participant id="Carrier" name="Carrier"/>
     <bpmn:participant id="Broker" name="Broker"/>
     <bpmn:messageFlow id="PlanMessage" sourceRef="Sender" targetRef="Carrier"/>
-    <bpmn:messageFlow id="PlanBrokerMessage" sourceRef="Sender" targetRef="Broker"/>
     <bpmn:messageFlow id="BriefMessage" sourceRef="Sender" targetRef="Broker"/>
     <bpmn:messageFlow id="ReserveMessage" sourceRef="Sender" targetRef="Carrier"/>
     <bpmn:messageFlow id="ReviewMessage" sourceRef="Sender" targetRef="Broker"/>
     <bpmn:messageFlow id="ConfirmMessage" sourceRef="Sender" targetRef="Carrier"/>
     <bpmn:choreographyTask id="Plan" initiatingParticipantRef="Sender">
-      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef>
-      <bpmn:messageFlowRef>PlanMessage</bpmn:messageFlowRef><bpmn:messageFlowRef>PlanBrokerMessage</bpmn:messageFlowRef>
+      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef>
+      <bpmn:messageFlowRef>PlanMessage</bpmn:messageFlowRef>
     </bpmn:choreographyTask>
     <bpmn:choreographyTask id="BriefBroker" initiatingParticipantRef="Sender">
       <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef>
