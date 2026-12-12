@@ -399,6 +399,15 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
      fail("XoneConstraintComponent",{{"value",object},{"matchedAlternatives",matches}});
     }
    }
+   if(shape.contains("notClass")&&values!=objects.end()){
+    const auto type=shape.at("notClass").get<std::string>();
+    const bool type_is_range=classes_by_type.count({range,type})!=0;
+    for(const auto& object:values->second){
+     if(!type_is_range&&!members(type).count(object))continue;
+     require(results.size()<4000,"Ontology validation result limit");
+     fail("NotConstraintComponent",{{"value",object},{"excludedClass",type}});
+    }
+   }
    if(shape.contains("andClasses")&&values!=objects.end()){
     for(const auto& object:values->second){
      std::size_t matches=0;
