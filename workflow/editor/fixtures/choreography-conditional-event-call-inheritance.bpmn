@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  id="CallInheritedVisibility" targetNamespace="urn:raftdb:conditional-call-inheritance">
+  <bpmn:choreography id="Outer" name="Call before nested choreography">
+    <bpmn:participant id="Sender" name="Sender"/>
+    <bpmn:participant id="Carrier" name="Carrier"/>
+    <bpmn:participant id="Broker" name="Broker"/>
+    <bpmn:participant id="InnerSender" name="Inner sender"/>
+    <bpmn:participant id="InnerCarrier" name="Inner carrier"/>
+    <bpmn:participant id="InnerBroker" name="Inner broker"/>
+    <bpmn:messageFlow id="ToCarrier" sourceRef="Sender" targetRef="Carrier"/>
+    <bpmn:messageFlow id="ToBroker" sourceRef="Sender" targetRef="Broker"/>
+    <bpmn:subChoreography id="PriorSub" initiatingParticipantRef="Sender">
+      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef>
+      <bpmn:callChoreography id="PriorCall" calledChoreographyRef="Reusable" initiatingParticipantRef="Sender">
+        <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef>
+        <bpmn:participantAssociation id="MapSender" innerParticipantRef="ReuseSender" outerParticipantRef="Sender"/>
+        <bpmn:participantAssociation id="MapCarrier" innerParticipantRef="ReuseCarrier" outerParticipantRef="Carrier"/>
+        <bpmn:participantAssociation id="MapBroker" innerParticipantRef="ReuseBroker" outerParticipantRef="Broker"/>
+      </bpmn:callChoreography>
+      <bpmn:choreographyTask id="PriorExchange" initiatingParticipantRef="Sender">
+        <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef>
+        <bpmn:messageFlowRef>ToCarrier</bpmn:messageFlowRef><bpmn:messageFlowRef>ToBroker</bpmn:messageFlowRef>
+      </bpmn:choreographyTask>
+      <bpmn:sequenceFlow id="CallToExchange" sourceRef="PriorCall" targetRef="PriorExchange"/>
+    </bpmn:subChoreography>
+    <bpmn:subChoreography id="Nested" initiatingParticipantRef="Sender">
+      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef>
+      <bpmn:intermediateCatchEvent id="WaitForCondition">
+        <bpmn:conditionalEventDefinition><bpmn:condition xsi:type="bpmn:tFormalExpression">ready</bpmn:condition></bpmn:conditionalEventDefinition>
+      </bpmn:intermediateCatchEvent>
+      <bpmn:choreographyTask id="AfterWait" initiatingParticipantRef="Sender">
+        <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef><bpmn:messageFlowRef>ToCarrier</bpmn:messageFlowRef>
+      </bpmn:choreographyTask>
+      <bpmn:sequenceFlow id="WaitToTask" sourceRef="WaitForCondition" targetRef="AfterWait"/>
+    </bpmn:subChoreography>
+    <bpmn:sequenceFlow id="StartPrior" sourceRef="Start" targetRef="PriorSub"/>
+    <bpmn:startEvent id="Start"/>
+    <bpmn:sequenceFlow id="PriorToNested" sourceRef="PriorSub" targetRef="Nested"/>
+  </bpmn:choreography>
+  <bpmn:choreography id="Reusable" name="Reusable choreography">
+    <bpmn:participant id="ReuseSender" name="Inner sender"/>
+    <bpmn:participant id="ReuseCarrier" name="Inner carrier"/>
+    <bpmn:participant id="ReuseBroker" name="Inner broker"/>
+    <bpmn:messageFlow id="ReusableMessage" sourceRef="ReuseSender" targetRef="ReuseBroker"/>
+    <bpmn:choreographyTask id="ReusableTask" initiatingParticipantRef="ReuseSender">
+      <bpmn:participantRef>ReuseSender</bpmn:participantRef><bpmn:participantRef>ReuseBroker</bpmn:participantRef>
+      <bpmn:messageFlowRef>ReusableMessage</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+  </bpmn:choreography>
+</bpmn:definitions>

@@ -335,7 +335,11 @@ BpmnInspection BpmnBundle::inspect() const {
   for (const auto& id:source.duplicate_ids)
    result.diagnostics.push_back({address(file,source.ids.at(id)),"duplicate-id","ID occurs multiple times in this document"});
   std::map<xmlNode*,std::map<xmlNode*,std::vector<xmlNode*>>> sequence_predecessors_by_scope;
-  std::map<xmlNode*,std::set<xmlNode*>> choreography_inherited_visibility;
+  struct ChoreographyVisibility {
+   std::set<xmlNode*> participants;
+   bool unresolved_call=false;
+  };
+  std::map<xmlNode*,ChoreographyVisibility> choreography_inherited_visibility;
   visit_model(xmlDocGetRootElement(source.document.get()),[&](xmlNode* scope) {
    if (!semantic(scope,"choreography") && !semantic(scope,"subChoreography")) return;
    auto& predecessors=sequence_predecessors_by_scope[scope];
@@ -797,25 +801,40 @@ BpmnInspection BpmnBundle::inspect() const {
      }
      return visited;
     };
-    auto upstream_message_visibility=[&](xmlNode* start_node) {
-     std::set<xmlNode*> visible;
-     std::set<xmlNode*> after;
-     const auto first=successors.find(start_node);
-     if (first!=successors.end()) for (auto* next:first->second) {
-      const auto branch=reachable(next,successors,start_node);
-      after.insert(branch.begin(),branch.end());
+    auto first_entry_reachable=[&](xmlNode* blocked) {
+     std::set<xmlNode*> nodes;
+     for (const auto& entry:predecessors) {
+      nodes.insert(entry.first);
+      nodes.insert(entry.second.begin(),entry.second.end());
      }
+     for (const auto& entry:successors) {
+      nodes.insert(entry.first);
+      nodes.insert(entry.second.begin(),entry.second.end());
+     }
+     std::set<xmlNode*> before;
+     for (auto* candidate:nodes) {
+      const auto incoming=predecessors.find(candidate);
+      if (candidate==blocked || (incoming!=predecessors.end() && !incoming->second.empty())) continue;
+      const auto reachable_nodes=reachable(candidate,successors,blocked);
+      before.insert(reachable_nodes.begin(),reachable_nodes.end());
+     }
+     return before;
+    };
+    auto upstream_message_visibility=[&](xmlNode* start_node,bool* unresolved_call=nullptr) {
+     std::set<xmlNode*> visible;
+     const auto before=first_entry_reachable(start_node);
      std::set<xmlNode*> visited;
      std::vector<xmlNode*> pending{start_node};
      while (!pending.empty()) {
       auto* current=pending.back();
       pending.pop_back();
       if (!current || !visited.insert(current).second) continue;
-      const auto before=predecessors.find(current);
-      if (before==predecessors.end()) continue;
-      for (auto* source:before->second) {
-       if (!source || source==start_node || after.count(source)) continue;
-       if (choreography_activity(source) && !activity_contains_call(source)) {
+      const auto incoming=predecessors.find(current);
+      if (incoming==predecessors.end()) continue;
+      for (auto* source:incoming->second) {
+       if (!source || source==start_node || !before.count(source)) continue;
+       if (choreography_activity(source)) {
+        if (activity_contains_call(source) && unresolved_call) *unresolved_call=true;
         const auto endpoints=activity_message_participants(source);
         visible.insert(endpoints.begin(),endpoints.end());
        }
@@ -827,8 +846,10 @@ BpmnInspection BpmnBundle::inspect() const {
     for (auto* child=node->children; child; child=child->next) {
      if (!semantic(child,"subChoreography")) continue;
      auto inherited=choreography_inherited_visibility[node];
-     const auto incoming=upstream_message_visibility(child);
-     inherited.insert(incoming.begin(),incoming.end());
+     bool unresolved_call=false;
+     const auto incoming=upstream_message_visibility(child,&unresolved_call);
+     inherited.participants.insert(incoming.begin(),incoming.end());
+     inherited.unresolved_call=inherited.unresolved_call || unresolved_call;
      choreography_inherited_visibility[child]=std::move(inherited);
     }
     std::vector<xmlNode*> synchronizing_gateways;
@@ -894,33 +915,27 @@ BpmnInspection BpmnBundle::inspect() const {
         if (semantic(child,"conditionExpression")) has_condition=true;
       }
       const auto outgoing_activities=branch_activities_to_reconvergence(gateway);
-      bool unresolved_call=std::any_of(outgoing_activities.begin(),outgoing_activities.end(),[&](xmlNode* activity) {
+      bool unresolved_call=choreography_inherited_visibility[node].unresolved_call ||
+       std::any_of(outgoing_activities.begin(),outgoing_activities.end(),[&](xmlNode* activity) {
        return activity_contains_call(activity);
       });
       if (has_condition) {
-       std::set<xmlNode*> visible=choreography_inherited_visibility[node], affected;
-       std::set<xmlNode*> after;
-       const auto first=successors.find(gateway);
-       if (first!=successors.end()) for (auto* next:first->second) {
-        const auto branch=reachable(next,successors,gateway);
-        after.insert(branch.begin(),branch.end());
-       }
+       std::set<xmlNode*> visible=choreography_inherited_visibility[node].participants, affected;
+       const auto first_entry_nodes=first_entry_reachable(gateway);
        std::set<xmlNode*> visited;
        std::vector<xmlNode*> pending{gateway};
        while (!pending.empty()) {
         auto* current=pending.back();
         pending.pop_back();
         if (!visited.insert(current).second) continue;
-        const auto before=predecessors.find(current);
-        if (before==predecessors.end()) continue;
-        for (auto* source:before->second) {
-         if (!source || source==gateway || after.count(source)) continue;
+        const auto incoming_edges=predecessors.find(current);
+        if (incoming_edges==predecessors.end()) continue;
+        for (auto* source:incoming_edges->second) {
+         if (!source || source==gateway || !first_entry_nodes.count(source)) continue;
          if (choreography_activity(source)) {
           if (activity_contains_call(source)) unresolved_call=true;
-          else {
-           const auto endpoints=activity_message_participants(source);
-           visible.insert(endpoints.begin(),endpoints.end());
-          }
+          const auto endpoints=activity_message_participants(source);
+          visible.insert(endpoints.begin(),endpoints.end());
          }
          pending.push_back(source);
         }
@@ -935,6 +950,49 @@ BpmnInspection BpmnBundle::inspect() const {
          "Every participant affected by a conditional inclusive gateway must send or receive an upstream choreography message"});
       }
      }
+    }
+    std::set<xmlNode*> scope_participants;
+    if (semantic(node,"choreography")) {
+     for (auto* participant=node->children; participant; participant=participant->next)
+      if (semantic(participant,"participant")) scope_participants.insert(participant);
+    } else {
+     for (auto* ref=node->children; ref; ref=ref->next)
+      if (semantic(ref,"participantRef")) {
+       auto* participant=target_of(ref,trim_space(content(ref)));
+       if (semantic(participant,"participant")) scope_participants.insert(participant);
+      }
+    }
+    for (auto* event=node->children; event; event=event->next) {
+     if (!semantic(event,"intermediateCatchEvent") || !event_definition(event,"conditionalEventDefinition")) continue;
+     const auto incoming=predecessors.find(event);
+     if (incoming==predecessors.end() || incoming->second.empty()) continue;
+     bool event_gateway_alternative=false;
+     std::set<xmlNode*> visited;
+     std::vector<xmlNode*> pending=incoming->second;
+     while (!pending.empty() && !event_gateway_alternative) {
+      auto* previous=pending.back();
+      pending.pop_back();
+      if (!previous || !visited.insert(previous).second) continue;
+      if (semantic(previous,"eventBasedGateway")) {
+       event_gateway_alternative=true;
+       break;
+      }
+      const std::string kind=reinterpret_cast<const char*>(previous->name);
+      const bool gateway=kind.size()>=7 && kind.compare(kind.size()-7,7,"Gateway")==0;
+      if (!gateway) continue;
+      const auto prior=predecessors.find(previous);
+      if (prior!=predecessors.end()) pending.insert(pending.end(),prior->second.begin(),prior->second.end());
+     }
+     if (event_gateway_alternative) continue;
+     bool unresolved_call=choreography_inherited_visibility[node].unresolved_call;
+     const auto prior=upstream_message_visibility(event,&unresolved_call);
+     if (unresolved_call) continue;
+     auto visible=choreography_inherited_visibility[node].participants;
+     visible.insert(prior.begin(),prior.end());
+     if (!scope_participants.empty() &&
+         !std::includes(visible.begin(),visible.end(),scope_participants.begin(),scope_participants.end(),std::less<xmlNode*>{}))
+      result.diagnostics.push_back({address(file,event),"invalid-choreography-conditional-event-data-visibility",
+       "Every participant in a normal-flow conditional choreography event must receive an upstream choreography message"});
     }
     struct LinkGroup { std::vector<xmlNode*> catches, throws; };
     std::map<std::string,LinkGroup> groups;

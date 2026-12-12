@@ -228,7 +228,7 @@ const BpmnEditorChoreography = (() => {
     }
   }
 
-  function verifyInclusiveGatewayDataVisibility(document) {
+  function verifyChoreographyDataVisibility(document, documents = new Map([[document.path, document]])) {
     const scopes = [...document.index.values()].filter(scope =>
       local(scope, 'choreography') || local(scope, 'subChoreography'));
     const graphs = new Map();
@@ -268,9 +268,15 @@ const BpmnEditorChoreography = (() => {
       return visited;
     }
     function upstreamVisibility(start, graph) {
-      const visible = new Set(), downstream = new Set();
-      for (const next of graph.successors.get(start) ?? [])
-        for (const node of reachable(next, graph.successors, start)) downstream.add(node);
+      const visible = new Set();
+      const nodes = new Set([...graph.predecessors.keys(), ...graph.successors.keys()]);
+      for (const neighbors of graph.predecessors.values()) for (const node of neighbors) nodes.add(node);
+      for (const neighbors of graph.successors.values()) for (const node of neighbors) nodes.add(node);
+      const before = new Set();
+      for (const node of nodes) {
+        if (node === start || (graph.predecessors.get(node)?.length ?? 0) > 0) continue;
+        for (const prior of reachable(node, graph.successors, start)) before.add(prior);
+      }
       const visited = new Set(), pending = [start];
       let unresolvedCall = false;
       while (pending.length) {
@@ -278,10 +284,10 @@ const BpmnEditorChoreography = (() => {
         if (!current || visited.has(current)) continue;
         visited.add(current);
         for (const source of graph.predecessors.get(current) ?? []) {
-          if (!source || source === start || downstream.has(source)) continue;
+          if (!source || source === start || !before.has(source)) continue;
           if (isActivity(source)) {
             if (containsCallChoreography(source)) unresolvedCall = true;
-            else for (const participant of messageParticipants(document, source)) visible.add(participant);
+            for (const participant of messageParticipants(document, source)) visible.add(participant);
           }
           pending.push(source);
         }
@@ -298,6 +304,19 @@ const BpmnEditorChoreography = (() => {
         for (const node of branch)
           if (arrivals.get(node) === 1 && isActivity(node)) activities.add(node);
       return activities;
+    }
+
+    function isEventGatewayAlternative(event, graph) {
+      const visited = new Set(), pending = [...(graph.predecessors.get(event) ?? [])];
+      while (pending.length) {
+        const node = pending.pop();
+        if (!node || visited.has(node)) continue;
+        visited.add(node);
+        if (local(node, 'eventBasedGateway')) return true;
+        if (!isGateway(node)) continue;
+        pending.push(...(graph.predecessors.get(node) ?? []));
+      }
+      return false;
     }
 
     for (const scope of scopes) {
@@ -326,6 +345,19 @@ const BpmnEditorChoreography = (() => {
           for (const participant of refs(document, activity, 'participantRef').map(id)) affected.add(participant);
         if (!unresolvedCall && affected.size && [...affected].some(participant => !visible.has(participant)))
           throw new Error('Every participant affected by a conditional inclusive gateway must send or receive an upstream choreography message.');
+      }
+      const participants = isSub(scope) ? refs(document, scope, 'participantRef').map(id) :
+        children(scope, MODEL, 'participant').map(id);
+      for (const event of children(scope, MODEL, 'intermediateCatchEvent')) {
+        const conditional = children(event, MODEL, 'conditionalEventDefinition').length ||
+          children(event, MODEL, 'eventDefinitionRef').some(ref =>
+            local(resolveImported(document, documents, ref, ref.textContent), 'conditionalEventDefinition'));
+        if (!conditional || !(graph.predecessors.get(event)?.length) || isEventGatewayAlternative(event, graph)) continue;
+        const prior = upstreamVisibility(event, graph);
+        const visible = new Set([...inherited.visible, ...prior.visible]);
+        if (!participants.length || prior.unresolvedCall || inherited.unresolvedCall) continue;
+        if (participants.some(participant => !visible.has(participant)))
+          throw new Error('Every participant in a normal-flow conditional choreography event must receive an upstream choreography message.');
       }
     }
   }
@@ -1095,5 +1127,5 @@ const BpmnEditorChoreography = (() => {
 
   return { isTask, isSub, isScope, isActivity, isCall, isGlobal, expanded, membersFor, multiplicity, initialize, verify, verifySub, apply, applySub,
     subFields, fields, callTargetChoices, callFields, verifyCall, applyCall, verifySequence, verifyTimerEdit, linkDefinition, addLink,
-    syncLinks, verifyLinkEdit, verifyBoundaryTimer, verifyInclusiveGatewayDataVisibility, contentBounds, draw, decorations };
+    syncLinks, verifyLinkEdit, verifyBoundaryTimer, verifyChoreographyDataVisibility, contentBounds, draw, decorations };
 })();
