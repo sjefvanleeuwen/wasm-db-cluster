@@ -50,6 +50,7 @@ jobs:
       reuse_ode: ${{ steps.reuse.outputs.ode }}
       migration_preview: ${{ steps.route.outputs.migration_preview }}
       workflow_impact: ${{ steps.route.outputs.workflow_impact }}
+      ontology_xone: ${{ steps.route.outputs.ontology_xone }}
     steps:
       - uses: actions/checkout@v4
         with:
