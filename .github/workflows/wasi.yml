@@ -80,6 +80,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       workflow_impact: ${{ steps.route.outputs.workflow_impact }}
+      ontology_xone: ${{ steps.route.outputs.ontology_xone }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -128,11 +129,19 @@ jobs:
         run: bash build-wasi.sh
       - name: Install pinned Wasmer release
         uses: ./.github/actions/wasmer
+      - name: Run bounded SHACL xone acceptance in Wasmer Raft guests
+        if: needs.changes.outputs.ontology_xone == 'true'
+        run: |
+          chmod +x wasmer-raft-guest.sh
+          c++ -O2 -std=c++17 native-wasi-sidecar.cpp -pthread -lssl -lcrypto -o wasi-dist/raftdb-wasi-sidecar
+          RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar --ontology-interchange
       - name: Verify native kernel suite in Wasmer
+        if: needs.changes.outputs.ontology_xone != 'true'
         run: |
           wasmer --version
           wasmer run wasi-dist/query-kernel-test.wasm --cranelift
       - name: Verify persistent standalone database, algebra, security, integrity and managed SQL in Wasmer
+        if: needs.changes.outputs.ontology_xone != 'true'
         run: |
           chmod +x wasmer-local.sh
           python3 native-runtime-tests.py ./wasmer-local.sh
@@ -140,15 +149,19 @@ jobs:
           python3 native-domain-tests.py ./wasmer-local.sh
           python3 native-sql-tests.py ./wasmer-local.sh
       - name: Profile standalone Wasmer analytical queries
+        if: needs.changes.outputs.ontology_xone != 'true'
         run: python3 analytics_profile.py --runtime wasmer ./wasmer-local.sh
       - uses: actions/setup-node@v4
+        if: needs.changes.outputs.ontology_xone != 'true'
         with:
           node-version: '22'
       - name: Compare Wasmer against the reference temporal engine
+        if: needs.changes.outputs.ontology_xone != 'true'
         run: |
           if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
           RAFTDB_REFERENCE_ONLY=1 node cross-target-tests.js ./wasmer-local.sh
       - name: Verify three independent Wasmer Raft guests over native mTLS
+        if: needs.changes.outputs.ontology_xone != 'true'
         run: |
           chmod +x wasmer-raft-guest.sh
           c++ -O2 -std=c++17 native-wasi-sidecar.cpp -pthread -lssl -lcrypto -o wasi-dist/raftdb-wasi-sidecar
@@ -168,11 +181,13 @@ jobs:
           clang++ -O2 -std=c++17 vault-envelope-test.cpp -pthread -lcrypto -lcurl -o "$RUNNER_TEMP/vault-envelope-test"
           RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar --vault-fixture "$RUNNER_TEMP/vault-envelope-test"
       - name: Verify dynamic authenticated Wasmer membership
+        if: needs.changes.outputs.ontology_xone != 'true'
         run: |
           chmod +x wasmer-dynamic-guest.sh
           c++ -O2 -std=c++17 -DRAFTDB_DYNAMIC_MEMBERSHIP native-wasi-sidecar.cpp -pthread -lssl -lcrypto -o wasi-dist/raftdb-wasi-dynamic-sidecar
           RAFTDB_WASI_GUEST="$PWD/wasmer-dynamic-guest.sh" python3 native-membership-tests.py wasi-dist/raftdb-wasi-dynamic-sidecar
       - name: Verify experimental identity proof and staging in actual Wasmer guests
+        if: needs.changes.outputs.ontology_xone != 'true'
         run: |
           "$WASI_SDK_PATH/bin/clang++" --target=wasm32-wasip1 -O2 -std=c++17 \
             -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false -DRAFTDB_LINKED_HOST -DRAFTDB_WASI_PIPE \
