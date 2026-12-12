@@ -112,8 +112,8 @@ static std::map<std::string, Definition> impact_definitions(Db& db, const J& bod
     if (rule || property_match(task, "inputs", node) || property_match(task, "outputs", node)) matches.push_back(node);
    }
    if (matches.empty()) continue;
-   if (paths.size() >= limit) { issues.insert("path-limit"); continue; }
    for (const auto& match : matches) {
+    if (paths.size() >= limit) { issues.insert("path-limit"); break; }
     auto path = reachable.at(match.key());
     auto nodes = dependencies::path_json(path);
     nodes.push_back(J::array({"definition", visible.at("version"), visible.at("definition")}));
