@@ -207,6 +207,9 @@ WORKFLOW_EXECUTION_FOCUS_SETUP = WORKFLOW_EXECUTION_FOCUS_FILES | {
     ".github/scripts/workflow_engine_ci_paths.py",
     ".github/workflows/workflow-engine.yml",
 }
+WORKFLOW_EXECUTION_FOCUS_CODE_SETUP = WORKFLOW_EXECUTION_FOCUS_FILES | {
+    ".github/scripts/workflow_engine_ci_paths.py",
+}
 WORKFLOW_EXECUTION_FOCUS_TARGET = {
     "native": True, "browser": False, "wasi": False, "ode": False,
     "migration_preview": False, "workflow_execution_focus": True,
@@ -249,6 +252,8 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
     if len(normalized) != len(paths):
         return ALL.copy()
     if event == "pull_request" and normalized == WORKFLOW_EXECUTION_FOCUS_SETUP:
+        return WORKFLOW_EXECUTION_FOCUS_TARGET.copy()
+    if event == "pull_request" and normalized == WORKFLOW_EXECUTION_FOCUS_CODE_SETUP:
         return WORKFLOW_EXECUTION_FOCUS_TARGET.copy()
     if event == "pull_request" and normalized == FEEL_DECIMAL_ACCEPTANCE_FILES:
         return {"native": True, "browser": False, "wasi": False, "ode": False,
@@ -369,8 +374,16 @@ def self_test() -> None:
     or_bundle = OR_ONLY_ACCEPTANCE_FILES
     target_node_bundle = TARGET_NODE_ACCEPTANCE_FILES
     workflow_execution_focus_bundle = WORKFLOW_EXECUTION_FOCUS_SETUP
+    workflow_execution_code_bundle = WORKFLOW_EXECUTION_FOCUS_CODE_SETUP
     cases = [
         (sorted(workflow_execution_focus_bundle), "pull_request", WORKFLOW_EXECUTION_FOCUS_TARGET),
+        (sorted(workflow_execution_code_bundle), "pull_request", WORKFLOW_EXECUTION_FOCUS_TARGET),
+        (sorted(workflow_execution_code_bundle), "push", ALL),
+        (sorted(workflow_execution_code_bundle), "workflow_run", ALL),
+        (sorted(workflow_execution_code_bundle), "workflow_dispatch", ALL),
+        (sorted(workflow_execution_code_bundle - {"workflow/bpmn_execution_tests.cpp"}), "pull_request", ALL),
+        (sorted(workflow_execution_code_bundle | {"workflow/unrelated.cpp"}), "pull_request", ALL),
+        (sorted(workflow_execution_code_bundle) + ["workflow/bpmn_execution_tests.cpp"], "pull_request", ALL),
         (sorted(workflow_execution_focus_bundle), "push", ALL),
         (sorted(workflow_execution_focus_bundle), "workflow_run", ALL),
         (sorted(workflow_execution_focus_bundle), "workflow_dispatch", ALL),
