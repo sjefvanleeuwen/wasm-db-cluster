@@ -785,13 +785,13 @@ BpmnInspection BpmnBundle::inspect() const {
       predecessors[catcher].push_back(thrower);
      }
     }
-    auto reachable=[&](xmlNode* start_node,const Connections& connections) {
+    auto reachable=[&](xmlNode* start_node,const Connections& connections,xmlNode* blocked) {
      std::set<xmlNode*> visited;
      std::vector<xmlNode*> pending{start_node};
      while (!pending.empty()) {
       auto* current=pending.back();
       pending.pop_back();
-      if (!current || !visited.insert(current).second) continue;
+      if (!current || current==blocked || !visited.insert(current).second) continue;
       const auto next=connections.find(current);
       if (next!=connections.end()) pending.insert(pending.end(),next->second.begin(),next->second.end());
      }
@@ -799,7 +799,7 @@ BpmnInspection BpmnBundle::inspect() const {
     };
     auto upstream_message_visibility=[&](xmlNode* start_node) {
      std::set<xmlNode*> visible;
-     const auto after=reachable(start_node,successors);
+     const auto after=reachable(start_node,successors,start_node);
      std::set<xmlNode*> visited;
      std::vector<xmlNode*> pending{start_node};
      while (!pending.empty()) {
@@ -849,7 +849,7 @@ BpmnInspection BpmnBundle::inspect() const {
      std::vector<std::set<xmlNode*>> branches;
      const auto outgoing=successors.find(gateway);
      if (outgoing==successors.end()) return std::set<xmlNode*>{};
-     for (auto* first:outgoing->second) branches.push_back(reachable(first,successors));
+     for (auto* first:outgoing->second) branches.push_back(reachable(first,successors,gateway));
      std::map<xmlNode*,std::size_t> arrivals;
      for (const auto& branch:branches) for (auto* item:branch) ++arrivals[item];
      std::set<xmlNode*> activities;
@@ -894,7 +894,7 @@ BpmnInspection BpmnBundle::inspect() const {
       });
       if (has_condition) {
        std::set<xmlNode*> visible=choreography_inherited_visibility[node], affected;
-       const auto after=reachable(gateway,successors);
+       const auto after=reachable(gateway,successors,gateway);
        std::set<xmlNode*> visited;
        std::vector<xmlNode*> pending{gateway};
        while (!pending.empty()) {
