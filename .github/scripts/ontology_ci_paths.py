@@ -294,6 +294,11 @@ WORKFLOW_DRAFT_VALIDATION_SETUP_FILES = WORKFLOW_DRAFT_VALIDATION_FILES | {
     ".github/workflows/core.yml",
     ".github/workflows/pages.yml",
 }
+WORKFLOW_DRAFT_VALIDATION_TEST_SETUP_FILES = {
+    "workflow/publication_tests.py",
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+}
 SYNTRIQ_PUBLISH_BRIDGE = "syntriq-publish-bridge"
 SYNTRIQ_PUBLISH_BRIDGE_SETUP_FILES = {
     "workflow/editor/syntriq-adapter.mjs",
@@ -341,6 +346,8 @@ def route(paths: list[str], event: str) -> str:
         return PATTERN
     if normalized == RULE_VERSION_SETUP:
         return RULE_VERSION
+    if normalized == WORKFLOW_DRAFT_VALIDATION_TEST_SETUP_FILES:
+        return WORKFLOW_DRAFT_VALIDATION
     if normalized == WORKFLOW_DRAFT_VALIDATION_SETUP_FILES:
         return WORKFLOW_DRAFT_VALIDATION
     if normalized == SYNTRIQ_PUBLISH_BRIDGE_SETUP_FILES:
@@ -425,6 +432,9 @@ def self_test() -> None:
         (sorted(RULE_VERSION_SETUP - {"ontology_reasoning_tests.py"}), "pull_request", FULL),
         (sorted(RULE_VERSION_SETUP | {"unknown-rule-file"}), "pull_request", FULL),
         (sorted(RULE_VERSION_SETUP) + ["ROADMAP.md"], "pull_request", FULL),
+        (sorted(WORKFLOW_DRAFT_VALIDATION_TEST_SETUP_FILES), "pull_request", WORKFLOW_DRAFT_VALIDATION),
+        (sorted(WORKFLOW_DRAFT_VALIDATION_TEST_SETUP_FILES), "push", FULL),
+        (sorted(WORKFLOW_DRAFT_VALIDATION_TEST_SETUP_FILES | {"workflow/unrelated.cpp"}), "pull_request", FULL),
         (sorted(WORKFLOW_DRAFT_VALIDATION_SETUP_FILES), "pull_request", WORKFLOW_DRAFT_VALIDATION),
         (sorted(WORKFLOW_DRAFT_VALIDATION_SETUP_FILES), "push", FULL),
         (sorted(WORKFLOW_DRAFT_VALIDATION_SETUP_FILES - {"workflow/publication_tests.py"}), "pull_request", FULL),

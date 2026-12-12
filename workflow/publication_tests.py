@@ -837,11 +837,23 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     reader_validation = request({'op': 'workflowDraftValidate', **staged}, draft_reader)
     assert_ready_or_inspector_unavailable(reader_validation)
     request({'op': 'workflowDraftValidate', **staged}, colleague, 403)
-    submit('secPolicy', actor='root', key='draft-validation-mask-graph', value={
-        'effect': 'deny', 'action': 'read', 'subject': 'draft-reader',
-        'table': 'WorkflowDefinition', 'columns': ['graph']})
-    request({'op': 'workflowDraftValidate', **staged}, draft_reader, 404)
-    submit('secPolicy', actor='root', key='draft-validation-mask-graph', value=None)
+    # A caller with permission can validate both the current package and a pinned
+    # historical package revision. Column filtering must fail closed for every
+    # definition field disclosed or inspected by draft validation.
+    historical_revision = validation['revision']
+    historical_validation = request({'op': 'workflowDraftValidate', **staged,
+                                      'revision': historical_revision}, draft_reader)
+    assert_ready_or_inspector_unavailable(historical_validation)
+    assert historical_validation['freshness'] == 'historical', historical_validation
+    for field in ('definition', 'graph', 'bundle', 'bindings'):
+        policy_key = f'draft-validation-mask-{field}'
+        submit('secPolicy', actor='root', key=policy_key, value={
+            'effect': 'deny', 'action': 'read', 'subject': 'draft-reader',
+            'table': 'WorkflowDefinition', 'columns': [field]})
+        request({'op': 'workflowDraftValidate', **staged}, draft_reader, 404)
+        request({'op': 'workflowDraftValidate', **staged,
+                 'revision': historical_revision}, draft_reader, 404)
+        submit('secPolicy', actor='root', key=policy_key, value=None)
     request({'op': 'workflowDraftValidate', **staged}, outside, 403)
     submit('secPolicy', actor='root', key='draft-validation-hidden', value={
         'effect': 'deny', 'action': 'read', 'subject': 'alice',
