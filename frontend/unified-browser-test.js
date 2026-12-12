@@ -1948,7 +1948,8 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
      document:closedDeniedDocument
     }));
    const closedInvalidFocusDocument=closedAssertionExport
-    .split('"closed-good"').join('"closed-legacy"');
+    .split('"closed-good"').join('"closed-legacy"')
+    .split('"closed-approved-edge"').join('"closed-invalid-focus-edge"');
    const closedAllowedOnInvalidFocus=importClosedAssertions(closedInvalidFocusDocument,
     'browser-closed-import-on-invalid-focus',closedAllowedImport.revision,409);
    if(closedAllowedOnInvalidFocus.outcome!=='rejected: ontology graph constraint'||
