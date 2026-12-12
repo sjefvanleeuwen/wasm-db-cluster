@@ -955,6 +955,9 @@ test('retain timer branch participants across a choreography gateway chain', asy
   await page.getByText('Connect elements', { exact: true }).click();
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'intermediateCatchEvent_2');
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'intermediateCatchEvent_3');
+  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'choreographyTask_2');
+  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'choreographyTask_3');
+  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'intermediateCatchEvent_1');
 
   const { BpmnModdle } = await import('bpmn-moddle');
   const moddle = new BpmnModdle();
@@ -995,9 +998,6 @@ test('retain timer branch participants across a choreography gateway chain', asy
 
   await connect(page, 'sequenceFlow', 'subChoreography_1', 'eventBasedGateway_1');
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'exclusiveGateway_1');
-  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'choreographyTask_2');
-  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'choreographyTask_3');
-  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'intermediateCatchEvent_1');
 
   const wiredModel = await readModel();
   assert.deepEqual(wiredModel.flowElements.filter(node => node.$type === 'bpmn:SequenceFlow')
@@ -1125,6 +1125,7 @@ test('preserve choreography participation across parallel forks, joins and gatew
   await flow('parallelGateway_1', 'choreographyTask_2');
   await flow('parallelGateway_1', 'exclusiveGateway_2');
   await flow('exclusiveGateway_2', 'choreographyTask_3');
+  await flow('exclusiveGateway_2', 'choreographyTask_4');
   await reject();
   await participants(3, { initiator: 'bottom' });
   await flow('exclusiveGateway_2', 'choreographyTask_3');
@@ -1200,6 +1201,7 @@ test('exchange choreography inclusive gateways with common initiators and condit
   await page.locator('[name="choreography-initiator"]').selectOption('bottom');
   await apply();
   await page.getByRole('status').filter({ hasText: 'initiator after an inclusive gateway must participate in every preceding' }).waitFor();
+  await flow('choreographyTask_2', 'exclusiveGateway_1');
 
   const independent = await page.context().newPage();
   await independent.goto(`${origin}/independent-choreography`);
@@ -2214,6 +2216,8 @@ test('author a collaboration, enforce flow constraints and exchange it with an i
   await page.locator('[data-bpmn-id="task_1"] .shape').click();
   await page.getByRole('button', { name: 'Delete element' }).click();
   assert.equal(await page.locator('[data-bpmn-id="task_1"],[data-bpmn-id="sequenceFlow_3"]').count(), 0);
+  await page.locator('[data-bpmn-id="parallelGateway_1"] .shape').click();
+  await page.getByRole('button', { name: 'Delete element' }).click();
 
   const xml = await download(page);
   const independent = await page.context().newPage();
@@ -2307,6 +2311,10 @@ test('exchange nested subprocess diagrams, call targets and text associations', 
   await page.locator('[name="association-direction"]').selectOption('Both');
   await page.getByRole('button', { name: 'Apply changes' }).click();
   assert.equal(await page.locator('.association.two-way').count(), 1);
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'subProcess_2', 'exclusiveGateway_1');
+  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'callActivity_1');
+  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'subProcess_1');
   await page.locator('#diagram').selectOption({ label: 'Collapsed subprocess' });
   await addElement(page, 'startEvent', 'subProcess_2');
   await addElement(page, 'task', 'subProcess_2');
@@ -2828,6 +2836,8 @@ test('validate process event gateway catch-definition combinations per BPMN 2.0.
   await page.getByText('Connect elements', { exact: true }).click();
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'intermediateCatchEvent_1');
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'intermediateCatchEvent_2');
+  await connect(page, 'sequenceFlow', 'intermediateCatchEvent_1', 'exclusiveGateway_1');
+  await connect(page, 'sequenceFlow', 'intermediateCatchEvent_2', 'exclusiveGateway_1');
   const base = await stripGatewayFlows(await download(page));
   const validMultiple = await addDefinition(base, 'intermediateCatchEvent_1', 'SignalEventDefinition');
   await openXml(validMultiple, 'valid-multiple-catch.bpmn');
@@ -2877,6 +2887,8 @@ test('resolve imported event gateway catch definitions from the loaded BPMN bund
   await page.getByText('Connect elements', { exact: true }).click();
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'intermediateCatchEvent_1');
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'intermediateCatchEvent_2');
+  await connect(page, 'sequenceFlow', 'intermediateCatchEvent_1', 'exclusiveGateway_1');
+  await connect(page, 'sequenceFlow', 'intermediateCatchEvent_2', 'exclusiveGateway_1');
   const source = await page.evaluate(sourceXml => {
     const modelNs = 'http://www.omg.org/spec/BPMN/20100524/MODEL';
     const diNs = 'http://www.omg.org/spec/BPMN/20100524/DI';
@@ -3161,6 +3173,8 @@ test('exchange analytic flow conditions, loop markers and event-based gateway se
   assert.equal(await page.locator('.loop-marker.sequential').count(), 1);
   assert.equal(await page.locator('.flow-marker.default').count(), 1);
   assert.equal(await page.locator('[data-bpmn-id="inclusiveGateway_1"] .symbol').count(), 1);
+  await connect(page, 'sequenceFlow', 'inclusiveGateway_1', 'exclusiveGateway_1');
+  await connect(page, 'sequenceFlow', 'inclusiveGateway_1', 'sendTask_1');
 
   const xml = await download(page);
   const independent = await page.context().newPage();
@@ -3379,6 +3393,9 @@ test('edit and exchange the MIWG A.3.0 boundary exception-flow reference', async
   await page.getByRole('button', { name: 'Apply changes' }).click();
   await addElement(page, 'parallelGateway', 'WFP-6-');
   assert.equal(await page.locator('[data-bpmn-id="parallelGateway_1"] .symbol').count(), 1);
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', '_65f5459f-44ae-436d-a089-a91d6d78075b', 'parallelGateway_1');
+  await connect(page, 'sequenceFlow', '_2d2d0d29-896f-49f9-8109-77a7304309c5', 'parallelGateway_1');
   const xml = await download(page);
   const independent = await page.context().newPage();
   await independent.goto(`${origin}/independent`);
@@ -3902,6 +3919,8 @@ test('exchange additional process tasks, complex branching and specialized subpr
   await connect(page, 'sequenceFlow', 'manualTask_1', 'subProcess_1');
   await page.getByRole('status').filter({ hasText: 'cannot have incoming or outgoing sequence flows' }).waitFor();
   await connect(page, 'sequenceFlow', 'startEvent_1', 'userTask_1');
+  await connect(page, 'sequenceFlow', 'manualTask_1', 'complexGateway_1');
+  await connect(page, 'sequenceFlow', 'adHocSubProcess_1', 'complexGateway_1');
   await connect(page, 'sequenceFlow', 'complexGateway_1', 'transaction_1');
   await page.locator('[name="sequence-kind"]').selectOption('conditional');
   await page.locator('[name="condition"]').fill('$hasCapacity = true()');
@@ -4192,13 +4211,8 @@ test('enforce event gateway roles through gateway-only chains and exchange with 
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'intermediateCatchEvent_2');
   const { BpmnModdle } = await import('bpmn-moddle');
   const moddle = new BpmnModdle();
-  const participant = async name => {
-    const { rootElement } = await moddle.fromXML(await download(page));
-    const choreography = rootElement.rootElements.find(node => node.$type === 'bpmn:Choreography');
-    return choreography.participants.find(node => node.name === name);
-  };
-  const seller = await participant('Seller');
-  const buyer = await participant('Buyer');
+  const seller = { id: 'participant_1' };
+  const buyer = { id: 'participant_2' };
   await setTask('choreographyTask_3', seller.id, '@new', { bottom: 'Auditor' });
   const auditor = await participant('Auditor');
   await setTask('choreographyTask_4', seller.id, '@new', { bottom: 'Inspector' });
