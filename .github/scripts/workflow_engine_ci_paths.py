@@ -333,6 +333,20 @@ WORKFLOW_EXECUTION_FOCUS_TARGET = {
     "native": True, "browser": False, "wasi": False, "ode": False,
     "migration_preview": False, "workflow_execution_focus": True,
 }
+CALL_ACTIVITY_STANDARD_LOOP_ACCEPTANCE_FILES = {
+    "workflow/bpmn_execution.cpp",
+    "workflow/bpmn_execution_tests.cpp",
+    "workflow/fixtures/execution/call-activity-standard-loop.bpmn",
+    "workflow/BPMN-CONFORMANCE.md",
+    "ROADMAP.md",
+}
+CALL_ACTIVITY_STANDARD_LOOP_ACCEPTANCE_SETUP = CALL_ACTIVITY_STANDARD_LOOP_ACCEPTANCE_FILES | {
+    ".github/scripts/workflow_engine_ci_paths.py",
+}
+CALL_ACTIVITY_STANDARD_LOOP_ACCEPTANCE = {
+    "native": True, "browser": False, "wasi": False, "ode": False,
+    "migration_preview": False, "workflow_execution_focus": True,
+}
 CHOREOGRAPHY_EVENT_TARGET_ACCEPTANCE_FILES = {
     "workflow/bpmn_execution_tests.cpp",
     "workflow/editor/MODELING-COVERAGE.md",
@@ -484,6 +498,8 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
         return WORKFLOW_EXECUTION_FOCUS_TARGET.copy()
     if event == "pull_request" and normalized == WORKFLOW_EXECUTION_FOCUS_CODE_SETUP:
         return WORKFLOW_EXECUTION_FOCUS_TARGET.copy()
+    if event == "pull_request" and normalized == CALL_ACTIVITY_STANDARD_LOOP_ACCEPTANCE_SETUP:
+        return CALL_ACTIVITY_STANDARD_LOOP_ACCEPTANCE.copy()
     if event == "pull_request" and normalized == CANDIDATE_DMN_ACCEPTANCE_FILES:
         return {"native": True, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": False, "workflow_impact": False, "workflow_candidate_dmn": True}
@@ -653,8 +669,12 @@ def self_test() -> None:
     target_node_bundle = TARGET_NODE_ACCEPTANCE_FILES
     workflow_execution_focus_bundle = WORKFLOW_EXECUTION_FOCUS_SETUP
     workflow_execution_code_bundle = WORKFLOW_EXECUTION_FOCUS_CODE_SETUP
+    call_activity_standard_loop_bundle = CALL_ACTIVITY_STANDARD_LOOP_ACCEPTANCE_SETUP
     choreography_event_target_bundle = CHOREOGRAPHY_EVENT_TARGET_ACCEPTANCE_SETUP
     cases = [
+        (sorted(call_activity_standard_loop_bundle), "pull_request", CALL_ACTIVITY_STANDARD_LOOP_ACCEPTANCE),
+        (sorted(call_activity_standard_loop_bundle - {"workflow/bpmn_execution_tests.cpp"}), "pull_request", ALL),
+        (sorted(call_activity_standard_loop_bundle | {"workflow/unrelated.cpp"}), "pull_request", ALL),
         (sorted(choreography_event_target_bundle), "pull_request", CHOREOGRAPHY_EVENT_TARGET_ACCEPTANCE),
         (sorted(choreography_event_target_bundle), "push", ALL),
         (sorted(choreography_event_target_bundle) + ["workflow/editor/choreography.js"], "pull_request", ALL),

@@ -635,9 +635,13 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
  if (!attr(element,"operationRef").empty())
   reject(element,"bound services require an operation runtime");
  if (node.kind == Kind::call) {
+  bool has_loop = false;
   for (auto* child : elements(element))
-   if (!is(child,"incoming") && !is(child,"outgoing"))
-    reject(child,"Call Activity data ports, loops, and extensions require a separate execution profile");
+   if (is(child,"incoming") || is(child,"outgoing")) continue;
+   else if (is(child,"standardLoopCharacteristics") && !has_loop) {
+    has_loop = true;
+    parse_standard_loop(child,node,language);
+   } else reject(child,"Call Activity data ports, Multi-Instance, and extensions require a separate execution profile");
   return;
  }
  if (node.kind == Kind::subprocess) {
