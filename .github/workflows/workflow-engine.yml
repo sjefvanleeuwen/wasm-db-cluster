@@ -54,6 +54,7 @@ jobs:
       ontology_pattern: ${{ steps.route.outputs.ontology_pattern }}
       workflow_feel_decimal: ${{ steps.route.outputs.workflow_feel_decimal }}
       workflow_token_binding: ${{ steps.route.outputs.workflow_token_binding }}
+      workflow_execution_focus: ${{ steps.route.outputs.workflow_execution_focus }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -170,11 +171,14 @@ jobs:
         env:
           WORKFLOW_IMPACT_FOCUS: ${{ needs.changes.outputs.workflow_impact }}
           WORKFLOW_FEEL_DECIMAL_FOCUS: ${{ needs.changes.outputs.workflow_feel_decimal }}
+          WORKFLOW_EXECUTION_FOCUS: ${{ needs.changes.outputs.workflow_execution_focus }}
         run: |
           if [[ "$WORKFLOW_FEEL_DECIMAL_FOCUS" == "true" ]]; then
             ctest --test-dir build/workflow --output-on-failure -R '^workflow_kernel$'
           elif [[ "$WORKFLOW_IMPACT_FOCUS" == "true" ]]; then
             ctest --test-dir build/workflow --output-on-failure -R '^workflow_bpmn_token_journal$'
+          elif [[ "$WORKFLOW_EXECUTION_FOCUS" == "true" ]]; then
+            ctest --test-dir build/workflow --output-on-failure -R '^workflow_bpmn_execution$'
           else
             ctest --test-dir build/workflow --output-on-failure
           fi

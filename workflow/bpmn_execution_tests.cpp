@@ -61,6 +61,27 @@ void routing(const std::filesystem::path& fixture) {
   check(chosen==1,"exclusive decision emits exactly one flow even when both branches match");
   rejects([&] { process.complete(id,{{"reviewScore",score}}); });
  }
+  std::ifstream input(fixture,std::ios::binary);
+  check(input.is_open(),"routing fixture can be read for the ignored default condition");
+  std::string source((std::istreambuf_iterator<char>(input)),std::istreambuf_iterator<char>());
+  const std::string default_flow="<bpmn:sequenceFlow id=\"rejectFlow\" sourceRef=\"decide\" targetRef=\"rejected\"/>";
+  const auto default_position=source.find(default_flow);
+  check(default_position!=std::string::npos,"exclusive default flow is present");
+  const std::string conditional_default=
+    "<bpmn:sequenceFlow id=\"rejectFlow\" sourceRef=\"decide\" targetRef=\"rejected\">"
+    "<bpmn:conditionExpression language=\"urn:ignored\">true()</bpmn:conditionExpression>"
+    "</bpmn:sequenceFlow>";
+  source.replace(default_position,default_flow.size(),conditional_default);
+  const auto program=Program::compile(source,"exclusive-ignored-default-condition");
+  for (const auto score : {91.0,50.0,49.0}) {
+   auto process=Execution(program);
+   const auto started=process.start({{"requestAmount",125.5}});
+   const auto done=process.complete(started.work.at(0).activation,{{"reviewScore",score}});
+   const auto expected=score>=90 ? "automaticFlow" : score>=50 ? "manualFlow" : "rejectFlow";
+   check(done.status==Status::completed && event(done,"flow.take",expected) &&
+         event(done,"flow.take","rejectFlow")== (score<50),
+         "exclusive gateway ignores its default condition across matched and fallback routes");
+  }
 }
 
 void compensation_lifo(const std::filesystem::path& fixture) {
@@ -570,6 +591,27 @@ void inclusive(const std::filesystem::path& fixture) {
                 event(result,"flow.take","finished"),"inclusive join skips inactive paths");
   }
  }
+  std::ifstream input(fixture,std::ios::binary);
+  check(input.is_open(),"inclusive fixture can be read for the ignored default condition");
+  std::string source((std::istreambuf_iterator<char>(input)),std::istreambuf_iterator<char>());
+  const std::string default_flow="<bpmn:sequenceFlow id=\"skip\" sourceRef=\"fork\" targetRef=\"join\"/>";
+  const auto default_position=source.find(default_flow);
+  check(default_position!=std::string::npos,"inclusive default flow is present");
+  const std::string conditional_default=
+    "<bpmn:sequenceFlow id=\"skip\" sourceRef=\"fork\" targetRef=\"join\">"
+    "<bpmn:conditionExpression language=\"urn:ignored\">true()</bpmn:conditionExpression>"
+    "</bpmn:sequenceFlow>";
+  source.replace(default_position,default_flow.size(),conditional_default);
+  const auto program=Program::compile(source,"inclusive-ignored-default-condition");
+  for (const bool legal : {false,true}) {
+   for (const bool finance : {false,true}) {
+    auto process=Execution(program);
+    const auto done=process.start({{"needLegal",legal},{"needFinance",finance}});
+    check(event(done,"flow.take","skip")==!(legal || finance) &&
+          event(done,"flow.take","toLegal")==legal && event(done,"flow.take","toFinance")==finance,
+          "inclusive gateway ignores its default condition for every normal-branch combination");
+   }
+  }
 }
 
 void event_based(const std::filesystem::path& fixture) {

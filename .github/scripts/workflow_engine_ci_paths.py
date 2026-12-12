@@ -198,6 +198,19 @@ WORKFLOW_DRAFT_VALIDATION_TARGET = {
     "native": False, "browser": False, "wasi": False, "ode": False,
     "migration_preview": False, "workflow_impact": False,
 }
+WORKFLOW_EXECUTION_FOCUS_FILES = {
+    "workflow/bpmn_execution.cpp",
+    "workflow/bpmn_execution_tests.cpp",
+    "workflow/editor/MODELING-COVERAGE.md",
+}
+WORKFLOW_EXECUTION_FOCUS_SETUP = WORKFLOW_EXECUTION_FOCUS_FILES | {
+    ".github/scripts/workflow_engine_ci_paths.py",
+    ".github/workflows/workflow-engine.yml",
+}
+WORKFLOW_EXECUTION_FOCUS_TARGET = {
+    "native": True, "browser": False, "wasi": False, "ode": False,
+    "migration_preview": False, "workflow_execution_focus": True,
+}
 def is_editor_file(path: str) -> bool:
     return path.startswith("workflow/editor/") or path in {
         "workflow/browser_smoke.cjs",
@@ -235,6 +248,8 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
     normalized = {path.replace("\\", "/") for path in paths}
     if len(normalized) != len(paths):
         return ALL.copy()
+    if event == "pull_request" and normalized == WORKFLOW_EXECUTION_FOCUS_SETUP:
+        return WORKFLOW_EXECUTION_FOCUS_TARGET.copy()
     if event == "pull_request" and normalized == FEEL_DECIMAL_ACCEPTANCE_FILES:
         return {"native": True, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": False, "workflow_impact": False, "workflow_feel_decimal": True}
@@ -353,7 +368,15 @@ def self_test() -> None:
                       "ontology_pattern": True}
     or_bundle = OR_ONLY_ACCEPTANCE_FILES
     target_node_bundle = TARGET_NODE_ACCEPTANCE_FILES
+    workflow_execution_focus_bundle = WORKFLOW_EXECUTION_FOCUS_SETUP
     cases = [
+        (sorted(workflow_execution_focus_bundle), "pull_request", WORKFLOW_EXECUTION_FOCUS_TARGET),
+        (sorted(workflow_execution_focus_bundle), "push", ALL),
+        (sorted(workflow_execution_focus_bundle), "workflow_run", ALL),
+        (sorted(workflow_execution_focus_bundle), "workflow_dispatch", ALL),
+        (sorted(workflow_execution_focus_bundle - {"workflow/bpmn_execution_tests.cpp"}), "pull_request", ALL),
+        (sorted(workflow_execution_focus_bundle | {"workflow/unrelated.cpp"}), "pull_request", ALL),
+        (sorted(workflow_execution_focus_bundle) + ["workflow/bpmn_execution_tests.cpp"], "pull_request", ALL),
         (sorted(or_bundle), "pull_request", OR_ONLY_ACCEPTANCE_TARGET),
         (sorted(target_node_bundle), "pull_request", TARGET_NODE_ACCEPTANCE_TARGET),
         (sorted(TARGET_NODE_BASE_ACCEPTANCE_FILES), "pull_request", TARGET_NODE_ACCEPTANCE_TARGET),
@@ -635,6 +658,7 @@ def main() -> int:
     selected.setdefault("ontology_pattern", False)
     selected.setdefault("workflow_migration_map", False)
     selected.setdefault("workflow_token_binding", False)
+    selected.setdefault("workflow_execution_focus", False)
     print(f"Changed paths: {paths}", file=sys.stderr)
     print(f"Selected jobs: {selected}", file=sys.stderr)
     output = os.environ.get("GITHUB_OUTPUT")
