@@ -104,14 +104,14 @@ jobs:
         run: |
           mkdir -p core-dist/vendor/sqljs
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
-          clang++ --target=wasm32 -O2 -std=c++17 -nostdlib -fno-builtin \\
-            -Wl,--no-entry -Wl,--export-all -Wl,--allow-undefined -Wl,--strip-all \\
+          clang++ --target=wasm32 -O2 -std=c++17 -nostdlib -fno-builtin \
+            -Wl,--no-entry -Wl,--export-all -Wl,--allow-undefined -Wl,--strip-all \
             raft-node.cpp -o core-dist/raft-node.wasm
-          clang++ --target=wasm32 -O3 -std=c++17 -nostdlib -fno-builtin \\
-            -Wl,--no-entry -Wl,--export-all -Wl,--strip-all \\
+          clang++ --target=wasm32 -O3 -std=c++17 -nostdlib -fno-builtin \
+            -Wl,--no-entry -Wl,--export-all -Wl,--strip-all \
             query-kernel.cpp -o core-dist/query-kernel.wasm
-          clang++ --target=wasm32 -O2 -std=c++17 -nostdlib -fno-builtin \\
-            -Wl,--no-entry -Wl,--export-all -Wl,--allow-undefined -Wl,--strip-all \\
+          clang++ --target=wasm32 -O2 -std=c++17 -nostdlib -fno-builtin \
+            -Wl,--no-entry -Wl,--export-all -Wl,--allow-undefined -Wl,--strip-all \
             state-machine.cpp -o core-dist/state-machine.wasm
           cp node_modules/sql.js/dist/sql-wasm.js node_modules/sql.js/dist/sql-wasm.wasm core-dist/vendor/sqljs/
       - name: Build unified C++ browser engine
