@@ -192,13 +192,15 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
             return receipt["revision"]
 
         submit("secBootstrap", subject="root", tenant="A")
-        root_token = token("root")
         submit("secIdentity", actor="root", subject="alice", value={
             "tenant": "A", "roles": ["writer", "ontology-author", "ontology-reviewer", "ontology-publisher"]})
         for action in ("read", "history", "write"):
             for table in ("WorkflowDefinition", "WorkflowCase"):
                 submit("secPolicy", actor="root", key=f"migration-preview-{table}-{action}", value={
                     "effect": "allow", "action": action, "role": "writer", "table": table, "columns": "*"})
+        submit("secPolicy", actor="root", key="migration-preview-OntologyAssertions-write", value={
+            "effect": "allow", "action": "write", "role": "writer",
+            "table": "OntologyAssertions", "columns": "*"})
         alice = token("alice")
         serial = 0
 
@@ -256,7 +258,7 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
                  "version": "v1", "predicate": "supplier-link", "subject": "order-1",
                  "object": "supplier-1", "assertion": "supplier-of",
                  "source": "urn:migration-preview:order-1", "from": 0,
-                 "ik": "migration-preview-live-relationship"}, bearer=root_token)
+                 "ik": "migration-preview-live-relationship"})
 
         source = (b'<?xml version="1.0"?><bpmn:definitions '
                   b'xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL">'
