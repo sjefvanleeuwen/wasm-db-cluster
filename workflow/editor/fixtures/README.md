@@ -24,6 +24,8 @@
 
 `choreography-inclusive-gateways.bpmn` has a formal condition and a default path through a gateway chain. The native tests check that both branches of a split use the same initiator, and that the initiator after a merge has participated in every preceding branch activity.
 
+`choreography-inclusive-split-roles.bpmn` checks the §11.7.3 split rule with upstream sub-choreographies, gateway-only predecessor/successor paths, a direct task branch with a later exchange, and a call to a reusable choreography task with mapped participants. Native and Chromium regressions reject an initiator outside the common prior sender/receiver roles, a downstream sender missing from one prior activity, and an unresolved call mapping.
+
 `choreography-complex-gateway.bpmn` models a tender with three suppliers and a two-of-three quote threshold. The native regression checks the reference to the outgoing default flow and diagnoses a default that points to an incoming flow or an activity. [BPMN 2.0.2 Figure 11.48](https://www.omg.org/spec/BPMN/2.0.2/PDF#page=390)
 
 `expanded-call.bpmn` has two calls to the same stock choreography and a separate diagram for the called exchange. Chromium expands one call and checks copied participant bands, labels, and waypoints. The second call exercises the single depiction rule of BPMN DI.
@@ -33,5 +35,7 @@
 `choreography-boundary.bpmn` includes message, signal and timed attachments on two consecutive choreography activities. The native regression checks the attachment scope and verifies that the timed activity uses participants from the preceding activity.
 
 `choreography-multiple-start.bpmn` provides date and cycle alternatives in one start and two signal alternatives in another. The native tests resolve the signal references and diagnose a start that would wait for all alternatives.
+
+`choreography-inclusive-split-import/` exercises Inclusive Gateway sender checks through an imported called choreography. The editor acceptance corrects a proposed participant mapping and connects another split branch while preserving imported definitions.
 
 `chor-js/oneTask.bpmn` is copied byte for byte from the chor-js 0.7.1 test resources at revision `0de67c1f5fd53ff1a34b0491dc6b0b4bcd75f111`. It includes a two-message exchange whose return flow is listed first in XML. [Upstream fixture](https://github.com/bptlab/chor-js/blob/0de67c1f5fd53ff1a34b0491dc6b0b4bcd75f111/test/resources/oneTask.bpmn) · [MIT license](chor-js/LICENSE)
