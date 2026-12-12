@@ -1874,7 +1874,7 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
      value:{tenant:'A',[closedFields['closed-approved']]:'ok'}},
     {op:'set',table:closedClass.relation,key:'closed-good',from:0,to:30,
      value:{tenant:'A',[closedFields['closed-approved']]:'ok'}},
-    {op:'set',table:closedPlan.classes['closed-supplier'].relation,key:'closed-supplier',from:0,to:null,
+    {op:'set',table:closedPlan.classes['closed-supplier'].relation,key:'closed-supplier',from:0,
      value:{tenant:'A'}}
    ]});
    const closedReport=(revision,at)=>client(c,{op:'ontologyValidateSnapshot',...closedScope,revision,at,facts:'asserted'});
