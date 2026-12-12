@@ -7,12 +7,18 @@
     <bpmn:sequenceFlow id="startReview" sourceRef="start" targetRef="reviewSub" />
     <bpmn:subProcess id="reviewSub">
       <bpmn:startEvent id="reviewStart" />
-      <bpmn:sequenceFlow id="beginRisk" sourceRef="reviewStart" targetRef="risky" />
-      <bpmn:userTask id="risky" name="Validate order" />
-      <bpmn:sequenceFlow id="riskFails" sourceRef="risky" targetRef="reject" />
-      <bpmn:endEvent id="reject">
-        <bpmn:errorEventDefinition errorRef="OrderError" />
-      </bpmn:endEvent>
+      <bpmn:sequenceFlow id="beginValidation" sourceRef="reviewStart" targetRef="validationSub" />
+      <bpmn:subProcess id="validationSub">
+        <bpmn:startEvent id="validationStart" />
+        <bpmn:sequenceFlow id="beginRisk" sourceRef="validationStart" targetRef="risky" />
+        <bpmn:userTask id="risky" name="Validate order" />
+        <bpmn:sequenceFlow id="riskFails" sourceRef="risky" targetRef="reject" />
+        <bpmn:endEvent id="reject">
+          <bpmn:errorEventDefinition errorRef="OrderError" />
+        </bpmn:endEvent>
+      </bpmn:subProcess>
+      <bpmn:sequenceFlow id="validationDone" sourceRef="validationSub" targetRef="reviewDone" />
+      <bpmn:endEvent id="reviewDone" />
     </bpmn:subProcess>
     <bpmn:boundaryEvent id="recoverOrder" attachedToRef="reviewSub">
       <bpmn:errorEventDefinition errorRef="OrderError" />
