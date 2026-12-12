@@ -693,6 +693,74 @@ test('edit externally referenced multiple timer choreography start definitions',
   assert.equal(await page.getByLabel('Timer event definition 2 reference').inputValue(), 'AbsoluteDateDefinition');
 });
 
+test('edit imported multiple choreography start definitions in reference-local namespace scope', async t => {
+  const page = await openEditor(t);
+  await page.locator('#new-type').selectOption('choreography');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await addElement(page, 'choreographyMultipleStart');
+  const { BpmnModdle } = await import('bpmn-moddle');
+  const moddle = new BpmnModdle();
+  const { rootElement } = await moddle.fromXML(await download(page));
+  const choreography = rootElement.rootElements.find(node => node.$type === 'bpmn:Choreography');
+  const start = choreography.flowElements.find(node => node.$type === 'bpmn:StartEvent');
+  const external = moddle.create('bpmn:Definitions', { id: 'ExternalDefinitions', targetNamespace: 'urn:raftdb:external' });
+  const signals = ['A', 'B', 'C'].map(suffix =>
+    moddle.create('bpmn:Signal', { id: `ExternalSignal${suffix}`, name: `External signal ${suffix}` }));
+  const definitions = signals.map((signal, index) =>
+    moddle.create('bpmn:SignalEventDefinition', { id: `ExternalSignalDefinition${String.fromCharCode(65 + index)}`, signalRef: signal }));
+  const wrongKind = moddle.create('bpmn:TimerEventDefinition', { id: 'WrongTimerDefinition' });
+  external.rootElements = [...signals, ...definitions, wrongKind];
+  const { xml: externalXml, warnings: externalWarnings } = await moddle.toXML(external, { format: true });
+  assert.deepEqual(externalWarnings, []);
+  rootElement.imports = [moddle.create('bpmn:Import', {
+    namespace: 'urn:raftdb:external', location: 'foreign.bpmn', importType: 'http://www.omg.org/spec/BPMN/20100524/MODEL'
+  })];
+  start.eventDefinitions = [];
+  start.eventDefinitionRef = definitions.slice(0, 2);
+  const { xml: rawRootXml } = await moddle.toXML(rootElement, { format: true });
+  let rootXml = rawRootXml;
+  for (const id of ['ExternalSignalDefinitionA', 'ExternalSignalDefinitionB']) {
+    const plain = `<bpmn:eventDefinitionRef>${id}</bpmn:eventDefinitionRef>`;
+    assert.ok(rootXml.includes(plain), `serialized reference for ${id}`);
+    rootXml = rootXml.replace(plain,
+      `<bpmn:eventDefinitionRef xmlns:defs="urn:raftdb:external">defs:${id}</bpmn:eventDefinitionRef>`);
+  }
+  const fixture = await fs.mkdtemp(path.join(require('node:os').tmpdir(), 'raftdb-multiple-start-import-'));
+  t.after(() => fs.rm(fixture, { recursive: true, force: true }));
+  await fs.writeFile(path.join(fixture, 'root.bpmn'), rootXml);
+  await fs.writeFile(path.join(fixture, 'foreign.bpmn'), externalXml);
+  await page.locator('#open-folder').setInputFiles(fixture);
+  const documents = page.locator('#document');
+  await documents.selectOption({ label: 'root.bpmn' });
+  const shape = page.locator('[data-bpmn-id="startEvent_1"] .shape');
+  await shape.click();
+  assert.equal(await page.getByLabel('Signal event definition 1 reference').inputValue(), 'defs:ExternalSignalDefinitionA');
+  assert.equal(await page.getByLabel('Signal event definition 2 reference').inputValue(), 'defs:ExternalSignalDefinitionB');
+  await page.getByLabel('Signal event definition 2 reference').fill('defs:WrongTimerDefinition');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('status').filter({ hasText: 'Enter a signal event definition ID or QName from the bundle.' }).waitFor();
+  await page.getByLabel('Signal event definition 2 reference').fill('defs:ExternalSignalDefinitionC');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  const savedRoot = await download(page);
+  const refs = await page.evaluate(xml => {
+    const parsed = new DOMParser().parseFromString(xml, 'application/xml');
+    return [...parsed.getElementsByTagNameNS('http://www.omg.org/spec/BPMN/20100524/MODEL', 'eventDefinitionRef')]
+      .map(node => [node.textContent.trim(), node.lookupNamespaceURI('defs')]);
+  }, savedRoot);
+  assert.deepEqual(refs, [['defs:ExternalSignalDefinitionA', 'urn:raftdb:external'],
+    ['defs:ExternalSignalDefinitionC', 'urn:raftdb:external']]);
+  await documents.selectOption({ label: 'foreign.bpmn' });
+  const unchangedForeign = await moddle.fromXML(await download(page));
+  const unchangedDefinitions = unchangedForeign.rootElement.rootElements
+    .filter(node => node.$type === 'bpmn:SignalEventDefinition')
+    .map(node => [node.id, node.signalRef.id]);
+  assert.deepEqual(unchangedDefinitions, [['ExternalSignalDefinitionA', 'ExternalSignalA'],
+    ['ExternalSignalDefinitionB', 'ExternalSignalB'], ['ExternalSignalDefinitionC', 'ExternalSignalC']]);
+  await documents.selectOption({ label: 'root.bpmn' });
+  await page.locator('[data-bpmn-id="startEvent_1"] .shape').click();
+  assert.equal(await page.getByLabel('Signal event definition 2 reference').inputValue(), 'defs:ExternalSignalDefinitionC');
+});
+
 test('model choreography event-based gateway branches with shared roles', async t => {
   const page = await openEditor(t);
   await page.locator('#new-type').selectOption('choreography');

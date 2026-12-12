@@ -699,7 +699,7 @@
       control('gateway-instantiation').hidden = !eventGateway;
       field('event-gateway-type').value = documentModel.attribute(entry.model, 'eventGatewayType') || 'Exclusive';
       field('gateway-instantiation').checked = ['true', '1'].includes(documentModel.attribute(entry.model, 'instantiate'));
-      const eventProperties = events.editorProperties(current, entry.model);
+      const eventProperties = events.editorProperties(current, entry.model, documents);
       control('trigger-timer-kind').hidden = eventProperties.trigger !== 'timer';
       control('trigger-link').hidden = eventProperties.trigger !== 'link';
       control('trigger-reference').hidden = !['message', 'signal', 'error', 'escalation'].includes(eventProperties.trigger);
@@ -1641,7 +1641,7 @@
       const conversation = authoring.isConversation(entry.model) && !callConversation;
       const sequence = entry.model.localName === 'sequenceFlow';
       const eventGateway = entry.model.localName === 'eventBasedGateway';
-      const eventProperties = events.editorProperties(current, entry.model);
+      const eventProperties = events.editorProperties(current, entry.model, documents);
       const eventChanges = { expressionType: field('trigger-timer-kind').value, expression: field('trigger-expression').value,
         ref: field('trigger-reference').value.trim(), linkName: field('trigger-link').value };
       const object = documentModel.resolve(current, entry.model, documentModel.attribute(entry.model, 'dataObjectRef'));

@@ -46,11 +46,11 @@ const BpmnEditorEvents = (() => {
     return node?.namespaceURI === MODEL && semanticTypes.has(node.localName);
   }
 
-  function descriptor(document, model) {
+  function descriptor(document, model, documents = new Map()) {
     if (!isEvent(model)) return null;
     const inline = Array.from(model.children).filter(node => node.namespaceURI === MODEL && node.localName.endsWith('EventDefinition'));
     const refs = children(model, MODEL, 'eventDefinitionRef');
-    const definitions = [...inline, ...refs.map(ref => resolve(document, ref, ref.textContent))];
+    const definitions = [...inline, ...refs.map(ref => BpmnEditorDocument.resolveImported(document, documents, ref, ref.textContent))];
     const count = definitions.length;
     const multiple = count > 1 && model.localName === 'startEvent' && model.parentElement.namespaceURI === MODEL &&
       ['choreography', 'subChoreography'].includes(model.parentElement.localName) &&
@@ -97,8 +97,8 @@ const BpmnEditorEvents = (() => {
     if (trigger === 'link') definition.setAttribute('name', 'Link');
   }
 
-  function editorProperties(document, model) {
-    const event = descriptor(document, model);
+  function editorProperties(document, model, documents = new Map()) {
+    const event = descriptor(document, model, documents);
     if (event?.multiple) {
       const type = triggerFor(event.definition);
       const references = children(model, MODEL, 'eventDefinitionRef');
@@ -155,7 +155,8 @@ const BpmnEditorEvents = (() => {
     if (values.reference) {
       const expected = `${values.type}EventDefinition`;
       for (const row of values.rows) {
-        const definition = BpmnEditorDocument.resolveImported(document, documents, model, row.value.trim());
+        const reference = children(model, MODEL, 'eventDefinitionRef')[row.source];
+        const definition = BpmnEditorDocument.resolveImported(document, documents, reference ?? model, row.value.trim());
         if (!definition || definition.localName !== expected)
           throw new Error(`Enter a ${values.type} event definition ID or QName from the bundle.`);
       }
