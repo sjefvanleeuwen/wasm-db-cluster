@@ -1025,8 +1025,6 @@ static Model compile(const Dataset& data){
      }
      shape["orClasses"]=std::move(alternatives);
     }
-    require(!(disjunction&&exclusive_disjunction),
-            "SHACL relationship sh:or cannot be combined with sh:xone");
     require(!(conjunction&&(disjunction||exclusive_disjunction)),
             "SHACL relationship sh:and cannot be combined with sh:or or sh:xone");
     require(!(negated_shape&&(disjunction||exclusive_disjunction||conjunction)),
