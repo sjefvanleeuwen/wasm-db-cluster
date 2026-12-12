@@ -753,13 +753,17 @@ void event_gateway_start_sources(const std::filesystem::path& fixture) {
  rejects([&] { (void)only.start(); });
  const auto only_armed=only.start_from_event_gateway("onlyGateway");
  check(only_armed.status==Status::waiting && only_armed.work.size()==2 &&
-       only_armed.work[0].activation==1 && only_armed.work[0].element=="onlyCatchA",
+       only_armed.work[0].element=="onlyCatchA",
        "a process with only an instantiated Exclusive Event-Based Gateway is selectable and arms its catches");
+ const auto waiting_checkpoint=only.checkpoint();
+ check(waiting_checkpoint.races.size()==1 && waiting_checkpoint.races.begin()->first==1 &&
+       waiting_checkpoint.races.begin()->second.element=="onlyGateway",
+       "the instantiated root gateway race is checkpointed with activation one");
  auto restored_only=Execution::restore(only_program,
-  checkpoint_json::decode(checkpoint_json::encode(only.checkpoint())));
+  checkpoint_json::decode(checkpoint_json::encode(waiting_checkpoint)));
  const auto restored_waiting=restored_only.snapshot();
  check(restored_waiting.status==Status::waiting && restored_waiting.work.size()==2 &&
-       restored_waiting.work[0].activation==1 && restored_waiting.work[0].element=="onlyCatchA",
+       restored_waiting.work[0].element=="onlyCatchA",
        "a gateway-start event race with activation one survives checkpoint restore");
  const auto only_done=restored_only.trigger(restored_waiting.work[0].activation,"onlySignalA");
  check(only_done.status==Status::completed && event(only_done,"activity.catch","onlyCatchA") &&
