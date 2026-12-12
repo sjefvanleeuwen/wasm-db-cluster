@@ -832,7 +832,7 @@ def verify_target_nodes(request, write, draft, publish):
 
     export_request = {"op": "ontologyAssertions", **scope, "predicate": "approved-by", "entity": target_key,
                       "direction": "outgoing", "at": 15, "revision": target_write["revision"],
-                      "from": 10, "to": 20, "format": "nquads-v1"}
+                      "format": "nquads-v1"}
     document = request(export_request)["document"]
     asserted_term = f"<urn:raftdb:vocab:asserted> \"true\"^^<{XSD}boolean>"
     assert asserted_term in document
@@ -846,7 +846,7 @@ def verify_target_nodes(request, write, draft, publish):
         write("ontologyAssertionImportPart", **import_draft, index=index, hex=chunk)
     imported = write("ontologyAssertionImportApply", 409, **import_draft)
     assert imported["outcome"] == "rejected: ontology graph constraint"
-    assert report(imported["revision"], 13)["conforms"]
+    assert report(imported["revision"], 15)["conforms"]
 
     # An incoming assertion can mention the target as its object without changing
     # the targetNode shape's forward PropertyShape path.
@@ -856,7 +856,7 @@ def verify_target_nodes(request, write, draft, publish):
     target_failure(report(incoming["revision"], 26))
     incoming_document = request({"op": "ontologyAssertions", **scope, "predicate": "approved-by",
                                  "entity": "ordinary", "direction": "outgoing", "at": 26,
-                                 "revision": incoming["revision"], "from": 25, "to": 30,
+                                 "revision": incoming["revision"],
                                  "format": "nquads-v1"})["document"]
     incoming_raw = incoming_document.encode("utf-8")
     incoming_parts = [incoming_raw[offset:offset + 96].hex()
