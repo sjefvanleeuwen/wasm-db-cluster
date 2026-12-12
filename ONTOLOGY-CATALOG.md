@@ -206,6 +206,12 @@ A relationship PropertyShape may also declare one `sh:xone` RDF list using the s
 
 NodeShape-level, datatype-path, nested, duplicate, malformed and cross-graph forms are rejected. This bounded profile does not implement full SHACL logical constraints.
 
+### Bounded SHACL relationship exclusion
+
+A relationship PropertyShape may use one same-graph sh:not operand that is a NodeShape with exactly one named class adopted by the catalog. A linked value fails when it belongs to that class or a subclass, including inherited membership in the asserted or entailed fact scope used by the bitemporal snapshot. Snapshot results identify sh:NotConstraintComponent, the offending relationship value, and the excluded class.
+
+Graph writes apply the exclusion to new edges and to staged class-membership changes for linked entities; a violating batch is rejected atomically for its requested half-open validity interval. This profile rejects datatype paths, NodeShape-level use, nested or extra operand constraints, repeated sh:not values, cross-graph operands, and combinations with sh:or, sh:xone, or sh:and. Without an explicit sh:minCount, an empty relationship passes. sh:minCount remains relationship-only. This is a bounded interoperability profile, not full SHACL support.
+
 ### Bounded SHACL relationship conjunction
 
 A relationship PropertyShape may declare one sh:and RDF list containing 2–8 same-graph NodeShapes. Each operand must contain exactly one distinct named class adopted by the ontology catalog. Every linked value must belong to every listed class, including membership inherited through the adopted subclass hierarchy. Snapshot reports identify sh:AndConstraintComponent, the required class IDs and the number matched.
