@@ -165,6 +165,36 @@ const BpmnEditorChoreography = (() => {
     return { activities, gateways };
   }
 
+  function messageParticipants(document, activity) {
+    const participants = new Set();
+    const collect = node => {
+      for (const childNode of node.children) {
+        if (local(childNode, 'messageFlowRef')) {
+          const flow = resolve(document, childNode, childNode.textContent);
+          if (!local(flow, 'messageFlow')) continue;
+          for (const role of ['sourceRef', 'targetRef']) {
+            const participant = member(document, flow, role);
+            if (local(participant, 'participant')) participants.add(id(participant));
+          }
+        } else collect(childNode);
+      }
+    };
+    collect(activity);
+    return participants;
+  }
+
+  function containsCallChoreography(activity) {
+    const pending = [activity], visited = new Set();
+    while (pending.length) {
+      const current = pending.pop();
+      if (visited.has(current)) continue;
+      visited.add(current);
+      if (local(current, 'callChoreography')) return true;
+      pending.push(...current.children);
+    }
+    return false;
+  }
+
   function verifySynchronizingGateways(document, scope, edit) {
     if (!child(scope, MODEL, 'parallelGateway') && !child(scope, MODEL, 'inclusiveGateway')) return;
     const predecessors = new Map(), successors = new Map();
@@ -194,6 +224,108 @@ const BpmnEditorChoreography = (() => {
           throw new Error(inclusive ? 'Each initiator after an inclusive gateway must participate in every preceding choreography activity.' :
             'Each initiator after a parallel gateway must participate in every preceding choreography activity.');
         }
+      }
+    }
+  }
+
+  function verifyInclusiveGatewayDataVisibility(document) {
+    const scopes = [...document.index.values()].filter(scope =>
+      local(scope, 'choreography') || local(scope, 'subChoreography'));
+    const graphs = new Map();
+    for (const scope of scopes) {
+      const predecessors = new Map(), successors = new Map();
+      for (const [source, target] of sequenceConnections(document, scope)) {
+        if (source?.parentElement !== scope || target?.parentElement !== scope) continue;
+        if (!predecessors.has(target)) predecessors.set(target, []);
+        if (!successors.has(source)) successors.set(source, []);
+        predecessors.get(target).push(source);
+        successors.get(source).push(target);
+      }
+      const linkedEvents = new Set();
+      for (const group of scopedLinks(scope).values()) {
+        if (group.catches.length !== 1) continue;
+        const catcher = group.catches[0].event;
+        linkedEvents.add(catcher);
+        for (const thrower of group.throws) {
+          linkedEvents.add(thrower.event);
+          if (!successors.has(thrower.event)) successors.set(thrower.event, []);
+          if (!predecessors.has(catcher)) predecessors.set(catcher, []);
+          successors.get(thrower.event).push(catcher);
+          predecessors.get(catcher).push(thrower.event);
+        }
+      }
+      graphs.set(scope, { predecessors, successors, linkedEvents });
+    }
+    const contexts = new Map();
+    function reachable(start, connections, blocked = null) {
+      const visited = new Set(), pending = [start];
+      while (pending.length) {
+        const current = pending.pop();
+        if (!current || current === blocked || visited.has(current)) continue;
+        visited.add(current);
+        pending.push(...(connections.get(current) ?? []));
+      }
+      return visited;
+    }
+    function upstreamVisibility(start, graph) {
+      const visible = new Set(), downstream = new Set();
+      for (const next of graph.successors.get(start) ?? [])
+        for (const node of reachable(next, graph.successors, start)) downstream.add(node);
+      const visited = new Set(), pending = [start];
+      let unresolvedCall = false;
+      while (pending.length) {
+        const current = pending.pop();
+        if (!current || visited.has(current)) continue;
+        visited.add(current);
+        for (const source of graph.predecessors.get(current) ?? []) {
+          if (!source || source === start || downstream.has(source)) continue;
+          if (isActivity(source)) {
+            if (containsCallChoreography(source)) unresolvedCall = true;
+            else for (const participant of messageParticipants(document, source)) visible.add(participant);
+          }
+          pending.push(source);
+        }
+      }
+      return { visible, unresolvedCall };
+    }
+    function branchActivities(gateway, graph) {
+      const branches = (graph.successors.get(gateway) ?? []).map(target => reachable(target, graph.successors, gateway));
+      const arrivals = new Map();
+      for (const branch of branches)
+        for (const node of branch) arrivals.set(node, (arrivals.get(node) ?? 0) + 1);
+      const activities = new Set();
+      for (const branch of branches)
+        for (const node of branch)
+          if (arrivals.get(node) === 1 && isActivity(node)) activities.add(node);
+      return activities;
+    }
+
+    for (const scope of scopes) {
+      const graph = graphs.get(scope);
+      const inherited = contexts.get(scope) ?? { visible: new Set(), unresolvedCall: false };
+      for (const nested of children(scope, MODEL, 'subChoreography')) {
+        const prior = upstreamVisibility(nested, graph);
+        contexts.set(nested, {
+          visible: new Set([...inherited.visible, ...prior.visible]),
+          unresolvedCall: inherited.unresolvedCall || prior.unresolvedCall
+        });
+      }
+      for (const gateway of children(scope, MODEL, 'inclusiveGateway')) {
+        const defaultFlow = member(document, gateway, 'default');
+        const conditional = children(scope, MODEL, 'sequenceFlow').some(flow =>
+          member(document, flow, 'sourceRef') === gateway && flow !== defaultFlow &&
+          children(flow, MODEL, 'conditionExpression').length);
+        if (!conditional) continue;
+        const outgoing = branchActivities(gateway, graph);
+        let unresolvedCall = inherited.unresolvedCall || [...outgoing].some(containsCallChoreography);
+        const prior = upstreamVisibility(gateway, graph);
+        unresolvedCall ||= prior.unresolvedCall;
+        const visible = new Set([...inherited.visible, ...prior.visible]);
+        const affected = new Set();
+        for (const activity of outgoing)
+          for (const participant of refs(document, activity, 'participantRef').map(id)) affected.add(participant);
+        if (!unresolvedCall && affected.size && [...affected].some(participant => !visible.has(participant)))
+          throw new Error('Every participant affected by a conditional inclusive gateway must send or receive an upstream choreography message.');
       }
     }
   }
@@ -963,5 +1095,5 @@ const BpmnEditorChoreography = (() => {
 
   return { isTask, isSub, isScope, isActivity, isCall, isGlobal, expanded, membersFor, multiplicity, initialize, verify, verifySub, apply, applySub,
     subFields, fields, callTargetChoices, callFields, verifyCall, applyCall, verifySequence, verifyTimerEdit, linkDefinition, addLink,
-    syncLinks, verifyLinkEdit, verifyBoundaryTimer, contentBounds, draw, decorations };
+    syncLinks, verifyLinkEdit, verifyBoundaryTimer, verifyInclusiveGatewayDataVisibility, contentBounds, draw, decorations };
 })();

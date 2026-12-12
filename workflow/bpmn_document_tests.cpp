@@ -352,6 +352,72 @@ int main(int argc,char** argv) {
   check(has_issue(inclusive_gateway.inspect().diagnostics,"Join","invalid-choreography-inclusive-gateway-participation"),
         "After an inclusive merge the initiator must have participated in every preceding branch activity");
 
+  const std::string visibility_file="choreography-inclusive-visibility.bpmn";
+  auto visible_gateway=BpmnBundle::read(choreography_path.parent_path()/visibility_file,"choreography-inclusive-visibility");
+  check(visible_gateway.inspect().diagnostics.empty(),
+        "A conditional inclusive gateway accepts participants who received prior messages in its expanded sub-choreography");
+  auto hidden_data_xml=visible_gateway.xml_documents().at(visibility_file);
+  const std::string broker_message_ref="<bpmn:messageFlowRef>PlanBrokerMessage</bpmn:messageFlowRef>";
+  const auto broker_reference=hidden_data_xml.find(broker_message_ref);
+  check(broker_reference!=std::string::npos,"Expected the sub-choreography message sent to the broker");
+  hidden_data_xml.erase(broker_reference,broker_message_ref.size());
+  const auto hidden_data_path=scratch.directory/"choreography-inclusive-hidden-data.bpmn";
+  std::ofstream(hidden_data_path,std::ios::binary)<<hidden_data_xml;
+  auto hidden_gateway=BpmnBundle::read(hidden_data_path,"choreography-inclusive-hidden-data");
+  check(has_issue(hidden_gateway.inspect().diagnostics,"Choose","invalid-choreography-inclusive-gateway-data-visibility"),
+        "A conditional inclusive branch must not depend on participants who were not endpoints of any upstream message");
+  auto loopback_xml=hidden_data_xml;
+  const std::string loopback_flow="<bpmn:sequenceFlow id=\"EscalateJoin\" sourceRef=\"Escalate\" targetRef=\"Join\"/>";
+  const auto loopback_position=loopback_xml.find(loopback_flow);
+  check(loopback_position!=std::string::npos,"Expected the downstream broker exchange before the inclusive merge");
+  loopback_xml.replace(loopback_position,loopback_flow.size(),
+                       "<bpmn:sequenceFlow id=\"EscalateJoin\" sourceRef=\"Escalate\" targetRef=\"Choose\"/>");
+  const std::string diverging_gateway="<bpmn:inclusiveGateway id=\"Choose\" default=\"Standard\" gatewayDirection=\"Diverging\"/>";
+  const auto gateway_direction=loopback_xml.find(diverging_gateway);
+  check(gateway_direction!=std::string::npos,"Expected the loopback gateway direction");
+  loopback_xml.replace(gateway_direction,diverging_gateway.size(),
+                       "<bpmn:inclusiveGateway id=\"Choose\" default=\"Standard\" gatewayDirection=\"Mixed\"/>");
+  const std::string finish_flow="<bpmn:sequenceFlow id=\"Finish\" sourceRef=\"Join\" targetRef=\"Confirm\"/>";
+  const auto finish_position=loopback_xml.find(finish_flow);
+  check(finish_position!=std::string::npos,"Expected the post-merge flow");
+  loopback_xml.replace(finish_position,finish_flow.size(),
+                       "<bpmn:sequenceFlow id=\"Finish\" sourceRef=\"Confirm\" targetRef=\"Join\"/>");
+  const auto loopback_path=scratch.directory/"choreography-inclusive-loopback.bpmn";
+  std::ofstream(loopback_path,std::ios::binary)<<loopback_xml;
+  auto loopback_gateway=BpmnBundle::read(loopback_path,"choreography-inclusive-loopback");
+  const auto loopback_diagnostics=loopback_gateway.inspect().diagnostics;
+  std::string loopback_report;
+  for (const auto& issue:loopback_diagnostics) loopback_report+=issue.code+":"+issue.reason+"; ";
+  const auto loopback_message="A downstream message reached through a loop-back cannot prove visibility before the gateway's first evaluation; diagnostics: "+loopback_report;
+  check(has_issue(loopback_diagnostics,"Choose","invalid-choreography-inclusive-gateway-data-visibility"),
+        loopback_message.c_str());
+  const std::string nested_visibility_file="choreography-inclusive-nested-visibility.bpmn";
+  auto nested_visible=BpmnBundle::read(choreography_path.parent_path()/nested_visibility_file,"choreography-inclusive-nested-visibility");
+  check(nested_visible.inspect().diagnostics.empty(),
+        "A nested conditional gateway inherits participants visible in its enclosing choreography");
+  auto nested_hidden_xml=nested_visible.xml_documents().at(nested_visibility_file);
+  const std::string broker_upstream_ref="<bpmn:messageFlowRef>StartBrokerMessage</bpmn:messageFlowRef>";
+  const auto broker_upstream=nested_hidden_xml.find(broker_upstream_ref);
+  check(broker_upstream!=std::string::npos,"Expected the enclosing choreography's broker message reference");
+  nested_hidden_xml.erase(broker_upstream,broker_upstream_ref.size());
+  const auto nested_hidden_path=scratch.directory/"choreography-inclusive-nested-hidden.bpmn";
+  std::ofstream(nested_hidden_path,std::ios::binary)<<nested_hidden_xml;
+  auto nested_hidden=BpmnBundle::read(nested_hidden_path,"choreography-inclusive-nested-hidden");
+  check(has_issue(nested_hidden.inspect().diagnostics,"InnerChoose","invalid-choreography-inclusive-gateway-data-visibility"),
+        "A nested conditional gateway rejects a broker who received no upstream message in its enclosing choreography");
+
+  auto descriptive_xml=hidden_gateway.xml_documents().at(hidden_data_path.filename().string());
+  const std::string condition="<bpmn:conditionExpression xsi:type=\"bpmn:tFormalExpression\">$capacity &gt; 0</bpmn:conditionExpression>";
+  const auto condition_start=descriptive_xml.find(condition);
+  check(condition_start!=std::string::npos,"Expected the inclusive gateway condition in the hidden-data model");
+  descriptive_xml.erase(condition_start,condition.size());
+  const auto descriptive_path=scratch.directory/"choreography-inclusive-no-condition.bpmn";
+  std::ofstream(descriptive_path,std::ios::binary)<<descriptive_xml;
+  auto descriptive_gateway=BpmnBundle::read(descriptive_path,"choreography-inclusive-no-condition");
+  const auto descriptive_model=descriptive_gateway.inspect();
+  check(!has_issue(descriptive_model.diagnostics,"Choose","invalid-choreography-inclusive-gateway-data-visibility"),
+        "A gateway without condition expressions does not require condition-data visibility evidence");
+
   const std::string complex_gateway_file="choreography-complex-gateway.bpmn";
   auto complex_gateway=BpmnBundle::read(choreography_path.parent_path()/complex_gateway_file,"choreography-complex-gateway");
   const auto complex_model=complex_gateway.inspect();

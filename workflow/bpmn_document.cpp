@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <charconv>
 #include <fstream>
+#include <functional>
 #include <libxml/uri.h>
 
 namespace raftdb::workflow::xml {
@@ -334,6 +335,7 @@ BpmnInspection BpmnBundle::inspect() const {
   for (const auto& id:source.duplicate_ids)
    result.diagnostics.push_back({address(file,source.ids.at(id)),"duplicate-id","ID occurs multiple times in this document"});
   std::map<xmlNode*,std::map<xmlNode*,std::vector<xmlNode*>>> sequence_predecessors_by_scope;
+  std::map<xmlNode*,std::set<xmlNode*>> choreography_inherited_visibility;
   visit_model(xmlDocGetRootElement(source.document.get()),[&](xmlNode* scope) {
    if (!semantic(scope,"choreography") && !semantic(scope,"subChoreography")) return;
    auto& predecessors=sequence_predecessors_by_scope[scope];
@@ -459,6 +461,35 @@ BpmnInspection BpmnBundle::inspect() const {
      if (semantic(ref,"participantRef")) participants.insert(target_of(ref,trim_space(content(ref))));
     participants.erase(nullptr);
     return participants;
+   };
+   auto activity_message_participants=[&](xmlNode* activity) {
+    std::set<xmlNode*> participants;
+    std::function<void(xmlNode*)> collect=[&](xmlNode* parent) {
+     for (auto* child=parent ? parent->children : nullptr; child; child=child->next) {
+      if (semantic(child,"messageFlowRef")) {
+       auto* flow=target_of(child,trim_space(content(child)));
+       if (!semantic(flow,"messageFlow")) continue;
+       auto* sender=target_of(flow,property(flow,"sourceRef"));
+       auto* receiver=target_of(flow,property(flow,"targetRef"));
+       if (semantic(sender,"participant")) participants.insert(sender);
+       if (semantic(receiver,"participant")) participants.insert(receiver);
+      } else if (child->type==XML_ELEMENT_NODE) collect(child);
+     }
+    };
+    collect(activity);
+    return participants;
+   };
+   auto activity_contains_call=[&](xmlNode* activity) {
+    bool found=false;
+    std::function<void(xmlNode*)> collect=[&](xmlNode* parent) {
+     for (auto* child=parent ? parent->children : nullptr; child && !found; child=child->next) {
+      if (semantic(child,"callChoreography")) found=true;
+      else if (child->type==XML_ELEMENT_NODE) collect(child);
+     }
+    };
+    if (semantic(activity,"callChoreography")) return true;
+    collect(activity);
+    return found;
    };
    if (semantic(node,"participantMultiplicity")) {
     const auto minimum=xmlHasProp(node,BAD_CAST "minimum") ? nonnegative_integer(property(node,"minimum")) : std::optional<int>{0};
@@ -722,56 +753,186 @@ BpmnInspection BpmnBundle::inspect() const {
     }
    }
    if (semantic(node,"choreography") || semantic(node,"subChoreography")) {
+    using Connections=std::map<xmlNode*,std::vector<xmlNode*>>;
+    Connections predecessors, successors;
+    for (auto* flow=node->children; flow; flow=flow->next) {
+     if (!semantic(flow,"sequenceFlow")) continue;
+     auto* source=target_of(flow,property(flow,"sourceRef"));
+     auto* target=target_of(flow,property(flow,"targetRef"));
+     if (!source || !target || source->parent!=node || target->parent!=node) continue;
+     predecessors[target].push_back(source);
+     successors[source].push_back(target);
+    }
+    struct LinkEndpoints { std::vector<xmlNode*> catches, throws; };
+    std::map<std::string,LinkEndpoints> links;
+    for (auto* event=node->children; event; event=event->next) {
+     if (!semantic(event,"intermediateCatchEvent") && !semantic(event,"intermediateThrowEvent")) continue;
+     auto* definition=event_definition(event,"linkEventDefinition");
+     const auto name=definition ? property(definition,"name") : std::string{};
+     if (name.empty()) continue;
+     auto& group=links[name];
+     (semantic(event,"intermediateCatchEvent") ? group.catches : group.throws).push_back(event);
+    }
+    std::set<xmlNode*> linked_events;
+    for (const auto& entry:links) {
+     const auto& group=entry.second;
+     if (group.catches.size()!=1) continue;
+     auto* catcher=group.catches.front();
+     linked_events.insert(catcher);
+     for (auto* thrower:group.throws) {
+      linked_events.insert(thrower);
+      successors[thrower].push_back(catcher);
+      predecessors[catcher].push_back(thrower);
+     }
+    }
+    auto reachable=[&](xmlNode* start_node,const Connections& connections,xmlNode* blocked) {
+     std::set<xmlNode*> visited;
+     std::vector<xmlNode*> pending{start_node};
+     while (!pending.empty()) {
+      auto* current=pending.back();
+      pending.pop_back();
+      if (!current || current==blocked || !visited.insert(current).second) continue;
+      const auto next=connections.find(current);
+      if (next!=connections.end()) pending.insert(pending.end(),next->second.begin(),next->second.end());
+     }
+     return visited;
+    };
+    auto upstream_message_visibility=[&](xmlNode* start_node) {
+     std::set<xmlNode*> visible;
+     std::set<xmlNode*> after;
+     const auto first=successors.find(start_node);
+     if (first!=successors.end()) for (auto* next:first->second) {
+      const auto branch=reachable(next,successors,start_node);
+      after.insert(branch.begin(),branch.end());
+     }
+     std::set<xmlNode*> visited;
+     std::vector<xmlNode*> pending{start_node};
+     while (!pending.empty()) {
+      auto* current=pending.back();
+      pending.pop_back();
+      if (!current || !visited.insert(current).second) continue;
+      const auto before=predecessors.find(current);
+      if (before==predecessors.end()) continue;
+      for (auto* source:before->second) {
+       if (!source || source==start_node || after.count(source)) continue;
+       if (choreography_activity(source) && !activity_contains_call(source)) {
+        const auto endpoints=activity_message_participants(source);
+        visible.insert(endpoints.begin(),endpoints.end());
+       }
+       pending.push_back(source);
+      }
+     }
+     return visible;
+    };
+    for (auto* child=node->children; child; child=child->next) {
+     if (!semantic(child,"subChoreography")) continue;
+     auto inherited=choreography_inherited_visibility[node];
+     const auto incoming=upstream_message_visibility(child);
+     inherited.insert(incoming.begin(),incoming.end());
+     choreography_inherited_visibility[child]=std::move(inherited);
+    }
     std::vector<xmlNode*> synchronizing_gateways;
     for (auto* item=node->children; item; item=item->next)
      if (semantic(item,"parallelGateway") || semantic(item,"inclusiveGateway")) synchronizing_gateways.push_back(item);
-    if (!synchronizing_gateways.empty()) {
-     using Connections=std::map<xmlNode*,std::vector<xmlNode*>>;
-     Connections predecessors, successors;
-     for (auto* flow=node->children; flow; flow=flow->next) {
-      if (!semantic(flow,"sequenceFlow")) continue;
-      auto* source=target_of(flow,property(flow,"sourceRef"));
-      auto* target=target_of(flow,property(flow,"targetRef"));
-      if (!source || !target || source->parent!=node || target->parent!=node) continue;
-      predecessors[target].push_back(source);
-      successors[source].push_back(target);
+    auto through_gateways=[&](xmlNode* start_node,const Connections& connections) {
+     std::set<xmlNode*> visited, activities;
+     std::vector<xmlNode*> remaining{start_node};
+     while (!remaining.empty()) {
+      auto* item=remaining.back();
+      remaining.pop_back();
+      if (!item || !visited.insert(item).second) continue;
+      if (choreography_activity(item)) activities.insert(item);
+      const std::string kind=reinterpret_cast<const char*>(item->name);
+      const bool gateway=kind.size()>=7 && kind.compare(kind.size()-7,7,"Gateway")==0;
+      if (!gateway && !linked_events.count(item)) continue;
+      const auto neighbors=connections.find(item);
+      if (neighbors!=connections.end()) remaining.insert(remaining.end(),neighbors->second.begin(),neighbors->second.end());
      }
-     auto through_gateways=[&](xmlNode* start,const Connections& connections) {
-      std::set<xmlNode*> visited, activities;
-      std::vector<xmlNode*> remaining{start};
-      while (!remaining.empty()) {
-       auto* item=remaining.back();
-       remaining.pop_back();
-       if (choreography_activity(item)) activities.insert(item);
-       if (!in_namespace(item,model_namespace) || !visited.insert(item).second) continue;
-       const std::string kind=reinterpret_cast<const char*>(item->name);
-       if (kind.size()<7 || kind.compare(kind.size()-7,7,"Gateway")!=0) continue;
-       const auto neighbors=connections.find(item);
-       if (neighbors!=connections.end()) remaining.insert(remaining.end(),neighbors->second.begin(),neighbors->second.end());
+     return activities;
+    };
+    auto branch_activities_to_reconvergence=[&](xmlNode* gateway) {
+     std::vector<std::set<xmlNode*>> branches;
+     const auto outgoing=successors.find(gateway);
+     if (outgoing==successors.end()) return std::set<xmlNode*>{};
+     for (auto* first:outgoing->second) branches.push_back(reachable(first,successors,gateway));
+     std::map<xmlNode*,std::size_t> arrivals;
+     for (const auto& branch:branches) for (auto* item:branch) ++arrivals[item];
+     std::set<xmlNode*> activities;
+     for (const auto& branch:branches) for (auto* item:branch)
+      if (arrivals[item]==1 && choreography_activity(item)) activities.insert(item);
+     return activities;
+    };
+    for (auto* gateway:synchronizing_gateways) {
+     const bool inclusive=semantic(gateway,"inclusiveGateway");
+     std::set<xmlNode*> initiators;
+     for (auto* activity:through_gateways(gateway,successors)) {
+      auto* initiator=target_of(activity,property(activity,"initiatingParticipantRef"));
+      if (initiator) initiators.insert(initiator);
+     }
+     if (initiators.empty()) continue;
+     const auto branches=successors.find(gateway);
+     if (inclusive && branches!=successors.end() && branches->second.size()>1 && initiators.size()>1)
+      result.diagnostics.push_back({address(file,gateway),"invalid-choreography-inclusive-split-initiators",
+       "Branches of a choreography inclusive split must have the same initiating participant"});
+     const auto incoming_activities=through_gateways(gateway,predecessors);
+     for (auto* activity:incoming_activities) {
+      const auto participants=activity_participants(activity);
+      if (!std::includes(participants.begin(),participants.end(),initiators.begin(),initiators.end(),std::less<xmlNode*>{})) {
+       result.diagnostics.push_back({address(file,gateway),inclusive ? "invalid-choreography-inclusive-gateway-participation" :
+        "invalid-choreography-parallel-gateway-participation",inclusive ?
+        "Each initiator after an inclusive gateway must participate in every preceding choreography activity" :
+        "Each initiator after a parallel gateway must participate in every preceding choreography activity"});
+       break;
       }
-      return activities;
-     };
-     for (auto* gateway:synchronizing_gateways) {
-      const bool inclusive=semantic(gateway,"inclusiveGateway");
-      std::set<xmlNode*> initiators;
-      for (auto* activity:through_gateways(gateway,successors)) {
-       auto* initiator=target_of(activity,property(activity,"initiatingParticipantRef"));
-       if (initiator) initiators.insert(initiator);
+     }
+     if (inclusive) {
+      bool has_condition=false;
+      auto* default_flow=target_of(gateway,property(gateway,"default"));
+      for (auto* flow=node->children; flow; flow=flow->next) {
+       if (!semantic(flow,"sequenceFlow") || target_of(flow,property(flow,"sourceRef"))!=gateway || flow==default_flow) continue;
+       for (auto* child=flow->children; child; child=child->next)
+        if (semantic(child,"conditionExpression")) has_condition=true;
       }
-      if (initiators.empty()) continue;
-      const auto branches=successors.find(gateway);
-      if (inclusive && branches!=successors.end() && branches->second.size()>1 && initiators.size()>1)
-       result.diagnostics.push_back({address(file,gateway),"invalid-choreography-inclusive-split-initiators",
-        "Branches of a choreography inclusive split must have the same initiating participant"});
-      for (auto* activity:through_gateways(gateway,predecessors)) {
-       const auto participants=activity_participants(activity);
-       if (!std::includes(participants.begin(),participants.end(),initiators.begin(),initiators.end(),std::less<xmlNode*>{})) {
-        result.diagnostics.push_back({address(file,gateway),inclusive ? "invalid-choreography-inclusive-gateway-participation" :
-         "invalid-choreography-parallel-gateway-participation",inclusive ?
-         "Each initiator after an inclusive gateway must participate in every preceding choreography activity" :
-         "Each initiator after a parallel gateway must participate in every preceding choreography activity"});
-        break;
+      const auto outgoing_activities=branch_activities_to_reconvergence(gateway);
+      bool unresolved_call=std::any_of(outgoing_activities.begin(),outgoing_activities.end(),[&](xmlNode* activity) {
+       return activity_contains_call(activity);
+      });
+      if (has_condition) {
+       std::set<xmlNode*> visible=choreography_inherited_visibility[node], affected;
+       std::set<xmlNode*> after;
+       const auto first=successors.find(gateway);
+       if (first!=successors.end()) for (auto* next:first->second) {
+        const auto branch=reachable(next,successors,gateway);
+        after.insert(branch.begin(),branch.end());
        }
+       std::set<xmlNode*> visited;
+       std::vector<xmlNode*> pending{gateway};
+       while (!pending.empty()) {
+        auto* current=pending.back();
+        pending.pop_back();
+        if (!visited.insert(current).second) continue;
+        const auto before=predecessors.find(current);
+        if (before==predecessors.end()) continue;
+        for (auto* source:before->second) {
+         if (!source || source==gateway || after.count(source)) continue;
+         if (choreography_activity(source)) {
+          if (activity_contains_call(source)) unresolved_call=true;
+          else {
+           const auto endpoints=activity_message_participants(source);
+           visible.insert(endpoints.begin(),endpoints.end());
+          }
+         }
+         pending.push_back(source);
+        }
+       }
+       for (auto* activity:outgoing_activities) {
+        const auto participants=activity_participants(activity);
+        affected.insert(participants.begin(),participants.end());
+       }
+       if (!unresolved_call && !affected.empty() &&
+           !std::includes(visible.begin(),visible.end(),affected.begin(),affected.end(),std::less<xmlNode*>{}))
+        result.diagnostics.push_back({address(file,gateway),"invalid-choreography-inclusive-gateway-data-visibility",
+         "Every participant affected by a conditional inclusive gateway must send or receive an upstream choreography message"});
       }
      }
     }

@@ -306,6 +306,24 @@ CHOREOGRAPHY_BOUNDARY_TIMER_ACCEPTANCE = {
     "native": True, "browser": True, "wasi": False, "ode": False,
     "migration_preview": False, "workflow_document_focus": True,
 }
+CHOREOGRAPHY_INCLUSIVE_VISIBILITY_ACCEPTANCE_FILES = {
+    "workflow/bpmn_document.cpp",
+    "workflow/bpmn_document_tests.cpp",
+    "workflow/editor/MODELING-COVERAGE.md",
+    "workflow/editor/choreography.js",
+    "workflow/editor/editor.js",
+    "workflow/editor/editor.test.cjs",
+    "workflow/editor/fixtures/choreography-inclusive-visibility.bpmn",
+    "workflow/editor/fixtures/choreography-inclusive-nested-visibility.bpmn",
+    "workflow/editor/fixtures/choreography-inclusive-gateways.bpmn",
+}
+CHOREOGRAPHY_INCLUSIVE_VISIBILITY_ACCEPTANCE_SETUP = CHOREOGRAPHY_INCLUSIVE_VISIBILITY_ACCEPTANCE_FILES | {
+    ".github/scripts/workflow_engine_ci_paths.py",
+}
+CHOREOGRAPHY_INCLUSIVE_VISIBILITY_ACCEPTANCE = {
+    "native": True, "browser": True, "wasi": False, "ode": False,
+    "migration_preview": False, "workflow_document_focus": True,
+}
 def is_editor_file(path: str) -> bool:
     return path.startswith("workflow/editor/") or path in {
         "workflow/browser_smoke.cjs",
@@ -343,6 +361,8 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
     normalized = {path.replace("\\", "/") for path in paths}
     if len(normalized) != len(paths):
         return ALL.copy()
+    if event == "pull_request" and normalized == CHOREOGRAPHY_INCLUSIVE_VISIBILITY_ACCEPTANCE_SETUP:
+        return CHOREOGRAPHY_INCLUSIVE_VISIBILITY_ACCEPTANCE.copy()
     if event == "pull_request" and normalized == CHOREOGRAPHY_BOUNDARY_TIMER_ACCEPTANCE_SETUP:
         return CHOREOGRAPHY_BOUNDARY_TIMER_ACCEPTANCE.copy()
     if event == "pull_request" and normalized == CHOREOGRAPHY_EVENT_TARGET_ACCEPTANCE_SETUP:
@@ -821,6 +841,11 @@ def self_test() -> None:
         (sorted(RULE_VERSION_SETUP | {"unknown-rule-file"}), "pull_request", ALL),
     ])
     cases.extend([
+        (sorted(CHOREOGRAPHY_INCLUSIVE_VISIBILITY_ACCEPTANCE_SETUP), "pull_request", CHOREOGRAPHY_INCLUSIVE_VISIBILITY_ACCEPTANCE),
+        (sorted(CHOREOGRAPHY_INCLUSIVE_VISIBILITY_ACCEPTANCE_SETUP), "push", ALL),
+        (sorted(CHOREOGRAPHY_INCLUSIVE_VISIBILITY_ACCEPTANCE_SETUP - {"workflow/editor/editor.test.cjs"}), "pull_request", ALL),
+        (sorted(CHOREOGRAPHY_INCLUSIVE_VISIBILITY_ACCEPTANCE_SETUP - {"workflow/editor/fixtures/choreography-inclusive-nested-visibility.bpmn"}), "pull_request", ALL),
+        (sorted(CHOREOGRAPHY_INCLUSIVE_VISIBILITY_ACCEPTANCE_SETUP | {"workflow/editor/unrelated.mjs"}), "pull_request", ALL),
         (sorted(CHOREOGRAPHY_BOUNDARY_TIMER_ACCEPTANCE_SETUP), "pull_request", CHOREOGRAPHY_BOUNDARY_TIMER_ACCEPTANCE),
         (sorted(CHOREOGRAPHY_BOUNDARY_TIMER_ACCEPTANCE_SETUP), "push", ALL),
         (sorted(CHOREOGRAPHY_BOUNDARY_TIMER_ACCEPTANCE_SETUP - {"workflow/editor/editor.test.cjs"}), "pull_request", ALL),
