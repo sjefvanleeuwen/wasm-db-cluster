@@ -9,7 +9,7 @@
     <bpmn:sequenceFlow id="startCall" sourceRef="callerStart" targetRef="invokeReview" />
     <bpmn:callActivity id="invokeReview" calledElement="Process_Reviewer">
       <bpmn:standardLoopCharacteristics testBefore="false" loopMaximum="3">
-        <bpmn:loopCondition xsi:type="bpmn:tFormalExpression" language="http://www.w3.org/TR/1999/REC-xpath-19991116">$loopCounter &lt; 2</bpmn:loopCondition>
+        <bpmn:loopCondition xsi:type="bpmn:tFormalExpression">$loopCounter &lt; 2</bpmn:loopCondition>
       </bpmn:standardLoopCharacteristics>
     </bpmn:callActivity>
     <bpmn:sequenceFlow id="callFinished" sourceRef="invokeReview" targetRef="callerEnd" />
