@@ -258,8 +258,8 @@ static int execute(Host& host){
     const auto [subject,object]=native_ontology_graph_write::affected_endpoints(shape,slice.edge.at("predicate"));
     if(!subject&&!object)continue;
     const auto range=relationships.at(shape.at("predicate").get<std::string>()).at("target").get<std::string>();
-    const auto& focus_node=shape.contains("targetNode")?
-      shape.at("targetNode").get_ref<const std::string&>():std::string{};
+    const std::string focus_node=shape.contains("targetNode")?
+      shape.at("targetNode").get<std::string>():std::string{};
     const auto& edge_subject=slice.edge.at("subject").get_ref<const std::string&>();
     const auto& edge_object=slice.edge.at("object").get_ref<const std::string&>();
     if(subject&&(!shape.contains("targetNode")||edge_subject==focus_node))
