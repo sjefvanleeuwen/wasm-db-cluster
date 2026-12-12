@@ -1181,6 +1181,12 @@ with tempfile.TemporaryDirectory() as d:
             start(retired)
             old_status=call(retired,'status')
             assert call(retired,'membership')['voting'] # stale old configuration, no current quorum
+            # A local API must not serve a freshness-sensitive status result
+            # from this isolated, retired identity. Its old voter bit is not a
+            # quorum fence and must not authorize stale administrative reads.
+            stale_code,stale_reply=api(retired,{'op':'membershipStatus'},root_token)
+            assert stale_code==503,(stale_code,stale_reply)
+            assert call(retired,'status')['commit']==old_status['commit']
             # Keep its stale process running while the current quorum commits.
             remaining=[i for i in nodes if i!=retired]
             l=until(lambda:next((i for i in remaining if call(i,'status')['role']==2),None))
