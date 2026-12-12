@@ -1,6 +1,6 @@
 # Workflow impact reports
 
-`workflowImpact` traces a changed ontology property or rule through the published, version-pinned task bindings to live workflow cases. It is a read-only query.
+`workflowImpact` traces a changed ontology property or rule through the published, version-pinned task bindings to live workflow cases. Its root can be a changed property, rule, or class. It is a read-only query.
 
 ```json
 {
