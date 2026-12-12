@@ -273,37 +273,73 @@ const BpmnEditorChoreography = (() => {
       verifyLinks(entry.document, entry.model.parentElement, { link: entry.model, name: value.linkName.trim() });
   }
 
+  function firstEventGatewayNodes(roots, neighbors) {
+    const activities = new Set(), catches = new Set(), gateways = new Set(), invalid = new Set();
+    const pending = [...roots];
+    while (pending.length) {
+      const node = pending.pop();
+      if (!node) continue;
+      if (isActivity(node)) { activities.add(node); continue; }
+      if (local(node, 'intermediateCatchEvent')) { catches.add(node); continue; }
+      if (isGateway(node)) {
+        if (gateways.has(node)) continue;
+        gateways.add(node);
+        pending.push(...(neighbors.get(node) ?? []));
+        continue;
+      }
+      invalid.add(node);
+    }
+    return { activities: [...activities], catches: [...catches], invalid: [...invalid] };
+  }
+
   function verifyEventGateways(document, scope, edit) {
     const connections = sequenceConnections(document, scope, edit.connection);
+    const predecessors = new Map(), successors = new Map();
+    for (const [source, target] of connections) {
+      if (source?.parentElement !== scope || target?.parentElement !== scope) continue;
+      if (!predecessors.has(target)) predecessors.set(target, []);
+      if (!successors.has(source)) successors.set(source, []);
+      predecessors.get(target).push(source);
+      successors.get(source).push(target);
+    }
+    const parties = activity => activity === edit.activity ? edit.participants : refs(document, activity, 'participantRef').map(id);
+    const initiator = activity => activity === edit.activity ? edit.initiator : id(member(document, activity, 'initiatingParticipantRef'));
+    const catchTrigger = node => local(node, 'intermediateCatchEvent') ? BpmnEditorEvents.descriptor(document, node)?.trigger : '';
     const affected = new Set(edit.connection ?? []);
     if (edit.activity) for (const [source, target] of connections) {
       if (source === edit.activity) affected.add(target);
       if (target === edit.activity) affected.add(source);
     }
-    const parties = activity => activity === edit.activity ? edit.participants : refs(document, activity, 'participantRef').map(id);
-    const initiator = activity => activity === edit.activity ? edit.initiator : id(member(document, activity, 'initiatingParticipantRef'));
-    const catchTrigger = node => local(node, 'intermediateCatchEvent') ? BpmnEditorEvents.descriptor(document, node)?.trigger : '';
-    for (const gateway of affected) {
-      if (!local(gateway, 'eventBasedGateway')) continue;
-      const branches = connections.filter(([source]) => source === gateway).map(([, target]) => target).filter(Boolean);
-      if (branches.some(target => !isActivity(target) && !target.localName.endsWith('Gateway') &&
-          !['timer', 'signal'].includes(catchTrigger(target))))
-        throw new Error('A choreography event gateway leads to an activity, another gateway, a timer catch or a signal catch.');
-      const senders = new Set(), receivers = new Set();
-      for (const branch of branches.filter(isTask)) {
-        const sender = initiator(branch);
-        const receiver = parties(branch).find(party => party !== sender);
-        if (sender && receiver) {
-          senders.add(sender);
-          receivers.add(receiver);
-        }
+    const affectedIds = new Set([...affected].map(id).filter(Boolean));
+    const touches = node => affected.has(node) || affectedIds.has(id(node));
+    const gateways = new Set(children(scope, MODEL, 'eventBasedGateway').filter(touches));
+    for (const gateway of children(scope, MODEL, 'eventBasedGateway')) {
+      const right = firstEventGatewayNodes(successors.get(gateway) ?? [], successors);
+      const left = firstEventGatewayNodes(predecessors.get(gateway) ?? [], predecessors);
+      const nearby = [...right.activities, ...right.catches, ...right.gateways,
+        ...left.activities, ...left.catches, ...left.gateways];
+      if (nearby.some(touches)) gateways.add(gateway);
+    }
+    for (const gateway of gateways) {
+      const right = firstEventGatewayNodes(successors.get(gateway) ?? [], successors);
+      const left = firstEventGatewayNodes(predecessors.get(gateway) ?? [], predecessors);
+      if (right.invalid.length || right.catches.some(event => !['timer', 'signal'].includes(catchTrigger(event))))
+        throw new Error('A choreography event gateway branch must lead through gateway-only paths to an activity, another gateway, a timer catch or a signal catch.');
+      const senders = new Set(), receiverSets = [];
+      for (const activity of right.activities) {
+        const sender = initiator(activity);
+        const receivers = parties(activity).filter(party => party !== sender);
+        if (sender) senders.add(sender);
+        if (receivers.length) receiverSets.push(new Set(receivers));
       }
-      if (senders.size > 1 && receivers.size > 1)
+      const commonReceiver = receiverSets.length > 0 &&
+        [...receiverSets[0]].some(receiver => receiverSets.every(candidates => candidates.has(receiver)));
+      if (senders.size > 1 && !commonReceiver)
         throw new Error('The task branches of a choreography event gateway must share a sender or a receiver.');
-      if (!branches.some(branch => catchTrigger(branch) === 'timer')) continue;
-      const required = new Set(branches.filter(isActivity).flatMap(parties));
-      const predecessors = connections.filter(([source, target]) => target === gateway && isActivity(source)).map(([source]) => parties(source));
-      if (predecessors.some(participants => [...required].some(party => !participants.includes(party))))
+      if (!right.catches.some(event => catchTrigger(event) === 'timer')) continue;
+      const required = new Set(right.activities.flatMap(parties));
+      const preceding = left.activities.map(parties);
+      if (preceding.some(participants => [...required].some(party => !participants.includes(party))))
         throw new Error('When a choreography event gateway has a timer, its branch participants must take part in the preceding activity.');
     }
   }
