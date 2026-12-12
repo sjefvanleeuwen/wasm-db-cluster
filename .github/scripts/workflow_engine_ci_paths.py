@@ -314,6 +314,7 @@ CHOREOGRAPHY_INCLUSIVE_VISIBILITY_ACCEPTANCE_FILES = {
     "workflow/editor/editor.js",
     "workflow/editor/editor.test.cjs",
     "workflow/editor/fixtures/choreography-inclusive-visibility.bpmn",
+    "workflow/editor/fixtures/choreography-inclusive-gateways.bpmn",
 }
 CHOREOGRAPHY_INCLUSIVE_VISIBILITY_ACCEPTANCE_SETUP = CHOREOGRAPHY_INCLUSIVE_VISIBILITY_ACCEPTANCE_FILES | {
     ".github/scripts/workflow_engine_ci_paths.py",
