@@ -1826,8 +1826,10 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    ].map(line=>line.join(' ')+' .').join('\n');
    const closedScope={tenant:'A',catalog:'browser-shacl-closed',version:'v1'};
    const closedPreview=stageTypedShape('browser-closed','browser-shacl-closed',closedRdf);
+   if(!closedPreview.supported||!Array.isArray(closedPreview.shapes))
+    throw Error('Chromium closed-profile fixture must be supported: '+JSON.stringify(closedPreview));
    const [closedShape]=closedPreview.shapes.filter(shape=>shape.closedProperties);
-   if(!closedPreview.supported||closedShape.closedProperties.join(',')!=='closed-active,closed-approved,closed-approved-link')
+   if(closedShape.closedProperties.join(',')!=='closed-active,closed-approved,closed-approved-link')
     throw Error('Chromium SHACL closed profile did not pin the adopted allow-list: '+JSON.stringify(closedPreview));
    const closedIgnored=closedRdf.replace(
     [iri('closed-shape'),'<'+sh+'property>','_:closed-approved-shape',closedShapes].join(' ')+' .',
