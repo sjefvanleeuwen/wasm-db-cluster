@@ -26,6 +26,12 @@ FEEL_DECIMAL_ACCEPTANCE_FILES = {
     ".github/workflows/pages.yml",
 }
 ACTION_ACCEPTANCE = "workflow-action-acceptance"
+ACTION_RETRY_ACCEPTANCE_FILES = {
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    "workflow/action_tests.py",
+}
+
 ACTION_ACCEPTANCE_FILES = {
     ".github/scripts/ontology_ci_paths.py",
     ".github/scripts/workflow_engine_ci_paths.py",
@@ -144,6 +150,9 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
     if event == "pull_request" and normalized == FEEL_DECIMAL_ACCEPTANCE_FILES:
         return {"native": True, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": False, "workflow_impact": False, "workflow_feel_decimal": True}
+    if event == "pull_request" and normalized == ACTION_RETRY_ACCEPTANCE_FILES:
+        return {"native": False, "browser": False, "wasi": False, "ode": False,
+                "migration_preview": False, "workflow_impact": False}
     if event == "pull_request" and normalized == ACTION_ACCEPTANCE_FILES:
         return {"native": False, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": False, "workflow_impact": False}
@@ -267,6 +276,18 @@ def self_test() -> None:
         (sorted(FEEL_DECIMAL_ACCEPTANCE_FILES), "workflow_dispatch", ALL),
         (sorted(FEEL_DECIMAL_ACCEPTANCE_FILES - {"workflow/tests.cpp"}), "pull_request", ALL),
         (sorted(FEEL_DECIMAL_ACCEPTANCE_FILES | {"workflow/unrelated.cpp"}), "pull_request", ALL),
+        (
+            sorted(ACTION_RETRY_ACCEPTANCE_FILES),
+            "pull_request",
+            {"native": False, "browser": False, "wasi": False, "ode": False,
+             "migration_preview": False, "workflow_impact": False},
+        ),
+        (sorted(ACTION_RETRY_ACCEPTANCE_FILES), "push", ALL),
+        (sorted(ACTION_RETRY_ACCEPTANCE_FILES), "workflow_run", ALL),
+        (sorted(ACTION_RETRY_ACCEPTANCE_FILES), "workflow_dispatch", ALL),
+        (sorted(ACTION_RETRY_ACCEPTANCE_FILES - {"workflow/action_tests.py"}), "pull_request", ALL),
+        (sorted(ACTION_RETRY_ACCEPTANCE_FILES | {"workflow/unrelated.cpp"}), "pull_request", ALL),
+        (sorted(ACTION_RETRY_ACCEPTANCE_FILES) + ["workflow/action_tests.py"], "pull_request", ALL),
         (
             sorted(ACTION_ACCEPTANCE_FILES),
             "pull_request",
