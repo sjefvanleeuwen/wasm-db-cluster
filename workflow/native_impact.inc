@@ -114,6 +114,7 @@ static std::map<std::string, Definition> impact_definitions(Db& db, const J& bod
    const auto step = task.at("element").get<std::string>();
    std::vector<dependencies::Node> matches;
    if (root.kind == "operation") {
+    bool operation_match = false;
     auto consider_source = [&](const J& mappings) {
      if (!mappings.is_object()) { issues.insert("unregistered-binding"); return; }
      for (auto item = mappings.begin(); item != mappings.end(); ++item) {
@@ -132,11 +133,12 @@ static std::map<std::string, Definition> impact_definitions(Db& db, const J& bod
       }
       if (resolved.is_null()) { issues.insert("unregistered-binding"); continue; }
       if (source.at("operation") == root.id && source.at("version") == root.version)
-       matches.push_back(root);
+       operation_match = true;
      }
     };
     if (task.contains("inputs")) consider_source(task.at("inputs"));
     else issues.insert("unregistered-binding");
+    if (operation_match) matches.push_back(root);
    }
    for (const auto& [key, path] : reachable) {
     if (root.kind == "operation") break;

@@ -92,11 +92,15 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
         'tasks': [{'element': 'approve', 'rule': 'supplier-rule',
                    'inputs': {'approveTotal': {'property': 'order-total', 'type': 'number'},
                               'approveSupplierIdInput': {'property': 'supplier-id', 'type': 'string',
+                                             'sourceOperation': {'operation': 'supplier-id-source', 'version': 'v1'}},
+                              'approveSupplierCodeInput': {'property': 'supplier-id', 'type': 'string',
                                              'sourceOperation': {'operation': 'supplier-id-source', 'version': 'v1'}}},
                    'outputs': {}},
                   {'element': 'check', 'rule': 'supplier-rule',
                    'inputs': {'checkTotal': {'property': 'order-total', 'type': 'number'},
                               'checkSupplierIdInput': {'property': 'supplier-id', 'type': 'string',
+                                             'sourceOperation': {'operation': 'supplier-id-source', 'version': 'v1'}},
+                              'checkSupplierCodeInput': {'property': 'supplier-id', 'type': 'string',
                                              'sourceOperation': {'operation': 'supplier-id-source', 'version': 'v1'}}},
                    'outputs': {}}]})
     reach_definition, _ = deploy('impact-reachability.bpmn', 'impactReachability',
@@ -134,7 +138,7 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     pin = {**definition, 'instance': 'parallel-case'}
     query = {'op': 'workflowState', 'tenant': 'A', 'instance': pin['instance']}
     original_data = {'quantity': 125.5, 'verified': True, 'reference': 'order-42',
-                     'orderTotal': 125.5, 'supplierId': 'supplier-42'}
+                     'orderTotal': 125.5, 'supplierId': 'supplier-42', 'supplierCode': 'SUP-42'}
     begun = {'op': 'workflowTokenStart', **pin, 'at': 100, 'ik': 'token-start', 'values': original_data}
     request(begun, 403, outside)
     started = request(begun)
@@ -162,6 +166,7 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     operation_paths = [path for path in operation_impact['paths']
                        if path['nodes'][-1] == ['definition', 'v1', 'parallel']]
     assert {path['step'] for path in operation_paths} == {'approve', 'check'}, operation_paths
+    assert len(operation_paths) == 2, operation_paths
     assert all(path['nodes'] == [['operation', 'v1', 'supplier-id-source'],
                                  ['definition', 'v1', 'parallel']] and
                path['definitionRevision'] == publication['revision'] for path in operation_paths), operation_paths
