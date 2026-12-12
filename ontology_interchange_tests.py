@@ -3223,6 +3223,9 @@ def closed_fixture():
             {"@id": BASE + "parent-order", "@type": [OWL + "Class"]},
             {"@id": BASE + "order", "@type": [OWL + "Class"]},
             {"@id": BASE + "order", RDFS + "subClassOf": [ref(BASE + "parent-order")]},
+            {"@id": BASE + "independent-owner", "@type": [OWL + "Class"]},
+            {"@id": BASE + "mixed-order", "@type": [OWL + "Class"],
+             RDFS + "subClassOf": [ref(BASE + "order"), ref(BASE + "independent-owner")]},
             {"@id": BASE + "supplier", "@type": [OWL + "Class"]},
             {"@id": BASE + "approved-note", "@type": [OWL + "DatatypeProperty"],
              RDFS + "domain": [ref(BASE + "order")], RDFS + "range": [ref(XSD + "string")]},
@@ -3230,6 +3233,8 @@ def closed_fixture():
              RDFS + "domain": [ref(BASE + "order")], RDFS + "range": [ref(XSD + "boolean")]},
             {"@id": BASE + "private-note", "@type": [OWL + "DatatypeProperty"],
              RDFS + "domain": [ref(BASE + "parent-order")], RDFS + "range": [ref(XSD + "string")]},
+            {"@id": BASE + "independent-note", "@type": [OWL + "DatatypeProperty"],
+             RDFS + "domain": [ref(BASE + "independent-owner")], RDFS + "range": [ref(XSD + "string")]},
             {"@id": BASE + "has-approved-supplier", "@type": [OWL + "ObjectProperty"],
              RDFS + "domain": [ref(BASE + "parent-order")], RDFS + "range": [ref(BASE + "supplier")]},
             {"@id": BASE + "has-private-supplier", "@type": [OWL + "ObjectProperty"],
@@ -3275,7 +3280,7 @@ def verify_closed_shapes(request, write, draft, publish):
     cross_graph[0]["@graph"].append({"@id": BASE + "closed-order-shape",
                                      SH + "closed": [literal("true", XSD + "boolean")]})
     unsupported = draft("closed-cross-graph", "cross-graph", cross_graph, catalog=catalog)
-    assert unsupported["supported"] is False and "share the target's graph" in unsupported["diagnostic"]
+    assert unsupported["supported"] is False and "targetClass declarations must share one graph" in unsupported["diagnostic"]
 
     duplicate_target = closed_fixture()
     duplicate_target[0]["@graph"].append({"@id": BASE + "closed-order-shape",
@@ -3438,6 +3443,22 @@ def verify_closed_shapes(request, write, draft, publish):
         source="urn:closed:test", edits=[["correct", "order", "closed-good", {"approved-note": "updated"}]])
     assert accepted["revision"] > private_edge
     assert report(20, accepted["revision"])["conforms"] is True
+
+    mixed_revision = write("ontologyGraphWrite", tenant="A", catalog=catalog, version="v1",
+        schemaRevision=schema_revision, dataRevision=accepted["revision"], **{"from": 30}, to=40,
+        source="urn:closed:multiple-inheritance",
+        edits=[["create", "mixed-order", "closed-mi", {}],
+               ["create", "independent-owner", "closed-mi", {}]])["revision"]
+    mixed_rejected = write("ontologyGraphWrite", 409, tenant="A", catalog=catalog, version="v1",
+        schemaRevision=schema_revision, dataRevision=mixed_revision, **{"from": 32}, to=35,
+        source="urn:closed:multiple-inheritance",
+        edits=[["correct", "independent-owner", "closed-mi", {"independent-note": "omitted by closed target"}]])
+    assert mixed_rejected["outcome"] == "rejected: ontology graph constraint"
+    owner_table = classes["independent-owner"]["relation"]
+    owner_rows = request({"op": "query", "at": 33, "revision": mixed_rejected["revision"],
+                          "plan": {"op": "scan", "table": owner_table, "key": "closed-mi"}})["rows"]
+    assert owner_rows and "independent_note" not in owner_rows[0]["values"]
+
     print("PASS: bounded SHACL sh:closed targetClass profile rejects undeclared adopted properties, "
           "reports pinned half-open snapshots, rolls back staged writes, and preserves RDF round trips")
 
