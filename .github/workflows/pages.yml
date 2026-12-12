@@ -86,8 +86,6 @@ jobs:
       - name: Install reference test driver dependencies
         run: |
           if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
-      - name: Package reference dashboard for regression tests
-        run: npm run build:reference
       - name: Install pinned Emscripten and SQLite source
         run: |
           sudo apt-get update && sudo apt-get install -y clang lld tcl-dev tcl unzip nlohmann-json3-dev
@@ -115,6 +113,8 @@ jobs:
             -Wl,--no-entry -Wl,--export-all -Wl,--allow-undefined -Wl,--strip-all \
             state-machine.cpp -o core-dist/state-machine.wasm
           cp node_modules/sql.js/dist/sql-wasm.js node_modules/sql.js/dist/sql-wasm.wasm core-dist/vendor/sqljs/
+      - name: Package reference dashboard for regression tests
+        run: npm run build:reference
       - name: Build unified C++ browser engine
         run: |
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
