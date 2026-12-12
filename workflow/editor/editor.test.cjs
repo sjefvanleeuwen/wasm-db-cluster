@@ -693,6 +693,117 @@ test('edit externally referenced multiple timer choreography start definitions',
   assert.equal(await page.getByLabel('Timer event definition 2 reference').inputValue(), 'AbsoluteDateDefinition');
 });
 
+test('edit mixed inline and referenced multiple choreography start definitions', async t => {
+  const page = await openEditor(t);
+  await page.locator('#new-type').selectOption('choreography');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  await addElement(page, 'choreographyMultipleStart');
+  const { BpmnModdle } = await import('bpmn-moddle');
+  const moddle = new BpmnModdle();
+  const { rootElement, warnings } = await moddle.fromXML(await download(page));
+  assert.deepEqual(warnings, []);
+  const choreography = rootElement.rootElements.find(node => node.$type === 'bpmn:Choreography');
+  const start = choreography.flowElements.find(node => node.$type === 'bpmn:StartEvent');
+  const quote = moddle.create('bpmn:Signal', { id: 'QuoteReady' });
+  const order = moddle.create('bpmn:Signal', { id: 'OrderReady' });
+  const contract = moddle.create('bpmn:Signal', { id: 'ContractReady' });
+  const inline = moddle.create('bpmn:SignalEventDefinition', { id: 'InlineQuote', signalRef: quote });
+  const sharedOrder = moddle.create('bpmn:SignalEventDefinition', { id: 'SharedOrder', signalRef: order });
+  const sharedContract = moddle.create('bpmn:SignalEventDefinition', { id: 'SharedContract', signalRef: contract });
+  rootElement.rootElements.unshift(quote, order, contract, sharedOrder, sharedContract);
+  start.eventDefinitions = [inline];
+  start.eventDefinitionRef = [sharedOrder];
+  const { xml: mixedXml, warnings: mixedWarnings } = await moddle.toXML(rootElement, { format: true });
+  assert.deepEqual(mixedWarnings, []);
+  const scopedMixedXml = mixedXml.replace(/<bpmn:signalEventDefinition\b[^>]*\bid="InlineQuote"[^>]*>/, tag =>
+    tag.replace(/\bsignalRef="[^"]*"/, 'signalRef="local:QuoteReady"')
+      .replace(/\/?\>$/, ending => ` xmlns:local="${rootElement.targetNamespace}"${ending}`));
+  assert.notEqual(scopedMixedXml, mixedXml, 'inline signal definition declares its own QName prefix');
+  await page.locator('#open-file').setInputFiles({
+    name: 'mixed-multiple-start.bpmn', mimeType: 'application/xml', buffer: Buffer.from(scopedMixedXml)
+  });
+  const shape = page.locator('[data-bpmn-id="startEvent_1"] .shape');
+  await shape.click();
+  const rows = page.locator('#multiple-start-rows .choreography-member');
+  assert.equal(await rows.count(), 2);
+  assert.equal(await page.getByLabel('Alternative 1 storage').inputValue(), 'inline');
+  assert.equal(await page.getByLabel('Alternative 2 storage').inputValue(), 'reference');
+  assert.equal(await page.getByLabel('Signal 1 reference').inputValue(), 'local:QuoteReady');
+  assert.equal(await page.getByLabel('Signal event definition 2 reference').inputValue(), 'SharedOrder');
+
+  await page.getByLabel('Alternative 1 storage').selectOption('reference');
+  await page.getByLabel('Signal event definition 1 reference').fill('InlineQuote');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('status').filter({
+    hasText: 'Enter a signal event definition ID or QName from the bundle.'
+  }).waitFor();
+  await page.getByLabel('Alternative 1 storage').selectOption('inline');
+  await page.getByLabel('Signal 1 reference').fill('local:QuoteReady');
+
+  await page.getByLabel('Signal event definition 2 reference').fill('OrderReady');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('status').filter({
+    hasText: 'Enter a signal event definition ID or QName from the bundle.'
+  }).waitFor();
+
+  assert.equal(await page.getByLabel('Signal 1 reference').inputValue(), 'local:QuoteReady');
+  await page.getByLabel('Signal event definition 2 reference').fill('SharedContract');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  const editedXml = await download(page);
+  const inlineTag = editedXml.match(/<bpmn:signalEventDefinition\b[^>]*id="InlineQuote"[^>]*>/)?.[0];
+  assert.ok(inlineTag?.includes('signalRef="local:QuoteReady"'));
+  assert.ok(inlineTag?.includes(`xmlns:local="${rootElement.targetNamespace}"`));
+  // bpmn-moddle does not resolve a QName whose prefix is declared only on the inline
+  // definition, so its independent round trip uses the equivalent local ID spelling.
+  const interoperableXml = editedXml.replace('signalRef="local:QuoteReady"', 'signalRef="QuoteReady"');
+  const { rootElement: edited, warnings: editedWarnings } = await moddle.fromXML(interoperableXml);
+  assert.deepEqual(editedWarnings, []);
+  const editedStart = edited.rootElements.find(node => node.$type === 'bpmn:Choreography')
+    .flowElements.find(node => node.$type === 'bpmn:StartEvent');
+  assert.deepEqual(editedStart.eventDefinitions.map(node => [node.id, node.signalRef.id]),
+    [['InlineQuote', 'QuoteReady']]);
+  assert.deepEqual(editedStart.eventDefinitionRef.map(node => node.id), ['SharedContract']);
+  assert.deepEqual(edited.rootElements.filter(node => node.$type === 'bpmn:SignalEventDefinition')
+    .map(node => [node.id, node.signalRef.id]),
+  [['SharedOrder', 'OrderReady'], ['SharedContract', 'ContractReady']]);
+
+  const independent = await page.context().newPage();
+  await independent.goto(`${origin}/independent`);
+  const checked = await independent.evaluate(async xml => {
+    const viewer = new window.BpmnJS({ container: '#viewer' });
+    try {
+      await viewer.importXML(xml);
+      const { xml: serialized } = await viewer.saveXML({ format: true });
+      return { serialized };
+    } finally { viewer.destroy(); }
+  }, interoperableXml);
+  const { rootElement: roundTrip, warnings: roundTripWarnings } = await moddle.fromXML(checked.serialized);
+  assert.deepEqual(roundTripWarnings, []);
+  const roundTripStart = roundTrip.rootElements.find(node => node.$type === 'bpmn:Choreography')
+    .flowElements.find(node => node.$type === 'bpmn:StartEvent');
+  assert.deepEqual(roundTripStart.eventDefinitions.map(node => node.signalRef.id), ['QuoteReady']);
+  assert.deepEqual(roundTripStart.eventDefinitionRef.map(node => node.id), ['SharedContract']);
+
+  await page.locator('#open-file').setInputFiles({
+    name: 'mixed-multiple-start-roundtrip.bpmn', mimeType: 'application/xml', buffer: Buffer.from(checked.serialized)
+  });
+  await page.locator('[data-bpmn-id="startEvent_1"] .shape').click();
+  assert.equal(await page.getByLabel('Signal 1 reference').inputValue(), 'QuoteReady');
+  assert.equal(await page.getByLabel('Signal event definition 2 reference').inputValue(), 'SharedContract');
+  await page.getByLabel('Alternative 2 storage').selectOption('inline');
+  await page.getByLabel('Signal 2 reference').fill('OrderReady');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  const { rootElement: switched, warnings: switchedWarnings } = await moddle.fromXML(await download(page));
+  assert.deepEqual(switchedWarnings, []);
+  const switchedStart = switched.rootElements.find(node => node.$type === 'bpmn:Choreography')
+    .flowElements.find(node => node.$type === 'bpmn:StartEvent');
+  assert.deepEqual(switchedStart.eventDefinitionRef ?? [], []);
+  assert.deepEqual(switchedStart.eventDefinitions.map(node => node.signalRef.id), ['QuoteReady', 'OrderReady']);
+  assert.deepEqual(switched.rootElements.filter(node => node.$type === 'bpmn:SignalEventDefinition')
+    .map(node => [node.id, node.signalRef.id]),
+  [['SharedOrder', 'OrderReady'], ['SharedContract', 'ContractReady']]);
+});
+
 test('edit imported multiple choreography start definitions in reference-local namespace scope', async t => {
   const page = await openEditor(t);
   await page.locator('#new-type').selectOption('choreography');

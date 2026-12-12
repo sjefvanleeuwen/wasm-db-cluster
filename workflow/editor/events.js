@@ -50,7 +50,12 @@ const BpmnEditorEvents = (() => {
     if (!isEvent(model)) return null;
     const inline = Array.from(model.children).filter(node => node.namespaceURI === MODEL && node.localName.endsWith('EventDefinition'));
     const refs = children(model, MODEL, 'eventDefinitionRef');
-    const definitions = [...inline, ...refs.map(ref => BpmnEditorDocument.resolveImported(document, documents, ref, ref.textContent))];
+    const entries = [
+      ...inline.map((definition, source) => ({ mode: 'inline', source, definition })),
+      ...refs.map((reference, source) => ({ mode: 'reference', source, reference,
+        definition: BpmnEditorDocument.resolveImported(document, documents, reference, reference.textContent) }))
+    ];
+    const definitions = entries.map(entry => entry.definition);
     const count = definitions.length;
     const multiple = count > 1 && model.localName === 'startEvent' && model.parentElement.namespaceURI === MODEL &&
       ['choreography', 'subChoreography'].includes(model.parentElement.localName) &&
@@ -63,7 +68,7 @@ const BpmnEditorEvents = (() => {
       trigger,
       definition,
       known: multiple || count === 0 || count === 1 && trigger !== 'multiple' && triggers.has(trigger),
-      multiple: multiple ? definitions : null,
+      multiple: multiple ? entries : null,
       throwing: ['endEvent', 'intermediateThrowEvent'].includes(model.localName),
       boundary: model.localName === 'boundaryEvent',
       nonInterrupting: model.localName === 'boundaryEvent' ? trigger !== 'compensate' && ['false', '0'].includes(attribute(model, 'cancelActivity'))
@@ -101,18 +106,15 @@ const BpmnEditorEvents = (() => {
     const event = descriptor(document, model, documents);
     if (event?.multiple) {
       const type = triggerFor(event.definition);
-      const references = children(model, MODEL, 'eventDefinitionRef');
-      if (!Array.from(model.children).some(node => node.namespaceURI === MODEL && node.localName.endsWith('EventDefinition')) &&
-        references.length === event.multiple.length)
-        return { multiple: { type, reference: true,
-          rows: references.map((node, source) => ({ source, value: node.textContent.trim() })) } };
-      if (event.multiple.every(node => node.parentElement === model && triggerFor(node) === type)) return { multiple: {
-        type, rows: event.multiple.map((node, source) => {
-          const kind = timerKinds.find(key => child(node, MODEL, key)) ?? '';
-          return { kind, source, value: type === 'timer' ? child(node, MODEL, kind)?.textContent ?? '' : attribute(node, 'signalRef') };
-        })
-      } };
-      return {};
+      return { multiple: { type, rows: event.multiple.map(entry => {
+        if (entry.mode === 'reference')
+          return { mode: 'reference', sourceKind: 'reference', source: entry.source,
+            value: entry.reference.textContent.trim() };
+        const definition = entry.definition;
+        const kind = timerKinds.find(key => child(definition, MODEL, key)) ?? '';
+        return { mode: 'inline', sourceKind: 'inline', source: entry.source, kind,
+          value: type === 'timer' ? child(definition, MODEL, kind)?.textContent ?? '' : attribute(definition, 'signalRef') };
+      }) } };
     }
     if (event?.definition?.parentElement !== model) return {};
     const { trigger, definition } = event;
@@ -152,47 +154,58 @@ const BpmnEditorEvents = (() => {
 
   function verifyMultipleStart(document, documents, model, values) {
     if (!multipleStartTypes.has(values.type) || values.rows.length < 2) throw new Error('Provide at least two timer or signal alternatives.');
-    if (values.reference) {
-      const expected = `${values.type}EventDefinition`;
-      for (const row of values.rows) {
-        const reference = children(model, MODEL, 'eventDefinitionRef')[row.source];
-        const definition = BpmnEditorDocument.resolveImported(document, documents, reference ?? model, row.value.trim());
-        if (!definition || definition.localName !== expected)
-          throw new Error(`Enter a ${values.type} event definition ID or QName from the bundle.`);
-      }
-      return;
-    }
+    const expected = `${values.type}EventDefinition`;
+    const references = children(model, MODEL, 'eventDefinitionRef');
     for (const row of values.rows) {
-      if (values.type === 'timer') {
+      if (row.mode === 'reference') {
+        const reference = row.sourceKind === 'reference' ? references[row.source] : null;
+        const definition = BpmnEditorDocument.resolveImported(document, documents, reference ?? model, row.value.trim());
+        if (!definition || definition.localName !== expected ||
+          definition.parentElement?.namespaceURI !== MODEL || definition.parentElement.localName !== 'definitions')
+          throw new Error(`Enter a ${values.type} event definition ID or QName from the bundle.`);
+      } else if (values.type === 'timer') {
         if (row.kind && !timerKinds.includes(row.kind)) throw new Error('Choose a timer kind for each alternative.');
-      } else if (row.value && BpmnEditorDocument.resolveImported(document, documents, model, row.value.trim())?.localName !== 'signal')
-        throw new Error('Enter a signal ID or QName from the bundle.');
+      } else {
+        const inline = Array.from(model.children).filter(node => node.namespaceURI === MODEL &&
+          node.localName.endsWith('EventDefinition'));
+        const definition = row.sourceKind === 'inline' ? inline[row.source] : null;
+        const scope = definition ?? model;
+        if (row.value && BpmnEditorDocument.resolveImported(document, documents, scope, row.value.trim())?.localName !== 'signal')
+          throw new Error('Enter a signal ID or QName from the bundle.');
+      }
     }
   }
 
   function writeMultipleStart(model, values) {
-    if (values.reference) {
-      const references = children(model, MODEL, 'eventDefinitionRef');
-      const retained = new Set();
-      for (const row of values.rows) {
-        const reference = references[row.source] ?? model.appendChild(create(model, MODEL, 'bpmn', 'eventDefinitionRef'));
-        retained.add(reference);
+    const inline = Array.from(model.children).filter(node => node.namespaceURI === MODEL &&
+      node.localName.endsWith('EventDefinition'));
+    const references = children(model, MODEL, 'eventDefinitionRef');
+    const retainedInline = new Set();
+    const retainedReferences = new Set();
+    const insertInline = definition => {
+      const firstReference = children(model, MODEL, 'eventDefinitionRef')[0] ?? null;
+      model.insertBefore(definition, firstReference);
+      return definition;
+    };
+    for (const row of values.rows) {
+      if (row.mode === 'reference') {
+        const existing = row.sourceKind === 'reference' ? references[row.source] : null;
+        const reference = existing ?? model.appendChild(create(model, MODEL, 'bpmn', 'eventDefinitionRef'));
+        retainedReferences.add(reference);
         const value = row.value.trim();
         if (reference.textContent !== value) reference.textContent = value;
+      } else {
+        const existing = row.sourceKind === 'inline' ? inline[row.source] : null;
+        const expected = `${values.type}EventDefinition`;
+        const definition = existing?.localName === expected
+          ? existing : insertInline(create(model, MODEL, 'bpmn', expected));
+        retainedInline.add(definition);
+        setProperties({ definition, trigger: values.type },
+          { expressionType: row.kind, expression: row.value, ref: row.value.trim() });
       }
-      for (const reference of references) if (!retained.has(reference)) reference.remove();
-      return;
     }
-    const same = children(model, MODEL, `${values.type}EventDefinition`);
-    const other = values.type === 'timer' ? 'signal' : 'timer';
-    children(model, MODEL, `${other}EventDefinition`).forEach(node => node.remove());
-    const retained = new Set();
-    for (const row of values.rows) {
-      const definition = same[row.source] ?? model.appendChild(create(model, MODEL, 'bpmn', `${values.type}EventDefinition`));
-      retained.add(definition);
-      setProperties({ definition, trigger: values.type }, { expressionType: row.kind, expression: row.value, ref: row.value.trim() });
-    }
-    for (const definition of same) if (!retained.has(definition)) definition.remove();
+    for (const definition of inline) if (!retainedInline.has(definition)) definition.remove();
+    for (const reference of references) if (!retainedReferences.has(reference)) reference.remove();
   }
 
   function isEventGatewayTarget(document, target, siblingTargets) {
