@@ -46,6 +46,7 @@ const char* status_name(Status status) {
  case Status::blocked: return "blocked";
  case Status::completed: return "completed";
  case Status::terminated: return "terminated";
+ case Status::failed: return "failed";
  }
  throw std::logic_error("unrecognized execution status");
 }
