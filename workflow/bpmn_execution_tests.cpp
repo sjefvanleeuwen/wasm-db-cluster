@@ -1688,6 +1688,9 @@ void error_end(const std::filesystem::path& fixture) {
  check(event(failed,"activity.throw","reject") && event(failed,"process.error","OrderRejected") &&
        event(failed,"activity.discard","observe") && !event(failed,"flow.take","joined"),
        "root Error End exposes its error and withdraws active sibling work and the parked join");
+ const auto failed_projection = checkpoint_json::projection(failed);
+ check(failed_projection.at("errorCode")=="OrderRejected",
+       "failed token projection exposes the Error End code for workflow state queries");
  const auto checkpoint = instance.checkpoint();
  check(checkpoint.failed && checkpoint.error_code=="OrderRejected",
        "failed terminal checkpoint stores the error code");

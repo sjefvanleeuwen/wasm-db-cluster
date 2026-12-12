@@ -268,6 +268,7 @@ inline Json projection(const ExecutionStep& result) {
   trace.push_back({{"type",event.type},{"element",event.element},{"activation",event.activation}});
  Json projection = {{"work",std::move(work)},{"trace",std::move(trace)},{"tokens",result.tokens},
          {"data",values(result.data)},{"complexWaitingForReset",result.complex_waiting_for_reset}};
+ if (!result.error_code.empty()) projection["errorCode"] = result.error_code;
  if (!result.scopes.empty()) projection["scopes"] = scopes(result.scopes);
  return projection;
 }
