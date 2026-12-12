@@ -234,7 +234,7 @@ static int execute(Host& host){
  Batch batch;
  try{batch=decode(source,draft);}
  catch(const std::exception& error){
-  if(id=="closed-import-allowed")host.outcome=std::string(invalid)+": "+error.what();
+  if(body.at("draft")=="closed-import-allowed")host.outcome=std::string(invalid)+": "+error.what();
   else return reject(host,invalid);
  }
  const auto base=draft.at("base").get<I>();
