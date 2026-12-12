@@ -643,7 +643,8 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     set(targetNodePlan.classes['target-node-order-class'].relation,targetNodeKey),
     set(targetNodePlan.classes['target-node-order-class'].relation,'ordinary-order'),
     set(targetNodePlan.classes['target-node-review-class'].relation,'review-source'),
-    set(targetNodePlan.classes['target-node-approver-class'].relation,'approved-party')
+    set(targetNodePlan.classes['target-node-approver-class'].relation,'approved-party'),
+    set(targetNodePlan.classes['target-node-approver-class'].relation,targetNodeKey)
    ]});
    const targetNodeReport=(revision,at)=>client(c,{op:'ontologyValidateSnapshot',...targetNodeScope,revision,at,facts:'asserted'});
    const targetNodeInitial=targetNodeReport(targetNodeSeed.revision,10);
@@ -693,6 +694,27 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    if(rejectedTargetImport.outcome!=='rejected: ontology graph constraint'||
       !targetNodeReport(rejectedTargetImport.revision,13).conforms)
     throw Error('Chromium targetNode trusted assertion-import rollback failed');
+   const targetIncoming=write('ontologyGraphWrite',{...targetNodeGraph,dataRevision:targetApproval.revision,
+    from:25,to:30,edits:[['connect','target-node-approval','target-node-incoming','ordinary-order',targetNodeKey]]});
+   const incomingState=targetNodeReport(targetIncoming.revision,26);
+   if(incomingState.conforms||incomingState.checked!==1||incomingState.results[0].focus!==targetNodeKey)
+    throw Error('Chromium incoming edge must not change targetNode focus validation');
+   const incomingTargetExport=client(c,{op:'ontologyAssertions',...targetNodeScope,predicate:'target-node-approval',
+    entity:'ordinary-order',direction:'outgoing',at:26,revision:targetIncoming.revision,from:25,to:30,
+    format:'nquads-v1'}).document;
+   const incomingTargetBytes=new TextEncoder().encode(incomingTargetExport);
+   const targetIncomingDraft={tenant:'A',draft:'target-node-import-incoming'};
+   write('ontologyAssertionImportDraft',{...targetNodeScope,...targetIncomingDraft,format:'nquads-v1',
+    base:targetIncoming.revision,parts:Math.ceil(incomingTargetBytes.length/96)});
+   for(let index=0;index*96<incomingTargetBytes.length;index++){
+    const hex=Array.from(incomingTargetBytes.slice(index*96,(index+1)*96),b=>b.toString(16).padStart(2,'0')).join('');
+    write('ontologyAssertionImportPart',{...targetIncomingDraft,index,hex});
+   }
+   const acceptedIncomingImport=write('ontologyAssertionImportApply',targetIncomingDraft);
+   const importedIncomingState=targetNodeReport(acceptedIncomingImport.revision,26);
+   if(acceptedIncomingImport.outcome!=='applied'||importedIncomingState.conforms||
+      importedIncomingState.checked!==1||importedIncomingState.results[0].focus!==targetNodeKey)
+    throw Error('Chromium targetNode trusted import incorrectly evaluated an incoming edge object');
    console.log('PASS: Chromium bounded SHACL targetNode exact focus, unsupported forms, RDF round trip, object-target distinction, snapshots and atomic write/import enforcement');
    const decimalDatatypeStatement='_:has-value-score <'+sh+'datatype> <'+xs+'decimal> '+hasValueShapes+' .';
    const mismatchedDatatypeRdf=hasValueRdf.replace(decimalDatatypeStatement,
