@@ -58,6 +58,7 @@ on:
       - 'native-sql-tests.py'
       - 'analytics_profile.py'
       - 'query-aggregate.h'
+      - '.github/scripts/workflow_engine_ci_paths.py'
       - '.github/workflows/wasi.yml'
       - '.github/actions/wasmer/**'
   workflow_run:
@@ -71,11 +72,34 @@ concurrency:
   group: raftdb-wasi-${{ github.event.pull_request.number || 'main' }}
   cancel-in-progress: true
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      workflow_impact: ${{ steps.route.outputs.workflow_impact }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
+      - name: Validate WASI workflow YAML
+        run: ruby .github/scripts/validate_workflow_yaml.rb .github/workflows/wasi.yml
+      - name: Validate fail-closed Workflow Engine routing
+        run: python3 .github/scripts/workflow_engine_ci_paths.py --self-test
+      - name: Select native-only impact scope
+        id: route
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha || github.sha }}
+        run: python3 .github/scripts/workflow_engine_ci_paths.py
+
   wasi:
+    needs: changes
     if: >-
-      github.event_name != 'workflow_run' ||
-      (github.event.workflow_run.head_repository.full_name == github.repository &&
-       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch'))
+      needs.changes.outputs.workflow_impact != 'true' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.head_repository.full_name == github.repository &&
+        (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
