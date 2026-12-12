@@ -607,6 +607,7 @@ def self_test() -> None:
         (sorted(closed_bundle - {"native-ontology-assertion-import.h"}), "pull_request",
          {"native": False, "browser": False, "wasi": False, "ode": False,
           "migration_preview": False, "workflow_impact": False, "ontology_xone": True}),
+        (sorted(closed_bundle - {"native-ontology-graph-write.h"}), "pull_request", ALL),
         (sorted(closed_bundle | {"unknown-closed-file"}), "pull_request", ALL),
         (sorted(not_bundle), "pull_request",
          {"native": False, "browser": False, "wasi": False, "ode": False,
