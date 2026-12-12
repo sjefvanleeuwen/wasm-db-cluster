@@ -1509,10 +1509,24 @@ const BpmnEditorAuthoring = (() => {
       throw new Error('An instantiating event-based gateway cannot have an incoming sequence flow.');
   }
 
+  function semanticElements(document, name) {
+    const found = [];
+    const visit = parent => {
+      for (const node of parent.children ?? []) {
+        if (node.namespaceURI !== MODEL || node.localName === 'extensionElements') continue;
+        if (node.localName === name) found.push(node);
+        visit(node);
+      }
+    };
+    visit(document.xml.documentElement);
+    return found;
+  }
+
   function verifyEventGatewayExport(document) {
-    for (const model of document.index.values()) {
-      if (!local(model, 'eventBasedGateway')) continue;
-      if (outgoingSequenceFlows(document, indexId(model)).length < 2)
+    const flows = semanticElements(document, 'sequenceFlow');
+    for (const model of semanticElements(document, 'eventBasedGateway')) {
+      const outgoing = flows.filter(flow => resolve(document, flow, attribute(flow, 'sourceRef')) === model);
+      if (outgoing.length < 2)
         throw new Error('Event-based gateways need at least two outgoing sequence flows before BPMN export or publication.');
     }
   }
