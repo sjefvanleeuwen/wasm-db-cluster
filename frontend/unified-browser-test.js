@@ -1927,8 +1927,12 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     closedAssertionExport.replace('"closed-approved-edge"','"closed-private-edge-import"')
      .replace('"closed-approved-link"','"closed-private-link'),
     'browser-closed-import-denied',closedAllowedImport.revision,409);
+   const closedDeniedEdges=client(c,{op:'ontologyAssertions',...closedScope,predicate:'closed-private-link',
+    entity:'closed-good',direction:'outgoing',at:15,revision:closedDeniedImport.revision}).rows;
    if(closedDeniedImport.outcome!=='rejected: ontology graph constraint'||
-      !closedReport(closedDeniedImport.revision,15).conforms)
+      JSON.stringify(closedReport(closedDeniedImport.revision,15).results)!==
+       JSON.stringify(closedReport(closedAllowedImport.revision,15).results)||
+      closedDeniedEdges.length)
     throw Error('Chromium closed-profile trusted import did not reject atomically');
    const closedAllowedOnInvalidFocus=importClosedAssertions(
     closedAssertionExport.replace('"closed-approved-edge"','"closed-approved-legacy-edge"')
