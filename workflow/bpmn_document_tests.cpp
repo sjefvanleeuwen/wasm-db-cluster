@@ -508,6 +508,12 @@ int main(int argc,char** argv) {
   auto unresolved_call_source=call_visibility_source;
   if (carrier_call_mapping_at!=std::string::npos)
    unresolved_call_source.erase(carrier_call_mapping_at,carrier_call_mapping.size());
+  const std::string visible_relay="<bpmn:choreographyTask id=\"VisibilityRelay\" initiatingParticipantRef=\"Sender\">\n      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef>\n      <bpmn:messageFlowRef>PlanMessage</bpmn:messageFlowRef>\n    </bpmn:choreographyTask>";
+  const std::string relay_covering_participants="<bpmn:choreographyTask id=\"VisibilityRelay\" initiatingParticipantRef=\"Carrier\">\n      <bpmn:participantRef>Carrier</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef>\n      <bpmn:messageFlowRef>PrecedingMessage</bpmn:messageFlowRef>\n    </bpmn:choreographyTask>";
+  const auto visible_relay_at=unresolved_call_source.find(visible_relay);
+  check(visible_relay_at!=std::string::npos,"Expected the role-resolvable activity between the call and inclusive split");
+  if (visible_relay_at!=std::string::npos)
+   unresolved_call_source.replace(visible_relay_at,visible_relay.size(),relay_covering_participants);
   const auto unresolved_call_dir=scratch.directory/"inclusive-call-visibility-unresolved";
   fs::create_directory(unresolved_call_dir);
   std::ofstream(unresolved_call_dir/"booking.bpmn",std::ios::binary)<<unresolved_call_source;
