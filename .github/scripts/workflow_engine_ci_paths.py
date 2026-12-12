@@ -31,6 +31,20 @@ ACTION_RETRY_ACCEPTANCE_FILES = {
     ".github/scripts/workflow_engine_ci_paths.py",
     "workflow/action_tests.py",
 }
+TOKEN_INPUT_ACCEPTANCE_FILES = {
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    "workflow/README.md",
+    "workflow/native_secured.inc",
+    "workflow/native_token_journal.inc",
+    "workflow/token_journal_tests.py",
+    "workflow/fixtures/execution/token-input.bpmn",
+    "workflow/fixtures/execution/parallel.bpmn",
+    "workflow/fixtures/execution/impact-reachability.bpmn",
+    "workflow/fixtures/execution/impact-cycle.bpmn",
+    "workflow/fixtures/execution/impact-subprocess.bpmn",
+    "ROADMAP.md",
+}
 TOKEN_BINDING_ACCEPTANCE = "workflow-token-binding-acceptance"
 TOKEN_BINDING_ACCEPTANCE_FILES = {
     ".github/scripts/ontology_ci_paths.py",
@@ -261,6 +275,10 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
     if event == "pull_request" and normalized == ACTION_RETRY_ACCEPTANCE_FILES:
         return {"native": False, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": False, "workflow_impact": False}
+    if event == "pull_request" and normalized == TOKEN_INPUT_ACCEPTANCE_FILES:
+        return {"native": False, "browser": False, "wasi": False, "ode": False,
+                "migration_preview": False, "workflow_impact": False,
+                "workflow_token_binding": True}
     if event == "pull_request" and normalized == TOKEN_BINDING_ACCEPTANCE_FILES:
         return {"native": False, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": False, "workflow_impact": False,
@@ -631,6 +649,12 @@ def self_test() -> None:
         ([], "pull_request", ALL),
     ]
     cases.extend([
+        (sorted(TOKEN_INPUT_ACCEPTANCE_FILES), "pull_request",
+         {"native": False, "browser": False, "wasi": False, "ode": False,
+          "migration_preview": False, "workflow_impact": False, "workflow_token_binding": True}),
+        (sorted(TOKEN_INPUT_ACCEPTANCE_FILES), "push", ALL),
+        (sorted(TOKEN_INPUT_ACCEPTANCE_FILES - {"workflow/token_journal_tests.py"}), "pull_request", ALL),
+        (sorted(TOKEN_INPUT_ACCEPTANCE_FILES | {"workflow/unrelated.cpp"}), "pull_request", ALL),
         (sorted(WORKFLOW_DRAFT_VALIDATION_SETUP), "pull_request", WORKFLOW_DRAFT_VALIDATION_TARGET),
         (sorted(WORKFLOW_DRAFT_VALIDATION_SETUP), "push", ALL),
         (sorted(WORKFLOW_DRAFT_VALIDATION_SETUP), "workflow_run", ALL),

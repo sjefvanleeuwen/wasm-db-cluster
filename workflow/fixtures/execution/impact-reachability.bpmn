@@ -2,10 +2,11 @@
 <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
                   id="impactReachabilityDefinitions" targetNamespace="urn:raftdb:impact-reachability">
   <bpmn:process id="impactReachability" isExecutable="true">
+    <bpmn:dataObject id="orderTotal"/>
     <bpmn:startEvent id="start"/>
     <bpmn:parallelGateway id="fork"/>
     <bpmn:userTask id="review"/>
-    <bpmn:userTask id="approve"/>
+    <bpmn:userTask id="approve"><bpmn:ioSpecification><bpmn:dataInput id="orderTotalInput"/><bpmn:inputSet><bpmn:dataInputRefs>orderTotalInput</bpmn:dataInputRefs></bpmn:inputSet><bpmn:outputSet/></bpmn:ioSpecification><bpmn:dataInputAssociation id="mapOrderTotal"><bpmn:sourceRef>orderTotal</bpmn:sourceRef><bpmn:targetRef>orderTotalInput</bpmn:targetRef></bpmn:dataInputAssociation></bpmn:userTask>
     <bpmn:userTask id="archive"/>
     <bpmn:endEvent id="approvedEnd"/>
     <bpmn:endEvent id="archivedEnd"/>

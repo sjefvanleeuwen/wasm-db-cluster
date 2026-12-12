@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" id="tokenInputDefinitions" targetNamespace="urn:raftdb:token-input">
+  <bpmn:process id="token-input" isExecutable="true">
+    <bpmn:dataObject id="statusObject"/><bpmn:dataObject id="flagObject"/><bpmn:dataObject id="scoreObject"/><bpmn:dataObject id="countObject"/>
+    <bpmn:startEvent id="start"/>
+    <bpmn:userTask id="approve">
+      <bpmn:ioSpecification>
+        <bpmn:dataInput id="statusInput"/><bpmn:dataInput id="flagInput"/><bpmn:dataInput id="scoreInput"/><bpmn:dataInput id="initialCountInput"/>
+        <bpmn:dataOutput id="statusUpdate"/><bpmn:dataOutput id="unboundUpdate"/>
+        <bpmn:inputSet><bpmn:dataInputRefs>statusInput</bpmn:dataInputRefs><bpmn:dataInputRefs>flagInput</bpmn:dataInputRefs><bpmn:dataInputRefs>scoreInput</bpmn:dataInputRefs><bpmn:dataInputRefs>initialCountInput</bpmn:dataInputRefs></bpmn:inputSet>
+        <bpmn:outputSet><bpmn:dataOutputRefs>statusUpdate</bpmn:dataOutputRefs><bpmn:dataOutputRefs>unboundUpdate</bpmn:dataOutputRefs></bpmn:outputSet>
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation id="mapStatus"><bpmn:sourceRef>statusObject</bpmn:sourceRef><bpmn:targetRef>statusInput</bpmn:targetRef></bpmn:dataInputAssociation>
+      <bpmn:dataInputAssociation id="mapFlag"><bpmn:sourceRef>flagObject</bpmn:sourceRef><bpmn:targetRef>flagInput</bpmn:targetRef></bpmn:dataInputAssociation>
+      <bpmn:dataInputAssociation id="mapScore"><bpmn:sourceRef>scoreObject</bpmn:sourceRef><bpmn:targetRef>scoreInput</bpmn:targetRef></bpmn:dataInputAssociation>
+      <bpmn:dataInputAssociation id="mapCount"><bpmn:sourceRef>countObject</bpmn:sourceRef><bpmn:targetRef>initialCountInput</bpmn:targetRef></bpmn:dataInputAssociation>
+      <bpmn:dataOutputAssociation id="mapStatusUpdate"><bpmn:sourceRef>statusUpdate</bpmn:sourceRef><bpmn:targetRef>statusObject</bpmn:targetRef></bpmn:dataOutputAssociation>
+      <bpmn:dataOutputAssociation id="mapUnboundUpdate"><bpmn:sourceRef>unboundUpdate</bpmn:sourceRef><bpmn:targetRef>countObject</bpmn:targetRef></bpmn:dataOutputAssociation>
+    </bpmn:userTask>
+    <bpmn:userTask id="verify">
+      <bpmn:ioSpecification><bpmn:dataInput id="countInput"/><bpmn:inputSet><bpmn:dataInputRefs>countInput</bpmn:dataInputRefs></bpmn:inputSet><bpmn:outputSet/></bpmn:ioSpecification>
+      <bpmn:dataInputAssociation id="mapVerifyCount"><bpmn:sourceRef>countObject</bpmn:sourceRef><bpmn:targetRef>countInput</bpmn:targetRef></bpmn:dataInputAssociation>
+    </bpmn:userTask>
+    <bpmn:endEvent id="end"/>
+    <bpmn:sequenceFlow id="entry" sourceRef="start" targetRef="approve"/><bpmn:sequenceFlow id="verifyStep" sourceRef="approve" targetRef="verify"/><bpmn:sequenceFlow id="finished" sourceRef="verify" targetRef="end"/>
+  </bpmn:process>
+</bpmn:definitions>

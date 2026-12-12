@@ -50,6 +50,20 @@ TOKEN_BINDING_ACCEPTANCE_FILES = {
     "workflow/fixtures/execution/token-output.bpmn",
     "ROADMAP.md",
 }
+TOKEN_INPUT_ACCEPTANCE_FILES = {
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    "workflow/README.md",
+    "workflow/native_secured.inc",
+    "workflow/native_token_journal.inc",
+    "workflow/token_journal_tests.py",
+    "workflow/fixtures/execution/token-input.bpmn",
+    "workflow/fixtures/execution/parallel.bpmn",
+    "workflow/fixtures/execution/impact-reachability.bpmn",
+    "workflow/fixtures/execution/impact-cycle.bpmn",
+    "workflow/fixtures/execution/impact-subprocess.bpmn",
+    "ROADMAP.md",
+}
 DECISION_EVIDENCE_ACCEPTANCE = "workflow-decision-evidence-acceptance"
 DECISION_EVIDENCE_ACCEPTANCE_FILES = {
     "workflow/publication_tests.py",
@@ -229,6 +243,8 @@ def route(paths: list[str], event: str) -> str:
         return ACTION_RETRY_ACCEPTANCE
     if normalized == TOKEN_BINDING_ACCEPTANCE_FILES:
         return TOKEN_BINDING_ACCEPTANCE
+    if normalized == TOKEN_INPUT_ACCEPTANCE_FILES:
+        return TOKEN_BINDING_ACCEPTANCE
     if normalized == DECISION_EVIDENCE_ACCEPTANCE_FILES:
         return DECISION_EVIDENCE_ACCEPTANCE
     if normalized == ACTION_ACCEPTANCE_FILES:
@@ -319,6 +335,11 @@ def self_test() -> None:
         (sorted(ACTION_RETRY_ACCEPTANCE_FILES - {"workflow/action_tests.py"}), "pull_request", FULL),
         (sorted(ACTION_RETRY_ACCEPTANCE_FILES | {"workflow/unrelated.cpp"}), "pull_request", FULL),
         (sorted(ACTION_RETRY_ACCEPTANCE_FILES) + ["workflow/action_tests.py"], "pull_request", FULL),
+        (sorted(TOKEN_INPUT_ACCEPTANCE_FILES), "pull_request", TOKEN_BINDING_ACCEPTANCE),
+        (sorted(TOKEN_INPUT_ACCEPTANCE_FILES), "push", FULL),
+        (sorted(TOKEN_INPUT_ACCEPTANCE_FILES), "workflow_run", FULL),
+        (sorted(TOKEN_INPUT_ACCEPTANCE_FILES - {"workflow/token_journal_tests.py"}), "pull_request", FULL),
+        (sorted(TOKEN_INPUT_ACCEPTANCE_FILES | {"workflow/unrelated.cpp"}), "pull_request", FULL),
         (sorted(TOKEN_BINDING_ACCEPTANCE_FILES), "pull_request", TOKEN_BINDING_ACCEPTANCE),
         (sorted(TOKEN_BINDING_ACCEPTANCE_FILES), "push", FULL),
         (sorted(TOKEN_BINDING_ACCEPTANCE_FILES), "workflow_run", FULL),
