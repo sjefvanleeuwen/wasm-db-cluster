@@ -192,6 +192,7 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
             return receipt["revision"]
 
         submit("secBootstrap", subject="root", tenant="A")
+        root_token = token("root")
         submit("secIdentity", actor="root", subject="alice", value={
             "tenant": "A", "roles": ["writer", "ontology-author", "ontology-reviewer", "ontology-publisher"]})
         for action in ("read", "history", "write"):
@@ -249,6 +250,13 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
         assert [item["id"] for item in v1["definition"]["relationships"]] == ["supplier-link"]
         assert {item["id"] for item in v2["definition"]["relationships"]} == {
             "primary-supplier", "backup-supplier"}
+        # Give the pinned v1 relationship a real, versioned assertion so this is
+        # not only a catalogue-shape test.
+        request({"op": "ontologyAssert", "tenant": "A", "catalog": "supplier-model",
+                 "version": "v1", "predicate": "supplier-link", "subject": "order-1",
+                 "object": "supplier-1", "assertion": "supplier-of",
+                 "source": "urn:migration-preview:order-1", "from": 0,
+                 "ik": "migration-preview-live-relationship"}, bearer=root_token)
 
         source = (b'<?xml version="1.0"?><bpmn:definitions '
                   b'xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL">'
@@ -261,14 +269,16 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
                       "review": {"approve": "done"}, "done": {}},
         }
 
-        def publish_workflow(version):
+        def publish_workflow(version, ontology_version="v1", target_review="review"):
             graph = {**graph_template, "version": version}
+            graph["steps"] = {"start": {"submit": target_review},
+                              target_review: {"approve": "done"}, "done": {}}
             package = {
                 "format": "raftdb-bpmn-bundle-v1",
                 "graph": graph,
                 "source": {"entry": "migration.bpmn",
                            "files": {"migration.bpmn": base64.b64encode(source).decode()}},
-                "bindings": {"ontology": {"catalog": "supplier-model", "version": version},
+                "bindings": {"ontology": {"catalog": "supplier-model", "version": ontology_version},
                              "tasks": []},
             }
             encoded = json.dumps(package, separators=(",", ":")).encode()
@@ -281,7 +291,8 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
             write("workflowDeploy", tenant="A", draft=draft)
 
         publish_workflow("v1")
-        publish_workflow("v2")
+        publish_workflow("v2", ontology_version="v2")
+        publish_workflow("v3", ontology_version="v1", target_review="review-v3")
         instance = "unmapped-relationship-split"
         request({"op": "workflowStart", "tenant": "A", "definition": "RelationshipMigration",
                  "version": "v1", "instance": instance, "at": 150,
@@ -293,6 +304,15 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
         before = request(scope)
         before_state = before["state"]
         assert before_state["version"] == "v1" and before_state["state"] == "review", before_state
+
+        compatible = request({
+            "op": "workflowMigrationPreview", "tenant": "A", "instance": instance,
+            "definition": "RelationshipMigration", "fromVersion": "v1", "toVersion": "v3",
+            "expectedInstanceRevision": before_state["instanceRevision"],
+            "expectedDataRevision": before_state["dataRevision"],
+            "steps": {"review": "review-v3", "done": "done"},
+        })
+        assert compatible["ready"] is True and compatible["targetActiveStep"] == "review-v3", compatible
 
         preview = request({
             "op": "workflowMigrationPreview", "tenant": "A", "instance": instance,
@@ -309,7 +329,7 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
         assert after["state"]["version"] == "v1"
         assert after["state"]["instanceRevision"] == before_state["instanceRevision"]
         assert after["state"]["dataRevision"] == before_state["dataRevision"]
-        print("PASS: an unmapped supplier relationship split is rejected without changing the live case checkpoint")
+        print("PASS: a pinned ontology change covering a live relationship is rejected read-only; same-pin migration is accepted")
     finally:
         for index in list(nodes):
             stop(index)
