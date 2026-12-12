@@ -1542,6 +1542,21 @@ const BpmnEditorAuthoring = (() => {
     }
   }
 
+  function verifyGatewayDefaultsExport(document, flows) {
+    const gateways = [...semanticElements(document, 'exclusiveGateway'), ...semanticElements(document, 'inclusiveGateway')];
+    for (const gateway of gateways) {
+      const reference = attribute(gateway, 'default');
+      if (!reference) continue;
+      const defaultFlow = resolve(document, gateway, reference);
+      const isOutgoing = defaultFlow && flows.some(flow =>
+        flow === defaultFlow && resolve(document, flow, attribute(flow, 'sourceRef')) === gateway);
+      if (!isOutgoing) {
+        const name = attribute(gateway, 'id') || 'anonymous gateway';
+        throw new Error(`Gateway default must reference one of its outgoing sequence flows before BPMN export or publication. (${name}.)`);
+      }
+    }
+  }
+
   function verifyGatewayExport(document) {
     const flows = semanticElements(document, 'sequenceFlow');
     for (const model of semanticElements(document, 'eventBasedGateway')) {
@@ -1550,6 +1565,7 @@ const BpmnEditorAuthoring = (() => {
         throw new Error('Event-based gateways need at least two outgoing sequence flows before BPMN export or publication.');
     }
     verifyGatewayDirectionsExport(document, flows);
+    verifyGatewayDefaultsExport(document, flows);
   }
 
   function setEventGateway(model, type, instantiate) {
