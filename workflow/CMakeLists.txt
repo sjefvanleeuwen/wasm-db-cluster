@@ -95,6 +95,10 @@ if(WORKFLOW_XML)
         ${CMAKE_CURRENT_SOURCE_DIR}/../native-client-tests.py $<TARGET_FILE:workflow_raftdb_cluster>
         --workflow-publication)
       set_tests_properties(workflow_operation_listing_http PROPERTIES TIMEOUT 600)
+      add_test(NAME workflow_feel_decimal_mcp COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/../native-client-tests.py $<TARGET_FILE:workflow_raftdb_cluster>
+        --workflow-feel-decimal-acceptance --mcp)
+      set_tests_properties(workflow_feel_decimal_mcp PROPERTIES TIMEOUT 600)
     endif()
     add_test(NAME workflow_bpmn_bpel_mapping COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/bpel-check/verify.py $<TARGET_FILE:workflow_bpmn_bpel>
