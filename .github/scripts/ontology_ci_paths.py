@@ -25,7 +25,6 @@ ALLOWED = {
     "ontology_interchange_tests.py",
     "frontend/unified-browser-test.js",
 }
-REQUIRED = {"ontology_interchange_tests.py", "frontend/unified-browser-test.js"}
 
 
 def route(paths: list[str], event: str) -> str:
@@ -37,7 +36,7 @@ def route(paths: list[str], event: str) -> str:
         return FULL
     if normalized == SETUP_FILES:
         return SETUP
-    if normalized <= ALLOWED and normalized & REQUIRED:
+    if normalized == ALLOWED:
         return FOCUSED
     return FULL
 
@@ -58,7 +57,8 @@ def self_test() -> None:
     cases = [
         (["ONTOLOGY-CATALOG.md", "ontology_interchange_tests.py",
           "frontend/unified-browser-test.js"], "pull_request", FOCUSED),
-        (["ontology_interchange_tests.py"], "pull_request", FOCUSED),
+        (["ontology_interchange_tests.py"], "pull_request", FULL),
+        (["ONTOLOGY-CATALOG.md", "ontology_interchange_tests.py"], "pull_request", FULL),
         ([".github/scripts/ontology_ci_paths.py", ".github/workflows/core.yml",
           ".github/workflows/pages.yml"], "pull_request", SETUP),
         ([".github/scripts/ontology_ci_paths.py", ".github/workflows/core.yml"],
