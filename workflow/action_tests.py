@@ -1,13 +1,15 @@
 """Real Raft acceptance for governed signal proposals and independent review."""
 
+import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 
 
 def verify_actions(request, token, leader, until, call, start, stop, stopped, mcp, definition, version,
                    decision_definition, decision_version, literal_decision_version, multi_input_decision_version,
-                   default_operation_version, order_table, risk_field, review_status_field):
+                   default_operation_version, order_table, risk_field, review_status_field, failover_replay=False):
     tenant = 'A'
     proposer, delegate, reviewer, starter, outsider = (
         'action-proposer', 'action-delegate', 'action-reviewer', 'action-starter', 'action-outsider')
@@ -517,7 +519,8 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
             policy(f'action-source-WorkflowOperation-{mode}', delegate, mode, 'WorkflowOperation')
             policy(f'action-source-review-status-{mode}', delegate, mode, order_table,
                    columns=[review_status_field])
-        subprocess.run(['node', fixture], check=True, timeout=30, env={
+        completed = subprocess.run(['node', fixture], check=True, timeout=30, text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={
             **os.environ,
             'RAFTDB_HTTPS_ORIGIN': f'https://127.0.0.1:{gateway_port + node}',
             'RAFTDB_HTTPS_CA': str(ca),
@@ -529,6 +532,52 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
             'RAFTDB_ACTION_DECISION_NOMATCH_INSTANCE': 'governed-decision-mcp-no-match',
             'RAFTDB_ACTION_DECISION_LITERAL_INSTANCE': 'governed-decision-mcp-literal',
         })
+        print(completed.stdout, end='')
+        print(completed.stderr, end='', file=sys.stderr)
+        receipt_prefix = 'RAFTDB_ACTION_RECEIPT_BUNDLE='
+        receipt_line = next((line for line in completed.stdout.splitlines()
+                             if line.startswith(receipt_prefix)), None)
+        assert receipt_line, 'MCP action acceptance emitted no replay receipt bundle'
+        receipt_bundle = json.loads(receipt_line[len(receipt_prefix):])
+        if failover_replay:
+            old_leader = until(leader)
+            prior_status = call(old_leader, 'status')
+            prior_commit = prior_status['commit']
+
+            def peers_applied_receipts():
+                states = [call(index, 'status') for index in range(3) if index != old_leader]
+                if all(state['commit'] >= prior_commit and state['applied'] >= prior_commit
+                       for state in states):
+                    return states
+                return None
+
+            until(peers_applied_receipts, 30)
+            stop(old_leader)
+
+            def replacement_leader():
+                elected = leader()
+                if elected is None or elected == old_leader:
+                    return None
+                state = call(elected, 'status')
+                if state['role'] == 2 and state['applied'] == state['commit'] and state['commit'] >= prior_commit:
+                    return elected
+                return None
+
+            replacement = until(replacement_leader, 30)
+            assert replacement != old_leader, (old_leader, replacement)
+            replayed = subprocess.run(['node', fixture], check=True, timeout=30, text=True,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={
+                **os.environ,
+                'RAFTDB_HTTPS_ORIGIN': f'https://127.0.0.1:{gateway_port + replacement}',
+                'RAFTDB_HTTPS_CA': str(ca),
+                'RAFTDB_ACTION_PROPOSER': token(proposer),
+                'RAFTDB_ACTION_REVIEWER': token(reviewer),
+                'RAFTDB_ACTION_DELEGATE': token(delegate),
+                'RAFTDB_ACTION_FAILOVER_REPLAY': '1',
+                'RAFTDB_ACTION_RECEIPT_BUNDLE': json.dumps(receipt_bundle, separators=(',', ':')),
+            })
+            print(replayed.stdout, end='')
+            print(replayed.stderr, end='', file=sys.stderr)
 
     return {
         'execute': {'op': 'workflowActionExecute', 'tenant': tenant, 'proposal': approved['proposal'],

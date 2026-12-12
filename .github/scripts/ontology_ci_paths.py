@@ -15,6 +15,18 @@ import sys
 FOCUSED = "ontology-fixture"
 SETUP = "ontology-ci-setup"
 FULL = "full"
+ACTION_ACCEPTANCE = "workflow-action-acceptance"
+ACTION_ACCEPTANCE_FILES = {
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    ".github/workflows/core.yml",
+    ".github/workflows/pages.yml",
+    ".github/workflows/wasi.yml",
+    "native-client-tests.py",
+    "workflow/publication_tests.py",
+    "workflow/action_tests.py",
+    "interfaces/mcp/workflow-action-raft-test.mjs",
+}
 SETUP_FILES = {
     ".github/scripts/ontology_ci_paths.py",
     ".github/workflows/core.yml",
@@ -79,6 +91,8 @@ def route(paths: list[str], event: str) -> str:
     normalized = {path.replace("\\", "/") for path in paths}
     if len(normalized) != len(paths):
         return FULL
+    if normalized == ACTION_ACCEPTANCE_FILES:
+        return ACTION_ACCEPTANCE
     if normalized == XONE_SETUP_FILES:
         return XONE
     if normalized == WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE:
@@ -108,6 +122,14 @@ def self_test() -> None:
     impact_bundle = WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE
     xone_bundle = XONE_SETUP_FILES
     cases = [
+        (sorted(ACTION_ACCEPTANCE_FILES), "pull_request", ACTION_ACCEPTANCE),
+        (sorted(ACTION_ACCEPTANCE_FILES), "push", FULL),
+        (sorted(ACTION_ACCEPTANCE_FILES), "workflow_run", FULL),
+        (sorted(ACTION_ACCEPTANCE_FILES), "workflow_dispatch", FULL),
+        (sorted(ACTION_ACCEPTANCE_FILES) + ["native-client-tests.py"], "pull_request", FULL),
+        (sorted(ACTION_ACCEPTANCE_FILES - {"interfaces/mcp/workflow-action-raft-test.mjs"}), "pull_request", FULL),
+        (sorted(ACTION_ACCEPTANCE_FILES | {"unrecognized-change.txt"}), "pull_request", FULL),
+        (sorted(ACTION_ACCEPTANCE_FILES | {"ROADMAP.md"}), "pull_request", FULL),
         (sorted(xone_bundle), "pull_request", XONE),
         (sorted(xone_bundle), "push", FULL),
         (sorted(xone_bundle - {"native-ontology-interchange.h"}), "pull_request", FULL),

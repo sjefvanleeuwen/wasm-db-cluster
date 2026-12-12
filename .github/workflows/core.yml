@@ -307,7 +307,7 @@ jobs:
 
   core:
     needs: scope
-    if: needs.scope.outputs.scope != 'ontology-fixture' && needs.scope.outputs.scope != 'ontology-ci-setup' && needs.scope.outputs.scope != 'workflow-migration' && needs.scope.outputs.scope != 'workflow-impact' && needs.scope.outputs.scope != 'ontology-xone-runtime'
+    if: needs.scope.outputs.scope != 'ontology-fixture' && needs.scope.outputs.scope != 'ontology-ci-setup' && needs.scope.outputs.scope != 'workflow-migration' && needs.scope.outputs.scope != 'workflow-impact' && needs.scope.outputs.scope != 'ontology-xone-runtime' && needs.scope.outputs.scope != 'workflow-action-acceptance'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -361,3 +361,27 @@ jobs:
             -pthread -lsqlite3 -lssl -lcrypto -o core-dist/raftdb-raft-local
       - name: Verify native ontology interchange acceptance
         run: python3 native-client-tests.py core-dist/raftdb-raft-local --ontology-interchange
+  workflow-action-acceptance:
+    needs: scope
+    if: needs.scope.outputs.scope == 'workflow-action-acceptance'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: interfaces/mcp/package-lock.json
+      - name: Build native RaftDB node for focused action acceptance
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libsqlite3-dev libssl-dev libcurl4-openssl-dev \
+            libp11-kit-dev nlohmann-json3-dev
+          mkdir -p core-dist
+          clang++ -O2 -std=c++17 native-raft-runtime.cpp raft-node.cpp query-kernel.cpp \
+            -pthread -lsqlite3 -lssl -lcrypto -o core-dist/raftdb-raft-local
+      - name: Install MCP dependencies
+        run: npm --prefix interfaces/mcp ci --ignore-scripts --no-audit --no-fund
+      - name: Verify governed action freshness, stale rejection and receipt replay
+        run: python3 native-client-tests.py core-dist/raftdb-raft-local --workflow-publication --mcp --workflow-action-acceptance
+

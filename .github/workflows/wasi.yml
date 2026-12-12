@@ -81,6 +81,7 @@ jobs:
     outputs:
       workflow_impact: ${{ steps.route.outputs.workflow_impact }}
       ontology_xone: ${{ steps.route.outputs.ontology_xone }}
+      wasi: ${{ steps.route.outputs.wasi }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -102,6 +103,7 @@ jobs:
     needs: changes
     if: >-
       needs.changes.outputs.workflow_impact != 'true' &&
+      needs.changes.outputs.wasi != 'false' &&
       (github.event_name != 'workflow_run' ||
        (github.event.workflow_run.head_repository.full_name == github.repository &&
         (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')))
