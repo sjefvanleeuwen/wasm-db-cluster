@@ -791,7 +791,7 @@ BpmnInspection BpmnBundle::inspect() const {
      while (!pending.empty()) {
       auto* current=pending.back();
       pending.pop_back();
-      if (!current || current==start_node || !visited.insert(current).second) continue;
+      if (!current || !visited.insert(current).second) continue;
       const auto next=connections.find(current);
       if (next!=connections.end()) pending.insert(pending.end(),next->second.begin(),next->second.end());
      }
