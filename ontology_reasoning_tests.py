@@ -20,8 +20,8 @@ def verify_reasoning(request, token, temporal_record):
             write("ontologyPart", tenant="A", draft=name, index=index, hex=value)
         return write("ontologyValidate", expected, tenant="A", draft=name)
 
-    def read(predicate, subject, at=15, *, actor=root, revision=None, direction="outgoing"):
-        body = {"op": "ontologyInferences", **scope, "predicate": predicate, "entity": subject,
+    def read(predicate, subject, at=15, *, actor=root, revision=None, direction="outgoing", ontology_scope=scope):
+        body = {"op": "ontologyInferences", **ontology_scope, "predicate": predicate, "entity": subject,
                 "direction": direction, "at": at}
         if revision is not None:
             body["revision"] = revision
@@ -30,8 +30,8 @@ def verify_reasoning(request, token, temporal_record):
     def derive(predicate, subject, obj, **kwargs):
         return next((row for row in read(predicate, subject, **kwargs) if row["values"]["object"] == obj), None)
 
-    def add(name, subject, obj, start, end, predicate="reports", op="ontologyAssert"):
-        return write(op, **scope, assertion=name, subject=subject, object=obj, predicate=predicate,
+    def add(name, subject, obj, start, end, predicate="reports", op="ontologyAssert", ontology_scope=scope):
+        return write(op, **ontology_scope, assertion=name, subject=subject, object=obj, predicate=predicate,
                      source=f"urn:evidence:{name}", **{"from": start, "to": end})
 
     model = {
@@ -86,9 +86,70 @@ def verify_reasoning(request, token, temporal_record):
     for name, args in explicit.items():
         pinned = add(name, *args)["revision"]
 
+    # A new immutable catalog version may change inference rules without
+    # rewriting the earlier version's facts, proofs, or effective history.
+    scope_v2 = {**scope, "version": "v2"}
+    model_v2 = {**model, "rules": [rule for rule in model["rules"] if rule["id"] != "symmetry"]}
+    v2_chunks = encoded_parts(model_v2)
+    write("ontologyDraft", **scope_v2, draft="v2", parts=len(v2_chunks), source="urn:model:people-v2")
+    for index, value in enumerate(v2_chunks):
+        write("ontologyPart", tenant="A", draft="v2", index=index, hex=value)
+    write("ontologyValidate", tenant="A", draft="v2")
+    write("ontologyReview", tenant="A", draft="v2")
+    published_v2 = write("ontologyPublish", tenant="A", draft="v2")
+    assert published_v2["publicationRevision"] > published["publicationRevision"]
+
+    schema_v2 = {"tenant": "A", "draft": "reasoning-schema-v2"}
+    write("ontologySchemaDraft", **{**scope_v2, **schema_v2}, parts=0)
+    preview_v2 = request({"op": "ontologySchemaPreview", **schema_v2}, root, 200)
+    write("ontologySchemaApply", **schema_v2, base=preview_v2["base"])
+    relation_v2 = preview_v2["classes"]["person"]["relation"]
+    write("secWrite", changes=[{"op": "set", "table": relation_v2, "key": node, "from": 0,
+                                "value": {"tenant": "A"}} for node in "ABCE"])
+    add("v2-A-B", "A", "B", 0, 20, predicate="reports", ontology_scope=scope_v2)
+    pinned_v2 = add("v2-C-E", "C", "E", 12, 30, predicate="peer", ontology_scope=scope_v2)["revision"]
+
+    # A new v1 fact after publishing v2 must still refresh v1's index with v1 rules.
+    pinned_v1_peer = add("v1-after-v2", "A", "D", 12, 25, predicate="peer")["revision"]
+    explicit["v1-after-v2"] = ("A", "D", 12, 25, "peer")
+    late_assertion_revisions = {"v1-after-v2": pinned_v1_peer}
+    v1_late_symmetric = derive("peer", "D", "A", at=15, revision=pinned_v1_peer)
+    assert v1_late_symmetric and any(
+        rule["id"] == "symmetry" and rule["publicationRevision"] == published["publicationRevision"]
+        for rule in v1_late_symmetric["values"]["proofs"][0]["rules"]
+    )
+    key_v1_peer = "A:reasoning:v1:peer"
+    stored_v1_peer = temporal_record("@ontology/derived", key_v1_peer, pinned_v1_peer)
+    assert stored_v1_peer["publicationRevision"] == published["publicationRevision"]
+    assert any(fact["subject"] == "D" and fact["object"] == "A" and
+               fact["from"] == 12 and fact["to"] == 25 for fact in stored_v1_peer["facts"])
+
+    # v1 still applies its published symmetry rule at the new data revision;
+    # v2 does not. Both versions retain their own rule provenance.
+    v1_symmetric = derive("peer", "E", "C", at=15)
+    assert v1_symmetric and any(
+        rule["id"] == "symmetry" and rule["publicationRevision"] == published["publicationRevision"]
+        for rule in v1_symmetric["values"]["proofs"][0]["rules"]
+    )
+    assert derive("peer", "E", "C", at=15, ontology_scope=scope_v2) is None
+    v1_inverse = derive("manages", "B", "A", at=15)
+    v2_inverse = derive("manages", "B", "A", at=15, ontology_scope=scope_v2)
+    assert v1_inverse and v2_inverse
+    assert any(rule["publicationRevision"] == published["publicationRevision"]
+               for rule in v1_inverse["values"]["proofs"][0]["rules"])
+    assert any(rule["publicationRevision"] == published_v2["publicationRevision"]
+               for rule in v2_inverse["values"]["proofs"][0]["rules"])
+    key_v2 = "A:reasoning:v2:manages"
+    assert temporal_record("@ontology/derived-state", "A:reasoning:v2", pinned_v2)["complete"]
+    stored_v2 = temporal_record("@ontology/derived", key_v2, pinned_v2)
+    assert stored_v2["publicationRevision"] == published_v2["publicationRevision"]
+    assert any(fact["subject"] == "B" and fact["object"] == "A" for fact in stored_v2["facts"])
+
     def compare_full(at, predicates, revision=None, removed=()):
         direct = {(subject, predicate, obj) for name, (subject, obj, start, end, predicate) in explicit.items()
-                  if name not in removed and start <= at < end}
+                  if name not in removed and start <= at < end
+                  and (name not in late_assertion_revisions or revision is None or
+                       revision >= late_assertion_revisions[name])}
         closure = set(direct)
         while True:
             reports = [(a, b) for a, predicate, b in closure if predicate == "reports"]
@@ -164,11 +225,23 @@ def verify_reasoning(request, token, temporal_record):
     compare_full(15, ("can-approve", "reachable"), removed=("A-B", "A-D"))
     def verify_after_snapshot():
         assert temporal_record("@ontology/derived", key, pinned) == stored
+        assert temporal_record("@ontology/derived", key_v2, pinned_v2) == stored_v2
+        assert temporal_record("@ontology/derived", key_v1_peer, pinned_v1_peer) == stored_v1_peer
+        post_compaction_peer = derive("peer", "D", "A", at=15, revision=pinned_v1_peer)
+        assert post_compaction_peer and any(
+            rule["id"] == "symmetry" and rule["publicationRevision"] == published["publicationRevision"]
+            for rule in post_compaction_peer["values"]["proofs"][0]["rules"]
+        )
         latest = temporal_record("@ontology/derived", key, withdrawn)
         assert all(fact["subject"] != "A" or fact["object"] != "C" for fact in latest["facts"])
         assert derive("reachable", "A", "C") is None
         assert len(derive("reachable", "A", "C", revision=pinned)["values"]["proofs"]) == 2
+        assert derive("peer", "E", "C", at=15, ontology_scope=scope_v2) is None
+        assert any(rule["publicationRevision"] == published_v2["publicationRevision"]
+                   for rule in derive("manages", "B", "A", at=15,
+                                      ontology_scope=scope_v2)["values"]["proofs"][0]["rules"])
         print("PASS: typed temporal inverse, symmetry, transitive and composition rules, independent visible proofs, "
-              "incremental index and full recomputation, retractions, snapshots, and explicit minimum cardinality rejection")
+              "rule-version isolation, incremental index and full recomputation, retractions, snapshots, and explicit "
+              "minimum cardinality rejection")
 
     return verify_after_snapshot
