@@ -166,11 +166,47 @@ function rejectTenantOverride(options) {
   if (Object.hasOwn(options, 'tenant')) throw new TypeError('tenant is fixed when the workflow API is created');
 }
 
+const PUBLISH_IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/;
+function publishPackage(options, tenant) {
+  rejectTenantOverride(options);
+  for (const key of ['definition', 'version', 'draft']) {
+    if (typeof options[key] !== 'string' || !PUBLISH_IDENTIFIER.test(options[key]))
+      throw new TypeError(`${key} must be a valid workflow identifier`);
+  }
+  const ontology = options.ontology;
+  if (!ontology || ontology.tenant !== tenant ||
+      typeof ontology.catalog !== 'string' || !PUBLISH_IDENTIFIER.test(ontology.catalog) ||
+      typeof ontology.version !== 'string' || !PUBLISH_IDENTIFIER.test(ontology.version))
+    throw new TypeError('publish requires the selected ontology pin for this tenant');
+  const bindings = options.bindings;
+  if (!bindings || typeof bindings !== 'object' || Array.isArray(bindings) ||
+      bindings.ontology?.catalog !== ontology.catalog || bindings.ontology?.version !== ontology.version ||
+      !Array.isArray(bindings.tasks))
+    throw new TypeError('workflow bindings must match the selected ontology and include task bindings');
+  const files = options.files;
+  if (!files || typeof files !== 'object' || Array.isArray(files))
+    throw new TypeError('publish requires a workflow project file map');
+  const paths = Object.keys(files);
+  if (!paths.length || paths.length > 64 || paths.some(path => typeof path !== 'string' || !path || path.startsWith('/') ||
+      path.includes('\\\\') || path.split('/').some(part => !part || part === '.' || part === '..') ||
+      typeof files[path] !== 'string' || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(files[path])))
+    throw new TypeError('workflow project files must use safe paths and base64 content');
+  if (typeof options.entry !== 'string' || !paths.includes(options.entry))
+    throw new TypeError('publish entry must name a project file');
+  const payload = {
+    tenant, definition: options.definition, version: options.version, draft: options.draft,
+    entry: options.entry, files: { ...files }, bindings: structuredClone(bindings),
+  };
+  if (new TextEncoder().encode(JSON.stringify(payload)).length > 5 * 1024 * 1024)
+    throw new TypeError('workflow publish package exceeds the gateway request limit');
+  return Object.freeze(payload);
+}
+
 /**
  * Authenticated host bridge for workflow registry reads and staged draft validation.
  * The execute callback owns the caller's existing auth context and fixed gateway route.
  */
-export function createWorkflowDesignerApi({ tenant, execute }) {
+export function createWorkflowDesignerApi({ tenant, execute, publish }) {
   const fixedTenant = requiredScopeText(tenant, 'tenant');
   if (typeof execute !== 'function') throw new TypeError('execute callback is required');
 
@@ -195,6 +231,11 @@ export function createWorkflowDesignerApi({ tenant, execute }) {
         draft: requiredScopeText(options.draft, 'draft'),
         ...readRevision(options),
       });
+    },
+
+    async publishWorkflow(options = {}) {
+      if (typeof publish !== 'function') throw new TypeError('publish callback is required for explicit workflow publication');
+      return await publish(publishPackage(options, fixedTenant));
     },
   });
 }

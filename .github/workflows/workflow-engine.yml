@@ -55,6 +55,7 @@ jobs:
       workflow_feel_decimal: ${{ steps.route.outputs.workflow_feel_decimal }}
       workflow_token_binding: ${{ steps.route.outputs.workflow_token_binding }}
       workflow_execution_focus: ${{ steps.route.outputs.workflow_execution_focus }}
+      syntriq_publish_acceptance: ${{ steps.route.outputs.syntriq_publish_acceptance }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -133,6 +134,20 @@ jobs:
           build/token-binding/workflow_raftdb_cluster
           --workflow-token-binding-acceptance
           build/token-binding/workflow_bpmn_execute
+
+  syntriq-publish-acceptance:
+    needs: changes
+    if: always() && needs.changes.outputs.syntriq_publish_acceptance == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify save/reopen and explicit publish bridge acceptance
+        run: node --test workflow/editor/syntriq-adapter.test.mjs
 
   migration-preview-tests:
     needs: changes

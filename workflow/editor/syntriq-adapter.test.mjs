@@ -98,6 +98,54 @@ test('v1/v2 comparison requires explicit candidate registration and reports chan
 });
 
 
+
+test('local designer save and reopen remain separate from explicit tenant-bound publication', async () => {
+  const saved = new Map();
+  const publications = [];
+  const ontology = { tenant: 'tenant-a', catalog: 'procurement', version: 'v1', publicationRevision: 31, schemaRevision: 32 };
+  const api = createWorkflowDesignerApi({ tenant: 'tenant-a', execute: async () => ({ outcome: 'applied' }),
+    publish: async payload => { publications.push(payload); return { publication: { publicationRevision: 40 } }; } });
+  const first = createSyntriqDesignerProps({ xml: '', fileName: 'approval.bpmn', onDraftChange() {},
+    saveDraft: async draft => { saved.set('approval', draft); return { saved: true }; } });
+  await first.onSave('<definitions id="approval-v2"/>', 'approval.bpmn');
+  assert.equal(publications.length, 0, 'designer Save must never publish');
+  const reopened = saved.get('approval');
+  assert.equal(reopened.xml, '<definitions id="approval-v2"/>');
+  const second = createSyntriqDesignerProps({ xml: reopened.xml, fileName: reopened.fileName,
+    onDraftChange() {}, saveDraft: async draft => { saved.set('approval', draft); } });
+  assert.equal(second.initialXml, reopened.xml);
+  assert.equal(publications.length, 0, 'reopening a local project must never publish');
+
+  const project = { ontology, definition: 'approval', version: 'v2', draft: 'approval-v2',
+    entry: 'approval.bpmn', files: { 'approval.bpmn': 'PGRlZmluaXRpb25zLz4=' },
+    bindings: { ontology: { catalog: 'procurement', version: 'v1' }, tasks: [] } };
+  const result = await api.publishWorkflow(project);
+  assert.deepEqual(result, { publication: { publicationRevision: 40 } });
+  assert.equal(publications.length, 1);
+  assert.equal(publications[0].tenant, 'tenant-a');
+  assert.equal(publications[0].draft, 'approval-v2');
+  assert.equal('ontology' in publications[0], false, 'the selected immutable catalog/version is in the authoritative binding');
+});
+
+test('explicit publication rejects invalid or stale binding payloads before gateway access', async () => {
+  const calls = [];
+  const ontology = { tenant: 'tenant-a', catalog: 'procurement', version: 'v1' };
+  const valid = { ontology, definition: 'approval', version: 'v2', draft: 'approval-v2', entry: 'approval.bpmn',
+    files: { 'approval.bpmn': 'PGRlZmluaXRpb25zLz4=' },
+    bindings: { ontology: { catalog: 'procurement', version: 'v1' }, tasks: [] } };
+  const api = createWorkflowDesignerApi({ tenant: 'tenant-a', execute: async () => ({}),
+    publish: async payload => { calls.push(payload); throw new Error('stale ontology or publication rejected'); } });
+  await assert.rejects(() => api.publishWorkflow({ ...valid, tenant: 'tenant-b' }), /tenant is fixed/);
+  await assert.rejects(() => api.publishWorkflow({ ...valid, definition: '../admin' }), /valid workflow identifier/);
+  await assert.rejects(() => api.publishWorkflow({ ...valid, entry: 'missing.bpmn' }), /entry must name/);
+  await assert.rejects(() => api.publishWorkflow({ ...valid, files: { '../secret.bpmn': 'AA==' } }), /safe paths/);
+  await assert.rejects(() => api.publishWorkflow({ ...valid, ontology: { ...ontology, version: 'v2' } }), /match the selected ontology/);
+  assert.equal(calls.length, 0);
+  await assert.rejects(() => api.publishWorkflow(valid), /stale ontology or publication rejected/);
+  assert.equal(calls.length, 1, 'server-side stale/policy diagnostics propagate without retry or implicit publish');
+  assert.equal(calls[0].tenant, 'tenant-a');
+});
+
 test('host bridge reads authorized registered operations through its fixed tenant scope', async () => {
   const calls = [];
   const snapshot = { operations: [stringOperation], revision: 45, checkpointRevision: 45 };

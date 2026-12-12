@@ -66,7 +66,8 @@ jobs:
        needs.scope.outputs.scope != 'workflow-decision-evidence-acceptance' &&
        needs.scope.outputs.scope != 'workflow-feel-decimal-acceptance' &&
        needs.scope.outputs.scope != 'workflow-migration' &&
-       needs.scope.outputs.scope != 'workflow-draft-validation') ||
+       needs.scope.outputs.scope != 'workflow-draft-validation' &&
+       needs.scope.outputs.scope != 'syntriq-publish-bridge') ||
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.head_repository.full_name == github.repository &&
        (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch'))
@@ -85,7 +86,7 @@ jobs:
           node-version: '22'
       - name: Consume verified core build (rebuild only on cache miss)
         id: core
-        if: needs.scope.outputs.scope != 'ontology-fixture' && needs.scope.outputs.scope != 'ontology-ci-setup' && needs.scope.outputs.scope != 'workflow-impact' && needs.scope.outputs.scope != 'ontology-xone-runtime' && needs.scope.outputs.scope != 'ontology-pattern-runtime' && needs.scope.outputs.scope != 'ontology-rule-version'
+        if: needs.scope.outputs.scope != 'ontology-fixture' && needs.scope.outputs.scope != 'ontology-ci-setup' && needs.scope.outputs.scope != 'workflow-impact' && needs.scope.outputs.scope != 'ontology-xone-runtime' && needs.scope.outputs.scope != 'ontology-pattern-runtime' && needs.scope.outputs.scope != 'ontology-rule-version' && needs.scope.outputs.scope != 'syntriq-publish-bridge'
         uses: ./.github/actions/core
       - name: Install frontend-only dependencies
         run: |
