@@ -797,16 +797,29 @@ static Model compile(const Dataset& data){
   const auto* target_class=graph.one(term,iri(shacl,"targetClass"));
   const auto subject_targets=graph.values(term,iri(shacl,"targetSubjectsOf"));
   const auto object_targets=graph.values(term,iri(shacl,"targetObjectsOf"));
-  require(subject_targets.size()+object_targets.size()+std::size_t(target_class!=nullptr)<=1,
+  const auto node_targets=graph.values(term,iri(shacl,"targetNode"));
+  require(subject_targets.size()+object_targets.size()+std::size_t(target_class!=nullptr)+node_targets.size()<=1,
            "SHACL profile requires one target selector per node shape");
   const bool object_target=!object_targets.empty();
-  const auto* target=object_target?object_targets.front():!subject_targets.empty()?subject_targets.front():target_class;
+  const bool node_target=!node_targets.empty();
+  const auto* target=object_target?object_targets.front():!subject_targets.empty()?subject_targets.front():
+   target_class?target_class:node_target?node_targets.front():nullptr;
   require(target||!declared,"SHACL node shape requires a supported target");
   if(!target)continue;
-   require(!target->literal,"SHACL target must name a class or object property");
-  const auto target_predicate=target_class?std::string{}:relationships.at(target->object);
-  const auto& focus_class=target_class?classes.at(target->object):
-   object_target?endpoint_types.at(target_predicate).second:endpoint_types.at(target_predicate).first;
+  require(!target->literal,"SHACL target must name a class or object property");
+  const std::string target_entity=node_target?term_id(target->object,false):std::string{};
+  if(node_target){
+   require(target_entity.size()<=100,"SHACL targetNode exceeds entity key limit");
+   for(const auto& statement:data)if(statement.subject==term&&
+      (statement.predicate==iri(rdf,"type")||statement.predicate==iri(shacl,"targetNode")||
+       statement.predicate==iri(shacl,"property")))
+    require(statement.graph==target->graph,"SHACL targetNode shape declarations must share one graph");
+  }
+  const auto target_predicate=(target_class||node_target)?std::string{}:relationships.at(target->object);
+  std::string focus_class;
+  if(target_class)focus_class=classes.at(target->object);
+  else if(!node_target)focus_class=object_target?endpoint_types.at(target_predicate).second:
+                                               endpoint_types.at(target_predicate).first;
   term_id(term,false);
   metadata(graph,term);
   (void)display_label(graph,term,"");
@@ -835,6 +848,14 @@ static Model compile(const Dataset& data){
    const auto* path=graph.one(property_shape,iri(shacl,"path"),true);
    require(path->graph==field->graph&&!path->literal,"SHACL path must be a named property in the shape graph");
    const bool numeric_property=properties.count(path->object)!=0;
+   if(node_target){
+    require(!numeric_property,"SHACL targetNode supports relationship PropertyShapes only");
+    const auto path_term=term_id(path->object,false);
+    require(relationships.count(path_term),"SHACL targetNode path must be a declared relationship");
+    const auto inferred_focus=endpoint_types.at(relationships.at(path_term)).first;
+    if(focus_class.empty())focus_class=inferred_focus;
+    require(inferred_focus==focus_class,"SHACL targetNode properties must share one relationship source class");
+   }
    if(numeric_property){
     require(!disjunction,"SHACL sh:or is supported only on a relationship PropertyShape");
     require(!exclusive_disjunction,"SHACL sh:xone is supported only on a relationship PropertyShape");
@@ -1110,7 +1131,8 @@ static Model compile(const Dataset& data){
      shape["allowedValues"]=std::move(allowed);
     }
    }
-   if(!target_class)shape["targetPredicate"]=target_predicate;
+   if(!target_class&&!node_target)shape["targetPredicate"]=target_predicate;
+   if(node_target)shape["targetNode"]=target_entity;
    if(object_target)shape["targetEndpoint"]="object";
    shape["severity"]=severity(graph,property_shape,field->graph);
    auto shape_messages=messages(graph,property_shape,field->graph);
