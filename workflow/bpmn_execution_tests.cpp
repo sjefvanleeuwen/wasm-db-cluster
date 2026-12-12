@@ -1827,7 +1827,7 @@ void error_boundary(const std::filesystem::path& fixture, const std::filesystem:
        "recovered Error Boundary path completes normally after checkpoint restore");
  auto unmatched_source=program.source();
  replace_fixture_text(unmatched_source,
-  "    <bpmn:boundaryEvent id=\"recoverOrder\" attachedToRef=\"reviewSub\">\n      <bpmn:errorEventDefinition errorRef=\"OrderError\" />\n    </bpmn:boundaryEvent>\n","");
+  "    <bpmn:boundaryEvent id=\"recoverOrder\" attachedToRef=\"reviewSub\">\n      <bpmn:errorEventDefinition errorRef=\"OrderError\"/>\n    </bpmn:boundaryEvent>\n","");
  replace_fixture_text(unmatched_source,
   "    <bpmn:sequenceFlow id=\"recoverFlow\" sourceRef=\"recoverOrder\" targetRef=\"handler\" />\n","");
  replace_fixture_text(unmatched_source,
