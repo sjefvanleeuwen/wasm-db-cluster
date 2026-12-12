@@ -1106,9 +1106,6 @@ def verify_token_binding_outputs(executor, api, submit, token, leader, until):
 
     complete = {'op': 'workflowTokenComplete', **case, 'at': 200,
                 'expected': before['instanceRevision'], 'activation': approval['activation']}
-    missing_values = {k: v for k, v in valid_values.items() if k != 'approvalFlag'}
-    missing = request({**complete, 'ik': 'token-output-missing', 'values': missing_values}, 409)
-    assert missing['outcome'] == 'workflow-invalid', missing
     valid_values = {
         'approvalStatus': 'approved',
         'approvalFlag': True,
@@ -1116,6 +1113,9 @@ def verify_token_binding_outputs(executor, api, submit, token, leader, until):
         'approvalScore': 0.1,
         'approvalCount': 9007199254740991,
     }
+    missing_values = {k: v for k, v in valid_values.items() if k != 'approvalFlag'}
+    missing = request({**complete, 'ik': 'token-output-missing', 'values': missing_values}, 409)
+    assert missing['outcome'] == 'workflow-invalid', missing
     invalid_values = [
         {'approvalStatus': 17, **{k: v for k, v in valid_values.items() if k != 'approvalStatus'}},
         {'approvalFlag': 'true', **{k: v for k, v in valid_values.items() if k != 'approvalFlag'}},
