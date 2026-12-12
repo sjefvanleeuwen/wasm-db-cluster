@@ -53,6 +53,7 @@ jobs:
       ontology_xone: ${{ steps.route.outputs.ontology_xone }}
       ontology_pattern: ${{ steps.route.outputs.ontology_pattern }}
       workflow_feel_decimal: ${{ steps.route.outputs.workflow_feel_decimal }}
+      workflow_candidate_dmn: ${{ steps.route.outputs.workflow_candidate_dmn }}
       workflow_token_binding: ${{ steps.route.outputs.workflow_token_binding }}
       workflow_execution_focus: ${{ steps.route.outputs.workflow_execution_focus }}
     steps:
@@ -153,9 +154,356 @@ jobs:
           python3 workflow/migration-preview/acceptance.py
           build/token-migration/workflow_raftdb_cluster build/token-migration/workflow_bpmn_execute
 
-  native-tests:
+  candidate-dmn-acceptance:
+    needs: [changes, native-build]
+    if: always() && needs.changes.outputs.workflow_candidate_dmn == 'true' && needs.native-build.result == 'success'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - run: sudo apt-get update && sudo apt-get install -y libxml2-dev nlohmann-json3-dev
+      - uses: actions/download-artifact@v4
+        with:
+          name: workflow-native-build
+          path: build/artifact
+      - run: tar -xzf build/artifact/workflow-native-build.tar.gz -C build
+      - name: Verify the candidate-DMN workflow kernel and decimal comparison profile
+        run: ctest --test-dir build/workflow --output-on-failure -R '^workflow_kernel
+    if: always() && needs.changes.outputs.native == 'true' && needs.changes.outputs.workflow_candidate_dmn != 'true' && needs.changes.outputs.reuse_native != 'true' && needs.native-build.result == 'success'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - run: sudo apt-get update && sudo apt-get install -y libxml2-dev nlohmann-json3-dev
+      - uses: actions/download-artifact@v4
+        with:
+          name: workflow-native-build
+          path: build/artifact
+      - run: tar -xzf build/artifact/workflow-native-build.tar.gz -C build
+      - name: Run focused workflow impact acceptance or the full native suite
+        env:
+          WORKFLOW_IMPACT_FOCUS: ${{ needs.changes.outputs.workflow_impact }}
+          WORKFLOW_FEEL_DECIMAL_FOCUS: ${{ needs.changes.outputs.workflow_feel_decimal }}
+          WORKFLOW_EXECUTION_FOCUS: ${{ needs.changes.outputs.workflow_execution_focus }}
+        run: |
+          if [[ "$WORKFLOW_FEEL_DECIMAL_FOCUS" == "true" ]]; then
+            ctest --test-dir build/workflow --output-on-failure -R '^workflow_kernel$'
+          elif [[ "$WORKFLOW_IMPACT_FOCUS" == "true" ]]; then
+            ctest --test-dir build/workflow --output-on-failure -R '^workflow_bpmn_token_journal$'
+          elif [[ "$WORKFLOW_EXECUTION_FOCUS" == "true" ]]; then
+            ctest --test-dir build/workflow --output-on-failure -R '^workflow_bpmn_execution$'
+          else
+            ctest --test-dir build/workflow --output-on-failure
+          fi
+
+  native-ode-tests:
+    needs: [changes, native-build]
+    if: always() && needs.changes.outputs.native == 'true' && needs.changes.outputs.reuse_native != 'true' && needs.changes.outputs.ode == 'true' && needs.native-build.result == 'success'
+    runs-on: ubuntu-24.04
+    outputs:
+      ode_completed: ${{ steps.ode.outputs.completed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: workflow-native-build
+          path: build/artifact
+      - run: tar -xzf build/artifact/workflow-native-build.tar.gz -C build
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '8'
+      - name: Restore pinned Apache ODE and Tomcat cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/ode-axis2-war-1.3.8.war
+            ${{ runner.temp }}/apache-tomcat-9.0.124
+            ${{ runner.temp }}/tomcat.tar.gz
+          key: ${{ runner.os }}-workflow-ode-1.3.8-a8e81c459ba146cd5eba1356c8a64e79e85d1633e6f94d34c04db767544c94ec-tomcat-9.0.124-925e4fefe25b2ecccd032acd0b4cb1b506455037ed0f8b0e51824bed839c5e92bf5e58982b990d2fdcbc790bcda1a533db7faffb325f8a7baee939fc8ae871c1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ runner.os }}-workflow-ode-1.3.8-a8e81c459ba146cd5eba1356c8a64e79e85d1633e6f94d34c04db767544c94ec-tomcat-9.0.124-925e4fefe25b2ecccd032acd0b4cb1b506455037ed0f8b0e51824bed839c5e92bf5e58982b990d2fdcbc790bcda1a533db7faffb325f8a7baee939fc8ae871c1-
+      - name: Download pinned Apache ODE and Tomcat
+        timeout-minutes: 15
+        run: |
+          if ! echo '925e4fefe25b2ecccd032acd0b4cb1b506455037ed0f8b0e51824bed839c5e92bf5e58982b990d2fdcbc790bcda1a533db7faffb325f8a7baee939fc8ae871c1  '"$RUNNER_TEMP/tomcat.tar.gz" | sha512sum --status -c -; then
+            curl -C - --retry 2 --retry-all-errors --retry-delay 2 --retry-max-time 900 --max-time 300 --connect-timeout 30 -fsSL https://downloads.apache.org/tomcat/tomcat-9/v9.0.124/bin/apache-tomcat-9.0.124.tar.gz -o "$RUNNER_TEMP/tomcat.tar.gz" || true
+          fi
+          if echo '925e4fefe25b2ecccd032acd0b4cb1b506455037ed0f8b0e51824bed839c5e92bf5e58982b990d2fdcbc790bcda1a533db7faffb325f8a7baee939fc8ae871c1  '"$RUNNER_TEMP/tomcat.tar.gz" | sha512sum --status -c -; then
+            rm -rf "$RUNNER_TEMP/apache-tomcat-9.0.124"
+            tar xzf "$RUNNER_TEMP/tomcat.tar.gz" -C "$RUNNER_TEMP"
+          fi
+          if ! echo 'a8e81c459ba146cd5eba1356c8a64e79e85d1633e6f94d34c04db767544c94ec  '"$RUNNER_TEMP/ode-axis2-war-1.3.8.war" | sha256sum --status -c -; then
+            curl -C - --retry 2 --retry-all-errors --retry-delay 2 --retry-max-time 900 --max-time 300 --connect-timeout 30 -fsSL https://repo.maven.apache.org/maven2/org/apache/ode/ode-axis2-war/1.3.8/ode-axis2-war-1.3.8.war -o "$RUNNER_TEMP/ode-axis2-war-1.3.8.war" || true
+          fi
+      - name: Save pinned Apache ODE and Tomcat cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}/ode-axis2-war-1.3.8.war
+            ${{ runner.temp }}/apache-tomcat-9.0.124
+            ${{ runner.temp }}/tomcat.tar.gz
+          key: ${{ runner.os }}-workflow-ode-1.3.8-a8e81c459ba146cd5eba1356c8a64e79e85d1633e6f94d34c04db767544c94ec-tomcat-9.0.124-925e4fefe25b2ecccd032acd0b4cb1b506455037ed0f8b0e51824bed839c5e92bf5e58982b990d2fdcbc790bcda1a533db7faffb325f8a7baee939fc8ae871c1-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Verify pinned Apache ODE and Tomcat
+        run: |
+          echo '925e4fefe25b2ecccd032acd0b4cb1b506455037ed0f8b0e51824bed839c5e92bf5e58982b990d2fdcbc790bcda1a533db7faffb325f8a7baee939fc8ae871c1  '"$RUNNER_TEMP/tomcat.tar.gz" | sha512sum -c -
+          echo 'a8e81c459ba146cd5eba1356c8a64e79e85d1633e6f94d34c04db767544c94ec  '"$RUNNER_TEMP/ode-axis2-war-1.3.8.war" | sha256sum -c -
+      - name: Compare mapped BPMN traces with Apache ODE
+        id: ode
+        timeout-minutes: 15
+        run: |
+          python3 workflow/bpel-check/verify.py build/workflow/workflow_bpmn_bpel workflow/fixtures/bpel \
+            --ode "$RUNNER_TEMP/ode-axis2-war-1.3.8.war" --catalina-home "$RUNNER_TEMP/apache-tomcat-9.0.124"
+          echo "completed=true" >> "$GITHUB_OUTPUT"
+
+  native-reference-tests:
     needs: [changes, native-build]
     if: always() && needs.changes.outputs.native == 'true' && needs.changes.outputs.reuse_native != 'true' && needs.native-build.result == 'success'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: workflow-native-build
+          path: build/artifact
+      - run: tar -xzf build/artifact/workflow-native-build.tar.gz -C build
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: workflow/execution-check/package-lock.json
+      - run: npm --prefix workflow/execution-check ci --ignore-scripts --no-audit --no-fund
+      - name: Compare BPMN token traces with an independent engine
+        env:
+          WORKFLOW_EXECUTE_COMMAND: '["../../build/workflow/workflow_bpmn_execute"]'
+        run: npm --prefix workflow/execution-check test
+
+  browser-wasm-tests:
+    needs: changes
+    if: always() && needs.changes.outputs.browser == 'true' && needs.changes.outputs.reuse_browser != 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: workflow/editor/package-lock.json
+      - uses: emscripten-core/setup-emsdk@v15
+        with:
+          version: '5.0.1'
+      - run: |
+          mkdir -p build/workflow-web
+          em++ workflow/extension_tests.cpp -std=c++17 -O2 -fexceptions -sEXIT_RUNTIME=1 -sENVIRONMENT=web -o build/workflow-web/extension_tests.js
+          cp workflow/browser_smoke.html build/workflow-web/
+      - run: npm --prefix frontend install --no-audit --no-fund
+      - run: npm --prefix frontend exec -- playwright install --with-deps chromium
+      - run: npm --prefix workflow/editor ci --ignore-scripts --no-audit --no-fund
+      - run: npm --prefix workflow/editor test
+      - run: |
+          python3 -m http.server 8765 --directory build/workflow-web > /tmp/workflow-http.log 2>&1 &
+          trap 'kill $! || true' EXIT
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8765/browser_smoke.html >/dev/null && break; sleep 1; done
+          node workflow/browser_smoke.cjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: workflow-browser-wasm
+          path: build/workflow-web/
+  wasi-wasmer-tests:
+    needs: changes
+    if: always() && needs.changes.outputs.wasi == 'true' && needs.changes.outputs.reuse_wasi != 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Install pinned WASI SDK
+        run: |
+          curl -fsSL https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz -o /tmp/wasi.tar.gz
+          echo 'b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4  /tmp/wasi.tar.gz' | sha256sum -c -
+          tar xzf /tmp/wasi.tar.gz -C /tmp
+      - name: Compile C++ WASI test
+        run: |
+          mkdir -p build/workflow-wasi
+          /tmp/wasi-sdk-34.0-x86_64-linux/bin/clang++ workflow/extension_tests.cpp -std=c++17 -O2 -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false -lunwind -o build/workflow-wasi/extension_tests.wasm
+          /tmp/wasi-sdk-34.0-x86_64-linux/bin/clang++ workflow/choreography_message_tests.cpp -std=c++17 -O2 -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false -lunwind -o build/workflow-wasi/choreography_message_tests.wasm
+      - name: Install the database's pinned Wasmer release
+        uses: ./.github/actions/wasmer
+      - name: Run WASI module in Wasmer
+        run: |
+          wasmer run build/workflow-wasi/extension_tests.wasm
+          wasmer run build/workflow-wasi/choreography_message_tests.wasm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: workflow-wasi
+          path: build/workflow-wasi/
+
+  native:
+    needs: [changes, native-build, native-tests, native-ode-tests, native-reference-tests]
+    if: always() && needs.changes.outputs.native == 'true'
+    runs-on: ubuntu-24.04
+    outputs:
+      ode_completed: ${{ needs.native-ode-tests.outputs.ode_completed }}
+    steps:
+      - name: Preserve native status and ODE evidence
+        env:
+          REUSE_NATIVE: ${{ needs.changes.outputs.reuse_native }}
+          REUSE_ODE: ${{ needs.changes.outputs.reuse_ode }}
+          NATIVE_BUILD_RESULT: ${{ needs.native-build.result }}
+          NATIVE_TEST_RESULT: ${{ needs.native-tests.result }}
+          REFERENCE_TEST_RESULT: ${{ needs.native-reference-tests.result }}
+          ODE_EXPECTED: ${{ needs.changes.outputs.ode }}
+          ODE_TEST_RESULT: ${{ needs.native-ode-tests.result }}
+          ODE_COMPLETED: ${{ needs.native-ode-tests.outputs.ode_completed }}
+        run: |
+          set -euo pipefail
+          if [[ "$REUSE_NATIVE" == true ]]; then
+            [[ "$NATIVE_BUILD_RESULT" == skipped && "$NATIVE_TEST_RESULT" == skipped && "$REFERENCE_TEST_RESULT" == skipped && "$ODE_TEST_RESULT" == skipped ]]
+            [[ "$REUSE_ODE" == "$ODE_EXPECTED" ]]
+            if [[ "$ODE_EXPECTED" == true ]]; then echo 'completed=true' >> "$GITHUB_OUTPUT"; fi
+          elif [[ "$NATIVE_BUILD_RESULT" == success && "$NATIVE_TEST_RESULT" == success && "$REFERENCE_TEST_RESULT" == success ]]; then
+            if [[ "$ODE_EXPECTED" == true && ( "$ODE_TEST_RESULT" != success || "$ODE_COMPLETED" != true ) ]]; then
+              echo "Selected Apache ODE comparison did not pass (result: $ODE_TEST_RESULT)" >&2
+              exit 1
+            fi
+            if [[ "$ODE_EXPECTED" == true ]]; then echo 'completed=true' >> "$GITHUB_OUTPUT"; fi
+          else
+            echo "Native test matrix did not pass (build=$NATIVE_BUILD_RESULT ctest=$NATIVE_TEST_RESULT reference=$REFERENCE_TEST_RESULT ODE=$ODE_TEST_RESULT)" >&2
+            exit 1
+          fi
+
+  browser-wasm:
+    needs: [changes, browser-wasm-tests]
+    if: always() && needs.changes.outputs.browser == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Preserve browser status
+        env:
+          REUSE: ${{ needs.changes.outputs.reuse_browser }}
+          TEST_RESULT: ${{ needs.browser-wasm-tests.result }}
+        run: |
+          if [[ "$REUSE" == true ]]; then
+            [[ "$TEST_RESULT" == skipped ]]
+            echo 'Exact PR browser target passed on an identical merge tree.'
+          else
+            [[ "$TEST_RESULT" == success ]]
+          fi
+
+  wasi-wasmer:
+    needs: [changes, wasi-wasmer-tests]
+    if: always() && needs.changes.outputs.wasi == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Preserve WASI status
+        env:
+          REUSE: ${{ needs.changes.outputs.reuse_wasi }}
+          TEST_RESULT: ${{ needs.wasi-wasmer-tests.result }}
+        run: |
+          if [[ "$REUSE" == true ]]; then
+            [[ "$TEST_RESULT" == skipped ]]
+            echo 'Exact PR WASI target passed on an identical merge tree.'
+          else
+            [[ "$TEST_RESULT" == success ]]
+          fi
+
+  migration-preview:
+    needs: [changes, migration-preview-tests]
+    if: always() && needs.changes.outputs.migration_preview == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Preserve migration preview acceptance status
+        env:
+          TEST_RESULT: ${{ needs.migration-preview-tests.result }}
+        run: |
+          if [[ "$TEST_RESULT" != success ]]; then
+            echo "Selected migration preview acceptance did not pass (result: $TEST_RESULT)" >&2
+            exit 1
+          fi
+
+  mainline-smoke:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Build and run the core workflow smoke test
+        run: |
+          cmake -S workflow -B build/workflow-smoke \
+            -DWORKFLOW_LOCAL_SQLITE=OFF -DWORKFLOW_REPLICATED=OFF -DWORKFLOW_XML=OFF
+          cmake --build build/workflow-smoke --target workflow_tests --parallel
+          ctest --test-dir build/workflow-smoke --output-on-failure -R '^workflow_kernel$'
+
+  verify-selected-targets:
+    name: Verify selected workflow targets
+    if: always()
+    needs: [changes, native, browser-wasm, wasi-wasmer, migration-preview, token-binding-acceptance, mainline-smoke]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require each selected target to pass
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          SMOKE_EXPECTED: 'true'
+          SMOKE_RESULT: ${{ needs.mainline-smoke.result }}
+          NATIVE_EXPECTED: ${{ needs.changes.outputs.native }}
+          NATIVE_RESULT: ${{ needs.native.result }}
+          BROWSER_EXPECTED: ${{ needs.changes.outputs.browser }}
+          BROWSER_RESULT: ${{ needs.browser-wasm.result }}
+          WASI_EXPECTED: ${{ needs.changes.outputs.wasi }}
+          WASI_RESULT: ${{ needs.wasi-wasmer.result }}
+          ODE_EXPECTED: ${{ needs.changes.outputs.ode }}
+          ODE_COMPLETED: ${{ needs.native.outputs.ode_completed }}
+          MIGRATION_PREVIEW_EXPECTED: ${{ needs.changes.outputs.migration_preview }}
+          MIGRATION_PREVIEW_RESULT: ${{ needs.migration-preview.result }}
+          TOKEN_BINDING_EXPECTED: ${{ needs.changes.outputs.workflow_token_binding }}
+          TOKEN_BINDING_RESULT: ${{ needs.token-binding-acceptance.result }}
+        run: |
+          set -euo pipefail
+          test "$CHANGES_RESULT" = success
+          if [[ "$SMOKE_EXPECTED" == "true" && "$SMOKE_RESULT" != "success" ]]; then
+            echo "Mainline smoke/integration check did not pass (result: $SMOKE_RESULT)" >&2
+            exit 1
+          fi
+          for target in native browser wasi; do
+            expected_var="$(printf '%s_EXPECTED' "$(printf '%s' "$target" | tr '[:lower:]' '[:upper:]')")"
+            result_var="$(printf '%s_RESULT' "$(printf '%s' "$target" | tr '[:lower:]' '[:upper:]')")"
+            expected="${!expected_var}"
+            result="${!result_var}"
+            if [[ "$expected" == "true" && "$result" != "success" ]]; then
+              echo "Selected $target target did not pass (result: $result)" >&2
+              exit 1
+            fi
+            if [[ "$result" == "failure" || "$result" == "cancelled" ]]; then
+              echo "$target target failed (result: $result)" >&2
+              exit 1
+            fi
+          done
+          if [[ "$ODE_EXPECTED" == "true" && "$ODE_COMPLETED" != "true" ]]; then
+            echo "Selected Apache ODE comparison did not complete" >&2
+            exit 1
+          fi
+          if [[ "$MIGRATION_PREVIEW_EXPECTED" == "true" && "$MIGRATION_PREVIEW_RESULT" != "success" ]]; then
+            echo "Selected migration preview acceptance did not pass (result: $MIGRATION_PREVIEW_RESULT)" >&2
+            exit 1
+          fi
+          if [[ "$TOKEN_BINDING_EXPECTED" == "true" && "$TOKEN_BINDING_RESULT" != "success" ]]; then
+            echo "Selected token-binding acceptance did not pass (result: $TOKEN_BINDING_RESULT)" >&2
+            exit 1
+          fi
+
+
+
+  native-tests:
+    needs: [changes, native-build]
+    if: always() && needs.changes.outputs.native == 'true' && needs.changes.outputs.workflow_candidate_dmn != 'true' && needs.changes.outputs.reuse_native != 'true' && needs.native-build.result == 'success'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
