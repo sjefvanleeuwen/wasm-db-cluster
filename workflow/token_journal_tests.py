@@ -73,6 +73,9 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
         'ontology': {'catalog': 'impact-procurement', 'version': 'v1'},
         'tasks': [{'element': 'approve', 'rule': 'supplier-rule',
                    'inputs': {'orderTotal': {'property': 'order-total', 'type': 'decimal'}},
+                   'outputs': {}},
+                  {'element': 'check', 'rule': 'supplier-rule',
+                   'inputs': {'orderTotal': {'property': 'order-total', 'type': 'decimal'}},
                    'outputs': {}}]})
     reach_definition, _ = deploy('impact-reachability.bpmn', 'impactReachability',
                                 'impact-reach-package', {
@@ -132,6 +135,17 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     assert {tuple(path['nodes'][-2]) for path in parallel_approval_paths} == {
         ('property', 'v1', 'order-total'), ('rule', 'v1', 'supplier-rule')
     }, parallel_approval_paths
+    bounded_impact = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
+                              'node': ['class', 'v1', 'order'], 'limit': 1})
+    assert len(bounded_impact['paths']) == 1, bounded_impact['paths']
+    assert 'path-limit' in bounded_impact['coverage']['issues'], bounded_impact['coverage']
+    bounded_case = next(item for item in bounded_impact['cases'] if item['instance'] == pin['instance'])
+    bounded_reachability = {
+        item['element']: item['status'] for item in bounded_case['activeStepReachability']
+    }
+    assert bounded_reachability == {
+        'approve': 'at-affected-step', 'check': 'at-affected-step'
+    }, bounded_case
     rule_impact = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
                            'node': ['rule', 'v1', 'supplier-rule']})
     assert any(path.get('step') == 'approve' for path in rule_impact['paths']), rule_impact
