@@ -504,6 +504,11 @@ static J external_task_observation(Db& db,const std::string& tenant,const std::s
   if(!has_fields(visible_registration,{"engine","catalog","maxCheckpointAge"}))continue;
   const auto stored=secured_workflow::record(db,secured_workflow::engine_checkpoints,key,revision);
   if(stored.is_null())continue;
+  // Registration IDs can be rebound to a different catalog. Never serve a checkpoint
+  // captured under the previous registration as if it belonged to the new catalog.
+  if(stored.value("tenant",std::string())!=tenant||
+     stored.value("engine",std::string())!=visible_registration.at("engine").get<std::string>()||
+     stored.value("catalog",std::string())!=visible_registration.at("catalog").get<std::string>())continue;
   auto checkpoint_row=stored;
   checkpoint_row["tenant"]=tenant;
   const auto visible=policy.read("WorkflowEngineCheckpoint",checkpoint_row,historical);
@@ -533,7 +538,10 @@ static J external_task_observation(Db& db,const std::string& tenant,const std::s
             {"terminal",false},{"source","external-engine"}};
    const auto visible_state=policy.read(case_policy,state,historical);
    if(!has_fields(visible_state,{"instance","definition","version","state","activeSteps","instanceRevision","dataRevision","terminal"})||
-      visible_state.at("activeSteps")!=item.at("activeSteps"))continue;
+      visible_state.at("activeSteps")!=item.at("activeSteps"))
+    // A matching case whose required fields are masked makes feed identity ambiguous.
+    // Do not fall back to another feed that happens to expose the same instance.
+    return nullptr;
    const I committed=visible.at("committedRevision").get<I>();
    observations.push_back({
     {"state",visible_state},

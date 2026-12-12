@@ -35,6 +35,7 @@ with tempfile.TemporaryDirectory() as d:
     workflow_draft_validation = '--workflow-draft-validation' in sys.argv[2:]
     workflow_decision_evidence = '--workflow-decision-evidence-acceptance' in sys.argv[2:]
     workflow_token_binding_acceptance = '--workflow-token-binding-acceptance' in sys.argv[2:]
+    workflow_external_checkpoint_acceptance = '--workflow-external-checkpoint-acceptance' in sys.argv[2:]
     workflow_editor_test = '--workflow-publication' in sys.argv[2:] or workflow_draft_validation or '--ontology-catalog' in sys.argv[2:]
     memory_mcp = '--ontology-memory' in sys.argv[2:] and '--mcp' in sys.argv[2:]
     impact_mcp = '--ontology-impact' in sys.argv[2:] and '--mcp' in sys.argv[2:]
@@ -46,7 +47,7 @@ with tempfile.TemporaryDirectory() as d:
     for i in range(3):
         openssl('req','-newkey','rsa:2048','-nodes','-subj',f'/CN=node{i}','-keyout',p/f'node{i}.key','-out',p/f'node{i}.csr')
         extra = []
-        if vault_fixture or graphql_test or memory_mcp or impact_mcp or workflow_mcp or workflow_editor_test:
+        if vault_fixture or graphql_test or memory_mcp or impact_mcp or workflow_mcp or workflow_editor_test or workflow_external_checkpoint_acceptance:
             extensions = p/'gateway.cnf'
             extensions.write_text('subjectAltName=IP:127.0.0.1\n')
             extra = ['-extfile', extensions]
@@ -147,6 +148,12 @@ with tempfile.TemporaryDirectory() as d:
         for action in ['read','write']:
             submit('secPolicy',actor='root',key=action,value={'effect':'allow','action':action,'role':'writer','table':'records','columns':'*'})
         submit('secPolicy',actor='root',key='deny-secret',value={'effect':'deny','action':'read','role':'writer','table':'records','columns':['secret']})
+        if workflow_external_checkpoint_acceptance:
+            submit('secIdentity',actor='root',subject='bob',value={'tenant':'B','roles':['writer']})
+            from workflow.secured_tests import exercise_cases
+            verify_workflow=exercise_cases(api,submit,token,l,mcp=True,ca=p/'ca.pem',first_gateway_port=port+3)
+            verify_workflow(until(leader))
+            sys.exit(0)
         if '--workflow-publication' in sys.argv[2:] or workflow_draft_validation or workflow_decision_evidence:
             from workflow.publication_tests import verify_publication
             def verify_editor_gateway(alice, ontology_scope, workflow_scope, definition, denied, draft_id=None):

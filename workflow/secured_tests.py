@@ -29,33 +29,34 @@ def exercise_cases(api, submit, token, leader, *, mcp=False, ca=None, first_gate
         test = Path(__file__).parent.parent / 'interfaces/mcp/workflow-state-raft-test.mjs'
         subprocess.run(['node', test, mode], env=env, check=True, timeout=30)
 
-    def publish_external(sequence, checkpoint_time, completeness):
+    def publish_external(sequence, checkpoint_time, completeness, engine='approval-engine',
+                         case_definition='ExternalApproval', label='external'):
         details = {
             'dependencies': [],
             'definitions': [{
-                'definition': 'ExternalApproval', 'version': 'v1', 'catalog': 'external-catalog',
+                'definition': case_definition, 'version': 'v1', 'catalog': 'external-catalog',
                 'ontologyVersion': 'v1', 'revision': 1, 'publicationRevision': 1,
                 'schemaRevision': 1, 'steps': {'review': []},
             }],
             'cases': [{
-                'instance': 'external42', 'definition': 'ExternalApproval', 'version': 'v1',
+                'instance': 'external42', 'definition': case_definition, 'version': 'v1',
                 'instanceRevision': 1, 'dataRevision': 17, 'activeSteps': ['review'],
             }],
         }
         encoded = json.dumps(details, separators=(',', ':'), sort_keys=True)
         digest = hashlib.sha256(encoded.encode()).hexdigest()
         parts = [encoded[i:i + 96] for i in range(0, len(encoded), 96)]
-        upload_id = f'external{sequence}'
+        upload_id = f'{label}{sequence}'
         actor = 'engine-sync'
-        scope = {'actor': actor, 'tenant': 'A', 'engine': 'approval-engine'}
+        scope = {'actor': actor, 'tenant': 'A', 'engine': engine}
         submit('workflowEngineDetailBegin', **scope, sequence=sequence, partCount=len(parts),
-               detailDigest=digest, uploadId=upload_id, ik=f'external-begin-{sequence}')
+               detailDigest=digest, uploadId=upload_id, ik=f'{label}-begin-{sequence}')
         for index, part in enumerate(parts):
             submit('workflowEngineDetailPart', **scope, uploadId=upload_id, partIndex=index,
-                   partData=part, ik=f'external-part-{sequence}-{index}')
+                   partData=part, ik=f'{label}-part-{sequence}-{index}')
         submit('workflowEngineCheckpointFinalize', **scope, uploadId=upload_id,
                checkpointTime=checkpoint_time, sourceRevision=f'source-{sequence}',
-               completeness=completeness, ik=f'external-final-{sequence}')
+               completeness=completeness, ik=f'{label}-final-{sequence}')
 
     submit('secIdentity', actor='root', subject='reviewer', value={'tenant': 'A', 'roles': ['writer']})
     graph = {'id': 'OrderApproval', 'version': 'v1', 'initial': 'draft',
@@ -128,6 +129,33 @@ def exercise_cases(api, submit, token, leader, *, mcp=False, ca=None, first_gate
     verify_mcp_state(leader, 'external-incomplete')
     submit('secPolicy', actor='root', key='wf-engine-checkpoint-read', value=None)
     verify_mcp_state(leader, 'external-hidden')
+
+    # Rebinding an engine to a new catalog must not re-label its old checkpoint.
+    grant('wf-engine-checkpoint-read', 'WorkflowEngineCheckpoint', 'read')
+    submit('workflowEngineRegister', actor='root', tenant='A', engine='approval-engine',
+           catalog='replacement-catalog', subject='engine-sync', maxCheckpointAge=600000,
+           ik='external-register-rebind')
+    external_task = {'op': 'workflowTask', 'tenant': 'A', 'instance': 'external42'}
+    assert request(external_task, alice, 404)['error'] == 'Workflow task unavailable'
+    verify_mcp_state(leader, 'external-unavailable')
+
+    # If two feeds match an instance but one candidate is row-masked, return unavailable
+    # rather than silently selecting the candidate whose required fields remain visible.
+    submit('workflowEngineRegister', actor='root', tenant='A', engine='approval-engine',
+           catalog='external-catalog', subject='engine-sync', maxCheckpointAge=600000,
+           ik='external-register-restore')
+    submit('workflowEngineRegister', actor='root', tenant='A', engine='approval-engine-masked',
+           catalog='external-catalog', subject='engine-sync', maxCheckpointAge=600000,
+           ik='external-register-masked')
+    publish_external(1, time.time_ns() // 1_000_000, 7, engine='approval-engine-masked',
+                     case_definition='MaskedApproval', label='masked')
+    submit('secPolicy', actor='root', key='external-mcp-mask-active-step', value={
+        'effect': 'deny', 'action': 'read', 'subject': 'alice', 'table': 'WorkflowCase',
+        'columns': ['activeSteps'], 'where': {'field': 'definition', 'equals': 'MaskedApproval'}})
+    assert request(external_task, alice, 404)['error'] == 'Workflow task unavailable'
+    verify_mcp_state(leader, 'external-ambiguous')
+    submit('secPolicy', actor='root', key='external-mcp-mask-active-step', value=None)
+    assert request(external_task, alice, 404)['error'] == 'Workflow task unavailable'
     assert request({**query, 'revision': started['revision'], 'at': 250}, alice)['state']['actor'] == 'alice'
     assert request({**query, 'revision': submitted['revision'], 'at': 199}, alice)['state']['state'] == 'draft'
     assert request({**query, 'revision': submitted['revision'], 'at': 200}, alice)['state']['state'] == 'review'

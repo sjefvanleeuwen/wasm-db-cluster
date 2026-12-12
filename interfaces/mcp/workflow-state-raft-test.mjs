@@ -19,13 +19,14 @@ async function connect(accessToken) {
 
 const mode = process.argv[2];
 const externalMode = mode.startsWith('external-');
+const unavailableMode = ['external-hidden', 'external-unavailable', 'external-ambiguous'].includes(mode);
 const instance = externalMode ? process.env.RAFTDB_TEST_EXTERNAL_INSTANCE : 'order42';
 assert.ok(instance);
 const alice = await connect(process.env.RAFTDB_ACCESS_TOKEN);
 try {
   const args = { tenant: 'A', instance };
   const current = await alice.callTool({ name: 'read_workflow_state', arguments: args });
-  if (mode === 'external-hidden') {
+  if (unavailableMode) {
     assert.equal(current.isError, true);
     assert.equal(current.structuredContent, undefined);
   } else {
@@ -34,7 +35,7 @@ try {
     assert.equal(current.structuredContent.tenant, 'A');
     assert.equal(current.structuredContent.instance, instance);
 
-  if (externalMode && mode !== 'external-hidden') {
+  if (externalMode && !unavailableMode) {
     const expected = mode.slice('external-'.length);
     assert.ok(['current', 'stale', 'incomplete'].includes(expected));
     const observation = current.structuredContent;

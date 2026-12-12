@@ -41,7 +41,6 @@ TOKEN_BINDING_ACCEPTANCE_FILES = {
     ".github/scripts/workflow_engine_ci_paths.py",
     ".github/workflows/core.yml",
     ".github/workflows/pages.yml",
-    ".github/workflows/workflow-engine.yml",
     "native-client-tests.py",
     "workflow/README.md",
     "workflow/native_secured.inc",
@@ -101,7 +100,6 @@ TOKEN_PROGRAM_MIGRATION_FILES = {
     "ROADMAP.md",
     ".github/scripts/ontology_ci_paths.py",
     ".github/scripts/workflow_engine_ci_paths.py",
-    ".github/workflows/workflow-engine.yml",
 }
 WORKFLOW_MIGRATION_FEATURE_FILES = {
     "workflow/native_secured.inc",
@@ -120,7 +118,6 @@ WORKFLOW_IMPACT_SETUP = {
     ".github/scripts/ontology_ci_paths.py",
     ".github/workflows/core.yml",
     ".github/scripts/workflow_engine_ci_paths.py",
-    ".github/workflows/workflow-engine.yml",
     ".github/workflows/pages.yml",
     ".github/workflows/wasi.yml",
 }
@@ -128,6 +125,19 @@ WORKFLOW_IMPACT_FEATURE = {
     "workflow/native_impact.inc",
     "workflow/token_journal_tests.py",
     "workflow/IMPACT.md",
+}
+WORKFLOW_EXTERNAL_CHECKPOINT_ACCEPTANCE = "workflow-external-checkpoint-acceptance"
+WORKFLOW_EXTERNAL_CHECKPOINT_SETUP = {
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    ".github/workflows/core.yml",
+    ".github/workflows/pages.yml",
+}
+WORKFLOW_EXTERNAL_CHECKPOINT_FEATURE = {
+    "workflow/native_impact.inc",
+    "workflow/secured_tests.py",
+    "interfaces/mcp/workflow-state-raft-test.mjs",
+    "native-client-tests.py",
 }
 ALLOWED = {
     "ONTOLOGY-CATALOG.md",
@@ -149,7 +159,6 @@ XONE_SETUP_FILES = XONE_FEATURE_FILES | {
     ".github/workflows/core.yml",
     ".github/workflows/pages.yml",
     ".github/scripts/workflow_engine_ci_paths.py",
-    ".github/workflows/workflow-engine.yml",
     ".github/workflows/wasi.yml",
 }
 OR_ACCEPTANCE_FILES = {
@@ -195,7 +204,6 @@ PATTERN_SETUP_FILES = PATTERN_FEATURE_FILES | {
     ".github/workflows/core.yml",
     ".github/workflows/pages.yml",
     ".github/scripts/workflow_engine_ci_paths.py",
-    ".github/workflows/workflow-engine.yml",
     ".github/workflows/wasi.yml",
 }
 RULE_VERSION = "ontology-rule-version"
@@ -237,7 +245,6 @@ SYNTRIQ_PUBLISH_BRIDGE_SETUP_FILES = {
     ".github/scripts/workflow_engine_ci_paths.py",
     ".github/workflows/core.yml",
     ".github/workflows/pages.yml",
-    ".github/workflows/workflow-engine.yml",
 }
 
 
@@ -278,6 +285,8 @@ def route(paths: list[str], event: str) -> str:
         return SYNTRIQ_PUBLISH_BRIDGE
     if normalized == XONE_SETUP_FILES:
         return XONE
+    if normalized == WORKFLOW_EXTERNAL_CHECKPOINT_SETUP | WORKFLOW_EXTERNAL_CHECKPOINT_FEATURE:
+        return WORKFLOW_EXTERNAL_CHECKPOINT_ACCEPTANCE
     if normalized == WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE:
         return "workflow-impact"
     if normalized == TOKEN_PROGRAM_MIGRATION_FILES:
@@ -305,6 +314,7 @@ def changed_paths(event: str, base: str, head: str) -> list[str]:
 
 def self_test() -> None:
     impact_bundle = WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE
+    external_checkpoint_bundle = WORKFLOW_EXTERNAL_CHECKPOINT_SETUP | WORKFLOW_EXTERNAL_CHECKPOINT_FEATURE
     xone_bundle = XONE_SETUP_FILES
     or_bundle = OR_ACCEPTANCE_FILES
     target_node_bundle = TARGET_NODE_FILES
@@ -411,6 +421,10 @@ def self_test() -> None:
         (sorted(and_bundle - {"native-ontology-interchange.h"}), "pull_request", FULL),
         (sorted(and_bundle | {"unknown-and-file"}), "pull_request", FULL),
         (sorted(and_bundle) + ["native-ontology-interchange.h"], "pull_request", FULL),
+        (sorted(external_checkpoint_bundle), "pull_request", WORKFLOW_EXTERNAL_CHECKPOINT_ACCEPTANCE),
+        (sorted(external_checkpoint_bundle), "push", FULL),
+        (sorted(external_checkpoint_bundle - {"workflow/secured_tests.py"}), "pull_request", FULL),
+        (sorted(external_checkpoint_bundle | {"workflow/unrelated.cpp"}), "pull_request", FULL),
         (sorted(impact_bundle), "pull_request", "workflow-impact"),
         (sorted(impact_bundle), "push", FULL),
         (sorted(impact_bundle - {"workflow/native_impact.inc"}), "pull_request", FULL),
