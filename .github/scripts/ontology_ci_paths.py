@@ -164,6 +164,14 @@ WORKFLOW_OPERATION_IMPACT_ACCEPTANCE = {
     "workflow/fixtures/execution/impact-parallel.bpmn",
     "workflow/IMPACT.md",
 }
+WORKFLOW_OPERATION_IMPACT_MCP_ACCEPTANCE = {
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    ".github/workflows/workflow-engine.yml",
+    "interfaces/mcp/workflow-impact-operation-raft-test.mjs",
+    "native-client-tests.py",
+    "workflow/token_journal_tests.py",
+}
 WORKFLOW_EXTERNAL_CHECKPOINT_ACCEPTANCE = "workflow-external-checkpoint-acceptance"
 WORKFLOW_EXTERNAL_CHECKPOINT_SETUP = {
     ".github/scripts/ontology_ci_paths.py",
@@ -378,6 +386,8 @@ def route(paths: list[str], event: str) -> str:
         return WORKFLOW_EXTERNAL_CHECKPOINT_ACCEPTANCE
     if normalized == WORKFLOW_OPERATION_IMPACT_ACCEPTANCE:
         return "workflow-impact"
+    if normalized == WORKFLOW_OPERATION_IMPACT_MCP_ACCEPTANCE:
+        return "workflow-impact"
     if normalized == WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE:
         return "workflow-impact"
     if (normalized == WORKFLOW_MIGRATION_ACCEPTANCE_ONLY_FILES or
@@ -562,6 +572,9 @@ def self_test() -> None:
         (sorted(external_checkpoint_bundle | {"workflow/unrelated.cpp"}), "pull_request", FULL),
         (sorted(impact_bundle), "pull_request", "workflow-impact"),
         (sorted(WORKFLOW_OPERATION_IMPACT_ACCEPTANCE), "pull_request", "workflow-impact"),
+        (sorted(WORKFLOW_OPERATION_IMPACT_MCP_ACCEPTANCE), "pull_request", "workflow-impact"),
+        (sorted(WORKFLOW_OPERATION_IMPACT_MCP_ACCEPTANCE | {"workflow/unrelated.cpp"}), "pull_request", FULL),
+        (sorted(WORKFLOW_OPERATION_IMPACT_MCP_ACCEPTANCE - {"native-client-tests.py"}), "pull_request", FULL),
         (sorted(WORKFLOW_OPERATION_IMPACT_ACCEPTANCE | {"workflow/unrelated.cpp"}), "pull_request", FULL),
         (sorted(WORKFLOW_OPERATION_IMPACT_ACCEPTANCE - {"workflow/native_impact.inc"}), "pull_request", FULL),
         (sorted(impact_bundle), "push", FULL),

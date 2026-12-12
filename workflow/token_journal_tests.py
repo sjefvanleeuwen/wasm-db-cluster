@@ -2,12 +2,13 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import time
 
 
-def verify_token_journal(executor, api, submit, token, leader, until, call, start, stop):
+def verify_token_journal(executor, api, submit, token, leader, until, call, start, stop, mcp=None):
     fixtures = Path(__file__).parent / 'fixtures' / 'execution'
     alice = token('alice')
     submit('secIdentity', actor='root', subject='outside', value={'tenant': 'B', 'roles': ['writer']})
@@ -103,6 +104,7 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
                               'checkSupplierCodeInput': {'property': 'supplier-id', 'type': 'string',
                                              'sourceOperation': {'operation': 'supplier-id-source', 'version': 'v1'}}},
                    'outputs': {}}]})
+    operation_definition = dict(definition)
     reach_definition, _ = deploy('impact-reachability.bpmn', 'impactReachability',
                                 'impact-reach-package', {
         'ontology': {'catalog': 'impact-procurement', 'version': 'v1'},
@@ -1036,6 +1038,37 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     assert request({**query, 'at': 150})['state'] == active
     request(query, 403, outside)
     start(original_leader)
+
+    if mcp is not None:
+        # Run the MCP round-trip after the journal/failover checks so its
+        # additional HTTPS requests cannot perturb their timing-sensitive path.
+        operation_mcp_pin = {**operation_definition, 'instance': 'operation-impact-mcp-case'}
+        operation_mcp_started = request({
+            'op': 'workflowTokenStart', **operation_mcp_pin, 'at': 100,
+            'ik': 'token-operation-mcp-start', 'values': original_data,
+        })
+        test = Path(__file__).parent.parent / 'interfaces/mcp/workflow-impact-operation-raft-test.mjs'
+
+        def verify_operation_mcp(mode):
+            leader_index = until(leader)
+            env = {
+                **os.environ,
+                'RAFTDB_HTTPS_ORIGIN': f'https://127.0.0.1:{mcp["gateway_port"] + leader_index}',
+                'RAFTDB_HTTPS_CA': str(mcp['ca']),
+                'RAFTDB_ACCESS_TOKEN': token('alice'),
+                'RAFTDB_TEST_OPERATION_INSTANCE': operation_mcp_pin['instance'],
+                'RAFTDB_TEST_OPERATION_REVISION': str(operation_mcp_started['revision']),
+            }
+            subprocess.run(['node', test, mode], env=env, check=True, timeout=30)
+
+        verify_operation_mcp('visible')
+        submit('secPolicy', actor='root', key='token-impact-hide-operation', value={
+            'effect': 'deny', 'action': 'read', 'subject': 'alice',
+            'table': 'WorkflowOperation', 'columns': '*'}
+        )
+        verify_operation_mcp('hidden')
+        submit('secPolicy', actor='root', key='token-impact-hide-operation', value=None)
+
     print('PASS: durable BPMN scope markings, boundary and correlation waits, receipts and history across snapshot catch-up and failover')
 def verify_token_binding_outputs(executor, api, submit, token, leader, until):
     """Prove token completion enforces its immutable ontology-bound output contract."""
@@ -1402,4 +1435,3 @@ def verify_token_binding_outputs(executor, api, submit, token, leader, until):
     assert transitioned['data']['countObject'] == 7
     verify, = [work for work in transitioned['work'] if work['element'] == 'verify']
     assert verify['inputs'] == {'countInput': 7}, verify
-
