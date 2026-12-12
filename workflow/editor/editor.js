@@ -1586,7 +1586,7 @@
     try {
       const source = edgeSource.value === '' ? undefined : entries[Number(edgeSource.value)];
       const target = edgeTarget.value === '' ? undefined : entries[Number(edgeTarget.value)];
-      const id = authoring.addConnection(current, Number(diagramPicker.value), control('edge-kind').value, source, target);
+      const id = authoring.addConnection(current, Number(diagramPicker.value), control('edge-kind').value, source, target, documents);
       openDiagram(id);
     } catch (error) {
       status(error.message);
