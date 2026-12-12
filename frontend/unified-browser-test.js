@@ -726,7 +726,10 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    if(rejectedTargetImport.outcome!=='rejected: ontology graph constraint'||
       !targetNodeReport(rejectedTargetImport.revision,15).conforms)
     throw Error('Chromium targetNode trusted assertion-import rollback failed');
-   const targetIncoming=write('ontologyGraphWrite',{...targetNodeGraph,dataRevision:targetApproval.revision,
+   const targetIncomingMembership=write('secWrite',{changes:[
+    set(targetNodePlan.classes['target-node-express-order-class'].relation,targetNodeKey,{tenant:'A'},25,30)
+   ]});
+   const targetIncoming=write('ontologyGraphWrite',{...targetNodeGraph,dataRevision:targetIncomingMembership.revision,
     from:25,to:30,edits:[['connect','target-node-approval','target-node-incoming','ordinary-order',targetNodeKey]]});
    const incomingState=targetNodeReport(targetIncoming.revision,26);
    if(incomingState.conforms||incomingState.checked!==1||incomingState.results[0].focus!==targetNodeKey)
