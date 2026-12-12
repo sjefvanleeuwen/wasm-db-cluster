@@ -40,7 +40,8 @@ def package():
     return payload, xml, steps, transitions
 
 
-def verify_publication(api, submit, token, leader, until, call, start, stop, editor_gateway=None, decision_mcp=None):
+def verify_publication(api, submit, token, leader, until, call, start, stop, editor_gateway=None, decision_mcp=None,
+                       focus_actions=False):
     alice = token('alice')
     submit('secIdentity', actor='root', subject='outside', value={'tenant': 'B', 'roles': ['writer']})
     outside = token('outside')
@@ -548,7 +549,8 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert until(synchronized_restored_cluster, 30) is not None
 
     lagging = next(i for i in range(3) if i != decision_leader)
-    stop(lagging)
+    if not focus_actions:
+        stop(lagging)
     draft = {'op': 'workflowDraft', **scope, **staged, 'ik': 'pkg-draft-1', 'parts': len(encoded_parts)}
     request(draft)
     first = {'op': 'workflowPart', **staged, 'ik': 'pkg-part-0', 'index': 0, 'hex': encoded_parts[0]}
@@ -563,14 +565,17 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     request(read, status=404)
     request(deploy, outside, 403)
     elected = until(leader)
-    remaining = next(i for i in range(3) if i not in (elected, lagging))
-    commit = call(elected, 'status')['commit']
-    stop(remaining)
-    status, result = api(elected, deploy, alice)
-    assert status == 503 and call(elected, 'status')['commit'] == commit, (status, result)
-    start(remaining)
+    if not focus_actions:
+        remaining = next(i for i in range(3) if i not in (elected, lagging))
+        commit = call(elected, 'status')['commit']
+        stop(remaining)
+        status, result = api(elected, deploy, alice)
+        assert status == 503 and call(elected, 'status')['commit'] == commit, (status, result)
+        start(remaining)
     deployed = request(deploy)
-    assert request(deploy) == deployed and deployed['publicationRevision'] > commit
+    assert request(deploy) == deployed
+    if not focus_actions:
+        assert deployed['publicationRevision'] > commit
     assert request({**deploy, 'ik': 'pkg-repeat-ready'})['publicationRevision'] == deployed['publicationRevision']
     definition = request(read)
     assert definition['graph'] == graph and definition['publisher'] == 'alice'
@@ -735,17 +740,19 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         verify_preview_mcp(case_revision, recording_revision, source_evidence['selectedRevision'],
                            mode='masked')
         submit('secPolicy', actor='root', key='candidate-mcp-hide-source', value=None)
-    elected = until(leader)
-    snapshot = call(elected, 'compact')['base']
-    assert snapshot >= advanced['revision']
-    start(lagging)
-    until(lambda: True if call(lagging, 'status')['base'] >= snapshot else None)
+    if not focus_actions:
+        snapshot = call(elected, 'compact')['base']
+        assert snapshot >= advanced['revision']
+        start(lagging)
+        until(lambda: True if call(lagging, 'status')['base'] >= snapshot else None)
     from workflow.action_tests import verify_actions
     governed_action = verify_actions(request, token, leader, until, call, start, stop, lagging,
                                      decision_mcp, graph['id'], graph['version'], decision_graph['id'],
                                      decision_graph['version'], literal_definition['version'],
                                      multi_input_definition['version'], default_operation_definition['version'],
-                                     order_binding['relation'], risk_field, review_status_field)
+                                     order_binding['relation'], risk_field, review_status_field, failover_replay=focus_actions)
+    if focus_actions:
+        return governed_action
     assert b'<bpmn:extensionElements' not in decision_xml
     assert b'urn:raftdb:' not in decision_xml and b'sintri' not in decision_xml.lower()
     assert set(decision_package['bindings']) == {'ontology', 'tasks'}

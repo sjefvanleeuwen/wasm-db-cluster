@@ -33,7 +33,30 @@ try {
     assert.equal(tool.annotations.readOnlyHint, name === 'read_workflow_action');
   }
 
-  if (process.env.RAFTDB_ACTION_MULTI_ONLY === '1') {
+  if (process.env.RAFTDB_ACTION_FAILOVER_REPLAY === '1') {
+    const expected = JSON.parse(process.env.RAFTDB_ACTION_RECEIPT_BUNDLE || 'null');
+    assert.ok(expected?.winner?.receipt && expected?.stale?.receipt && expected?.caseRevision,
+      'failover replay receipt bundle');
+    const winnerRead = await action(reviewer, 'read_workflow_action', {
+      proposal: expected.winner.proposal,
+    });
+    assert.equal(winnerRead.state, 'committed');
+    assert.equal(winnerRead.executionRevision, expected.winner.receipt.revision);
+    assert.deepEqual(await action(delegate, 'execute_workflow_action', expected.winner.execution),
+      expected.winner.receipt, 'winner execution replays its committed receipt after failover');
+    const staleRead = await action(reviewer, 'read_workflow_action', {
+      proposal: expected.stale.proposal,
+    });
+    assert.equal(staleRead.state, 'rejected');
+    assert.equal(staleRead.reason, 'stale-task');
+    assert.equal(staleRead.executionRevision, expected.stale.receipt.revision);
+    assert.deepEqual(await action(delegate, 'execute_workflow_action', expected.stale.execution),
+      expected.stale.receipt, 'stale execution replays its rejection receipt after failover');
+    const after = await action(delegate, 'read_task', { instance: expected.instance });
+    assert.equal(after.state.instanceRevision, expected.caseRevision,
+      'receipt replay after failover does not advance case revision');
+    console.log('PASS: HTTPS/MCP committed and stale action receipts replay after leader failover without a new case revision');
+  } else if (process.env.RAFTDB_ACTION_MULTI_ONLY === '1') {
     const instance = process.env.RAFTDB_ACTION_DECISION_MULTI_INSTANCE;
     assert.ok(instance, 'multi-input decision fixture instance');
     const task = await action(proposer, 'read_task', { instance });
@@ -183,6 +206,12 @@ try {
   const instance = 'governed-mcp';
   const task = await action(proposer, 'read_task', { instance });
   assert.deepEqual(task.actions, []);
+  assert.equal(task.checkpoint.freshness, 'current');
+  assert.ok(Number.isSafeInteger(task.state.instanceRevision) && task.state.instanceRevision > 0);
+  assert.ok(Number.isSafeInteger(task.state.stepToken) && task.state.stepToken > 0);
+  assert.ok(Number.isSafeInteger(task.checkpoint.observedRevision));
+  assert.ok(Number.isSafeInteger(task.checkpoint.fenceRevision));
+  assert.ok(task.checkpoint.fenceRevision >= task.checkpoint.observedRevision);
   assert.deepEqual(task.proposalActions, [{ kind: 'signal', event: process.env.RAFTDB_ACTION_EVENT }]);
   const delegateTask = await action(delegate, 'read_task', { instance });
   assert.deepEqual(delegateTask.actions, []);
@@ -196,6 +225,15 @@ try {
   assert.equal(pending.proposal, proposal);
   assert.equal((await action(reviewer, 'read_workflow_action', { proposal })).state, 'pending');
 
+  // Both proposals use the exact same typed task snapshot. Committing one must stale the other.
+  const staleProposal = 'mcp-governed-stale-proposal';
+  const stalePending = await action(proposer, 'propose_workflow_action', {
+    instance, delegate: 'action-delegate', expected: task.state.instanceRevision,
+    stepToken: task.state.stepToken, action: task.proposalActions[0], ik: staleProposal,
+  });
+  assert.equal(stalePending.state, 'pending');
+  assert.equal((await action(reviewer, 'read_workflow_action', { proposal: staleProposal })).state, 'pending');
+
   const self = await action(proposer, 'review_workflow_action', {
     proposal, expected: pending.revision, decision: 'approve', ik: 'mcp-self-approval-denied',
   });
@@ -206,6 +244,11 @@ try {
     proposal, expected: pending.revision, decision: 'approve', ik: 'mcp-independent-approval',
   });
   assert.equal(approval.state, 'approved');
+  const staleApproval = await action(reviewer, 'review_workflow_action', {
+    proposal: staleProposal, expected: stalePending.revision, decision: 'approve',
+    ik: 'mcp-independent-stale-approval',
+  });
+  assert.equal(staleApproval.state, 'approved');
   const execution = { proposal, expected: approval.approvalRevision, ik: 'mcp-governed-execute' };
   const committed = await action(delegate, 'execute_workflow_action', execution);
   assert.equal(committed.state, 'committed');
@@ -213,9 +256,34 @@ try {
   const observed = await action(delegate, 'read_workflow_action', { proposal });
   assert.equal(observed.state, 'committed');
   assert.equal(observed.executionRevision, committed.revision);
+  assert.ok(Number.isSafeInteger(committed.revision) && committed.revision > 0);
+  assert.ok(Number.isSafeInteger(committed.caseRevision) && committed.caseRevision > task.state.instanceRevision);
+
+  const staleExecution = {
+    proposal: staleProposal, expected: staleApproval.approvalRevision, ik: 'mcp-stale-task-execute',
+  };
+  const staleReceipt = await action(delegate, 'execute_workflow_action', staleExecution);
+  assert.equal(staleReceipt.state, 'rejected');
+  assert.equal(staleReceipt.reason, 'stale-task');
+  assert.ok(Number.isSafeInteger(staleReceipt.revision) && staleReceipt.revision > committed.revision);
+  assert.deepEqual(await action(delegate, 'execute_workflow_action', staleExecution), staleReceipt,
+    'retry returns the same recorded stale-task receipt');
+  const observedStale = await action(reviewer, 'read_workflow_action', { proposal: staleProposal });
+  assert.equal(observedStale.state, 'rejected');
+  assert.equal(observedStale.reason, 'stale-task');
+  assert.equal(observedStale.executionRevision, staleReceipt.revision);
+
   const after = await action(delegate, 'read_task', { instance });
   assert.equal(after.state.state, 'procurement-review-required-phase-0');
   assert.equal(committed.caseRevision, after.state.instanceRevision, { task: after, receipt: committed });
+  assert.equal(after.state.instanceRevision, committed.caseRevision,
+    'stale proposal did not change the already committed case');
+  console.log('RAFTDB_ACTION_RECEIPT_BUNDLE=' + JSON.stringify({
+    instance,
+    caseRevision: after.state.instanceRevision,
+    winner: { proposal, execution, receipt: committed },
+    stale: { proposal: staleProposal, execution: staleExecution, receipt: staleReceipt },
+  }));
 
   const noMatchInstance = process.env.RAFTDB_ACTION_DECISION_NOMATCH_INSTANCE;
   assert.ok(noMatchInstance, 'decision no-match fixture instance');

@@ -9,6 +9,18 @@ import sys
 
 ALL = {"native": True, "browser": True, "wasi": True, "ode": True,
        "migration_preview": True}
+ACTION_ACCEPTANCE = "workflow-action-acceptance"
+ACTION_ACCEPTANCE_FILES = {
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    ".github/workflows/core.yml",
+    ".github/workflows/pages.yml",
+    ".github/workflows/wasi.yml",
+    "native-client-tests.py",
+    "workflow/publication_tests.py",
+    "workflow/action_tests.py",
+    "interfaces/mcp/workflow-action-raft-test.mjs",
+}
 MIGRATION_PREVIEW_SETUP = {
     ".github/scripts/workflow_engine_ci_paths.py",
     ".github/workflows/workflow-engine.yml",
@@ -87,6 +99,9 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
     normalized = {path.replace("\\", "/") for path in paths}
     if len(normalized) != len(paths):
         return ALL.copy()
+    if event == "pull_request" and normalized == ACTION_ACCEPTANCE_FILES:
+        return {"native": False, "browser": False, "wasi": False, "ode": False,
+                "migration_preview": False, "workflow_impact": False}
     xone_bundle = WORKFLOW_XONE_SETUP | XONE_FEATURE_FILES
     if event == "pull_request" and normalized == xone_bundle:
         return {"native": False, "browser": False, "wasi": False, "ode": False,
@@ -156,6 +171,19 @@ def self_test() -> None:
     impact_bundle = WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE
     xone_bundle = WORKFLOW_XONE_SETUP | XONE_FEATURE_FILES
     cases = [
+        (
+            sorted(ACTION_ACCEPTANCE_FILES),
+            "pull_request",
+            {"native": False, "browser": False, "wasi": False, "ode": False,
+             "migration_preview": False, "workflow_impact": False},
+        ),
+        (sorted(ACTION_ACCEPTANCE_FILES), "push", ALL),
+        (sorted(ACTION_ACCEPTANCE_FILES), "workflow_run", ALL),
+        (sorted(ACTION_ACCEPTANCE_FILES), "workflow_dispatch", ALL),
+        (sorted(ACTION_ACCEPTANCE_FILES) + ["native-client-tests.py"], "pull_request", ALL),
+        (sorted(ACTION_ACCEPTANCE_FILES - {"interfaces/mcp/workflow-action-raft-test.mjs"}), "pull_request", ALL),
+        (sorted(ACTION_ACCEPTANCE_FILES | {"unrecognized-change.txt"}), "pull_request", ALL),
+        (sorted(ACTION_ACCEPTANCE_FILES | {"ROADMAP.md"}), "pull_request", ALL),
         (sorted(xone_bundle), "pull_request",
          {"native": False, "browser": False, "wasi": False, "ode": False,
           "migration_preview": False, "workflow_impact": False, "ontology_xone": True}),
