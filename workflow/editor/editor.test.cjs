@@ -876,7 +876,7 @@ test('model choreography event-based gateway branches with shared roles', async 
   const page = await openEditor(t);
   await page.locator('#new-type').selectOption('choreography');
   await page.getByRole('button', { name: 'Create BPMN' }).click();
-  for (const kind of ['choreographyTask', 'eventBasedGateway', 'choreographyTask', 'choreographyTask', 'timerCatch', 'conditionalCatch'])
+  for (const kind of ['choreographyTask', 'eventBasedGateway', 'choreographyTask', 'choreographyTask', 'choreographyTask', 'timerCatch', 'conditionalCatch'])
     await addElement(page, kind);
   await page.locator('[data-bpmn-id="intermediateCatchEvent_1"] .shape').click();
   await page.getByLabel('Timer kind').selectOption('timeDuration');
@@ -924,6 +924,79 @@ test('model choreography event-based gateway branches with shared roles', async 
   await independent.goto(`${origin}/independent-choreography`);
   const profile = await independentChoreography(independent, xml, 'choreographyTask_2');
   assert.match(profile.exported, /<bpmn:eventBasedGateway id="eventBasedGateway_1"/);
+});
+
+test('trace choreography event gateway roles and catches through gateway-only chains', async t => {
+  const page = await openEditor(t);
+  await page.locator('#new-type').selectOption('choreography');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  for (const kind of ['choreographyTask', 'eventBasedGateway', 'exclusiveGateway',
+    'choreographyTask', 'choreographyTask', 'choreographyTask', 'choreographyTask', 'timerCatch', 'conditionalCatch']) await addElement(page, kind);
+
+  const task3 = page.locator('[data-bpmn-id="choreographyTask_3"] .shape');
+  await task3.click();
+  await page.locator('[name="choreography-top"]').selectOption('@new');
+  await page.locator('[name="choreography-bottom"]').selectOption('@new');
+  await page.locator('[name="choreography-top-name"]').fill('Auditor');
+  await page.locator('[name="choreography-bottom-name"]').fill('Broker');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+
+  const timer = page.locator('[data-bpmn-id="intermediateCatchEvent_1"] .shape');
+  await timer.click();
+  await page.getByLabel('Timer kind').selectOption('timeDuration');
+  await page.getByLabel('Trigger expression').fill('PT5M');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'choreographyTask_1', 'eventBasedGateway_1');
+  await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'exclusiveGateway_1');
+  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'choreographyTask_2');
+  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'choreographyTask_3');
+  await page.getByRole('status').filter({ hasText: 'must share a sender or a receiver' }).waitFor();
+  assert.equal(await page.locator('[data-bpmn-id="sequenceFlow_4"]').count(), 0);
+
+  await task3.click();
+  await page.locator('[name="choreography-top"]').selectOption('participant_1');
+  await page.locator('[name="choreography-bottom"]').selectOption('participant_2');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'choreographyTask_3');
+  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'intermediateCatchEvent_1');
+
+  await task3.click();
+  await page.locator('[name="choreography-bottom"]').selectOption('participant_3');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('status').filter({ hasText: 'its branch participants must take part' }).waitFor();
+  await page.locator('[name="choreography-bottom"]').selectOption('participant_2');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+
+  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'intermediateCatchEvent_2');
+  await page.getByRole('status').filter({ hasText: 'another gateway, a timer catch or a signal catch' }).waitFor();
+  assert.equal(await page.locator('[data-bpmn-id="sequenceFlow_6"]').count(), 0);
+
+  const { BpmnModdle } = await import('bpmn-moddle');
+  const xml = await download(page);
+  const { rootElement, warnings } = await new BpmnModdle().fromXML(xml);
+  assert.deepEqual(warnings, []);
+  const model = rootElement.rootElements.find(node => node.$type === 'bpmn:Choreography');
+  assert.deepEqual(model.flowElements.filter(flow => flow.$type === 'bpmn:SequenceFlow')
+    .map(flow => [flow.sourceRef.id, flow.targetRef.id]),
+  [['choreographyTask_1', 'eventBasedGateway_1'], ['eventBasedGateway_1', 'exclusiveGateway_1'],
+    ['exclusiveGateway_1', 'choreographyTask_2'], ['exclusiveGateway_1', 'choreographyTask_3'],
+    ['exclusiveGateway_1', 'intermediateCatchEvent_1']]);
+
+  const invalidXml = xml.replace('</bpmn:choreography>',
+    '<bpmn:sequenceFlow id="importedUnsupportedCatch" sourceRef="exclusiveGateway_1" targetRef="intermediateCatchEvent_2"/></bpmn:choreography>');
+  assert.notEqual(invalidXml, xml, 'fixture contains an imported unsupported catch behind the gateway chain');
+  await page.locator('#open-file').setInputFiles({
+    name: 'unsupported-gateway-catch.bpmn', mimeType: 'application/xml', buffer: Buffer.from(invalidXml)
+  });
+  await page.locator('[data-bpmn-id="choreographyTask_4"] .shape').click();
+  await page.locator('[name="label"]').fill('Unrelated activity remains editable');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  const afterUnrelatedEdit = await new BpmnModdle().fromXML(await download(page));
+  const editedModel = afterUnrelatedEdit.rootElement.rootElements.find(node => node.$type === 'bpmn:Choreography');
+  assert.equal(editedModel.flowElements.find(node => node.id === 'choreographyTask_4').name,
+    'Unrelated activity remains editable');
 });
 
 test('preserve choreography participation across parallel forks, joins and gateway chains', async t => {
