@@ -164,6 +164,13 @@ jobs:
         run: |
           cmake -S workflow -B build/token-migration -DCMAKE_BUILD_TYPE=Release
           cmake --build build/token-migration --target workflow_raftdb_cluster workflow_bpmn_execute --parallel
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: interfaces/mcp/package-lock.json
+      - name: Install MCP HTTPS integration-test dependencies
+        run: npm --prefix interfaces/mcp ci --ignore-scripts --no-audit --no-fund
       - name: Verify reviewed relationship and token-program migration acceptance
         run: >-
           python3 workflow/migration-preview/acceptance.py

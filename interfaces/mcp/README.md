@@ -5,6 +5,10 @@ This MCP server uses standard input and output and connects to the HTTPS RaftDB 
 | Tool | Result |
 |---|---|
 | `read_workflow_state` | Read one authorized case with the visible process/version, active step, case revision, checkpoint and freshness, plus signal and proposal actions permitted to this caller at the same Raft fence. Historical reads remain inspectable and return no actions. Decision evidence is exposed by the dedicated explanation tools. |
+| `preview_token_program_migration` | Preview a token-program identity migration only when source XML and the full versioned bindings are identical. Validates source and target fingerprints plus the running checkpoint under the target; read-only. |
+| `propose_token_program_migration` | Propose the same bounded `identical-source-v1` migration for separate review. Nonempty step mappings and graph/ontology mappings are rejected. |
+| `review_workflow_migration` | Approve or reject a migration as a caller distinct from its proposer; RaftDB rechecks compatibility and permissions. |
+| `apply_workflow_migration` | Apply an approved migration after rechecking the case, fingerprints, target checkpoint and authorization. Appends a migration event with the target fingerprint and preserves prior history. |
 | `read_task` | Read the visible active task, checkpoint freshness, direct signal actions and governed `proposalActions` available to the caller. A proposal template may be a named signal or a pinned registered decision profile with its exact input set; historical reads never offer actions. |
 | `read_workflow_action` | Read an authorized action proposal and its review or execution revision, optionally at a historical recording revision. |
 | `propose_workflow_action` | Propose a named signal or one pinned decision profile (`decision-table-exact-match-v1` or `decision-table-default-v1`) for a delegate using the exact task revision and token. Each input must use an authorized entity reference or a binding-opted-in literal. The default profile routes no-match decisions to one immutable outgoing event; the exact-match profile still rejects no-match. |

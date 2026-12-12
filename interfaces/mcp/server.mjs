@@ -23,6 +23,21 @@ const argsTraverse = z.object({
 });
 const argsRecall = z.object({ ...entityShape, ...pointShape, evidencePredicate: stableId });
 const argsWorkflowState = z.object({ tenant: stableId, instance: stableId, ...pointShape });
+const tokenMigrationFields = {
+  tenant: stableId, instance: stableId, definition: stableId, fromVersion: stableId, toVersion: stableId,
+  expectedInstanceRevision: revisionType.positive(), expectedDataRevision: revisionType,
+  steps: z.strictObject({}), tokenProgramMapping: z.literal('identical-source-v1'),
+};
+const argsTokenMigrationPreview = z.strictObject(tokenMigrationFields);
+const argsTokenMigrationProposal = z.strictObject({
+  ...tokenMigrationFields, migrationId: stableId, ik: idempotencyKey,
+});
+const argsWorkflowMigrationReview = z.strictObject({
+  tenant: stableId, migrationId: stableId, decision: z.enum(['approve', 'reject']), ik: idempotencyKey,
+});
+const argsWorkflowMigrationApply = z.strictObject({
+  tenant: stableId, migrationId: stableId, ik: idempotencyKey,
+});
 const workflowSignal = z.strictObject({ kind: z.literal('signal'), event: stableId });
 const workflowActionValue = z.union([
   z.strictObject({ entity: stableId }),
@@ -237,6 +252,23 @@ export function createMcpServer(createExecutor) {
     argsWorkflowState, async (args, run) => run({
       op: 'workflowTask', tenant: args.tenant, instance: args.instance, ...coordinatesOf(args),
     }));
+  readTool('preview_token_program_migration',
+    'Preview an identity-only BPMN token migration. It requires identical source XML and complete bindings, then validates the running checkpoint under the target version; it does not change the case.',
+    argsTokenMigrationPreview, (args, run) => run({ op: 'workflowMigrationPreview', ...args }),
+    { unavailable: 'Token-program migration preview or its authorized evidence is unavailable' });
+  const migrationErrors = {
+    conflict: 'Conflicting workflow migration',
+    unavailable: 'Invalid or unavailable workflow migration',
+  };
+  writeTool('propose_token_program_migration',
+    'Propose a reviewed BPMN token migration using identical-source-v1. The source XML and all bindings must be unchanged.',
+    argsTokenMigrationProposal, 'workflowMigrationPropose', false, migrationErrors);
+  writeTool('review_workflow_migration',
+    'Approve or reject a workflow migration as a reviewer distinct from its proposer.',
+    argsWorkflowMigrationReview, 'workflowMigrationReview', false, migrationErrors);
+  writeTool('apply_workflow_migration',
+    'Apply an approved, still-current workflow migration after current authorization, fingerprint and checkpoint checks.',
+    argsWorkflowMigrationApply, 'workflowMigrationApply', true, migrationErrors);
   readTool('read_workflow_action', 'Read an authorized action proposal and its review or execution outcome.',
     argsWorkflowActionRead, (args, run) => run({ op: 'workflowActionGet', ...args }),
     { unavailable: 'Workflow action proposal unavailable' });

@@ -201,9 +201,10 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
                 "effect": "allow", "action": action, "role": "security-admin",
                 "table": "*", "columns": "*"})
         submit("secIdentity", actor="root", subject="alice", value={
-            "tenant": "A", "roles": ["writer", "ontology-author", "ontology-reviewer", "ontology-publisher"]})
+            "tenant": "A", "roles": ["writer", "ontology-author", "ontology-reviewer",
+                                      "ontology-publisher", "token-author"]})
         submit("secIdentity", actor="root", subject="bob", value={
-            "tenant": "A", "roles": ["writer", "ontology-reader"]})
+            "tenant": "A", "roles": ["writer", "ontology-reader", "token-reviewer"]})
         for action in ("read", "history", "write"):
             for table in ("WorkflowDefinition", "WorkflowCase"):
                 submit("secPolicy", actor="root", key=f"migration-preview-{table}-{action}", value={
@@ -212,6 +213,20 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
             policy_key = "migration-preview-proposal-write" if table == "WorkflowMigrationProposal" else "migration-preview-review-write"
             submit("secPolicy", actor="root", key=policy_key, value={
                 "effect": "allow", "action": "write", "role": "writer", "table": table, "columns": "*"})
+        for role, table in (
+            ("token-author", "WorkflowCase"),
+            ("token-author", "WorkflowMigrationProposal"),
+            ("token-reviewer", "WorkflowCase"),
+            ("token-reviewer", "WorkflowMigrationReview"),
+        ):
+            policy_key = {
+                ("token-author", "WorkflowCase"): "token-author-case",
+                ("token-author", "WorkflowMigrationProposal"): "token-author-proposal",
+                ("token-reviewer", "WorkflowCase"): "token-reviewer-case",
+                ("token-reviewer", "WorkflowMigrationReview"): "token-reviewer-review",
+            }[(role, table)]
+            submit("secPolicy", actor="root", key=policy_key, value={
+                "effect": "allow", "action": "write", "role": role, "table": table, "columns": "*"})
         for action in ("read", "history", "write"):
             submit("secPolicy", actor="root", key=f"migration-preview-OntologyAssertions-{action}", value={
                 "effect": "allow", "action": action, "role": "writer",
@@ -776,7 +791,7 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
         token_instance = "token-identical-source-migration"
         token_started = write("workflowTokenStart", tenant="A", definition="parallel",
                               version="v1", instance=token_instance, at=200,
-                              values={"reference": "order-7"})
+                              values={"reference": "order-7", "orderTotal": 125.5})
         token_before = request({"op": "workflowState", "tenant": "A",
                                 "instance": token_instance})["state"]
         assert token_before["version"] == "v1" and token_before["state"] == "waiting", token_before
@@ -807,7 +822,7 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
         # waiting status. The earlier preview must fail against both revision pins.
         stale_instance = "token-stale-migration-revision"
         write("workflowTokenStart", tenant="A", definition="parallel", version="v1",
-              instance=stale_instance, at=190, values={"reference": "order-stale"})
+              instance=stale_instance, at=190, values={"reference": "order-stale", "orderTotal": 125.5})
         stale_before = request({"op": "workflowState", "tenant": "A",
                                 "instance": stale_instance})["state"]
         stale_base = {"tenant": "A", "instance": stale_instance, "definition": "parallel",
@@ -826,7 +841,7 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
         # A completed token case must not be re-opened as a nonterminal migration.
         terminal_instance = "token-terminal-migration-rejection"
         write("workflowTokenStart", tenant="A", definition="parallel", version="v1",
-              instance=terminal_instance, at=180, values={"reference": "order-terminal"})
+              instance=terminal_instance, at=180, values={"reference": "order-terminal", "orderTotal": 125.5})
         terminal_state = request({"op": "workflowState", "tenant": "A",
                                   "instance": terminal_instance})["state"]
         for offset in range(32):
@@ -868,6 +883,43 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
         assert denied_apply.get("outcome") == "rejected: authorization denied", denied_apply
         assert request({"op": "workflowState", "tenant": "A",
                         "instance": token_instance})["state"] == token_before
+
+        # The author must still be allowed to write the checkpoint pinned to
+        # its v1 token fingerprint at commit time.
+        submit("secPolicy", actor="root", key="token-author-source-deny", value={
+            "effect": "deny", "action": "write", "role": "token-author",
+            "table": "WorkflowCase", "columns": "*",
+            "where": {"field": "programFingerprint",
+                      "equals": token_v1["program"]["fingerprint"]}})
+        source_author_denied = write("workflowMigrationApply", bearer=bob, expected_status=403,
+                                     tenant="A", migrationId=token_migration_id)
+        assert source_author_denied.get("outcome") == "rejected: authorization denied", source_author_denied
+        assert request({"op": "workflowState", "tenant": "A",
+                        "instance": token_instance})["state"] == token_before
+        submit("secPolicy", actor="root", key="token-author-source-deny", value={
+            "effect": "allow", "action": "write", "role": "token-author",
+            "table": "WorkflowCase", "columns": "*",
+            "where": {"field": "programFingerprint",
+                      "equals": token_v1["program"]["fingerprint"]}})
+
+        # The applying reviewer is independently checked against the same
+        # source fingerprint before a target event can be appended.
+        submit("secPolicy", actor="root", key="token-reviewer-source-deny", value={
+            "effect": "deny", "action": "write", "role": "token-reviewer",
+            "table": "WorkflowCase", "columns": "*",
+            "where": {"field": "programFingerprint",
+                      "equals": token_v1["program"]["fingerprint"]}})
+        source_reviewer_denied = write("workflowMigrationApply", bearer=bob, expected_status=403,
+                                       tenant="A", migrationId=token_migration_id)
+        assert source_reviewer_denied.get("outcome") == "rejected: authorization denied", source_reviewer_denied
+        assert request({"op": "workflowState", "tenant": "A",
+                        "instance": token_instance})["state"] == token_before
+        submit("secPolicy", actor="root", key="token-reviewer-source-deny", value={
+            "effect": "allow", "action": "write", "role": "token-reviewer",
+            "table": "WorkflowCase", "columns": "*",
+            "where": {"field": "programFingerprint",
+                      "equals": token_v1["program"]["fingerprint"]}})
+
         submit("secPolicy", actor="root", key="token-migration-review-target-deny", value={
             "effect": "allow", "action": "write", "role": "writer", "table": "WorkflowCase",
             "columns": "*", "where": {"field": "programFingerprint",
@@ -921,6 +973,31 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
 
         print("PASS: relationship migration mapping and history remain verified")
         print("PASS: identical-source token checkpoint migration survives review/apply and resumes on the target version")
+
+        mcp_instance = "mcp-token-program-migration"
+        write("workflowTokenStart", tenant="A", definition="parallel", version="v1",
+              instance=mcp_instance, at=300,
+              values={"reference": "mcp-order-9", "orderTotal": 125.5})
+        mcp_before = request({"op": "workflowState", "tenant": "A",
+                              "instance": mcp_instance})["state"]
+        mcp_args = {
+            "tenant": "A", "instance": mcp_instance, "definition": "parallel",
+            "fromVersion": "v1", "toVersion": "v2",
+            "expectedInstanceRevision": mcp_before["instanceRevision"],
+            "expectedDataRevision": mcp_before["dataRevision"], "steps": {},
+            "tokenProgramMapping": "identical-source-v1",
+        }
+        mcp_leader = until(leader)
+        mcp_environment = os.environ.copy()
+        mcp_environment.update({
+            "RAFTDB_HTTPS_ORIGIN": f"https://127.0.0.1:{base_port + 3 + mcp_leader}",
+            "RAFTDB_HTTPS_CA": str(root / "ca.pem"),
+            "RAFTDB_TOKEN_MIGRATION_PROPOSER": alice,
+            "RAFTDB_TOKEN_MIGRATION_REVIEWER": bob,
+            "RAFTDB_TOKEN_MIGRATION_ARGS": json.dumps(mcp_args, separators=(",", ":")),
+        })
+        subprocess.run(["node", "interfaces/mcp/workflow-migration-raft-test.mjs"],
+                       check=True, env=mcp_environment)
     finally:
         for index in list(nodes):
             stop(index)
