@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  id="InclusiveNestedVisibilityDefinitions" targetNamespace="urn:raftdb:choreography:inclusive-nested-visibility">
+  <bpmn:choreography id="Booking" name="Nested booking">
+    <bpmn:participant id="Sender" name="Sender"/>
+    <bpmn:participant id="Carrier" name="Carrier"/>
+    <bpmn:participant id="Broker" name="Broker"/>
+    <bpmn:messageFlow id="StartCarrierMessage" sourceRef="Sender" targetRef="Carrier"/>
+    <bpmn:messageFlow id="StartBrokerMessage" sourceRef="Sender" targetRef="Broker"/>
+    <bpmn:messageFlow id="InnerCarrierMessage" sourceRef="Sender" targetRef="Carrier"/>
+    <bpmn:messageFlow id="InnerBrokerMessage" sourceRef="Sender" targetRef="Broker"/>
+    <bpmn:messageFlow id="InnerAlternativeMessage" sourceRef="Sender" targetRef="Carrier"/>
+    <bpmn:messageFlow id="FinishMessage" sourceRef="Sender" targetRef="Carrier"/>
+    <bpmn:choreographyTask id="KickoffCarrier" initiatingParticipantRef="Sender">
+      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef>
+      <bpmn:messageFlowRef>StartCarrierMessage</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:choreographyTask id="KickoffBroker" initiatingParticipantRef="Sender">
+      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef>
+      <bpmn:messageFlowRef>StartBrokerMessage</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:subChoreography id="Plan" name="Plan route" initiatingParticipantRef="Sender">
+      <bpmn:participantRef>Sender</bpmn:participantRef>
+      <bpmn:participantRef>Carrier</bpmn:participantRef>
+      <bpmn:participantRef>Broker</bpmn:participantRef>
+      <bpmn:choreographyTask id="PlanCarrier" initiatingParticipantRef="Sender">
+        <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef>
+        <bpmn:messageFlowRef>InnerCarrierMessage</bpmn:messageFlowRef>
+      </bpmn:choreographyTask>
+      <bpmn:inclusiveGateway id="InnerChoose" default="InnerStandard" gatewayDirection="Diverging"/>
+      <bpmn:choreographyTask id="PlanBroker" initiatingParticipantRef="Sender">
+        <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef>
+        <bpmn:messageFlowRef>InnerBrokerMessage</bpmn:messageFlowRef>
+      </bpmn:choreographyTask>
+      <bpmn:choreographyTask id="PlanAlternative" initiatingParticipantRef="Sender">
+        <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef>
+        <bpmn:messageFlowRef>InnerAlternativeMessage</bpmn:messageFlowRef>
+      </bpmn:choreographyTask>
+      <bpmn:inclusiveGateway id="InnerJoin" gatewayDirection="Converging"/>
+      <bpmn:sequenceFlow id="PrepareRoute" sourceRef="PlanCarrier" targetRef="InnerChoose"/>
+      <bpmn:sequenceFlow id="UseBroker" sourceRef="InnerChoose" targetRef="PlanBroker">
+        <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">$brokerAvailable = true()</bpmn:conditionExpression>
+      </bpmn:sequenceFlow>
+      <bpmn:sequenceFlow id="InnerStandard" sourceRef="InnerChoose" targetRef="PlanAlternative"/>
+      <bpmn:sequenceFlow id="BrokerJoin" sourceRef="PlanBroker" targetRef="InnerJoin"/>
+      <bpmn:sequenceFlow id="AlternativeJoin" sourceRef="PlanAlternative" targetRef="InnerJoin"/>
+    </bpmn:subChoreography>
+    <bpmn:choreographyTask id="Finish" initiatingParticipantRef="Sender">
+      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef>
+      <bpmn:messageFlowRef>FinishMessage</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:sequenceFlow id="StartBrokerAfterCarrier" sourceRef="KickoffCarrier" targetRef="KickoffBroker"/>
+    <bpmn:sequenceFlow id="BrokerBeforePlan" sourceRef="KickoffBroker" targetRef="Plan"/>
+    <bpmn:sequenceFlow id="PlanBeforeFinish" sourceRef="Plan" targetRef="Finish"/>
+  </bpmn:choreography>
+</bpmn:definitions>
