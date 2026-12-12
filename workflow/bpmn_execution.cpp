@@ -28,7 +28,7 @@ constexpr std::size_t max_call_targets = 8;
 
 enum class Kind { start, end, task, work, subprocess, call, catch_event, boundary, receive, signal_throw, escalation_throw, compensate_throw, choreography_task,
                   exclusive, parallel, inclusive, event_based, complex };
-enum class Trigger { message, signal, escalation };
+enum class Trigger { message, signal, escalation, error };
 
 struct SharedEventDefinition {
  Trigger type;
@@ -478,9 +478,19 @@ std::optional<SharedEventDefinition> event_definition(xmlNode* node, const Proce
  const bool message=is(node,"messageEventDefinition");
  const bool signal=is(node,"signalEventDefinition");
  const bool escalation=is(node,"escalationEventDefinition");
- if (!message && !signal && !escalation) return std::nullopt;
+ const bool error=is(node,"errorEventDefinition");
+ if (!message && !signal && !escalation && !error) return std::nullopt;
  if (!elements(node).empty() || !attr(node,"operationRef").empty())
   reject(node,"trigger definitions cannot contain payload or nested metadata");
+ if (error) {
+  if (!attr(node,"structureRef").empty())
+   reject(node,"payload-bearing Error Event Definitions are outside the execution profile");
+  const auto reference=local_reference(node,attr(node,"errorRef"));
+  const auto declared=process.errors.find(reference);
+  if (declared==process.errors.end())
+   reject(node,"Error Event Definition must reference one local data-free Error");
+  return SharedEventDefinition{Trigger::error,declared->second};
+ }
  const auto type=message ? Trigger::message : signal ? Trigger::signal : Trigger::escalation;
  return SharedEventDefinition{type,trigger_reference(node,process,type)};
 }
@@ -742,13 +752,15 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
   }
   if (catches && node.trigger.empty() && !node.duration &&
       (is(child,"messageEventDefinition") || is(child,"signalEventDefinition") ||
-       is(child,"escalationEventDefinition") || is(child,"eventDefinitionRef"))) {
+       is(child,"escalationEventDefinition") || is(child,"errorEventDefinition") ||
+       is(child,"eventDefinitionRef"))) {
    if (node.compensation_boundary)
     reject(child,"a compensation boundary cannot combine compensation with another trigger");
    const auto definition=event_definition(child,process);
    if (!definition) reject(child,"event definition reference is unsupported");
-   if (definition->type==Trigger::escalation && node.kind!=Kind::boundary)
-    reject(child,"Escalation Catch is supported only as a Boundary Event in this profile");
+   if ((definition->type==Trigger::escalation || definition->type==Trigger::error) &&
+       node.kind!=Kind::boundary)
+    reject(child,"Escalation and Error Catch are supported only as Boundary Events in this profile");
    node.trigger_type=definition->type;
    node.trigger=definition->trigger;
    continue;
@@ -776,6 +788,8 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
    associations.push_back(child);
   } else reject(child,"unsupported executable node metadata");
  }
+ if (node.kind == Kind::boundary && node.trigger_type == Trigger::error && !node.interrupting)
+  reject(element,"BPMN Error Boundary Events are always interrupting");
  for (auto* association : associations)
   map_port(association,process,node,is(association,"dataInputAssociation") ? inputs : outputs);
  if (catches && node.trigger.empty() && !node.duration && !node.compensation_boundary)
@@ -1121,8 +1135,6 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
    continue;
   }
   node_details(nodes[i],result,node,language);
-  if (node.error_end && node.container != process_scope)
-   reject(nodes[i],"Error End Events are supported only in the root process scope");
   if (choreography && node.error_end)
    reject(nodes[i],"Error End Events require a root process scope");
   if ((node.compensation_handler || node.compensation_boundary || node.compensation_throw) &&
@@ -1140,6 +1152,10 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
   if (owner == node_ids.end() || result.nodes[owner->second].container != node.container ||
       !boundary_owner(result.nodes[owner->second].kind))
    reject(nodes[i],"boundary event requires a supported activity in its own scope");
+  if (node.trigger_type==Trigger::error &&
+      result.nodes[owner->second].kind!=Kind::subprocess &&
+      result.nodes[owner->second].kind!=Kind::call)
+   reject(nodes[i],"this Error Boundary profile is limited to embedded Subprocess and local Call Activity owners");
   node.attached_to = owner->second;
   result.nodes[owner->second].boundaries.push_back(i);
  }
@@ -1198,7 +1214,7 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
  const auto error_ends = std::count_if(result.nodes.begin(),result.nodes.end(),
   [](const Node& node) { return node.error_end; });
  if (error_ends != result.errors.size() || error_ends > 1)
-  reject(definitions,"the execution profile supports one local, data-free root Error End and its matching Error definition");
+  reject(definitions,"the execution profile supports one local, data-free Error End and its matching Error definition");
  load_correlation(result,subscription,collaboration,properties,language);
  for (const auto& [flow,container] : flows) {
   const auto id = required_id(flow);
@@ -1553,7 +1569,7 @@ struct Execution::Impl {
       !saved.tokens.empty() || !saved.work.empty() || !saved.resetting.empty() || !saved.races.empty() ||
       !saved.scopes.empty() || !saved.compensation_runs.empty() || !saved.compensation_work.empty() ||
       std::none_of(model.nodes.begin(),model.nodes.end(),[&](const Node& node) {
-       return node.container == process_scope && node.error_end && node.error_code == saved.error_code;
+       return node.error_end && node.error_code == saved.error_code;
       })))
    throw std::invalid_argument("invalid failed BPMN checkpoint");
   if (!saved.failed && !saved.error_code.empty())
@@ -2056,15 +2072,7 @@ struct Execution::Impl {
    return;
   }
   if (node.error_end) {
-   trace.push_back({"activity.throw",node.id,activation});
-   trace.push_back({"activity.leave",node.id,activation});
-   trace.push_back({"process.error",node.error_code,activation});
-   withdraw_scope_contents(current,trace,scope);
-   current.completed_activities.clear();
-   current.compensation_runs.clear();
-   current.compensation_work.clear();
-   current.failed = true;
-   current.error_code = node.error_code;
+   raise_error(current,trace,node.id,node.error_code,scope,activation,effective);
    return;
   }
   trace.push_back({"activity.end",node.id,activation});
@@ -2242,6 +2250,43 @@ struct Execution::Impl {
   if (!listeners.empty()) resolve_event(next,trace,listeners.front(),effective);
  }
 
+ void raise_error(State& next, std::vector<TraceEvent>& trace, const std::string& node_id,
+                  const std::string& code, std::uint64_t scope, std::uint64_t activation,
+                  Instant effective) const {
+  trace.push_back({"activity.throw",node_id,activation});
+  trace.push_back({"activity.leave",node_id,activation});
+  trace.push_back({"process.error",code,activation});
+  auto cursor=scope;
+  for (std::size_t depth=0; depth<=max_scope_depth; ++depth) {
+   std::vector<std::uint64_t> matches;
+   if (cursor) {
+    const auto active_scope=next.scopes.find(cursor);
+    if (active_scope==next.scopes.end()) break;
+    for (const auto& [id,work] : next.work) {
+     const auto& boundary=model.nodes[work.node];
+     if (boundary.kind==Kind::boundary && boundary.trigger_type==Trigger::error &&
+         boundary.trigger==code && work.attached_to==cursor &&
+         work.scope==active_scope->second.parent && next.work.count(cursor))
+      matches.push_back(id);
+    }
+   }
+   if (matches.size()>1)
+    throw std::invalid_argument("BPMN Error matches more than one active local boundary");
+   if (!matches.empty()) {
+    resolve_event(next,trace,matches.front(),effective);
+    return;
+   }
+   if (!cursor) break;
+   cursor=next.scopes.at(cursor).parent;
+  }
+  withdraw_scope_contents(next,trace,0);
+  next.completed_activities.clear();
+  next.compensation_runs.clear();
+  next.compensation_work.clear();
+  next.failed=true;
+  next.error_code=code;
+ }
+
  ExecutionStep resolve_event(std::uint64_t activation, Instant effective) {
   auto next = state;
   std::vector<TraceEvent> trace;
@@ -2414,8 +2459,8 @@ ExecutionStep Execution::trigger(std::uint64_t activation, const std::string& re
   return PendingTrigger{node.id,expected_message(node.trigger,node.reply,active.awaiting_reply)};
  });
  const auto& node = impl_->model.nodes[work->second.node];
- if (node.trigger_type == Trigger::escalation)
-  throw std::invalid_argument("Escalation Boundary Events are raised only by a matching BPMN Throw Event");
+ if (node.trigger_type == Trigger::escalation || node.trigger_type == Trigger::error)
+  throw std::invalid_argument("Escalation and Error Boundary Events are raised only by their BPMN events");
  if (impl_->model.message_keys.count(reference))
   throw std::invalid_argument("use a correlated message delivery for " + node.id);
  if (node.kind == Kind::choreography_task && !work->second.awaiting_reply) {
@@ -2442,7 +2487,8 @@ ExecutionStep Execution::deliver(const std::string& message, const Values& paylo
  }
  std::uint64_t activation = 0;
  for (const auto& [id,work] : impl_->state.work) {
-  if (impl_->model.nodes[work.node].trigger != message) continue;
+  const auto& node=impl_->model.nodes[work.node];
+  if (node.trigger_type!=Trigger::message || node.trigger!=message) continue;
   if (activation) throw std::invalid_argument("BPMN message delivery matches more than one activation");
   activation = id;
  }

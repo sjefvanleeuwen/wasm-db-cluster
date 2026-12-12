@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  id="Definitions_ErrorBoundary" targetNamespace="urn:raftdb:w8:error-boundary">
+  <bpmn:error id="OrderError" errorCode="OrderRejected" />
+  <bpmn:process id="Process_ErrorBoundary" isExecutable="true">
+    <bpmn:startEvent id="start" />
+    <bpmn:sequenceFlow id="startReview" sourceRef="start" targetRef="reviewSub" />
+    <bpmn:subProcess id="reviewSub">
+      <bpmn:startEvent id="reviewStart" />
+      <bpmn:sequenceFlow id="beginValidation" sourceRef="reviewStart" targetRef="validationSub" />
+      <bpmn:subProcess id="validationSub">
+        <bpmn:startEvent id="validationStart" />
+        <bpmn:sequenceFlow id="beginRisk" sourceRef="validationStart" targetRef="risky" />
+        <bpmn:userTask id="risky" name="Validate order" />
+        <bpmn:sequenceFlow id="riskFails" sourceRef="risky" targetRef="reject" />
+        <bpmn:endEvent id="reject">
+          <bpmn:errorEventDefinition errorRef="OrderError" />
+        </bpmn:endEvent>
+      </bpmn:subProcess>
+      <bpmn:sequenceFlow id="validationDone" sourceRef="validationSub" targetRef="reviewDone" />
+      <bpmn:endEvent id="reviewDone" />
+    </bpmn:subProcess>
+    <bpmn:boundaryEvent id="recoverOrder" attachedToRef="reviewSub">
+      <bpmn:errorEventDefinition errorRef="OrderError" />
+    </bpmn:boundaryEvent>
+    <bpmn:sequenceFlow id="reviewAccepted" sourceRef="reviewSub" targetRef="accepted" />
+    <bpmn:sequenceFlow id="recoverFlow" sourceRef="recoverOrder" targetRef="handler" />
+    <bpmn:userTask id="handler" name="Review rejected order" />
+    <bpmn:sequenceFlow id="recoveryDone" sourceRef="handler" targetRef="handled" />
+    <bpmn:endEvent id="accepted" />
+    <bpmn:endEvent id="handled" />
+  </bpmn:process>
+</bpmn:definitions>

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  id="Definitions_ErrorBoundaryCall" targetNamespace="urn:raftdb:w8:error-boundary-call">
+  <bpmn:error id="OrderError" errorCode="OrderRejected" />
+  <bpmn:process id="Process_Caller" isExecutable="true">
+    <bpmn:startEvent id="callerStart" />
+    <bpmn:sequenceFlow id="startCall" sourceRef="callerStart" targetRef="invokeReview" />
+    <bpmn:callActivity id="invokeReview" calledElement="Process_Review" />
+    <bpmn:boundaryEvent id="recoverCall" attachedToRef="invokeReview">
+      <bpmn:errorEventDefinition errorRef="OrderError" />
+    </bpmn:boundaryEvent>
+    <bpmn:sequenceFlow id="callAccepted" sourceRef="invokeReview" targetRef="accepted" />
+    <bpmn:sequenceFlow id="callRecovery" sourceRef="recoverCall" targetRef="handler" />
+    <bpmn:userTask id="handler" name="Review rejected order" />
+    <bpmn:sequenceFlow id="recoveryDone" sourceRef="handler" targetRef="handled" />
+    <bpmn:endEvent id="accepted" />
+    <bpmn:endEvent id="handled" />
+  </bpmn:process>
+  <bpmn:process id="Process_Review" isExecutable="true">
+    <bpmn:startEvent id="reviewStart" />
+    <bpmn:sequenceFlow id="reviewStartFlow" sourceRef="reviewStart" targetRef="risky" />
+    <bpmn:userTask id="risky" name="Validate order" />
+    <bpmn:sequenceFlow id="riskFails" sourceRef="risky" targetRef="reject" />
+    <bpmn:endEvent id="reject">
+      <bpmn:errorEventDefinition errorRef="OrderError" />
+    </bpmn:endEvent>
+  </bpmn:process>
+</bpmn:definitions>
