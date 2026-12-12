@@ -3238,11 +3238,11 @@ def closed_fixture():
             {"@id": BASE + "has-approved-supplier", "@type": [OWL + "ObjectProperty"],
              RDFS + "domain": [ref(BASE + "parent-order")], RDFS + "range": [ref(BASE + "supplier")]},
             {"@id": BASE + "has-private-supplier", "@type": [OWL + "ObjectProperty"],
-             RDFS + "domain": [ref(BASE + "order")], RDFS + "range": [ref(BASE + "supplier")]},
+             RDFS + "domain": [ref(BASE + "parent-order")], RDFS + "range": [ref(BASE + "supplier")]},
         ]},
         {"@id": SHAPES, "@graph": [
             {"@id": BASE + "parent-order-open-shape", "@type": [SH + "NodeShape"],
-             SH + "targetClass": [ref(BASE + "order")],
+             SH + "targetClass": [ref(BASE + "parent-order")],
              SH + "property": [ref("_:private-supplier-shape")]},
             {"@id": "_:private-supplier-shape", "@type": [SH + "PropertyShape"],
              SH + "path": [ref(BASE + "has-private-supplier")],
