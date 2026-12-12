@@ -1789,21 +1789,26 @@ void error_end(const std::filesystem::path& fixture) {
 }
 
 
-void error_boundary(const std::filesystem::path& fixture) {
+void error_boundary(const std::filesystem::path& fixture, const std::filesystem::path& call_fixture) {
  const auto program=Program::load(fixture,"v1");
  Execution instance(program);
  const auto started=instance.start({},1000);
  const auto risky=pending(started,"risky");
  const auto boundary=pending(started,"recoverOrder");
- check(started.status==Status::waiting && boundary.attached_to==risky.scope &&
+ check(started.status==Status::waiting && boundary.attached_to!=risky.scope &&
        boundary.trigger=="OrderRejected",
-       "nested subprocess and its interrupting matching Error Boundary are checkpointed together");
+       "nested subprocess scopes and their ancestor interrupting Error Boundary are checkpointed together");
+ auto direct=Execution::restore(program,instance.checkpoint());
+ rejects([&] { direct.trigger(boundary.activation,"OrderRejected",1050); });
+ check(pending(direct.snapshot(),"risky").activation==risky.activation &&
+       pending(direct.snapshot(),"recoverOrder").activation==boundary.activation,
+       "directly triggering an Error Boundary is rejected without changing its owner");
  auto resumed=Execution::restore(program,instance.checkpoint());
  const auto caught=resumed.complete(risky.activation,{},1100);
  const auto handler=pending(caught,"handler");
  check(caught.status==Status::waiting,"caught nested Error leaves the handler waiting");
  check(caught.error_code.empty(),"caught nested Error does not fail the process");
- check(caught.scopes.size()==1 && caught.work.size()==1,"caught nested Error withdraws child scope and boundary work");
+ check(caught.scopes.empty() && caught.work.size()==1,"caught nested Error withdraws child scopes and boundary work");
  check(handler.element=="handler","caught nested Error activates the configured handler");
  check(event(caught,"activity.throw","reject"),"nested Error End is traced as a throw");
  check(event(caught,"process.error","OrderRejected"),"nested Error carries its declared code");
@@ -1815,6 +1820,48 @@ void error_boundary(const std::filesystem::path& fixture) {
        completed.error_code.empty() && event(completed,"activity.end","handler") &&
        event(completed,"flow.take","recoveryDone"),
        "recovered Error Boundary path completes normally after checkpoint restore");
+ auto unmatched_source=program.source();
+ replace_fixture_text(unmatched_source,
+  "    <bpmn:boundaryEvent id=\"recoverOrder\" attachedToRef=\"reviewSub\">\n      <bpmn:errorEventDefinition errorRef=\"OrderError\" />\n    </bpmn:boundaryEvent>\n","");
+ replace_fixture_text(unmatched_source,
+  "    <bpmn:sequenceFlow id=\"recoverFlow\" sourceRef=\"recoverOrder\" targetRef=\"handler\" />\n","");
+ replace_fixture_text(unmatched_source,
+  "    <bpmn:userTask id=\"handler\" name=\"Review rejected order\" />\n","");
+ replace_fixture_text(unmatched_source,
+  "    <bpmn:sequenceFlow id=\"recoveryDone\" sourceRef=\"handler\" targetRef=\"handled\" />\n","");
+ replace_fixture_text(unmatched_source,"    <bpmn:endEvent id=\"handled\" />\n","");
+ const auto unmatched_program=Program::compile(unmatched_source,"unmatched-nested-error");
+ Execution unmatched(unmatched_program);
+ const auto unmatched_start=unmatched.start({},1300);
+ const auto unmatched_risk=pending(unmatched_start,"risky");
+ const auto failed=unmatched.complete(unmatched_risk.activation,{},1400);
+ check(failed.status==Status::failed && failed.error_code=="OrderRejected" &&
+       failed.work.empty() && failed.scopes.empty(),
+       "unmatched nested Error bubbles to the process and fails terminally");
+ const auto failed_restore=Execution::restore(unmatched_program,unmatched.checkpoint());
+ check(failed_restore.snapshot().status==Status::failed &&
+       failed_restore.snapshot().error_code=="OrderRejected",
+       "failed nested Error checkpoint restores against its non-root Error End");
+ const auto call_program=Program::load(call_fixture,"call-error-v1");
+ Execution call_instance(call_program);
+ const auto call_started=call_instance.start({},1500);
+ const auto call_risky=pending(call_started,"risky");
+ const auto call_boundary=pending(call_started,"recoverCall");
+ check(call_started.status==Status::waiting && call_boundary.attached_to==call_risky.scope &&
+       call_boundary.trigger=="OrderRejected",
+       "local Call Activity checkpoint arms its matching interrupting Error Boundary");
+ auto call_resumed=Execution::restore(call_program,call_instance.checkpoint());
+ const auto call_caught=call_resumed.complete(call_risky.activation,{},1600);
+ const auto call_handler=pending(call_caught,"handler");
+ check(call_caught.status==Status::waiting && call_caught.scopes.empty() &&
+       event(call_caught,"activity.catch","recoverCall") &&
+       event(call_caught,"activity.discard","invokeReview") &&
+       call_handler.element=="handler",
+       "Call Activity Error End is caught and interrupts the called process");
+ const auto call_done=Execution::restore(call_program,call_resumed.checkpoint())
+  .complete(call_handler.activation,{},1700);
+ check(call_done.status==Status::completed && event(call_done,"flow.take","recoveryDone"),
+       "Call Activity Error Boundary handler completes after checkpoint recovery");
  auto non_interrupting=program.source();
  replace_fixture_text(non_interrupting,
   "<bpmn:boundaryEvent id=\"recoverOrder\" attachedToRef=\"reviewSub\">",
@@ -1921,7 +1968,7 @@ int main(int argc, char** argv) {
   typed_scalar_data(fixtures/"typed-scalar-data.bpmn");
   terminate_process(fixtures/"terminate-process.bpmn");
   error_end(fixtures/"error-end-root.bpmn");
-  error_boundary(fixtures/"error-boundary-subprocess.bpmn");
+  error_boundary(fixtures/"error-boundary-subprocess.bpmn",fixtures/"error-boundary-call.bpmn");
   terminate_subprocess(fixtures/"terminate-subprocess.bpmn");
   choreography_reply_retry(fixtures/"choreography-reply-retry.bpmn");
  } catch (const std::exception& failure) {
