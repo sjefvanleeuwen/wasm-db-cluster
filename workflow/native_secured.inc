@@ -626,7 +626,8 @@ static void validate_lookup(const J& input){
   return;
  }
  if(input.at("op")=="workflowDecisionCandidatePreview"){
-  require(input.size()==6+input.contains("revision"),"Invalid candidate decision preview");
+  require(input.size()==6+input.contains("revision")+input.contains("candidateHitPolicy")+
+          input.contains("candidateDefault"),"Invalid candidate decision preview");
   sec_name(input.at("tenant"));sec_name(input.at("instance"));
   const auto& case_revision=input.at("caseRevision");
   require(case_revision.is_number_integer()&&case_revision.get<double>()>=1&&case_revision.get<double>()<=SAFE,
@@ -639,6 +640,12 @@ static void validate_lookup(const J& input){
    require(revision.is_number_integer()&&revision.get<double>()>=0&&revision.get<double>()<=SAFE,
            "Invalid workflow event revision");
   }
+  if(input.contains("candidateHitPolicy"))
+   require(input.at("candidateHitPolicy").is_string()&&
+           (input.at("candidateHitPolicy")=="first"||input.at("candidateHitPolicy")=="unique"),
+           "Invalid candidate hit policy");
+  if(input.contains("candidateDefault"))
+   sec_name(input.at("candidateDefault"));
   const auto& rows=input.at("candidateRules");
   require(rows.is_array()&&!rows.empty()&&rows.size()<=64&&rows.dump().size()<=4096,
           "Invalid candidate rule table");
@@ -2263,6 +2270,18 @@ static J decision_preview(Db& db,const J& query,const native_domain::Policy& pol
     (operation.at("hitPolicy")!="first"&&operation.at("hitPolicy")!="unique")||
     !operation.contains("result")||!operation.at("result").is_string()||
     !operation.contains("rules")||!operation.at("rules").is_array())return nullptr;
+ const bool default_profile=operation.at("id")==decision_operation_default_id;
+ if(default_profile&&(operation.size()!=5||!operation.contains("default")||
+    !operation.at("default").is_string()))return nullptr;
+ J candidate_operation=operation;
+ if(candidate_rows){
+  if(query.contains("candidateHitPolicy"))
+   candidate_operation["hitPolicy"]=query.at("candidateHitPolicy");
+  if(query.contains("candidateDefault")){
+   if(!default_profile)return nullptr;
+   candidate_operation["default"]=sec_name(query.at("candidateDefault"));
+  }
+ }
  std::map<std::string,std::string> facts,original_facts;
  J preview_inputs=J::object(),preview_evidence=J::object();
  bool property_source=false,caller_source=false;
@@ -2348,9 +2367,6 @@ static J decision_preview(Db& db,const J& query,const native_domain::Policy& pol
  std::optional<std::string> recorded_result;
  try{recorded_result=decision_result(operation,original_facts);}
  catch(const std::invalid_argument&){return nullptr;}
- const bool default_profile=operation.at("id")==decision_operation_default_id;
- if(default_profile&&(operation.size()!=5||!operation.contains("default")||
-    !operation.at("default").is_string()))return nullptr;
  if(!recorded_result&&default_profile)recorded_result=operation.at("default").get<std::string>();
  if(!recorded_result||!decision.at("event").is_string()||
     *recorded_result!=decision.at("event").get<std::string>()||
@@ -2366,6 +2382,8 @@ static J decision_preview(Db& db,const J& query,const native_domain::Policy& pol
      candidate_rows->dump().size()>4096)return nullptr;
   const auto& declared_inputs=binding->at("inputs");
   const auto& transitions=visible_model.at("graph").at("steps").at(recorded_from);
+  if(query.contains("candidateDefault")&&
+     (!default_profile||!transitions.contains(candidate_operation.at("default").get<std::string>())))return nullptr;
   for(const auto& row:*candidate_rows){
    if(!row.is_object()||row.size()!=2||!row.contains("when")||!row.at("when").is_object()||
       row.at("when").size()>32||!row.contains("result")||!row.at("result").is_string())return nullptr;
@@ -2384,16 +2402,17 @@ static J decision_preview(Db& db,const J& query,const native_domain::Policy& pol
   }
  }
  std::optional<std::string> result;
- try{result=decision_result(operation,facts,candidate_rows);}
+ try{result=decision_result(candidate_rows?candidate_operation:operation,facts,candidate_rows);}
  catch(const std::invalid_argument&){return nullptr;}
  const bool defaulted=!result&&default_profile;
- if(defaulted)result=operation.at("default").get<std::string>();
+ if(defaulted)result=(candidate_rows?candidate_operation:operation).at("default").get<std::string>();
  J preview={{"outcome",defaulted?"defaulted":result?"matched":"no-match"},{"selectedRevision",selected_revision},
-            {"validTime",valid_time},{"inputs",std::move(preview_inputs)},
-            {"inputEvidence",std::move(preview_evidence)}};
+            {"validTime",valid_time},{"hitPolicy",operation.at("hitPolicy")},
+            {"inputs",std::move(preview_inputs)},{"inputEvidence",std::move(preview_evidence)}};
  if(candidate_rows){
   preview["ruleSource"]="candidate";
-  preview["hitPolicy"]=operation.at("hitPolicy");
+  preview["hitPolicy"]=candidate_operation.at("hitPolicy");
+  if(query.contains("candidateDefault"))preview["candidateDefault"]=candidate_operation.at("default");
   preview["candidateRules"]=*candidate_rows;
  }
  if(result){
@@ -2408,11 +2427,11 @@ static J decision_preview(Db& db,const J& query,const native_domain::Policy& pol
    ++matched_index;
   }
   if((!matched&&!default_profile)||!next.is_string()||
-    (!matched&&*result!=operation.at("default").get<std::string>()))return nullptr;
+    (!matched&&*result!=(candidate_rows?candidate_operation:operation).at("default").get<std::string>()))return nullptr;
   preview["operation"]=operation.at("id");
   preview["matchedRule"]=matched?
    J{{"index",matched_index},{"when",matched->at("when")},{"result",matched->at("result")}}:J();
-  if(!matched)preview["defaultTransition"]=operation.at("default");
+  if(!matched)preview["defaultTransition"]=(candidate_rows?candidate_operation:operation).at("default");
   preview["outputs"]={{operation.at("result").get<std::string>(),*result}};
   preview["event"]=*result;preview["nextStep"]=next;
  }else{

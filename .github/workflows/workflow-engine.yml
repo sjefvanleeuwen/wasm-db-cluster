@@ -53,6 +53,7 @@ jobs:
       ontology_xone: ${{ steps.route.outputs.ontology_xone }}
       ontology_pattern: ${{ steps.route.outputs.ontology_pattern }}
       workflow_feel_decimal: ${{ steps.route.outputs.workflow_feel_decimal }}
+      workflow_candidate_dmn: ${{ steps.route.outputs.workflow_candidate_dmn }}
       workflow_token_binding: ${{ steps.route.outputs.workflow_token_binding }}
       workflow_execution_focus: ${{ steps.route.outputs.workflow_execution_focus }}
       syntriq_publish_acceptance: ${{ steps.route.outputs.syntriq_publish_acceptance }}
@@ -168,9 +169,25 @@ jobs:
           python3 workflow/migration-preview/acceptance.py
           build/token-migration/workflow_raftdb_cluster build/token-migration/workflow_bpmn_execute
 
+  candidate-dmn-acceptance:
+    needs: [changes, native-build]
+    if: always() && needs.changes.outputs.workflow_candidate_dmn == 'true' && needs.native-build.result == 'success'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - run: sudo apt-get update && sudo apt-get install -y libxml2-dev nlohmann-json3-dev
+      - uses: actions/download-artifact@v4
+        with:
+          name: workflow-native-build
+          path: build/artifact
+      - run: tar -xzf build/artifact/workflow-native-build.tar.gz -C build
+      - name: Verify the candidate-DMN workflow kernel and decimal comparison profile
+        run: ctest --test-dir build/workflow --output-on-failure -R '^workflow_kernel$'
   native-tests:
     needs: [changes, native-build]
-    if: always() && needs.changes.outputs.native == 'true' && needs.changes.outputs.reuse_native != 'true' && needs.native-build.result == 'success'
+    if: always() && needs.changes.outputs.native == 'true' && needs.changes.outputs.workflow_candidate_dmn != 'true' && needs.changes.outputs.reuse_native != 'true' && needs.native-build.result == 'success'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -263,7 +280,7 @@ jobs:
 
   native-reference-tests:
     needs: [changes, native-build]
-    if: always() && needs.changes.outputs.native == 'true' && needs.changes.outputs.reuse_native != 'true' && needs.native-build.result == 'success'
+    if: always() && needs.changes.outputs.native == 'true' && needs.changes.outputs.workflow_candidate_dmn != 'true' && needs.changes.outputs.reuse_native != 'true' && needs.native-build.result == 'success'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -348,7 +365,7 @@ jobs:
           path: build/workflow-wasi/
 
   native:
-    needs: [changes, native-build, native-tests, native-ode-tests, native-reference-tests]
+    needs: [changes, native-build, native-tests, native-ode-tests, native-reference-tests, candidate-dmn-acceptance]
     if: always() && needs.changes.outputs.native == 'true'
     runs-on: ubuntu-24.04
     outputs:
@@ -361,6 +378,8 @@ jobs:
           NATIVE_BUILD_RESULT: ${{ needs.native-build.result }}
           NATIVE_TEST_RESULT: ${{ needs.native-tests.result }}
           REFERENCE_TEST_RESULT: ${{ needs.native-reference-tests.result }}
+          CANDIDATE_DMN_EXPECTED: ${{ needs.changes.outputs.workflow_candidate_dmn }}
+          CANDIDATE_DMN_RESULT: ${{ needs.candidate-dmn-acceptance.result }}
           ODE_EXPECTED: ${{ needs.changes.outputs.ode }}
           ODE_TEST_RESULT: ${{ needs.native-ode-tests.result }}
           ODE_COMPLETED: ${{ needs.native-ode-tests.outputs.ode_completed }}
@@ -370,6 +389,8 @@ jobs:
             [[ "$NATIVE_BUILD_RESULT" == skipped && "$NATIVE_TEST_RESULT" == skipped && "$REFERENCE_TEST_RESULT" == skipped && "$ODE_TEST_RESULT" == skipped ]]
             [[ "$REUSE_ODE" == "$ODE_EXPECTED" ]]
             if [[ "$ODE_EXPECTED" == true ]]; then echo 'completed=true' >> "$GITHUB_OUTPUT"; fi
+          elif [[ "$CANDIDATE_DMN_EXPECTED" == true ]]; then
+            [[ "$NATIVE_BUILD_RESULT" == success && "$NATIVE_TEST_RESULT" == skipped && "$REFERENCE_TEST_RESULT" == skipped && "$CANDIDATE_DMN_RESULT" == success && "$ODE_TEST_RESULT" == skipped ]]
           elif [[ "$NATIVE_BUILD_RESULT" == success && "$NATIVE_TEST_RESULT" == success && "$REFERENCE_TEST_RESULT" == success ]]; then
             if [[ "$ODE_EXPECTED" == true && ( "$ODE_TEST_RESULT" != success || "$ODE_COMPLETED" != true ) ]]; then
               echo "Selected Apache ODE comparison did not pass (result: $ODE_TEST_RESULT)" >&2
@@ -377,7 +398,7 @@ jobs:
             fi
             if [[ "$ODE_EXPECTED" == true ]]; then echo 'completed=true' >> "$GITHUB_OUTPUT"; fi
           else
-            echo "Native test matrix did not pass (build=$NATIVE_BUILD_RESULT ctest=$NATIVE_TEST_RESULT reference=$REFERENCE_TEST_RESULT ODE=$ODE_TEST_RESULT)" >&2
+            echo "Native test matrix did not pass (build=$NATIVE_BUILD_RESULT ctest=$NATIVE_TEST_RESULT reference=$REFERENCE_TEST_RESULT candidate=$CANDIDATE_DMN_RESULT ODE=$ODE_TEST_RESULT)" >&2
             exit 1
           fi
 
@@ -445,7 +466,7 @@ jobs:
   verify-selected-targets:
     name: Verify selected workflow targets
     if: always()
-    needs: [changes, native, browser-wasm, wasi-wasmer, migration-preview, token-binding-acceptance, mainline-smoke]
+    needs: [changes, native, browser-wasm, wasi-wasmer, migration-preview, token-binding-acceptance, candidate-dmn-acceptance, mainline-smoke]
     runs-on: ubuntu-24.04
     steps:
       - name: Require each selected target to pass
@@ -465,6 +486,8 @@ jobs:
           MIGRATION_PREVIEW_RESULT: ${{ needs.migration-preview.result }}
           TOKEN_BINDING_EXPECTED: ${{ needs.changes.outputs.workflow_token_binding }}
           TOKEN_BINDING_RESULT: ${{ needs.token-binding-acceptance.result }}
+          CANDIDATE_DMN_EXPECTED: ${{ needs.changes.outputs.workflow_candidate_dmn }}
+          CANDIDATE_DMN_RESULT: ${{ needs.candidate-dmn-acceptance.result }}
         run: |
           set -euo pipefail
           test "$CHANGES_RESULT" = success
@@ -492,6 +515,10 @@ jobs:
           fi
           if [[ "$MIGRATION_PREVIEW_EXPECTED" == "true" && "$MIGRATION_PREVIEW_RESULT" != "success" ]]; then
             echo "Selected migration preview acceptance did not pass (result: $MIGRATION_PREVIEW_RESULT)" >&2
+            exit 1
+          fi
+          if [[ "$CANDIDATE_DMN_EXPECTED" == "true" && "$CANDIDATE_DMN_RESULT" != "success" ]]; then
+            echo "Selected candidate DMN acceptance did not pass (result: $CANDIDATE_DMN_RESULT)" >&2
             exit 1
           fi
           if [[ "$TOKEN_BINDING_EXPECTED" == "true" && "$TOKEN_BINDING_RESULT" != "success" ]]; then

@@ -33,13 +33,47 @@ try {
   assert.equal(candidateTool.annotations.openWorldHint, false);
   assert.ok(tools.some(candidate => candidate.name === 'read_workflow_state'));
 
-  const stateArgs = { tenant: 'A', instance: 'risk-order-1' };
+  const candidateDmnMode = mode === 'candidate-dmn';
+  const stateArgs = { tenant: 'A', instance: candidateDmnMode ? 'risk-candidate-dmn-preview' : 'risk-order-1' };
   let before;
   if (mode !== 'tenant-denied') {
     before = await client.callTool({ name: 'read_workflow_state', arguments: stateArgs });
     assert.ok(before.structuredContent, JSON.stringify(before.content));
   }
-  if (mode === 'tenant-denied') {
+  if (candidateDmnMode) {
+    const arguments_ = { tenant: 'A', instance: 'risk-candidate-dmn-preview', caseRevision, revision, selectedRevision };
+    const overlappingCandidates = [
+      { when: { risk: 'medium', reviewStatus: 'not-applicable' }, result: 'approve' },
+      { when: { risk: 'medium', reviewStatus: 'not-applicable' }, result: 'manual' },
+    ];
+    const firstHit = await client.callTool({
+      name: 'preview_candidate_rule',
+      arguments: { ...arguments_, candidateRules: overlappingCandidates, candidateHitPolicy: 'first' },
+    });
+    assert.notEqual(firstHit.isError, true, JSON.stringify(firstHit.content));
+    assert.equal(firstHit.structuredContent.baseline.event, 'manual');
+    assert.equal(firstHit.structuredContent.baseline.hitPolicy, 'unique');
+    assert.equal(firstHit.structuredContent.candidate.event, 'approve');
+    assert.equal(firstHit.structuredContent.candidate.hitPolicy, 'first');
+    const uniqueHit = await client.callTool({
+      name: 'preview_candidate_rule',
+      arguments: { ...arguments_, candidateRules: overlappingCandidates, candidateHitPolicy: 'unique' },
+    });
+    assert.equal(uniqueHit.isError, true, JSON.stringify(uniqueHit.content));
+    const fallbackRules = [{ when: { risk: 'high', reviewStatus: 'manual' }, result: 'manual' }];
+    const defaultPreview = await client.callTool({
+      name: 'preview_candidate_rule',
+      arguments: { ...arguments_, candidateRules: fallbackRules, candidateDefault: 'approve' },
+    });
+    assert.notEqual(defaultPreview.isError, true, JSON.stringify(defaultPreview.content));
+    assert.equal(defaultPreview.structuredContent.baseline.event, 'manual');
+    assert.equal(defaultPreview.structuredContent.candidate.outcome, 'defaulted');
+    assert.equal(defaultPreview.structuredContent.candidate.event, 'approve');
+    const after = await client.callTool({ name: 'read_workflow_state', arguments: stateArgs });
+    assert.deepEqual(after.structuredContent.state, before.structuredContent.state);
+    assert.ok(after.structuredContent.asOfRevision >= before.structuredContent.asOfRevision);
+    console.log('PASS: MCP candidate DMN hit policy, default event and read-only state on candidate case');
+  } else if (mode === 'tenant-denied') {
     // Alice's existing tenant-A candidate is known to succeed in full mode.
     // The tenant-B caller must be denied for that same object, not a missing B object.
     const denied = await client.callTool({
@@ -107,6 +141,34 @@ try {
     name: 'preview_candidate_rule', arguments: candidateArgs,
   });
   assert.deepEqual(candidateReplay.structuredContent, candidateResult.structuredContent);
+
+  const overlappingCandidates = [
+    { when: { risk: 'high' }, result: 'approve' },
+    { when: { risk: 'high' }, result: 'manual' },
+  ];
+  const firstHit = await client.callTool({
+    name: 'preview_candidate_rule',
+    arguments: { ...arguments_, candidateRules: overlappingCandidates, candidateHitPolicy: 'first' },
+  });
+  assert.notEqual(firstHit.isError, true, JSON.stringify(firstHit.content));
+  assert.equal(firstHit.structuredContent.baseline.hitPolicy, 'unique');
+  assert.equal(firstHit.structuredContent.candidate.hitPolicy, 'first');
+  assert.equal(firstHit.structuredContent.candidate.event, 'approve');
+  const uniqueHit = await client.callTool({
+    name: 'preview_candidate_rule',
+    arguments: { ...arguments_, candidateRules: overlappingCandidates, candidateHitPolicy: 'unique' },
+  });
+  assert.equal(uniqueHit.isError, true, JSON.stringify(uniqueHit.content));
+  const invalidHitPolicy = await client.callTool({
+    name: 'preview_candidate_rule',
+    arguments: { ...arguments_, candidateRules, candidateHitPolicy: 'collect' },
+  });
+  assert.equal(invalidHitPolicy.isError, true, JSON.stringify(invalidHitPolicy.content));
+  const unsupportedCandidateDefault = await client.callTool({
+    name: 'preview_candidate_rule',
+    arguments: { ...arguments_, candidateRules, candidateDefault: 'approve' },
+  });
+  assert.equal(unsupportedCandidateDefault.isError, true, JSON.stringify(unsupportedCandidateDefault.content));
 
   const rejectedCandidates = [
     ['unknown input field', [{ when: { 'not-an-input': 'high' }, result: 'approve' }]],

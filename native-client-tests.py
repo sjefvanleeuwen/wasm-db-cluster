@@ -35,8 +35,10 @@ with tempfile.TemporaryDirectory() as d:
     workflow_draft_validation = '--workflow-draft-validation' in sys.argv[2:]
     workflow_decision_evidence = '--workflow-decision-evidence-acceptance' in sys.argv[2:]
     workflow_token_binding_acceptance = '--workflow-token-binding-acceptance' in sys.argv[2:]
+    workflow_candidate_dmn = '--workflow-candidate-dmn-preview' in sys.argv[2:]
     workflow_external_checkpoint_acceptance = '--workflow-external-checkpoint-acceptance' in sys.argv[2:]
-    workflow_editor_test = '--workflow-publication' in sys.argv[2:] or workflow_draft_validation or '--ontology-catalog' in sys.argv[2:]
+    workflow_editor_test = ('--workflow-publication' in sys.argv[2:] or workflow_draft_validation or
+                            workflow_candidate_dmn or '--ontology-catalog' in sys.argv[2:])
     memory_mcp = '--ontology-memory' in sys.argv[2:] and '--mcp' in sys.argv[2:]
     impact_mcp = '--ontology-impact' in sys.argv[2:] and '--mcp' in sys.argv[2:]
     workflow_mcp = '--workflow-mcp' in sys.argv[2:]
@@ -154,18 +156,19 @@ with tempfile.TemporaryDirectory() as d:
             verify_workflow=exercise_cases(api,submit,token,l,mcp=True,ca=p/'ca.pem',first_gateway_port=port+3)
             verify_workflow(until(leader))
             sys.exit(0)
-        if '--workflow-publication' in sys.argv[2:] or workflow_draft_validation or workflow_decision_evidence:
+        if '--workflow-publication' in sys.argv[2:] or workflow_draft_validation or workflow_decision_evidence or workflow_candidate_dmn:
             from workflow.publication_tests import verify_publication
             def verify_editor_gateway(alice, ontology_scope, workflow_scope, definition, denied, draft_id=None):
                 from workflow.editor.https_tests import verify_gateway
                 verify_gateway(port+3+until(leader),p/'ca.pem',alice,ontology_scope,workflow_scope,
                                definition,denied,draft_id)
             verify_publication(api,submit,token,leader,until,call,start,stop,verify_editor_gateway,
-                              decision_mcp=(p/'ca.pem', port+3) if workflow_publication_mcp else None,
+                              decision_mcp=(p/'ca.pem', port+3) if workflow_publication_mcp or (workflow_candidate_dmn and '--mcp' in sys.argv[2:]) else None,
                               focus_actions=workflow_action_acceptance,
                               focus_feel_decimal=workflow_feel_decimal_acceptance,
                               draft_validation_only=workflow_draft_validation,
-                              focus_decision_evidence=workflow_decision_evidence)
+                              focus_decision_evidence=workflow_decision_evidence,
+                              focus_candidate_dmn=workflow_candidate_dmn)
             sys.exit(0)
         if workflow_token_binding_acceptance:
             from workflow.token_journal_tests import verify_token_binding_outputs
