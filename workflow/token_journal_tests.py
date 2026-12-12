@@ -1014,10 +1014,10 @@ def verify_token_binding_outputs(executor, api, submit, token, leader, until):
         return request({'op': 'ontologyGet', 'tenant': 'A', 'catalog': catalog, 'version': version})
 
     v1 = publish('v1', ontology_v1, 'token-output-v1')
-    definition = 'parallel'
+    definition = 'token-output'
     version = 'v1'
     raw = subprocess.check_output(
-        [executor, '--package', str(Path(__file__).parent / 'fixtures' / 'execution' / 'parallel.bpmn'), version]
+        [executor, '--package', str(Path(__file__).parent / 'fixtures' / 'execution' / 'token-output.bpmn'), version]
     ).strip()
     package = json.loads(raw)
     assert package['format'] == 'raftdb-bpmn-token-bundle-v1'

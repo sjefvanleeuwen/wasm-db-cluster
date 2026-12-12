@@ -42,6 +42,7 @@ TOKEN_BINDING_ACCEPTANCE_FILES = {
     "workflow/native_secured.inc",
     "workflow/native_token_journal.inc",
     "workflow/token_journal_tests.py",
+    "workflow/fixtures/execution/token-output.bpmn",
     "ROADMAP.md",
 }
 DECISION_EVIDENCE_ACCEPTANCE = "workflow-decision-evidence-acceptance"

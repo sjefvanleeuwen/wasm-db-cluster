@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  id="tokenOutputDefinitions" targetNamespace="urn:raftdb:token-output">
+  <bpmn:process id="token-output" isExecutable="true">
+    <bpmn:startEvent id="start"/>
+    <bpmn:userTask id="approve">
+      <bpmn:ioSpecification>
+        <bpmn:dataOutput id="approvalStatus"/>
+        <bpmn:dataOutput id="approvalFlag"/>
+        <bpmn:dataOutput id="approvalScore"/>
+        <bpmn:dataOutput id="approvalCount"/>
+        <bpmn:inputSet/>
+        <bpmn:outputSet>
+          <bpmn:dataOutputRefs>approvalStatus</bpmn:dataOutputRefs>
+          <bpmn:dataOutputRefs>approvalFlag</bpmn:dataOutputRefs>
+          <bpmn:dataOutputRefs>approvalScore</bpmn:dataOutputRefs>
+          <bpmn:dataOutputRefs>approvalCount</bpmn:dataOutputRefs>
+        </bpmn:outputSet>
+      </bpmn:ioSpecification>
+    </bpmn:userTask>
+    <bpmn:endEvent id="end"/>
+    <bpmn:sequenceFlow id="entry" sourceRef="start" targetRef="approve"/>
+    <bpmn:sequenceFlow id="finished" sourceRef="approve" targetRef="end"/>
+  </bpmn:process>
+</bpmn:definitions>
