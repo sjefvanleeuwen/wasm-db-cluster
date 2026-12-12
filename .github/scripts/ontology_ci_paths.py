@@ -362,6 +362,7 @@ def self_test() -> None:
         (sorted(token_migration_acceptance), "push", FULL),
         (sorted(token_migration_acceptance_setup), "push", FULL),
         (sorted(token_migration_acceptance_setup | {"workflow/unrelated.cpp"}), "pull_request", FULL),
+        (sorted(token_migration_acceptance | {"interfaces/mcp/server.mjs"}), "pull_request", FULL),
         (sorted(token_migration_acceptance_setup - {".github/scripts/workflow_engine_ci_paths.py"}), "pull_request", FULL),
         (sorted(token_program_bundle), "pull_request", TOKEN_PROGRAM_MIGRATION),
         (sorted(token_program_bundle), "push", FULL),
