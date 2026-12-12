@@ -351,10 +351,10 @@ jobs:
       - name: Build native RaftDB node for focused ontology acceptance
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang libsqlite3-dev libssl-dev libcurl4-openssl-dev \\
+          sudo apt-get install -y clang libsqlite3-dev libssl-dev libcurl4-openssl-dev \
             libp11-kit-dev nlohmann-json3-dev
           mkdir -p core-dist
-          clang++ -O2 -std=c++17 native-raft-runtime.cpp raft-node.cpp query-kernel.cpp \\
+          clang++ -O2 -std=c++17 native-raft-runtime.cpp raft-node.cpp query-kernel.cpp \
             -pthread -lsqlite3 -lssl -lcrypto -o core-dist/raftdb-raft-local
       - name: Verify native ontology interchange acceptance
         run: python3 native-client-tests.py core-dist/raftdb-raft-local --ontology-interchange
