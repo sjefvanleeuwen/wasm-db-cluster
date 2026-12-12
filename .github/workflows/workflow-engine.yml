@@ -51,6 +51,7 @@ jobs:
       migration_preview: ${{ steps.route.outputs.migration_preview }}
       workflow_impact: ${{ steps.route.outputs.workflow_impact }}
       ontology_xone: ${{ steps.route.outputs.ontology_xone }}
+      ontology_pattern: ${{ steps.route.outputs.ontology_pattern }}
     steps:
       - uses: actions/checkout@v4
         with:

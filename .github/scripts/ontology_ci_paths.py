@@ -82,6 +82,21 @@ XONE_SETUP_FILES = XONE_FEATURE_FILES | {
     ".github/workflows/workflow-engine.yml",
     ".github/workflows/wasi.yml",
 }
+PATTERN = "ontology-pattern-runtime"
+PATTERN_FEATURE_FILES = {
+    "ONTOLOGY-CATALOG.md",
+    "ROADMAP.md",
+    "frontend/unified-browser-test.js",
+    "ontology_interchange_tests.py",
+}
+PATTERN_SETUP_FILES = PATTERN_FEATURE_FILES | {
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/workflows/core.yml",
+    ".github/workflows/pages.yml",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    ".github/workflows/workflow-engine.yml",
+    ".github/workflows/wasi.yml",
+}
 
 
 def route(paths: list[str], event: str) -> str:
@@ -93,6 +108,8 @@ def route(paths: list[str], event: str) -> str:
         return FULL
     if normalized == ACTION_ACCEPTANCE_FILES:
         return ACTION_ACCEPTANCE
+    if normalized == PATTERN_SETUP_FILES:
+        return PATTERN
     if normalized == XONE_SETUP_FILES:
         return XONE
     if normalized == WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE:
@@ -121,7 +138,13 @@ def changed_paths(event: str, base: str, head: str) -> list[str]:
 def self_test() -> None:
     impact_bundle = WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE
     xone_bundle = XONE_SETUP_FILES
+    pattern_bundle = PATTERN_SETUP_FILES
     cases = [
+        (sorted(pattern_bundle), "pull_request", PATTERN),
+        (sorted(pattern_bundle), "push", FULL),
+        (sorted(pattern_bundle - {"ontology_interchange_tests.py"}), "pull_request", FULL),
+        (sorted(pattern_bundle | {"unknown-pattern-file"}), "pull_request", FULL),
+        (sorted(pattern_bundle) + ["ontology_interchange_tests.py"], "pull_request", FULL),
         (sorted(ACTION_ACCEPTANCE_FILES), "pull_request", ACTION_ACCEPTANCE),
         (sorted(ACTION_ACCEPTANCE_FILES), "push", FULL),
         (sorted(ACTION_ACCEPTANCE_FILES), "workflow_run", FULL),
