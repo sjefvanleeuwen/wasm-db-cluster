@@ -120,6 +120,7 @@ TOKEN_PROGRAM_MIGRATION_FILES = {
     ".github/workflows/workflow-engine.yml",
 }
 MIGRATION_PREVIEW_SETUP = {
+    ".github/scripts/ontology_ci_paths.py",
     ".github/scripts/workflow_engine_ci_paths.py",
     "workflow/migration-preview/acceptance.py",
 }
@@ -413,11 +414,12 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
         return {"native": False, "browser": False, "wasi": True, "ode": False,
                 "migration_preview": True, "workflow_migration_map": True}
 
-    if normalized == MIGRATION_PREVIEW_SETUP:
+    if event == "pull_request" and normalized == MIGRATION_PREVIEW_SETUP:
         return {"native": False, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": True}
 
-    if all(path == "workflow/migration-preview/acceptance.py" for path in paths):
+    if (event == "pull_request" and
+            normalized == {"workflow/migration-preview/acceptance.py"}):
         return {"native": False, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": True}
 
@@ -691,10 +693,30 @@ def self_test() -> None:
              "migration_preview": True},
         ),
         (
+            ["workflow/migration-preview/acceptance.py"],
+            "push",
+            ALL,
+        ),
+        (
             sorted(MIGRATION_PREVIEW_SETUP),
             "pull_request",
             {"native": False, "browser": False, "wasi": False, "ode": False,
              "migration_preview": True},
+        ),
+        (
+            sorted(MIGRATION_PREVIEW_SETUP),
+            "push",
+            ALL,
+        ),
+        (
+            sorted(MIGRATION_PREVIEW_SETUP - {".github/scripts/ontology_ci_paths.py"}),
+            "pull_request",
+            ALL,
+        ),
+        (
+            sorted(MIGRATION_PREVIEW_SETUP | {"workflow/unknown.cpp"}),
+            "pull_request",
+            ALL,
         ),
         (
             ["workflow/migration-preview/acceptance.py", "workflow/editor/editor.test.cjs"],

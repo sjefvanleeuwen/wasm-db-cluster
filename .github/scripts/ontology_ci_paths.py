@@ -108,6 +108,13 @@ SETUP_FILES = {
 }
 WORKFLOW_MIGRATION = "workflow-migration"
 TOKEN_PROGRAM_MIGRATION = "workflow-migration"
+WORKFLOW_MIGRATION_ACCEPTANCE_ONLY_FILES = {
+    "workflow/migration-preview/acceptance.py",
+}
+WORKFLOW_MIGRATION_ACCEPTANCE_ONLY_SETUP = WORKFLOW_MIGRATION_ACCEPTANCE_ONLY_FILES | {
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+}
 TOKEN_PROGRAM_MIGRATION_FILES = {
     "workflow/native_secured.inc",
     "workflow/migration-preview/acceptance.py",
@@ -310,6 +317,9 @@ def route(paths: list[str], event: str) -> str:
         return WORKFLOW_EXTERNAL_CHECKPOINT_ACCEPTANCE
     if normalized == WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE:
         return "workflow-impact"
+    if (normalized == WORKFLOW_MIGRATION_ACCEPTANCE_ONLY_FILES or
+            normalized == WORKFLOW_MIGRATION_ACCEPTANCE_ONLY_SETUP):
+        return WORKFLOW_MIGRATION
     if normalized == TOKEN_PROGRAM_MIGRATION_FILES:
         return TOKEN_PROGRAM_MIGRATION
     if normalized == WORKFLOW_MIGRATION_FEATURE_FILES or normalized == WORKFLOW_MIGRATION_SETUP_FILES:
@@ -343,7 +353,15 @@ def self_test() -> None:
     not_bundle = NOT_SETUP_FILES
     pattern_bundle = PATTERN_SETUP_FILES
     token_program_bundle = TOKEN_PROGRAM_MIGRATION_FILES
+    token_migration_acceptance = WORKFLOW_MIGRATION_ACCEPTANCE_ONLY_FILES
+    token_migration_acceptance_setup = WORKFLOW_MIGRATION_ACCEPTANCE_ONLY_SETUP
     cases = [
+        (sorted(token_migration_acceptance), "pull_request", WORKFLOW_MIGRATION),
+        (sorted(token_migration_acceptance_setup), "pull_request", WORKFLOW_MIGRATION),
+        (sorted(token_migration_acceptance), "push", FULL),
+        (sorted(token_migration_acceptance_setup), "push", FULL),
+        (sorted(token_migration_acceptance_setup | {"workflow/unrelated.cpp"}), "pull_request", FULL),
+        (sorted(token_migration_acceptance_setup - {".github/scripts/workflow_engine_ci_paths.py"}), "pull_request", FULL),
         (sorted(token_program_bundle), "pull_request", TOKEN_PROGRAM_MIGRATION),
         (sorted(token_program_bundle), "push", FULL),
         (sorted(token_program_bundle), "workflow_run", FULL),
