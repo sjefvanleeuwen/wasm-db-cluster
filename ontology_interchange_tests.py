@@ -3378,7 +3378,7 @@ def verify_closed_shapes(request, write, draft, publish):
 
     allowed_import_document = assertion_export.replace('"closed-approved-edge"', '"closed-approved-edge-import"')
     allowed_import = import_closed_assertions(allowed_import_document, "closed-import-allowed", baseline)
-    assert allowed_import["outcome"] == "applied"
+    assert allowed_import["outcome"] == "applied", allowed_import
     # Assertion-export rows encode predicate and entity values as typed string literals,
     # not RDF resource IRIs. Rewrite the literal fields so the denial case remains a
     # valid export profile and reaches the closed-shape gate.
