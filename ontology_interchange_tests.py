@@ -3390,7 +3390,8 @@ def verify_closed_shapes(request, write, draft, publish):
     # not RDF resource IRIs. Rewrite the literal fields so the denial case remains a
     # valid export profile and reaches the closed-shape gate.
     unauthorized_import_document = assertion_export.replace(
-        '"has-approved-supplier"', '"has-private-supplier"')
+        '"has-approved-supplier"', '"has-private-supplier"').replace(
+        '"closed-approved-edge"', '"closed-private-edge"')
     rejected_import = import_closed_assertions(
         unauthorized_import_document, "closed-import-unauthorized", allowed_import["revision"], 409)
     assert rejected_import["outcome"] == "rejected: ontology graph constraint"
