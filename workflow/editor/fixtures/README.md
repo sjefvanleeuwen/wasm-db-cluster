@@ -38,4 +38,6 @@
 
 `choreography-inclusive-split-import/` exercises Inclusive Gateway sender checks through an imported called choreography. The editor acceptance corrects a proposed participant mapping and connects another split branch while preserving imported definitions.
 
+`choreography-inclusive-call-visibility/` checks upstream message visibility at a conditional Inclusive Gateway through a QName-imported global choreography task. Its caller maps both message endpoints; native and Chromium regressions remove one mapping and require a fail-closed export diagnostic.
+
 `chor-js/oneTask.bpmn` is copied byte for byte from the chor-js 0.7.1 test resources at revision `0de67c1f5fd53ff1a34b0491dc6b0b4bcd75f111`. It includes a two-message exchange whose return flow is listed first in XML. [Upstream fixture](https://github.com/bptlab/chor-js/blob/0de67c1f5fd53ff1a34b0491dc6b0b4bcd75f111/test/resources/oneTask.bpmn) · [MIT license](chor-js/LICENSE)
