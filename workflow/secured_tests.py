@@ -12,6 +12,9 @@ def exercise_cases(api, submit, token, leader, *, mcp=False, ca=None, first_gate
     alice = token('alice')
     bob = token('bob')
     reviewer = token('reviewer')
+    if mcp:
+        contract = Path(__file__).parent.parent / 'interfaces/mcp/workflow-impact-contract-test.mjs'
+        subprocess.run(['node', contract], check=True, timeout=30)
     def verify_mcp_state(node, mode, start_revision=None):
         if not mcp:
             return

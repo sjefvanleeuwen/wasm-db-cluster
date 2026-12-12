@@ -189,6 +189,7 @@ WORKFLOW_EXTERNAL_CHECKPOINT_MCP_GAP_SETUP = {
     "interfaces/mcp/workflow-state-raft-test.mjs",
     "interfaces/mcp/server.mjs",
     "interfaces/mcp/raft-test.mjs",
+    "interfaces/mcp/workflow-impact-contract-test.mjs",
     "interfaces/mcp/README.md",
     "ROADMAP.md",
     ".github/scripts/ontology_ci_paths.py",
