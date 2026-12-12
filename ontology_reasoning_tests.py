@@ -110,6 +110,8 @@ def verify_reasoning(request, token, temporal_record):
     pinned_v2 = add("v2-C-E", "C", "E", 12, 30, predicate="peer", ontology_scope=scope_v2)["revision"]
     # A new v1 fact after publishing v2 must still refresh v1's index with v1 rules.
     pinned_v1_peer = add("v1-after-v2", "A", "D", 12, 25, predicate="peer")["revision"]
+    explicit["v1-after-v2"] = ("A", "D", 12, 25, "peer")
+    late_assertion_revisions = {"v1-after-v2": pinned_v1_peer}
     v1_late_symmetric = derive("peer", "D", "A", at=15, revision=pinned_v1_peer)
     assert v1_late_symmetric and any(
         rule["id"] == "symmetry" and rule["publicationRevision"] == published["publicationRevision"]
@@ -144,7 +146,9 @@ def verify_reasoning(request, token, temporal_record):
 
     def compare_full(at, predicates, revision=None, removed=()):
         direct = {(subject, predicate, obj) for name, (subject, obj, start, end, predicate) in explicit.items()
-                  if name not in removed and start <= at < end}
+                  if name not in removed and start <= at < end
+                  and (name not in late_assertion_revisions or revision is None or
+                       revision >= late_assertion_revisions[name])}
         closure = set(direct)
         while True:
             reports = [(a, b) for a, predicate, b in closure if predicate == "reports"]
