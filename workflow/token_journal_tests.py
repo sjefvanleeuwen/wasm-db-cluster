@@ -1056,7 +1056,7 @@ def verify_token_binding_outputs(executor, api, submit, token, leader, until):
 
     decimal_version = 'decimal-output'
     decimal_raw = subprocess.check_output([
-        executor, '--package', str(Path(__file__).parent / 'fixtures' / 'execution' / 'parallel.bpmn'),
+        executor, '--package', str(Path(__file__).parent / 'fixtures' / 'execution' / 'token-output.bpmn'),
         decimal_version,
     ]).strip()
     decimal_package = json.loads(decimal_raw)

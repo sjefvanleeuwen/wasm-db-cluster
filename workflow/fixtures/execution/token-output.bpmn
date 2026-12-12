@@ -3,6 +3,14 @@
                   id="tokenOutputDefinitions" targetNamespace="urn:raftdb:token-output">
   <bpmn:process id="token-output" isExecutable="true">
     <bpmn:startEvent id="start"/>
+    <bpmn:dataObject id="approvalStatus"/>
+    <bpmn:dataObjectReference id="approvalStatusRef" dataObjectRef="approvalStatus"/>
+    <bpmn:dataObject id="approvalFlag"/>
+    <bpmn:dataObjectReference id="approvalFlagRef" dataObjectRef="approvalFlag"/>
+    <bpmn:dataObject id="approvalScore"/>
+    <bpmn:dataObjectReference id="approvalScoreRef" dataObjectRef="approvalScore"/>
+    <bpmn:dataObject id="approvalCount"/>
+    <bpmn:dataObjectReference id="approvalCountRef" dataObjectRef="approvalCount"/>
     <bpmn:userTask id="approve">
       <bpmn:ioSpecification>
         <bpmn:dataOutput id="approvalStatus"/>
@@ -17,6 +25,22 @@
           <bpmn:dataOutputRefs>approvalCount</bpmn:dataOutputRefs>
         </bpmn:outputSet>
       </bpmn:ioSpecification>
+      <bpmn:dataOutputAssociation id="mapApprovalStatus">
+        <bpmn:sourceRef>approvalStatus</bpmn:sourceRef>
+        <bpmn:targetRef>approvalStatusRef</bpmn:targetRef>
+      </bpmn:dataOutputAssociation>
+      <bpmn:dataOutputAssociation id="mapApprovalFlag">
+        <bpmn:sourceRef>approvalFlag</bpmn:sourceRef>
+        <bpmn:targetRef>approvalFlagRef</bpmn:targetRef>
+      </bpmn:dataOutputAssociation>
+      <bpmn:dataOutputAssociation id="mapApprovalScore">
+        <bpmn:sourceRef>approvalScore</bpmn:sourceRef>
+        <bpmn:targetRef>approvalScoreRef</bpmn:targetRef>
+      </bpmn:dataOutputAssociation>
+      <bpmn:dataOutputAssociation id="mapApprovalCount">
+        <bpmn:sourceRef>approvalCount</bpmn:sourceRef>
+        <bpmn:targetRef>approvalCountRef</bpmn:targetRef>
+      </bpmn:dataOutputAssociation>
     </bpmn:userTask>
     <bpmn:endEvent id="end"/>
     <bpmn:sequenceFlow id="entry" sourceRef="start" targetRef="approve"/>
