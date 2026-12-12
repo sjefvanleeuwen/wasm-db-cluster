@@ -1060,7 +1060,19 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         snapshot = call(elected, 'compact')['base']
         assert snapshot >= advanced['revision']
         start(lagging)
-        until(lambda: True if call(lagging, 'status')['base'] >= snapshot else None)
+        try:
+            # Snapshot transfer can take longer than the generic 12-second
+            # condition wait on hosted runners. Keep the wait bounded while
+            # allowing the receiver to finish and report both peers on failure.
+            until(lambda: True if call(lagging, 'status')['base'] >= snapshot else None,
+                  seconds=60)
+        except AssertionError as error:
+            leader_status = call(elected, 'status')
+            lagging_status = call(lagging, 'status')
+            raise AssertionError(
+                f'lagging voter did not install compacted snapshot base {snapshot} '
+                f'within 60s; leader={leader_status}; lagging={lagging_status}'
+            ) from error
     from workflow.action_tests import verify_actions
     governed_action = verify_actions(request, token, leader, until, call, start, stop, lagging,
                                      decision_mcp, graph['id'], graph['version'], decision_graph['id'],

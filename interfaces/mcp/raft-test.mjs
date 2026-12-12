@@ -16,10 +16,10 @@ await client.connect(new StdioClientTransport({
 try {
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map(tool => tool.name).sort(),
-    ['append_note', 'execute_workflow_action', 'explain_decision', 'explain_inference', 'preview_candidate_rule', 'preview_decision', 'preview_ontology_impact',
-      'propose_note_correction', 'propose_workflow_action',
+    ['append_note', 'apply_workflow_migration', 'execute_workflow_action', 'explain_decision', 'explain_inference', 'preview_candidate_rule', 'preview_decision', 'preview_ontology_impact', 'preview_token_program_migration',
+      'propose_note_correction', 'propose_token_program_migration', 'propose_workflow_action',
       'read_fact', 'read_history', 'read_note', 'read_note_history', 'read_note_proposal', 'read_task', 'read_workflow_action', 'read_workflow_state',
-      'recall', 'review_note_correction', 'review_workflow_action', 'traverse']);
+      'recall', 'review_note_correction', 'review_workflow_action', 'review_workflow_migration', 'traverse']);
   const scope = { tenant: 'A', catalog: 'trade', version: 'v1', at: 10 };
   const coordinates = { ...scope, classId: 'order', key: 'p1', evidencePredicate: 'supplier-link' };
   const note = await client.callTool({ name: 'recall', arguments: coordinates });
