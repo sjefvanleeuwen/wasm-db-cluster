@@ -15,7 +15,8 @@ await client.connect(new StdioClientTransport({
 }));
 
 try {
-  const { inference, impact } = JSON.parse(process.env.RAFTDB_TEST_ONTOLOGY_TOOLS);
+  const { inference, impact, expectedProofs } = JSON.parse(process.env.RAFTDB_TEST_ONTOLOGY_TOOLS);
+  assert.ok(Array.isArray(expectedProofs), 'expected proof assertions are required');
   const { tools } = await client.listTools();
   for (const name of ['explain_inference', 'preview_ontology_impact']) {
     const tool = tools.find(item => item.name === name);
@@ -38,9 +39,10 @@ try {
   assert.equal(explanation.revision, inference.revision);
   const conclusion = explanation.conclusions.find(row => row.values.object === 'supplier-1');
   assert.ok(conclusion, JSON.stringify(explanation));
-  assert.equal(conclusion.values.proofs.length, 1);
-  assert.deepEqual(conclusion.values.proofs[0].premises.map(item => item.values.assertion), ['backup-agreement']);
-  assert.equal(conclusion.values.proofs[0].rules[0].publicationRevision > 0, true);
+  const proofAssertions = proofs => proofs.map(proof => proof.premises[0].values.assertion).sort();
+  assert.deepEqual(proofAssertions(conclusion.values.proofs), [...expectedProofs].sort(),
+    'explanation must return exactly the independently authorized proof paths');
+  assert.ok(conclusion.values.proofs.every(proof => proof.rules[0].publicationRevision > 0));
 
   const proposal = await call('preview_ontology_impact', impact);
   assert.equal(proposal.kind, 'proposal');
@@ -50,9 +52,9 @@ try {
   assert.equal(proposal.preview.complete, true);
   const removed = proposal.preview.inferences.find(item => item.status === 'removed')?.before?.values;
   assert.equal(removed?.predicate, 'summary');
-  assert.equal(removed.proofs.length, 1);
-  assert.deepEqual(removed.proofs[0].premises.map(item => item.values.assertion), ['backup-agreement']);
-  assert.equal(removed.proofs[0].rules[0].publicationRevision > 0, true);
+  assert.deepEqual(proofAssertions(removed.proofs), [...expectedProofs].sort(),
+    'impact preview must return exactly the independently authorized proof paths');
+  assert.ok(removed.proofs.every(proof => proof.rules[0].publicationRevision > 0));
   assert.ok(proposal.preview.inferences.some(item => item.status === 'added'));
 
   const repeated = await call('preview_ontology_impact', impact);
