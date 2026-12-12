@@ -83,6 +83,7 @@ jobs:
       ontology_xone: ${{ steps.route.outputs.ontology_xone }}
       ontology_pattern: ${{ steps.route.outputs.ontology_pattern }}
       wasi: ${{ steps.route.outputs.wasi }}
+      workflow_migration_map: ${{ steps.route.outputs.workflow_migration_map }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -169,7 +170,7 @@ jobs:
         run: |
           if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
           RAFTDB_REFERENCE_ONLY=1 node cross-target-tests.js ./wasmer-local.sh
-      - name: Verify three independent Wasmer Raft guests over native mTLS
+      - name: Verify native Raft guest baseline
         if: needs.changes.outputs.ontology_xone != 'true' && needs.changes.outputs.ontology_pattern != 'true'
         run: |
           chmod +x wasmer-raft-guest.sh
@@ -177,7 +178,13 @@ jobs:
           npm --prefix interfaces/mcp ci --ignore-scripts --no-audit --no-fund
           RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-raft-tests.py wasi-dist/raftdb-wasi-sidecar ./wasmer-local.sh --tls
           RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar
+      - name: Verify Wasmer workflow publication and MCP acceptance
+        if: needs.changes.outputs.ontology_xone != 'true' && needs.changes.outputs.ontology_pattern != 'true' && needs.changes.outputs.workflow_migration_map != 'true'
+        run: |
           RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar --workflow-publication --mcp
+      - name: Verify Wasmer workflow and ontology integrations
+        if: needs.changes.outputs.ontology_xone != 'true' && needs.changes.outputs.ontology_pattern != 'true'
+        run: |
           RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar --workflow-mcp
           RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar --ontology-catalog
           RAFTDB_WASI_GUEST="$PWD/wasmer-raft-guest.sh" python3 native-client-tests.py wasi-dist/raftdb-wasi-sidecar --ontology-schema

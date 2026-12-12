@@ -42,9 +42,9 @@ WORKFLOW_MIGRATION_FEATURE_FILES = {
 }
 WORKFLOW_MIGRATION_SETUP_FILES = WORKFLOW_MIGRATION_FEATURE_FILES | {
     ".github/scripts/ontology_ci_paths.py",
-    ".github/workflows/core.yml",
     ".github/scripts/workflow_engine_ci_paths.py",
-    ".github/workflows/workflow-engine.yml",
+    ".github/workflows/wasi.yml",
+    ".github/workflows/pages.yml",
 }
 WORKFLOW_IMPACT_SETUP = {
     ".github/scripts/ontology_ci_paths.py",
@@ -166,6 +166,13 @@ def self_test() -> None:
         (sorted(WORKFLOW_MIGRATION_SETUP_FILES), "pull_request", WORKFLOW_MIGRATION),
         (sorted(WORKFLOW_MIGRATION_SETUP_FILES | {"native-ontology-impact.h"}),
          "pull_request", FULL),
+        (sorted(WORKFLOW_MIGRATION_SETUP_FILES - {".github/workflows/pages.yml"}),
+         "pull_request", FULL),
+        (sorted(WORKFLOW_MIGRATION_SETUP_FILES) + [".github/workflows/pages.yml"],
+         "pull_request", FULL),
+        (sorted(WORKFLOW_MIGRATION_SETUP_FILES), "push", FULL),
+        (sorted(WORKFLOW_MIGRATION_SETUP_FILES), "workflow_run", FULL),
+        (sorted(WORKFLOW_MIGRATION_SETUP_FILES), "workflow_dispatch", FULL),
         (["ONTOLOGY-CATALOG.md", "ontology_interchange_tests.py",
           "frontend/unified-browser-test.js"], "pull_request", FOCUSED),
         (["ontology_interchange_tests.py"], "pull_request", FULL),

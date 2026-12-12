@@ -8,7 +8,7 @@ import sys
 
 
 ALL = {"native": True, "browser": True, "wasi": True, "ode": True,
-       "migration_preview": True}
+       "migration_preview": True, "workflow_migration_map": False}
 ACTION_ACCEPTANCE = "workflow-action-acceptance"
 ACTION_ACCEPTANCE_FILES = {
     ".github/scripts/ontology_ci_paths.py",
@@ -35,9 +35,9 @@ MIGRATION_MAPPING_FEATURE = {
 }
 MIGRATION_MAPPING_SETUP = MIGRATION_MAPPING_FEATURE | {
     ".github/scripts/ontology_ci_paths.py",
-    ".github/workflows/core.yml",
     ".github/scripts/workflow_engine_ci_paths.py",
-    ".github/workflows/workflow-engine.yml",
+    ".github/workflows/wasi.yml",
+    ".github/workflows/pages.yml",
 }
 WORKFLOW_IMPACT_SETUP = {
     ".github/scripts/workflow_engine_ci_paths.py",
@@ -124,9 +124,9 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
         return {"native": True, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": False, "workflow_impact": True}
 
-    if normalized == MIGRATION_MAPPING_FEATURE or normalized == MIGRATION_MAPPING_SETUP:
-        return {"native": False, "browser": False, "wasi": False, "ode": False,
-                "migration_preview": True}
+    if event == "pull_request" and (normalized == MIGRATION_MAPPING_FEATURE or normalized == MIGRATION_MAPPING_SETUP):
+        return {"native": False, "browser": False, "wasi": True, "ode": False,
+                "migration_preview": True, "workflow_migration_map": True}
 
     if normalized == MIGRATION_PREVIEW_SETUP:
         return {"native": False, "browser": False, "wasi": False, "ode": False,
@@ -231,20 +231,33 @@ def self_test() -> None:
         (
             sorted(MIGRATION_MAPPING_FEATURE),
             "pull_request",
-            {"native": False, "browser": False, "wasi": False, "ode": False,
-             "migration_preview": True},
+            {"native": False, "browser": False, "wasi": True, "ode": False,
+             "migration_preview": True, "workflow_migration_map": True},
         ),
         (
             sorted(MIGRATION_MAPPING_SETUP),
             "pull_request",
-            {"native": False, "browser": False, "wasi": False, "ode": False,
-             "migration_preview": True},
+            {"native": False, "browser": False, "wasi": True, "ode": False,
+             "migration_preview": True, "workflow_migration_map": True},
         ),
         (
             sorted(MIGRATION_MAPPING_SETUP | {"workflow/other-change.cpp"}),
             "pull_request",
             ALL,
         ),
+        (
+            sorted(MIGRATION_MAPPING_SETUP - {".github/workflows/pages.yml"}),
+            "pull_request",
+            ALL,
+        ),
+        (
+            sorted(MIGRATION_MAPPING_SETUP) + [".github/workflows/pages.yml"],
+            "pull_request",
+            ALL,
+        ),
+        (sorted(MIGRATION_MAPPING_SETUP), "push", ALL),
+        (sorted(MIGRATION_MAPPING_SETUP), "workflow_run", ALL),
+        (sorted(MIGRATION_MAPPING_SETUP), "workflow_dispatch", ALL),
         (
             ["workflow/editor/MODELING-COVERAGE.md", "workflow/editor/editor.test.cjs"],
             "pull_request",
@@ -347,6 +360,7 @@ def main() -> int:
     selected.setdefault("workflow_impact", False)
     selected.setdefault("ontology_xone", False)
     selected.setdefault("ontology_pattern", False)
+    selected.setdefault("workflow_migration_map", False)
     print(f"Changed paths: {paths}", file=sys.stderr)
     print(f"Selected jobs: {selected}", file=sys.stderr)
     output = os.environ.get("GITHUB_OUTPUT")

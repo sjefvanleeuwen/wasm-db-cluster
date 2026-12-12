@@ -2,6 +2,7 @@
 
 import base64
 import http.client
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -376,6 +377,20 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
         publish_workflow("v9", ontology_version="many-v2", target_review="review-v9")
         publish_workflow("v10", ontology_version=None, target_review="review-v10")
         publish_workflow("v11", ontology_version=None, target_review="review-v11")
+        full_map_old = [
+            {"id": f"s{index:02}" + ("x" * 45), "source": "order", "target": "supplier",
+             "name": f"Original relationship {index}"}
+            for index in range(24)
+        ]
+        full_map_new = [
+            {"id": f"t{index:02}" + ("y" * 45), "source": "order", "target": "supplier",
+             "name": f"Renamed relationship {index}"}
+            for index in range(24)
+        ]
+        full_map_v1 = publish_ontology("full-map-v1", full_map_old)
+        full_map_v2 = publish_ontology("full-map-v2", full_map_new)
+        publish_workflow("v12", ontology_version="full-map-v1", target_review="review-v12")
+        publish_workflow("v13", ontology_version="full-map-v2", target_review="review-v13")
         instance = "unmapped-relationship-split"
         request({"op": "workflowStart", "tenant": "A", "definition": "RelationshipMigration",
                  "version": "v1", "instance": instance, "at": 150,
@@ -400,11 +415,53 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
             "expectedInstanceRevision": before_state["instanceRevision"],
             "expectedDataRevision": before_state["dataRevision"],
         }
-        def preview(to_version, target_review, relationship_mapping=None):
+        def request_at(index, body, bearer=alice, expected_status=200):
+            status, result = api(index, body, bearer)
+            assert status == expected_status, (body, status, expected_status, result)
+            return result
+
+        def upload_relationship_map(migration_id, upload_id, mapping, *,
+                                    declared_digest=None, omit_parts=(), reverse=False,
+                                    instance_id=None, definition="RelationshipMigration",
+                                    from_version="v1", to_version="v3"):
+            encoded = json.dumps(mapping, sort_keys=True, separators=(",", ":")).encode()
+            digest = declared_digest or hashlib.sha256(encoded).hexdigest()
+            chunks = [encoded[i:i + 96].decode("utf-8") for i in range(0, len(encoded), 96)]
+            begin = {"tenant": "A", "migrationId": migration_id, "uploadId": upload_id,
+                     "instance": instance_id or instance, "definition": definition,
+                     "fromVersion": from_version, "toVersion": to_version, "entryCount": len(mapping),
+                     "partCount": len(chunks), "mappingDigest": digest}
+            max_begin = {"op": "workflowMigrationMapBegin", "actor": "a" * 22,
+                         "tenant": "t" * 22, "migrationId": "m" * 22, "uploadId": "u" * 22,
+                         "instance": "i" * 30, "definition": "d" * 22, "fromVersion": "f" * 22,
+                         "toVersion": "v" * 22, "entryCount": 24, "partCount": 128,
+                         "mappingDigest": "d" * 64, "ik": "k" * 24, "ts": 9999999999999999999}
+            max_part = {"op": "workflowMigrationMapPart", "actor": "a" * 22,
+                        "tenant": "t" * 22, "migrationId": "m" * 22, "uploadId": "u" * 22,
+                        "partIndex": 127, "partData": '"' * 96, "ik": "k" * 24,
+                        "ts": 9999999999999999999}
+            assert len(json.dumps(max_begin, separators=(",", ":")).encode()) < 512
+            assert len(json.dumps(max_part, separators=(",", ":")).encode()) < 512
+            write("workflowMigrationMapBegin", **begin)
+            order = list(range(len(chunks)))
+            if reverse:
+                order.reverse()
+            for index in order:
+                if index in omit_parts:
+                    continue
+                write("workflowMigrationMapPart", tenant="A", migrationId=migration_id,
+                      uploadId=upload_id, partIndex=index, partData=chunks[index])
+            return {"uploadId": upload_id, "entryCount": len(mapping), "digest": digest}, chunks
+
+        def preview(to_version, target_review, relationship_mapping=None,
+                    relationship_mapping_upload=None, migration_id=None):
             details = {**common, "fromVersion": "v1", "toVersion": to_version,
                        "steps": {"review": target_review, "done": "done"}}
             if relationship_mapping is not None:
                 details["relationshipMapping"] = relationship_mapping
+            if relationship_mapping_upload is not None:
+                details["migrationId"] = migration_id
+                details["relationshipMappingUpload"] = relationship_mapping_upload
             return request({"op": "workflowMigrationPreview", **details})
 
         same_pin = preview("v4", "review-v4")
@@ -420,6 +477,99 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
         mapped_relationship = {"supplier-link": "preferred-supplier",
                                "alternate-supplier-link": "alternate-supplier-link",
                                "supplier-parent": "supplier-parent"}
+        migration_id = "rename-link"
+        steps = {"review": "review-v3", "done": "done"}
+
+        # Reject malformed metadata before it can create an immutable manifest.
+        invalid_begin = {"op": "workflowMigrationMapBegin", "ik": "map-invalid-length",
+                         "tenant": "A", "migrationId": migration_id, "uploadId": "map-valid",
+                         "instance": instance, "definition": "RelationshipMigration",
+                         "fromVersion": "v1", "toVersion": "v3", "entryCount": 25,
+                         "partCount": 2, "mappingDigest": "0" * 64}
+        request(invalid_begin, expected_status=400)
+
+        encoded_mapping = json.dumps(mapped_relationship, sort_keys=True, separators=(",", ":")).encode()
+        digest = hashlib.sha256(encoded_mapping).hexdigest()
+        chunks = [encoded_mapping[i:i + 96].decode("utf-8")
+                  for i in range(0, len(encoded_mapping), 96)]
+        assert len(chunks) >= 2, chunks
+        max_relationship_mapping = {
+            f"s{index:02d}" + "s" * 45: f"t{index:02d}" + "t" * 45
+            for index in range(24)
+        }
+        max_mapping_bytes = json.dumps(max_relationship_mapping, sort_keys=True,
+                                       separators=(",", ":")).encode()
+        max_mapping_parts = (len(max_mapping_bytes) + 95) // 96
+        assert len(max_mapping_bytes) == 2449 and max_mapping_parts == 26, (
+            len(max_mapping_bytes), max_mapping_parts)
+
+        bad_digest_ref, _ = upload_relationship_map(
+            migration_id, "map-bad-digest", mapped_relationship,
+            declared_digest="0" * 64, reverse=True)
+        assert preview("v3", "review-v3", relationship_mapping_upload=bad_digest_ref,
+                       migration_id=migration_id)["code"] == "incomplete-relationship-mapping-upload"
+
+        incomplete_ref, _ = upload_relationship_map(
+            migration_id, "map-incomplete", mapped_relationship, omit_parts=(0,))
+        assert preview("v3", "review-v3", relationship_mapping_upload=incomplete_ref,
+                       migration_id=migration_id)["code"] == "incomplete-relationship-mapping-upload"
+
+        # Stage a valid artifact out of order. An identical repeated chunk is
+        # idempotent; a changed repeat conflicts without replacing the chunk.
+        begin_details = {"tenant": "A", "migrationId": migration_id, "uploadId": "map-valid",
+                         "instance": instance, "definition": "RelationshipMigration",
+                         "fromVersion": "v1", "toVersion": "v3", "entryCount": 3,
+                         "partCount": len(chunks), "mappingDigest": digest}
+        write("workflowMigrationMapBegin", **begin_details)
+        conflicted_begin = {**begin_details, "mappingDigest": "1" * 64}
+        request({"op": "workflowMigrationMapBegin", "ik": "map-begin-conflict",
+                 **conflicted_begin}, expected_status=409)
+        oversized_part = {"op": "workflowMigrationMapPart", "ik": "map-part-oversize",
+                          "tenant": "A", "migrationId": migration_id, "uploadId": "map-valid",
+                          "partIndex": 0, "partData": "x" * 97}
+        request(oversized_part, expected_status=400)
+        for index in reversed(range(len(chunks))):
+            write("workflowMigrationMapPart", tenant="A", migrationId=migration_id,
+                  uploadId="map-valid", partIndex=index, partData=chunks[index])
+        duplicate = request({"op": "workflowMigrationMapPart", "ik": "map-part-retry",
+                             "tenant": "A", "migrationId": migration_id, "uploadId": "map-valid",
+                             "partIndex": len(chunks) - 1, "partData": chunks[-1]},
+                            expected_status=409)
+        assert duplicate["outcome"] == "workflow-duplicate", duplicate
+        conflict = request({"op": "workflowMigrationMapPart", "ik": "map-part-conflict",
+                            "tenant": "A", "migrationId": migration_id, "uploadId": "map-valid",
+                            "partIndex": 0, "partData": "x"},
+                           expected_status=409)
+        assert conflict["outcome"] == "workflow-conflict", conflict
+        mapping_ref = {"uploadId": "map-valid", "entryCount": 3, "digest": digest}
+        current_leader = leader()
+        assert current_leader is not None, "no leader before map replay"
+        follower = next(index for index in nodes if index != current_leader)
+        upload_commit = call(current_leader, "status")["commit"]
+        def follower_applied_commit():
+            status = call(follower, "status")
+            return status if status["applied"] >= upload_commit else None
+
+        caught_up = until(follower_applied_commit, seconds=10)
+        assert caught_up["applied"] >= upload_commit, caught_up
+        stop(follower)
+        start(follower)
+        # The local status pipe works on followers, unlike the HTTPS API. Its
+        # applied index proves this restarted node replayed through every
+        # committed manifest and part before the cluster election.
+        replayed_status = call(follower, "status")
+        assert replayed_status["applied"] >= upload_commit, replayed_status
+        # Force an election among the remaining current voters before reading
+        # the reconstructed map through the leader-only HTTPS API.
+        stop(current_leader)
+        assert until(lambda: leader(), seconds=20) is not None, "no leader after map-upload restart"
+        reloaded = request({"op": "workflowMigrationPreview", **common,
+                            "migrationId": migration_id, "fromVersion": "v1", "toVersion": "v3",
+                            "steps": steps, "relationshipMappingUpload": mapping_ref})
+        assert reloaded["ready"] is True and reloaded["relationshipMapping"] == mapped_relationship, reloaded
+        start(current_leader)
+        assert until(lambda: leader(), seconds=20) is not None, "cluster did not recover its third node"
+
         compatible = preview("v3", "review-v3", mapped_relationship)
         assert compatible["ready"] is True and compatible["targetActiveStep"] == "review-v3", compatible
         assert compatible["relationshipMapping"] == mapped_relationship, compatible
@@ -460,12 +610,12 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
             "definition": "RelationshipMigration", "fromVersion": "v1", "toVersion": "v3",
             "expectedInstanceRevision": before_state["instanceRevision"],
             "expectedDataRevision": before_state["dataRevision"], "steps": steps,
-            "relationshipMapping": mapped_relationship,
+            "relationshipMappingUpload": mapping_ref,
         }
         # The Raft log carries each command in a fixed 512-byte payload. Prove an
         # oversized envelope is rejected without changing the live workflow case.
         oversized = {"op": "workflowMigrationPropose", "ik": "migration-preview-0200",
-                     **{**proposal_details, "migrationId": "rename-supplier-relationship"}}
+                     **{**proposal_details, "migrationId": "r" * 48}}
         max_timestamp_envelope = {**oversized, "actor": "alice", "ts": 9999999999999999999}
         assert len(json.dumps(max_timestamp_envelope, separators=(",", ":")).encode()) >= 512
         request(oversized, expected_status=400)
@@ -482,6 +632,7 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
         migration_receipt = applied["migration"]
         assert migration_receipt["relationshipBound"] is True, migration_receipt
         assert migration_receipt["relationshipMapping"] == mapped_relationship, migration_receipt
+        assert migration_receipt["proposal"]["relationshipMappingUpload"] == mapping_ref, migration_receipt
         assert migration_receipt["relationshipSourcePublicationRevision"] == v1["publicationRevision"], migration_receipt
         assert migration_receipt["relationshipTargetPublicationRevision"] == v3["publicationRevision"], migration_receipt
 
@@ -502,6 +653,61 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
                                     "direction": "outgoing", "at": 151,
                                     "revision": before_state["dataRevision"]}, bearer=root_token)
         assert historical_after == edge, (edge, historical_after)
+
+        full_instance = "relationship-map-24"
+        request({"op": "workflowStart", "tenant": "A", "definition": "RelationshipMigration",
+                 "version": "v12", "instance": full_instance, "at": 190,
+                 "ik": "migration-preview-full24-start"})
+        request({"op": "workflowSignal", "tenant": "A", "definition": "RelationshipMigration",
+                 "version": "v12", "instance": full_instance, "at": 191, "event": "submit",
+                 "expected": 1, "ik": "migration-preview-full24-enter"})
+        full_before = request({"op": "workflowState", "tenant": "A", "instance": full_instance})["state"]
+        full_relationship_mapping = {
+            f"s{index:02}" + ("x" * 45): f"t{index:02}" + ("y" * 45)
+            for index in range(24)
+        }
+        full_mapping_ref, full_chunks = upload_relationship_map(
+            "full24", "map-full-24", full_relationship_mapping,
+            reverse=True, instance_id=full_instance, from_version="v12", to_version="v13")
+        full_map_bytes = json.dumps(full_relationship_mapping, sort_keys=True,
+                                    separators=(",", ":")).encode()
+        assert len(full_relationship_mapping) == 24
+        assert all(len(source) == 48 and len(target) == 48
+                   for source, target in full_relationship_mapping.items())
+        assert len(full_map_bytes) == 2449 and len(full_chunks) == 26
+        assert len(full_chunks) <= 128
+        full_steps = {"review-v12": "review-v13", "done": "done"}
+        full_preview = request({"op": "workflowMigrationPreview", "tenant": "A",
+                                "migrationId": "full24", "instance": full_instance,
+                                "definition": "RelationshipMigration", "fromVersion": "v12",
+                                "toVersion": "v13",
+                                "expectedInstanceRevision": full_before["instanceRevision"],
+                                "expectedDataRevision": full_before["dataRevision"],
+                                "steps": full_steps,
+                                "relationshipMappingUpload": full_mapping_ref})
+        assert full_preview["ready"] is True, full_preview
+        assert full_preview["relationshipMapping"] == full_relationship_mapping, full_preview
+        assert full_preview["relationshipSourcePublicationRevision"] == full_map_v1["publicationRevision"], full_preview
+        assert full_preview["relationshipTargetPublicationRevision"] == full_map_v2["publicationRevision"], full_preview
+        full_proposal = write(
+            "workflowMigrationPropose", tenant="A", migrationId="full24", instance=full_instance,
+            definition="RelationshipMigration", fromVersion="v12", toVersion="v13",
+            expectedInstanceRevision=full_before["instanceRevision"],
+            expectedDataRevision=full_before["dataRevision"], steps=full_steps,
+            relationshipMappingUpload=full_mapping_ref)
+        assert full_proposal["outcome"] == "applied", full_proposal
+        write("workflowMigrationReview", bearer=bob, tenant="A", migrationId="full24",
+              decision="approve")
+        full_apply = write("workflowMigrationApply", bearer=bob, tenant="A", migrationId="full24")
+        assert full_apply["outcome"] == "applied", full_apply
+        full_audit = full_apply["migration"]
+        assert full_audit["relationshipMapping"] == full_relationship_mapping, full_audit
+        assert len(full_audit["relationshipMapping"]) == 24, full_audit
+        assert full_audit["proposal"]["relationshipMappingUpload"] == full_mapping_ref, full_audit
+        assert full_audit["relationshipSourcePublicationRevision"] == full_map_v1["publicationRevision"], full_audit
+        assert full_audit["relationshipTargetPublicationRevision"] == full_map_v2["publicationRevision"], full_audit
+        full_after = request({"op": "workflowState", "tenant": "A", "instance": full_instance})["state"]
+        assert full_after["version"] == "v13" and full_after["state"] == "review-v13", full_after
 
         large_instance = "relationship-map-limit"
         request({"op": "workflowStart", "tenant": "A", "definition": "RelationshipMigration",
