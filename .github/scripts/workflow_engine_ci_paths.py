@@ -116,6 +116,19 @@ OR_ONLY_ACCEPTANCE_TARGET = {
     "migration_preview": False, "workflow_impact": False, "ontology_xone": True,
     "ontology_pattern": False, "ontology_rule_version": False,
 }
+TARGET_NODE_ACCEPTANCE_FILES = {
+    "ONTOLOGY-CATALOG.md",
+    "ROADMAP.md",
+    "frontend/unified-browser-test.js",
+    "native-ontology-assertion-import.h",
+    "native-ontology-graph-write.h",
+    "native-ontology-interchange.h",
+    "native-ontology-validation.h",
+    "ontology_interchange_tests.py",
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+}
+TARGET_NODE_ACCEPTANCE_TARGET = OR_ONLY_ACCEPTANCE_TARGET.copy()
 AND_FEATURE_FILES = XONE_FEATURE_FILES
 WORKFLOW_AND_SETUP = AND_FEATURE_FILES | {
     ".github/scripts/ontology_ci_paths.py",
@@ -221,6 +234,8 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
         return WORKFLOW_DRAFT_VALIDATION_TARGET.copy()
     if event == "pull_request" and normalized == RULE_VERSION_SETUP:
         return RULE_VERSION_TARGET.copy()
+    if event == "pull_request" and normalized == TARGET_NODE_ACCEPTANCE_FILES:
+        return TARGET_NODE_ACCEPTANCE_TARGET.copy()
     if event == "pull_request" and normalized == OR_ONLY_ACCEPTANCE_FILES:
         return OR_ONLY_ACCEPTANCE_TARGET.copy()
     pattern_bundle = WORKFLOW_PATTERN_SETUP | PATTERN_FEATURE_FILES
@@ -316,8 +331,16 @@ def self_test() -> None:
                       "migration_preview": False, "workflow_impact": False, "ontology_xone": False,
                       "ontology_pattern": True}
     or_bundle = OR_ONLY_ACCEPTANCE_FILES
+    target_node_bundle = TARGET_NODE_ACCEPTANCE_FILES
     cases = [
         (sorted(or_bundle), "pull_request", OR_ONLY_ACCEPTANCE_TARGET),
+        (sorted(target_node_bundle), "pull_request", TARGET_NODE_ACCEPTANCE_TARGET),
+        (sorted(target_node_bundle), "push", ALL),
+        (sorted(target_node_bundle), "workflow_run", ALL),
+        (sorted(target_node_bundle), "workflow_dispatch", ALL),
+        (sorted(target_node_bundle - {"native-ontology-interchange.h"}), "pull_request", ALL),
+        (sorted(target_node_bundle | {"unknown-target-node-file"}), "pull_request", ALL),
+        (sorted(target_node_bundle) + ["ROADMAP.md"], "pull_request", ALL),
         (sorted(or_bundle), "push", ALL),
         (sorted(or_bundle), "workflow_run", ALL),
         (sorted(or_bundle), "workflow_dispatch", ALL),
