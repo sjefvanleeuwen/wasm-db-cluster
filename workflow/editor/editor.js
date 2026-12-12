@@ -976,7 +976,7 @@
   function authoringControls() {
     fillCollaborationChoreographies();
     const diagramIndex = Number(diagramPicker.value);
-    const palette = authoring.palette(current, diagramIndex);
+    const palette = authoring.palette(current, diagramIndex, entries);
     const previousKind = shapeKind.value;
     shapeKind.replaceChildren(...palette.map(([kind, [name]]) => option(kind, name)));
     if (palette.some(([kind]) => kind === previousKind)) shapeKind.value = previousKind;

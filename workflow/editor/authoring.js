@@ -475,17 +475,20 @@ const BpmnEditorAuthoring = (() => {
       const owner = document.index.get(id);
       return local(local(owner, 'lane') ? flowScope(owner) : owner, 'transaction');
     });
+    if (shapeKind === 'compensationStartEvent') return choices.filter(([id]) => isEventSubProcess(document.index.get(id)));
     return choices;
   }
 
-  function palette(document, diagramIndex) {
+  function palette(document, diagramIndex, entries = []) {
     const { scope } = diagramScope(document, diagramIndex);
-    if (choreography.isScope(scope)) return Object.entries(types).filter(([type]) => choreographyPalette.has(type));
+    const hasEventSubProcess = isEventSubProcess(scope) || entries.some(entry => isEventSubProcess(entry.model));
+    const allowed = type => type !== 'compensationStartEvent' || hasEventSubProcess;
+    if (choreography.isScope(scope)) return Object.entries(types).filter(([type]) => choreographyPalette.has(type) && allowed(type));
     if (local(scope, 'globalConversation')) return [['participant', types.participant]];
-    if (isCollaboration(scope)) return Object.entries(types).filter(([type]) => !choreographyOnly.has(type) ||
-      linkedChoreographies(document, scope).length);
+    if (isCollaboration(scope)) return Object.entries(types).filter(([type]) => allowed(type) &&
+      (!choreographyOnly.has(type) || linkedChoreographies(document, scope).length));
     if (local(scope, 'process') || isSubProcess(scope)) return Object.entries(types).filter(([type]) =>
-      type !== 'participant' && !choreographyOnly.has(type) && !conversations.has(type));
+      allowed(type) && type !== 'participant' && !choreographyOnly.has(type) && !conversations.has(type));
     return [];
   }
 
@@ -775,7 +778,7 @@ const BpmnEditorAuthoring = (() => {
 
   function addShape(document, diagramIndex, entries, type, scopeId) {
     const { plane, scope } = diagramScope(document, diagramIndex);
-    if (!plane || !palette(document, diagramIndex).some(([kind]) => kind === type)) throw new Error('Choose a supported element type.');
+    if (!plane || !palette(document, diagramIndex, entries).some(([kind]) => kind === type)) throw new Error('Choose a supported element type.');
     const [label, width, height, modelType = type] = types[type];
     if (type === 'participant') {
       const model = addModel(document, scope, type, { name: label });
@@ -793,6 +796,8 @@ const BpmnEditorAuthoring = (() => {
     }
     const [parentId, bandId] = scopeId.split('#');
     const parent = document.index.get(parentId);
+    if (type === 'compensationStartEvent' && !isEventSubProcess(parent))
+      throw new Error('A Compensation Start Event must start an Event Sub-Process.');
     if (type === 'cancelEndEvent' && !local(local(parent, 'lane') ? flowScope(parent) : parent, 'transaction'))
       throw new Error('Place a Cancel End event inside a transaction.');
     if (!parent || !scopes(document, diagramIndex, entries, type).some(([id]) => id === scopeId))

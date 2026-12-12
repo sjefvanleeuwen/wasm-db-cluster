@@ -184,3 +184,103 @@ test('author and round-trip a normal-flow Compensation Intermediate Throw Event'
   assert.equal(await reopenedMarker.getAttribute('class'), 'filled-symbol event-trigger');
   assert.deepEqual(failures, []);
 });
+
+test('author Compensation Start Events only inside Event Sub-Processes and round-trip them', async t => {
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE }).catch(error => {
+    console.error('Chromium launch failed:', process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE, error.stack);
+    throw error;
+  });
+  const context = await browser.newContext({ acceptDownloads: true });
+  t.after(async () => {
+    await context.close().catch(() => {});
+    await browser.close().catch(() => {});
+    await new Promise(resolve => server.close(resolve));
+  });
+  const page = await context.newPage();
+  const failures = [];
+  page.on('pageerror', error => failures.push(error.message));
+  await page.goto(`${origin}/editor.html`);
+  await page.locator('#new-type').selectOption('process');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  assert.equal(await page.locator('#shape-kind option[value="compensationStartEvent"]').count(), 0);
+  const add = async (kind, scope) => {
+    await page.locator('#shape-kind').selectOption(kind);
+    if (scope) await page.locator('#shape-scope').selectOption(scope);
+    await page.getByRole('button', { name: 'Add element', exact: true }).click();
+  };
+  await add('expandedSubProcess', 'Process_1');
+  assert.equal(await page.locator('#shape-kind option[value="compensationStartEvent"]').count(), 0);
+  await add('eventSubProcess', 'Process_1');
+  assert.equal(await page.locator('#shape-kind option[value="compensationStartEvent"]').count(), 1);
+  await page.locator('#shape-kind').selectOption('compensationStartEvent');
+  const validScopes = await page.locator('#shape-scope option').evaluateAll(options => options.map(option => option.value));
+  assert.deepEqual(validScopes.filter(value => value), ['subProcess_2']);
+  // A manipulated scope value must still fail closed at the authoring boundary.
+  await page.locator('#shape-scope').evaluate(select => {
+    const invalid = document.createElement('option');
+    invalid.value = 'subProcess_1';
+    invalid.textContent = 'Ordinary subprocess';
+    select.append(invalid);
+    select.value = invalid.value;
+  });
+  await page.getByRole('button', { name: 'Add element', exact: true }).click();
+  await page.getByRole('status').filter({ hasText: 'A Compensation Start Event must start an Event Sub-Process.' }).waitFor();
+  assert.equal(await page.locator('[data-bpmn-id="startEvent_1"]').count(), 0);
+  await page.locator('#shape-scope').selectOption('subProcess_2');
+  await page.getByRole('button', { name: 'Add element', exact: true }).click();
+  const addInEventSubProcess = async kind => {
+    await page.locator('#shape-kind').selectOption(kind);
+    await page.locator('#shape-scope').selectOption('subProcess_2');
+    await page.getByRole('button', { name: 'Add element', exact: true }).click();
+  };
+  await addInEventSubProcess('task');
+  await addInEventSubProcess('endEvent');
+  const connectionPanel = page.locator('details').filter({ hasText: 'Connect elements' });
+  if (!(await connectionPanel.evaluate(details => details.open))) await connectionPanel.locator('summary').click();
+  await page.locator('#edge-kind').selectOption('sequenceFlow');
+  for (const [source, target] of [['startEvent_1', 'task_1'], ['task_1', 'endEvent_1']]) {
+    for (const [side, id] of [['source', source], ['target', target]]) {
+      const select = page.locator(`#edge-${side}`);
+      const value = await select.locator('option').evaluateAll((choices, key) =>
+        choices.find(option => option.textContent.endsWith(`(${key})`))?.value, id);
+      assert.ok(value, `Diagram shape ${id} is missing`);
+      await select.selectOption(value);
+    }
+    await page.getByRole('button', { name: 'Add connection', exact: true }).click();
+  }
+  const compensationStart = page.locator('[data-bpmn-id="startEvent_1"]');
+  const marker = compensationStart.locator('.event-trigger');
+  const markerPath = 'M -9,0 L 0,-7 V 7 Z M 0,0 L 9,-7 V 7 Z';
+  assert.equal(await marker.getAttribute('d'), markerPath);
+  assert.equal(await marker.getAttribute('class'), 'symbol event-trigger');
+  const bpmnDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Save BPMN' }).click();
+  const xml = await fs.readFile(await (await bpmnDownload).path(), 'utf8');
+  const { BpmnModdle } = await import('bpmn-moddle');
+  const moddle = new BpmnModdle();
+  const parsed = await moddle.fromXML(xml);
+  assert.deepEqual(parsed.warnings, []);
+  const eventSubProcess = parsed.elementsById.subProcess_2;
+  assert.equal(eventSubProcess.$type, 'bpmn:SubProcess');
+  assert.equal(eventSubProcess.triggeredByEvent, true);
+  assert.ok(eventSubProcess.flowElements.some(element => element.id === 'startEvent_1'));
+  const compensationDefinition = parsed.elementsById.startEvent_1;
+  assert.equal(compensationDefinition.$type, 'bpmn:StartEvent');
+  assert.equal(compensationDefinition.eventDefinitions[0].$type, 'bpmn:CompensateEventDefinition');
+  assert.equal(compensationDefinition.eventDefinitions[0].activityRef, undefined);
+  assert.equal(parsed.elementsById.sequenceFlow_1.sourceRef.id, 'startEvent_1');
+  assert.equal(parsed.elementsById.sequenceFlow_1.targetRef.id, 'task_1');
+  assert.equal(parsed.elementsById.sequenceFlow_2.sourceRef.id, 'task_1');
+  assert.equal(parsed.elementsById.sequenceFlow_2.targetRef.id, 'endEvent_1');
+  const returned = await moddle.toXML(parsed.rootElement);
+  await page.locator('#open-file').setInputFiles({
+    name: 'compensation-start-round-trip.bpmn', mimeType: 'application/xml', buffer: Buffer.from(returned.xml)
+  });
+  await page.locator('#document option:checked').filter({ hasText: 'compensation-start-round-trip.bpmn' }).waitFor({ state: 'attached' });
+  const reopenedMarker = page.locator('[data-bpmn-id="startEvent_1"] .event-trigger');
+  assert.equal(await reopenedMarker.getAttribute('d'), markerPath);
+  assert.equal(await reopenedMarker.getAttribute('class'), 'symbol event-trigger');
+  assert.deepEqual(failures, []);
+});
