@@ -165,6 +165,36 @@ const BpmnEditorChoreography = (() => {
     return { activities, gateways };
   }
 
+  function messageParticipants(document, activity) {
+    const participants = new Set();
+    const collect = node => {
+      for (const childNode of node.children) {
+        if (local(childNode, 'messageFlowRef')) {
+          const flow = resolve(document, childNode, childNode.textContent);
+          if (!local(flow, 'messageFlow')) continue;
+          for (const role of ['sourceRef', 'targetRef']) {
+            const participant = member(document, flow, role);
+            if (local(participant, 'participant')) participants.add(id(participant));
+          }
+        } else collect(childNode);
+      }
+    };
+    collect(activity);
+    return participants;
+  }
+
+  function containsCallChoreography(activity) {
+    const pending = [activity], visited = new Set();
+    while (pending.length) {
+      const current = pending.pop();
+      if (visited.has(current)) continue;
+      visited.add(current);
+      if (local(current, 'callChoreography')) return true;
+      pending.push(...current.children);
+    }
+    return false;
+  }
+
   function verifySynchronizingGateways(document, scope, edit) {
     if (!child(scope, MODEL, 'parallelGateway') && !child(scope, MODEL, 'inclusiveGateway')) return;
     const predecessors = new Map(), successors = new Map();
@@ -194,6 +224,46 @@ const BpmnEditorChoreography = (() => {
           throw new Error(inclusive ? 'Each initiator after an inclusive gateway must participate in every preceding choreography activity.' :
             'Each initiator after a parallel gateway must participate in every preceding choreography activity.');
         }
+      }
+    }
+  }
+
+  function verifyInclusiveGatewayDataVisibility(document) {
+    for (const scope of document.index.values()) {
+      if (!local(scope, 'choreography') && !local(scope, 'subChoreography')) continue;
+      const predecessors = new Map(), successors = new Map();
+      for (const [source, target] of sequenceConnections(document, scope)) {
+        if (source?.parentElement !== scope || target?.parentElement !== scope) continue;
+        if (!predecessors.has(target)) predecessors.set(target, []);
+        if (!successors.has(source)) successors.set(source, []);
+        predecessors.get(target).push(source);
+        successors.get(source).push(target);
+      }
+      for (const gateway of children(scope, MODEL, 'inclusiveGateway')) {
+        const defaultFlow = member(document, gateway, 'default');
+        const conditional = children(scope, MODEL, 'sequenceFlow').some(flow =>
+          member(document, flow, 'sourceRef') === gateway && flow !== defaultFlow && children(flow, MODEL, 'conditionExpression').length);
+        if (!conditional) continue;
+        const outgoing = throughGateways([gateway], successors).activities;
+        let unresolvedCall = [...outgoing].some(containsCallChoreography);
+        const visible = new Set(), affected = new Set();
+        const pending = [gateway], visited = new Set();
+        while (pending.length) {
+          const current = pending.pop();
+          if (visited.has(current)) continue;
+          visited.add(current);
+          for (const source of predecessors.get(current) ?? []) {
+            if (isActivity(source)) {
+              if (containsCallChoreography(source)) unresolvedCall = true;
+              for (const participant of messageParticipants(document, source)) visible.add(participant);
+            }
+            pending.push(source);
+          }
+        }
+        for (const activity of outgoing)
+          for (const participant of refs(document, activity, 'participantRef').map(id)) affected.add(participant);
+        if (!unresolvedCall && affected.size && [...affected].some(participant => !visible.has(participant)))
+          throw new Error('Every participant affected by a conditional inclusive gateway must send or receive an upstream choreography message.');
       }
     }
   }
@@ -963,5 +1033,5 @@ const BpmnEditorChoreography = (() => {
 
   return { isTask, isSub, isScope, isActivity, isCall, isGlobal, expanded, membersFor, multiplicity, initialize, verify, verifySub, apply, applySub,
     subFields, fields, callTargetChoices, callFields, verifyCall, applyCall, verifySequence, verifyTimerEdit, linkDefinition, addLink,
-    syncLinks, verifyLinkEdit, verifyBoundaryTimer, contentBounds, draw, decorations };
+    syncLinks, verifyLinkEdit, verifyBoundaryTimer, verifyInclusiveGatewayDataVisibility, contentBounds, draw, decorations };
 })();

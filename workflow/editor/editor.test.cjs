@@ -1201,8 +1201,7 @@ test('exchange choreography inclusive gateways with common initiators and condit
   const third = page.locator('[data-bpmn-id="choreographyTask_3"] .shape');
   await third.click();
   await page.locator('[name="choreography-top"]').selectOption('participant_2');
-  await page.locator('[name="choreography-bottom"]').selectOption('@new');
-  await page.locator('[name="choreography-bottom-name"]').fill('Broker');
+  await page.locator('[name="choreography-bottom"]').selectOption('participant_1');
   await apply();
   await page.getByText('Connect elements', { exact: true }).click();
   const flow = (source, target) => connect(page, 'sequenceFlow', source, target);
@@ -1218,10 +1217,15 @@ test('exchange choreography inclusive gateways with common initiators and condit
   await page.getByRole('status').filter({ hasText: 'inclusive split must have the same initiating participant' }).waitFor();
   await third.click();
   await page.locator('[name="choreography-top"]').selectOption('participant_1');
+  await page.locator('[name="choreography-bottom"]').selectOption('participant_2');
   await apply();
   await flow('exclusiveGateway_1', 'choreographyTask_3');
   await flow('choreographyTask_2', 'inclusiveGateway_2');
   await flow('choreographyTask_3', 'inclusiveGateway_2');
+  await page.locator('[data-bpmn-id="choreographyTask_4"] .shape').click();
+  await page.locator('[name="choreography-bottom"]').selectOption('@new');
+  await page.locator('[name="choreography-bottom-name"]').fill('Broker');
+  await apply();
   await flow('inclusiveGateway_2', 'choreographyTask_4');
   assert.equal(await page.locator('[data-bpmn-id="sequenceFlow_7"]').count(), 1);
   await page.locator('[data-bpmn-id="choreographyTask_4"] .shape').click();
@@ -1255,6 +1259,46 @@ test('exchange choreography inclusive gateways with common initiators and condit
   await page.locator('[name="choreography-initiator"]').selectOption('bottom');
   await apply();
   await page.getByRole('status').filter({ hasText: 'inclusive split must have the same initiating participant' }).waitFor();
+});
+
+test('check conditional inclusive gateway participants against upstream message visibility', async t => {
+  const page = await openEditor(t);
+  const fixture = path.join(__dirname, 'fixtures', 'choreography-inclusive-visibility.bpmn');
+  const visible = await fs.readFile(fixture, 'utf8');
+  const hidden = visible.replace('<bpmn:messageFlowRef>PlanBrokerMessage</bpmn:messageFlowRef>', '');
+  assert.notEqual(hidden, visible);
+
+  await page.locator('#open-file').setInputFiles({ name: 'inclusive-visible.bpmn', mimeType: 'application/xml', buffer: Buffer.from(visible) });
+  const review = page.locator('[data-bpmn-id="Review"]');
+  await review.locator('.shape').click();
+  await page.locator('[name="choreography-request"]').fill('Visible booking facts');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('status').filter({ hasText: 'Edited inclusive-visible.bpmn.' }).waitFor();
+  const exported = await download(page);
+  assert.match(exported, /Visible booking facts/);
+  const { BpmnModdle } = require('bpmn-moddle');
+  const moddle = new BpmnModdle();
+  const independent = await moddle.fromXML(exported);
+  assert.deepEqual(independent.warnings, []);
+  const { xml: roundTrip } = await moddle.toXML(independent.rootElement, { format: true });
+  assert.match(roundTrip, /conditionExpression/);
+  assert.match(roundTrip, /PlanBrokerMessage/);
+
+  await page.locator('#open-file').setInputFiles({ name: 'inclusive-hidden.bpmn', mimeType: 'application/xml', buffer: Buffer.from(hidden) });
+  await review.locator('.shape').click();
+  await page.locator('[name="choreography-request"]').fill('Must not be applied');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('status').filter({ hasText: 'Edited inclusive-hidden.bpmn.' }).waitFor();
+  const downloaded = page.waitForEvent('download', { timeout: 1000 }).then(() => true, () => false);
+  await page.getByRole('button', { name: 'Save BPMN' }).click();
+  assert.equal(await downloaded, false, 'An invisible conditional inclusive gateway must not be exported');
+  await page.getByRole('status').filter({ hasText: 'Every participant affected by a conditional inclusive gateway must send or receive an upstream choreography message' }).waitFor();
+  await page.locator('[data-bpmn-id="Choose"] .shape').click();
+  await review.locator('.shape').click();
+  assert.equal(await page.locator('[name="choreography-request"]').inputValue(), 'Must not be applied',
+    'Incremental editing stays available; export remains blocked until visibility is repaired');
+  assert.equal(await page.locator('[data-bpmn-id="UseReserved"]').count(), 1);
+  assert.equal(await page.locator('[data-bpmn-id="Standard"]').count(), 1);
 });
 
 test('exchange a complex choreography gateway and its threshold and default flow', async t => {

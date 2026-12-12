@@ -352,6 +352,31 @@ int main(int argc,char** argv) {
   check(has_issue(inclusive_gateway.inspect().diagnostics,"Join","invalid-choreography-inclusive-gateway-participation"),
         "After an inclusive merge the initiator must have participated in every preceding branch activity");
 
+  const std::string visibility_file="choreography-inclusive-visibility.bpmn";
+  auto visible_gateway=BpmnBundle::read(choreography_path.parent_path()/visibility_file,"choreography-inclusive-visibility");
+  check(visible_gateway.inspect().diagnostics.empty(),
+        "A conditional inclusive gateway accepts participants who received prior messages in its expanded sub-choreography");
+  auto hidden_data_xml=visible_gateway.xml_documents().at(visibility_file);
+  const std::string broker_message_ref="<bpmn:messageFlowRef>PlanBrokerMessage</bpmn:messageFlowRef>";
+  const auto broker_reference=hidden_data_xml.find(broker_message_ref);
+  check(broker_reference!=std::string::npos,"Expected the sub-choreography message sent to the broker");
+  hidden_data_xml.erase(broker_reference,broker_message_ref.size());
+  const auto hidden_data_path=scratch.directory/"choreography-inclusive-hidden-data.bpmn";
+  std::ofstream(hidden_data_path,std::ios::binary)<<hidden_data_xml;
+  auto hidden_gateway=BpmnBundle::read(hidden_data_path,"choreography-inclusive-hidden-data");
+  check(has_issue(hidden_gateway.inspect().diagnostics,"Choose","invalid-choreography-inclusive-gateway-data-visibility"),
+        "A conditional inclusive branch must not depend on participants who were not endpoints of any upstream message");
+  auto descriptive_xml=hidden_gateway.xml_documents().at(hidden_data_path.filename().string());
+  const std::string condition="<bpmn:conditionExpression xsi:type=\"bpmn:tFormalExpression\">$capacity &gt; 0</bpmn:conditionExpression>";
+  const auto condition_start=descriptive_xml.find(condition);
+  check(condition_start!=std::string::npos,"Expected the inclusive gateway condition in the hidden-data model");
+  descriptive_xml.erase(condition_start,condition.size());
+  const auto descriptive_path=scratch.directory/"choreography-inclusive-no-condition.bpmn";
+  std::ofstream(descriptive_path,std::ios::binary)<<descriptive_xml;
+  auto descriptive_gateway=BpmnBundle::read(descriptive_path,"choreography-inclusive-no-condition");
+  check(descriptive_gateway.inspect().diagnostics.empty(),
+        "A gateway without condition expressions does not require condition-data visibility evidence");
+
   const std::string complex_gateway_file="choreography-complex-gateway.bpmn";
   auto complex_gateway=BpmnBundle::read(choreography_path.parent_path()/complex_gateway_file,"choreography-complex-gateway");
   const auto complex_model=complex_gateway.inspect();
