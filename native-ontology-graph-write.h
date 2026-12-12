@@ -482,6 +482,10 @@ static void check_imported_shapes(Host& host,const J& publication,const J& class
  const auto relationships=native_ontology_reasoning::relationship_terms(publication);
  std::size_t work=0;
  for(const auto& shape:publication.at("shapes")){
+  if(shape.contains("nodeKind")){
+   native_ontology_interchange::require_node_kind_alignment(shape,shape.contains("property"));
+   if(native_ontology_interchange::node_kind_only_shape(shape))continue;
+  }
   if(shape.contains("closedProperties")){
    const auto type=shape.at("class").get<std::string>();
    const auto& properties=shape.at("closedProperties");

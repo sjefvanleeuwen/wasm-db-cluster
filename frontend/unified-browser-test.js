@@ -1819,10 +1819,13 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     [iri('closed-shape'),'<'+sh+'closed>','"true"^^<'+xs+'boolean>',closedShapes],
     [iri('closed-shape'),'<'+sh+'property>','_:closed-approved-shape',closedShapes],
     ['_:closed-approved-shape','<'+sh+'path>',iri('closed-approved'),closedShapes],
+    ['_:closed-approved-shape','<'+sh+'nodeKind>','<'+sh+'Literal>',closedShapes],
     [iri('closed-shape'),'<'+sh+'property>','_:closed-active-shape',closedShapes],
     ['_:closed-active-shape','<'+sh+'path>',iri('closed-active'),closedShapes],
+    ['_:closed-active-shape','<'+sh+'nodeKind>','<'+sh+'Literal>',closedShapes],
     [iri('closed-shape'),'<'+sh+'property>','_:closed-approved-link-shape',closedShapes],
     ['_:closed-approved-link-shape','<'+sh+'path>',iri('closed-approved-link'),closedShapes],
+    ['_:closed-approved-link-shape','<'+sh+'nodeKind>','<'+sh+'IRI>',closedShapes],
     ['_:closed-active-shape','<'+rdfs+'label>','"Active flag"^^<'+xs+'string>',closedShapes]
    ].map(line=>line.join(' ')+' .').join('\n');
    const closedScope={tenant:'A',catalog:'browser-shacl-closed',version:'v1'};
@@ -1832,6 +1835,62 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    const [closedShape]=closedPreview.shapes.filter(shape=>shape.closedProperties);
    if(closedShape.closedProperties.join(',')!=='closed-active,closed-approved,closed-approved-link')
     throw Error('Chromium SHACL closed profile did not pin the adopted allow-list: '+JSON.stringify(closedPreview));
+   const closedNodeKinds=Object.fromEntries(closedPreview.shapes.filter(shape=>!shape.closedOnly)
+    .map(shape=>[shape.property||shape.predicate,shape.nodeKind]));
+   if(closedNodeKinds['closed-approved']!==sh+'Literal'||closedNodeKinds['closed-active']!==sh+'Literal'||
+      closedNodeKinds['closed-approved-link']!==sh+'IRI')
+    throw Error('Chromium SHACL sh:nodeKind did not preserve the storage-aligned literal/IRI profile: '+
+     JSON.stringify(closedNodeKinds));
+   const closedWrongLiteralKind=stageTypedShape('browser-closed-wrong-literal-kind','browser-shacl-closed-wrong-literal-kind',
+    closedRdf.replace(['_:closed-approved-shape','<'+sh+'nodeKind>','<'+sh+'Literal>',closedShapes].join(' ')+' .',
+     ['_:closed-approved-shape','<'+sh+'nodeKind>','<'+sh+'IRI>',closedShapes].join(' ')+' .'));
+   if(closedWrongLiteralKind.supported||!closedWrongLiteralKind.diagnostic.includes('sh:Literal for datatype properties'))
+    throw Error('Chromium SHACL sh:nodeKind must reject IRI on a datatype property: '+JSON.stringify(closedWrongLiteralKind));
+   const closedWrongIriKind=stageTypedShape('browser-closed-wrong-iri-kind','browser-shacl-closed-wrong-iri-kind',
+    closedRdf.replace(['_:closed-approved-link-shape','<'+sh+'nodeKind>','<'+sh+'IRI>',closedShapes].join(' ')+' .',
+     ['_:closed-approved-link-shape','<'+sh+'nodeKind>','<'+sh+'Literal>',closedShapes].join(' ')+' .'));
+   if(closedWrongIriKind.supported||!closedWrongIriKind.diagnostic.includes('sh:IRI for relationship properties'))
+    throw Error('Chromium SHACL sh:nodeKind must reject Literal on a relationship property: '+JSON.stringify(closedWrongIriKind));
+   const closedUnsupportedNodeKind=stageTypedShape('browser-closed-unsupported-node-kind','browser-shacl-closed-unsupported-node-kind',
+    closedRdf.replace(['_:closed-approved-shape','<'+sh+'nodeKind>','<'+sh+'Literal>',closedShapes].join(' ')+' .',
+     ['_:closed-approved-shape','<'+sh+'nodeKind>','<'+sh+'BlankNodeOrIRI>',closedShapes].join(' ')+' .'));
+   if(closedUnsupportedNodeKind.supported||!closedUnsupportedNodeKind.diagnostic.includes('sh:IRI for relationship properties'))
+    throw Error('Chromium SHACL sh:nodeKind must reject mixed RDF node kinds: '+JSON.stringify(closedUnsupportedNodeKind));
+   const closedBooleanBound=stageTypedShape('browser-closed-node-kind-boolean-bound','browser-shacl-closed-node-kind-boolean-bound',
+    closedRdf+'\n'+['_:closed-active-shape','<'+sh+'minInclusive>','"0.0"^^<'+xs+'decimal>',closedShapes].join(' ')+' .');
+   if(closedBooleanBound.supported||!closedBooleanBound.diagnostic.includes('inclusive numeric bounds support only adopted'))
+    throw Error('Chromium SHACL nodeKind Literal must not discard numeric bounds on a boolean property: '+
+     JSON.stringify(closedBooleanBound));
+   const closedNodeShapeKind=stageTypedShape('browser-closed-node-shape-kind','browser-shacl-closed-node-shape-kind',
+    closedRdf+'\n'+[iri('closed-shape'),'<'+sh+'nodeKind>','<'+sh+'IRI>',closedShapes].join(' ')+' .');
+   if(closedNodeShapeKind.supported||!closedNodeShapeKind.diagnostic.includes('only on a PropertyShape'))
+    throw Error('Chromium SHACL sh:nodeKind must reject NodeShape use: '+JSON.stringify(closedNodeShapeKind));
+   const inheritedPrivateShape='\n'+[
+    [iri('closed-inherited-note-shape'),type,'<'+sh+'NodeShape>',closedShapes],
+    [iri('closed-inherited-note-shape'),'<'+sh+'targetClass>',iri('closed-order'),closedShapes],
+    [iri('closed-inherited-note-shape'),'<'+sh+'closed>','"true"^^<'+xs+'boolean>',closedShapes],
+    [iri('closed-inherited-note-shape'),'<'+sh+'property>','_:closed-inherited-note-property',closedShapes],
+    ['_:closed-inherited-note-property','<'+sh+'path>',iri('closed-private'),closedShapes],
+    ['_:closed-inherited-note-property','<'+sh+'nodeKind>','<'+sh+'Literal>',closedShapes]
+   ].map(line=>line.join(' ')+' .').join('\n');
+   const inheritedPrivatePreview=stageTypedShape('browser-closed-inherited-node-kind','browser-shacl-closed-inherited-node-kind',
+    closedRdf+inheritedPrivateShape);
+   if(!inheritedPrivatePreview.supported||!inheritedPrivatePreview.shapes.some(shape=>
+      shape.property==='closed-private'&&shape.nodeKind===sh+'Literal'))
+    throw Error('Chromium SHACL closed nodeKind must accept an inherited datatype property: '+
+     JSON.stringify(inheritedPrivatePreview));
+   const unrelatedPrivateShape=closedRdf+'\n'+[
+    [iri('unrelated-note-shape'),type,'<'+sh+'NodeShape>',closedShapes],
+    [iri('unrelated-note-shape'),'<'+sh+'targetClass>',iri('closed-independent-owner'),closedShapes],
+    [iri('unrelated-note-shape'),'<'+sh+'property>','_:unrelated-note-property',closedShapes],
+    ['_:unrelated-note-property','<'+sh+'path>',iri('closed-private'),closedShapes],
+    ['_:unrelated-note-property','<'+sh+'nodeKind>','<'+sh+'Literal>',closedShapes]
+   ].map(line=>line.join(' ')+' .').join('\n');
+   const unrelatedPrivatePreview=stageTypedShape('browser-unrelated-node-kind','browser-shacl-unrelated-node-kind',
+    unrelatedPrivateShape);
+   if(unrelatedPrivatePreview.supported||!unrelatedPrivatePreview.diagnostic.includes('matching sh:targetClass'))
+    throw Error('Chromium SHACL nodeKind must retain exact class matching outside closed profiles: '+
+     JSON.stringify(unrelatedPrivatePreview));
    const disabledClosedRdf=closedRdf
     .replace([iri('closed-active'),'<'+rdfs+'range>','<'+xs+'boolean>',closedModel].join(' ')+' .',
              [iri('closed-active'),'<'+rdfs+'range>','<'+xs+'string>',closedModel].join(' ')+' .')
@@ -1839,8 +1898,10 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     .replace([iri('closed-shape'),'<'+sh+'property>','_:closed-active-shape',closedShapes].join(' ')+' .','')
     .replace([iri('closed-shape'),'<'+sh+'property>','_:closed-approved-link-shape',closedShapes].join(' ')+' .','')
     .replace(['_:closed-active-shape','<'+sh+'path>',iri('closed-active'),closedShapes].join(' ')+' .','')
+    .replace(['_:closed-active-shape','<'+sh+'nodeKind>','<'+sh+'Literal>',closedShapes].join(' ')+' .','')
     .replace(['_:closed-active-shape','<'+rdfs+'label>','"Active flag"^^<'+xs+'string>',closedShapes].join(' ')+' .','')
-    .replace(['_:closed-approved-link-shape','<'+sh+'path>',iri('closed-approved-link'),closedShapes].join(' ')+' .','')+'\n'+
+    .replace(['_:closed-approved-link-shape','<'+sh+'path>',iri('closed-approved-link'),closedShapes].join(' ')+' .','')
+    .replace(['_:closed-approved-link-shape','<'+sh+'nodeKind>','<'+sh+'IRI>',closedShapes].join(' ')+' .','')+'\n'+
     ['_:closed-approved-shape','<'+sh+'datatype>','<'+xs+'string>',closedShapes].join(' ')+' .\n'+
     [iri('closed-shape'),'<'+sh+'ignoredProperties>','_:closed-ignored-properties',closedShapes].join(' ')+' .';
    const disabledClosedPreview=stageTypedShape('browser-closed-disabled','browser-shacl-closed-disabled',disabledClosedRdf);
@@ -1984,6 +2045,15 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     throw Error('Chromium SHACL closed relationship allow-list or temporal boundary failed');
    const closedGraph={...closedScope,schemaRevision:closedAdoption.schemaRevision,
     dataRevision:closedPrivateEdge.revision,from:10,to:20,source:'urn:closed:browser'};
+   const closedWrongKindWrite=write('ontologyGraphWrite',{...closedGraph,from:20,to:25,edits:[
+    ['connect','closed-approved-link','closed-wrong-kind-edge','closed-good','not-a-closed-supplier']
+   ]},409);
+   const closedWrongKindRows=client(c,{op:'ontologyAssertions',...closedScope,predicate:'closed-approved-link',
+    entity:'closed-good',direction:'outgoing',at:22,revision:closedWrongKindWrite.revision}).rows;
+   if(closedWrongKindWrite.outcome!=='rejected: temporal referential integrity'||
+      closedWrongKindRows.some(row=>row.values.assertion==='closed-wrong-kind-edge'))
+    throw Error('Chromium SHACL sh:nodeKind relationship writes must retain named endpoint typing: '+
+     JSON.stringify({outcome:closedWrongKindWrite.outcome,rows:closedWrongKindRows}));
    const closedRejected=write('ontologyGraphWrite',{...closedGraph,to:20,edits:[
     ['correct','closed-order','closed-legacy',{'closed-approved':'should rollback'}]
    ]},409);
