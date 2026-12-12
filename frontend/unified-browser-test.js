@@ -1128,6 +1128,42 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    if(!xoneOnlyPreview.supported||xoneOnlyPreview.shapes.length!==1||
       JSON.stringify(xoneOnlyPreview.shapes[0].xoneClasses)!==JSON.stringify(['or-person','or-organization']))
     throw Error('Chromium standalone SHACL sh:xone compilation failed: '+JSON.stringify(xoneOnlyPreview));
+   const xoneOnlyScope={tenant:'A',catalog:'browser-shacl-xone-only',version:'v1'};
+   const xoneOnlyDraft={tenant:'A',draft:'browser-xone-only-profile'};
+   for(const op of ['ontologyValidate','ontologyReview','ontologyPublish'])write(op,xoneOnlyDraft);
+   const xoneOnlySchemaDraft={tenant:'A',draft:'browser-xone-only-schema'};
+   write('ontologySchemaDraft',{...xoneOnlyScope,...xoneOnlySchemaDraft,parts:0});
+   const xoneOnlySchemaPlan=client(c,{op:'ontologySchemaPreview',...xoneOnlySchemaDraft});
+   const xoneOnlySchema=write('ontologySchemaApply',{...xoneOnlySchemaDraft,base:xoneOnlySchemaPlan.base});
+   let xoneOnlyRevision=xoneOnlySchema.revision;
+   const xoneOnlyGraph={...xoneOnlyScope,schemaRevision:xoneOnlySchema.schemaRevision,
+    dataRevision:xoneOnlyRevision,from:0,to:30,source:'urn:xone-only:browser'};
+   for(const [classId,key] of [
+    ['or-order','xone-zero-snapshot-order'],['or-party','xone-zero-snapshot-party'],
+    ['or-order','xone-zero-write-order'],['or-party','xone-zero-write-party']
+   ]){
+    const receipt=write('ontologyGraphWrite',{...xoneOnlyGraph,dataRevision:xoneOnlyRevision,
+     edits:[['create',classId,key,{}]]});
+    xoneOnlyRevision=receipt.revision;
+   }
+   const xoneOnlyBad=write('ontologyAssert',{...xoneOnlyScope,assertion:'xone-zero-legacy',
+    predicate:'or-customer',subject:'xone-zero-snapshot-order',object:'xone-zero-snapshot-party',
+    source:'urn:xone-only:browser',from:0,to:30});
+   xoneOnlyRevision=xoneOnlyBad.revision;
+   const xoneOnlyReport=(revision,at=5)=>client(c,{op:'ontologyValidateSnapshot',...xoneOnlyScope,
+    revision,at,facts:'asserted'});
+   const xoneOnlyZero=xoneOnlyReport(xoneOnlyRevision);
+   const xoneZeroIssue=xoneOnlyZero.results.find(result=>result.focus==='xone-zero-snapshot-order');
+   if(xoneOnlyZero.conforms||!xoneZeroIssue||xoneZeroIssue.component!==sh+'XoneConstraintComponent'||
+      xoneZeroIssue.value!=='xone-zero-snapshot-party'||xoneZeroIssue.matchedAlternatives!==0)
+    throw Error('Chromium standalone SHACL sh:xone snapshot must reject a zero-match value: '+JSON.stringify(xoneOnlyZero));
+   const xoneOnlyRejected=write('ontologyGraphWrite',{...xoneOnlyGraph,dataRevision:xoneOnlyRevision,from:10,to:20,
+    edits:[['connect','or-customer','xone-zero-write-edge','xone-zero-write-order','xone-zero-write-party']]},409);
+   const xoneAfterReject=xoneOnlyReport(xoneOnlyRejected.revision,15);
+   if(xoneOnlyRejected.outcome!=='rejected: ontology graph constraint'||
+      xoneAfterReject.results.some(result=>result.focus==='xone-zero-write-order'))
+    throw Error('Chromium standalone SHACL sh:xone atomic zero-match rollback failed: '+JSON.stringify(xoneOnlyRejected));
+   console.log('PASS: Chromium standalone SHACL sh:xone zero-match snapshot and atomic rollback');
    const orScope={tenant:'A',catalog:'browser-shacl-or',version:'v1'};
    const orDraft={tenant:'A',draft:'browser-or-profile'};
    for(const op of ['ontologyValidate','ontologyReview','ontologyPublish'])write(op,orDraft);
