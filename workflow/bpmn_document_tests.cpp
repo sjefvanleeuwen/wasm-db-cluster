@@ -499,8 +499,12 @@ int main(int argc,char** argv) {
   const auto call_visibility_dir=choreography_path.parent_path()/"choreography-inclusive-call-visibility";
   const auto call_visibility_path=call_visibility_dir/"booking.bpmn";
   auto call_visible=BpmnBundle::read(call_visibility_path,"choreography-inclusive-call-visibility");
-  check(call_visible.inspect().diagnostics.empty(),
-        "A mapped imported call exposes its message endpoints to a conditional inclusive split");
+  const auto call_visibility_diagnostics=call_visible.inspect().diagnostics;
+  std::string call_visibility_report;
+  for (const auto& issue:call_visibility_diagnostics)
+   call_visibility_report+=issue.element.id+":"+issue.code+":"+issue.reason+"; ";
+  const auto call_visibility_message="A mapped imported call exposes its message endpoints to a conditional inclusive split; diagnostics: "+call_visibility_report;
+  check(call_visibility_diagnostics.empty(),call_visibility_message.c_str());
   const auto call_visibility_source=call_visible.source_documents().at("booking.bpmn");
   const std::string carrier_call_mapping="<bpmn:participantAssociation id=\"VisibilityMapCarrier\">\n        <bpmn:innerParticipantRef>library:InnerCarrier</bpmn:innerParticipantRef>\n        <bpmn:outerParticipantRef>Broker</bpmn:outerParticipantRef>\n      </bpmn:participantAssociation>";
   const auto carrier_call_mapping_at=call_visibility_source.find(carrier_call_mapping);
