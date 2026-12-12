@@ -498,12 +498,34 @@ const BpmnEditorChoreography = (() => {
     if (edit.boundaryHost) hosts.add(edit.boundaryHost);
     if (!hosts.size) return;
     const participants = activity => activity === edit.activity ? edit.participants : refs(document, activity, 'participantRef').map(id);
-    for (const connection of sequenceConnections(document, scope, edit.connection)) {
+    const connections = sequenceConnections(document, scope, edit.connection);
+    const incoming = new Map();
+    for (const connection of connections) {
       const [source, target] = connection;
-      if (!isActivity(source) || !isActivity(target) || !hosts.has(target)) continue;
-      if (connection !== edit.connection && source !== edit.activity && target !== edit.activity && target !== edit.boundaryHost) continue;
-      if (participants(target).some(party => !participants(source).includes(party)))
-        throw new Error('All participants of an activity with a boundary timer must participate in the preceding choreography activity.');
+      if (!incoming.has(target)) incoming.set(target, []);
+      incoming.get(target).push(connection);
+    }
+    const sameConnection = (left, right) => left && right && left[0] === right[0] && left[1] === right[1];
+    for (const host of hosts) {
+      const pending = [host], visited = new Set(), predecessors = new Set();
+      let touchedPath = false;
+      while (pending.length) {
+        const current = pending.pop();
+        if (visited.has(current)) continue;
+        visited.add(current);
+        for (const connection of incoming.get(current) ?? []) {
+          const [source] = connection;
+          if (sameConnection(connection, edit.connection)) touchedPath = true;
+          if (isActivity(source)) predecessors.add(source);
+          else if (isGateway(source)) pending.push(source);
+        }
+      }
+      if (!edit.connection) touchedPath = edit.boundaryHost === host || edit.activity === host || predecessors.has(edit.activity);
+      if (!touchedPath) continue;
+      for (const source of predecessors) {
+        if (participants(host).some(party => !participants(source).includes(party)))
+          throw new Error('All participants of an activity with a boundary timer must participate in the preceding choreography activity.');
+      }
     }
   }
 

@@ -407,6 +407,25 @@ int main(int argc,char** argv) {
   boundaries.set_reference(boundary_file,"ContinueToLoad","sourceRef","BookShipment");
   boundaries.set_reference(boundary_file,"LoadingRequest","targetRef","Broker");
   auto new_recipient=boundaries.xml_documents().at(boundary_file);
+  const std::string direct_loading_flow="sourceRef=\"BookShipment\" targetRef=\"LoadShipment\"";
+  const auto direct_flow=new_recipient.find(direct_loading_flow);
+  check(direct_flow!=std::string::npos,"Expected the direct loading flow in the boundary fixture");
+  new_recipient.replace(direct_flow,direct_loading_flow.size(),
+                        "sourceRef=\"BookShipment\" targetRef=\"RouteLoading\"");
+  const auto boundary_event_position=new_recipient.find("<bpmn:boundaryEvent");
+  check(boundary_event_position!=std::string::npos,"Expected boundary events in the fixture");
+  new_recipient.insert(boundary_event_position,
+      "<bpmn:exclusiveGateway id=\"RouteLoading\"/><bpmn:endEvent id=\"LoadingBypass\"/>");
+  const auto choreography_end=new_recipient.find("</bpmn:choreography>");
+  check(choreography_end!=std::string::npos,"Expected the choreography scope end");
+  new_recipient.insert(choreography_end,
+      "<bpmn:sequenceFlow id=\"RouteToLoad\" sourceRef=\"RouteLoading\" targetRef=\"LoadShipment\"/>"
+      "<bpmn:sequenceFlow id=\"RouteToBypass\" sourceRef=\"RouteLoading\" targetRef=\"LoadingBypass\"/>");
+  const auto gateway_fixture=scratch.directory/"choreography-boundary-gateway-path.bpmn";
+  std::ofstream(gateway_fixture,std::ios::binary)<<new_recipient;
+  const auto gateway_boundary=BpmnBundle::read(gateway_fixture,"choreography-boundary-gateway-path");
+  check(!has_issue(gateway_boundary.inspect().diagnostics,"WaitForLoading","invalid-choreography-boundary-timer"),
+        "A gateway-only path must preserve the preceding choreography activity for timer visibility");
   const auto loading_task=new_recipient.find("id=\"LoadShipment\"");
   const std::string carrier="<bpmn:participantRef>Carrier</bpmn:participantRef>";
   const auto loading_recipient=new_recipient.find(carrier,loading_task);

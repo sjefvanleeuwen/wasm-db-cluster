@@ -9,7 +9,7 @@ import sys
 
 ALL = {"native": True, "browser": True, "wasi": True, "ode": True,
        "migration_preview": True, "workflow_migration_map": False,
-       "workflow_token_binding": True}
+       "workflow_token_binding": True, "workflow_document_focus": False}
 FEEL_DECIMAL_ACCEPTANCE = "workflow-feel-decimal-acceptance"
 FEEL_DECIMAL_ACCEPTANCE_FILES = {
     "ROADMAP.md",
@@ -285,6 +285,21 @@ CHOREOGRAPHY_EVENT_TARGET_ACCEPTANCE = {
     "native": True, "browser": True, "wasi": False, "ode": False,
     "migration_preview": False, "workflow_execution_focus": True,
 }
+CHOREOGRAPHY_BOUNDARY_TIMER_ACCEPTANCE_FILES = {
+    "workflow/bpmn_document.cpp",
+    "workflow/bpmn_document_tests.cpp",
+    "workflow/editor/MODELING-COVERAGE.md",
+    "workflow/editor/choreography.js",
+    "workflow/editor/editor.test.cjs",
+}
+CHOREOGRAPHY_BOUNDARY_TIMER_ACCEPTANCE_SETUP = CHOREOGRAPHY_BOUNDARY_TIMER_ACCEPTANCE_FILES | {
+    ".github/scripts/workflow_engine_ci_paths.py",
+    ".github/workflows/workflow-engine.yml",
+}
+CHOREOGRAPHY_BOUNDARY_TIMER_ACCEPTANCE = {
+    "native": True, "browser": True, "wasi": False, "ode": False,
+    "migration_preview": False, "workflow_document_focus": True,
+}
 def is_editor_file(path: str) -> bool:
     return path.startswith("workflow/editor/") or path in {
         "workflow/browser_smoke.cjs",
@@ -322,6 +337,8 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
     normalized = {path.replace("\\", "/") for path in paths}
     if len(normalized) != len(paths):
         return ALL.copy()
+    if event == "pull_request" and normalized == CHOREOGRAPHY_BOUNDARY_TIMER_ACCEPTANCE_SETUP:
+        return CHOREOGRAPHY_BOUNDARY_TIMER_ACCEPTANCE.copy()
     if event == "pull_request" and normalized == CHOREOGRAPHY_EVENT_TARGET_ACCEPTANCE_SETUP:
         return CHOREOGRAPHY_EVENT_TARGET_ACCEPTANCE.copy()
     if event == "pull_request" and normalized == WORKFLOW_EXECUTION_FOCUS_SETUP:
@@ -761,6 +778,12 @@ def self_test() -> None:
         (sorted(RULE_VERSION_SETUP - {"ontology_reasoning_tests.py"}), "pull_request", ALL),
         (sorted(RULE_VERSION_SETUP | {"unknown-rule-file"}), "pull_request", ALL),
     ])
+    cases.extend([
+        (sorted(CHOREOGRAPHY_BOUNDARY_TIMER_ACCEPTANCE_SETUP), "pull_request", CHOREOGRAPHY_BOUNDARY_TIMER_ACCEPTANCE),
+        (sorted(CHOREOGRAPHY_BOUNDARY_TIMER_ACCEPTANCE_SETUP), "push", ALL),
+        (sorted(CHOREOGRAPHY_BOUNDARY_TIMER_ACCEPTANCE_SETUP - {"workflow/editor/editor.test.cjs"}), "pull_request", ALL),
+        (sorted(CHOREOGRAPHY_BOUNDARY_TIMER_ACCEPTANCE_SETUP | {"workflow/editor/unrelated.mjs"}), "pull_request", ALL),
+    ])
     for paths, event, expected in cases:
         actual = route(paths, event)
         if actual != expected:
@@ -791,6 +814,7 @@ def main() -> int:
     selected.setdefault("workflow_token_binding", False)
     selected.setdefault("syntriq_publish_acceptance", False)
     selected.setdefault("workflow_execution_focus", False)
+    selected.setdefault("workflow_document_focus", False)
     selected.setdefault("workflow_candidate_dmn", False)
     print(f"Changed paths: {paths}", file=sys.stderr)
     print(f"Selected jobs: {selected}", file=sys.stderr)
