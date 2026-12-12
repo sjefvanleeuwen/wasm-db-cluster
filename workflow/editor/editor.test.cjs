@@ -1313,7 +1313,9 @@ test('check conditional inclusive gateway participants against upstream message 
   const loopbackDownload = page.waitForEvent('download', { timeout: 1000 }).then(() => true, () => false);
   await page.getByRole('button', { name: 'Save BPMN' }).click();
   assert.equal(await loopbackDownload, false, 'A branch message reached by looping back cannot make gateway data visible on its first evaluation');
-  await page.getByRole('status').filter({ hasText: 'Every participant affected by a conditional inclusive gateway must send or receive an upstream choreography message' }).waitFor();
+  const loopbackStatus = await page.getByRole('status').allTextContents();
+  assert.ok(loopbackStatus.some(status => status.includes('Every participant affected by a conditional inclusive gateway must send or receive an upstream choreography message')),
+    `Unexpected loopback export status: ${loopbackStatus.join(' | ')}`);
 });
 
 test('inherit parent choreography message visibility into nested inclusive gateways', async t => {
