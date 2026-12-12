@@ -67,20 +67,23 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
             return result
         return until(once)
 
-    def verify_decision_mcp(mode, case_revision, recording_revision, actor=alice):
+    def verify_decision_mcp(mode, case_revision, recording_revision, actor=alice, rationale=None):
         if decision_mcp is None:
             return
         ca, gateway_base = decision_mcp
         node = until(leader)
         fixture = Path(__file__).parent.parent / 'interfaces/mcp/workflow-decision-explain-raft-test.mjs'
-        subprocess.run(['node', fixture, mode], check=True, timeout=30, env={
+        env = {
             **os.environ,
             'RAFTDB_HTTPS_ORIGIN': f'https://127.0.0.1:{gateway_base + node}',
             'RAFTDB_HTTPS_CA': str(ca),
             'RAFTDB_ACCESS_TOKEN': actor,
             'RAFTDB_TEST_CASE_REVISION': str(case_revision),
             'RAFTDB_TEST_RECORDING_REVISION': str(recording_revision),
-        })
+        }
+        if rationale is not None:
+            env['RAFTDB_TEST_RATIONALE'] = rationale
+        subprocess.run(['node', fixture, mode], check=True, timeout=30, env=env)
 
     def verify_preview_mcp(case_revision, recording_revision, selected_revision, actor=alice, mode='full'):
         if decision_mcp is None:
@@ -632,8 +635,19 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         }]})
     request({'op': 'workflowSignal', **decision_scope, 'at': 201, 'event': 'enter',
              'expected': 1, 'ik': 'decision-enter'})
+    rationale = 'Reviewed supplier evidence – invoice accepted.'
     decision_command = {'op': 'workflowDecision', **decision_scope, 'at': 202, 'expected': 2,
-                        'values': {'risk': {'entity': 'order-1'}}, 'ik': 'decision-high'}
+                        'values': {'risk': {'entity': 'order-1'}}, 'ik': 'decision-high',
+                        'rationale': rationale}
+    for label, invalid in [('empty', ''), ('blank', ' \t'), ('unicode-blank', '\u00a0'),
+                           ('control', 'line\nbreak'), ('c1-control', 'before\u0085after'),
+                           ('bytes', 'é' * 65), ('null', None), ('object', {'actor': 'root'})]:
+        malformed_rationale = request({**decision_command, 'ik': f'decision-rationale-{label}',
+                                       'rationale': invalid}, status=400)
+        assert 'outcome' not in malformed_rationale
+    before_invalid_decisions = request({'op': 'workflowState', 'tenant': 'A',
+                                        'instance': decision_scope['instance']})['state']
+    assert before_invalid_decisions['state'] == 'Eligibility' and before_invalid_decisions['instanceRevision'] == 2
     denied = request(decision_command, colleague, 403)
     assert denied.get('outcome') == 'rejected: authorization denied' and 'decision' not in denied
     no_match = request({**decision_command, 'values': {'risk': {'entity': 'order-2'}}, 'ik': 'decision-no-match'}, status=409)
@@ -660,6 +674,7 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert decided['decision']['activityId'] == 'Eligibility'
     assert decided['decision']['tableSource'] == 'workflow-definition'
     assert decided['decision']['inputSource'] == 'ontology-property'
+    assert decided['decision']['rationale'] == rationale
     assert decided['decision']['inputs'] == {'risk': 'high'}
     assert decided['decision']['evaluator'] == 'raftdb-ontology-property-v1'
     source_evidence = decided['decision']['inputEvidence']['risk']
@@ -674,6 +689,8 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert source_evidence['ontology']['schemaRevision'] == schema_applied['schemaRevision']
     assert decided['decision']['definition']['publicationRevision'] == decision_deploy['publicationRevision']
     assert request(decision_command) == decided
+    changed_rationale = request({**decision_command, 'rationale': 'Changed after commit'}, status=409)
+    assert changed_rationale['outcome'] == 'rejected: idempotency key conflict'
     decision_state = request({'op': 'workflowState', 'tenant': 'A', 'instance': decision_scope['instance']})['state']
     assert decision_state['state'] == 'ManualReview' and decision_state['decision'] == decided['decision']
     explain_args = {'op': 'workflowDecisionExplain', 'tenant': 'A', 'instance': decision_scope['instance'],
@@ -689,6 +706,7 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert explanation['recorded']['outputs'] == {'decisionResult': 'manual'}
     assert explanation['recorded']['event'] == 'manual'
     assert explanation['recorded']['actor'] == 'alice'
+    assert explanation['recorded']['rationale'] == rationale
     assert explanation['evidence']['matchedRule']['result'] == 'manual'
     assert explanation['reproduction'] == 'matched'
 
@@ -706,8 +724,10 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert request({'op': 'workflowState', 'tenant': 'A', 'instance': loop_scope['instance']})['state']['state'] == 'Review'
     request({'op': 'workflowSignal', **loop_scope, 'at': 206, 'event': 'continue',
              'expected': 3, 'ik': 'decision-loop-continue'})
+    loop_rationale = 'Second review confirmed the same source revision.'
     loop_second_command = {'op': 'workflowDecision', **loop_scope, 'at': 207, 'expected': 4,
-                           'values': {'risk': {'entity': 'order-3'}}, 'ik': 'decision-loop-second'}
+                           'values': {'risk': {'entity': 'order-3'}}, 'ik': 'decision-loop-second',
+                           'rationale': loop_rationale}
     loop_second = request(loop_second_command)
     assert loop_second['outcome'] == 'applied' and loop_second['decision']['activityId'] == 'Eligibility'
     assert loop_second['decision']['activityOccurrenceId'] == 'A/risk-order-loop:5', loop_second
@@ -788,6 +808,7 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         'instance': loop_scope['instance'], 'caseRevision': recovered_state['instanceRevision'],
         'revision': loop_second['revision']})
     assert recovered_explanation['recorded']['activityOccurrenceId'] == 'A/risk-order-loop:5'
+    assert recovered_explanation['recorded']['rationale'] == loop_rationale
 
     start(decision_leader)
 
@@ -1003,7 +1024,7 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     if decision_mcp is not None:
         case_revision = decision_state['instanceRevision']
         recording_revision = decided['revision']
-        verify_decision_mcp('visible', case_revision, recording_revision)
+        verify_decision_mcp('visible', case_revision, recording_revision, rationale=rationale)
         verify_decision_mcp('missing', case_revision, recording_revision)
         verify_decision_mcp('tenant-denied', case_revision, recording_revision, outside)
         submit('secIdentity', actor='root', subject='alice', value={'tenant': 'A', 'roles': ['writer']})

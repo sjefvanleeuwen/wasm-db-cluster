@@ -44,6 +44,9 @@ try {
     assert.deepEqual(explanation.decision.recorded.inputs, { risk: 'high' });
     assert.equal(explanation.decision.recorded.inputEvidence.risk.entityKey, 'order-1');
     assert.equal(explanation.decision.recorded.actor, 'alice');
+    if (process.env.RAFTDB_TEST_RATIONALE !== undefined) {
+      assert.equal(explanation.decision.recorded.rationale, process.env.RAFTDB_TEST_RATIONALE);
+    }
     assert.equal(explanation.decision.evidence.matchedRule.result, 'manual');
     console.log('PASS: property-backed decision explanation replays pinned source evidence');
   } else {
