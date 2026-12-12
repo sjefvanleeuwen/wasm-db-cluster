@@ -60,7 +60,7 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
         return ALL.copy()
 
     impact_bundle = WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE
-    if set(paths) == impact_bundle and len(paths) == len(impact_bundle):
+    if event == "pull_request" and set(paths) == impact_bundle and len(paths) == len(impact_bundle):
         return {"native": True, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": False, "workflow_impact": True}
 
@@ -130,6 +130,11 @@ def self_test() -> None:
             "pull_request",
             {"native": True, "browser": False, "wasi": False, "ode": False,
              "migration_preview": False, "workflow_impact": True},
+        ),
+        (
+            sorted(WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE),
+            "push",
+            ALL,
         ),
         (
             sorted((WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE) | {"workflow/unrelated.cpp"}),
