@@ -1924,7 +1924,7 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    if(closedAllowedImport.outcome!=='applied')
     throw Error('Chromium closed-profile trusted import rejected an adopted relationship');
    const closedDeniedDocument=closedAssertionExport.replace('"closed-approved-edge"','"closed-private-edge-import')
-    .split(iri('closed-approved-link')).join(iri('closed-private-link'));
+    .split('"closed-approved-link"').join('"closed-private-link"');
    const closedDeniedImport=importClosedAssertions(closedDeniedDocument,
     'browser-closed-import-denied',closedAllowedImport.revision,409);
    const closedDeniedEdges=client(c,{op:'ontologyAssertions',...closedScope,predicate:'closed-private-link',
@@ -1938,7 +1938,7 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
      baseline:closedReport(closedAllowedImport.revision,15).results,deniedEdges:closedDeniedEdges
     }));
    const closedInvalidFocusDocument=closedAssertionExport.replace('"closed-approved-edge"','"closed-approved-legacy-edge"')
-    .split(iri('closed-good')).join(iri('closed-legacy'));
+    .split('"closed-good"').join('"closed-legacy"');
    const closedAllowedOnInvalidFocus=importClosedAssertions(closedInvalidFocusDocument,
     'browser-closed-import-on-invalid-focus',closedAllowedImport.revision,409);
    if(closedAllowedOnInvalidFocus.outcome!=='rejected: ontology graph constraint'||
