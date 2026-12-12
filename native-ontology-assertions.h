@@ -121,6 +121,37 @@ static Spans intersect(const Spans& a,const Spans& b){
  }
  return out;
 }
+static std::set<std::pair<std::string,std::string>> endpoint_class_memberships(const J& definition){
+ using native_query::Rows;
+ Rows instances,parents;
+ for(const auto& type:definition.at("classes"))
+  instances.push_back({{{"entity",type.at("id")},{"type",type.at("id")}},double(-TIME),INF});
+ for(const auto& rule:definition.at("rules"))
+  if(rule.at("kind")=="subclass")
+   parents.push_back({{{"child",rule.at("child")},{"parent",rule.at("parent")}},double(-TIME),INF});
+ std::set<std::pair<std::string,std::string>> result;
+ for(const auto& row:native_query::ontology_closure(instances,parents,false))
+  result.emplace(row.values.at("entity").get<std::string>(),row.values.at("type").get<std::string>());
+ return result;
+}
+static std::vector<std::pair<std::string,std::string>> endpoint_relations(
+ Db& db,const J& value,const std::string& relation,I rev){
+ const auto key=native_ontology::version_key(value);
+ const auto schema=native_ontology::record(db,native_ontology_schema::adoptions,key,rev);
+ const auto publication=native_ontology::record(db,native_ontology::versions,key,rev);
+ if(schema.is_null()||publication.is_null())throw IntegrityReject("Assertion schema is not adopted");
+ const auto& classes=schema.at("classes");
+ std::string target_class;
+ for(auto item=classes.begin();item!=classes.end();++item)
+  if(item.value().at("relation")==relation){target_class=item.key();break;}
+ if(target_class.empty())throw IntegrityReject("Assertion endpoint class is not adopted");
+ const auto memberships=endpoint_class_memberships(publication.at("definition"));
+ std::vector<std::pair<std::string,std::string>> result;
+ for(auto item=classes.begin();item!=classes.end();++item)
+  if(memberships.count({item.key(),target_class}))
+   result.emplace_back(item.value().at("relation").get<std::string>(),item.key());
+ return result;
+}
 static Spans endpoint_spans(Db& db,const J& value,const std::string& table,const char* endpoint,
                             I rev,double from,double to,const Policy* policy,bool historical,std::size_t& work,
                             bool exporting=false){
@@ -131,18 +162,22 @@ static Spans endpoint_spans(Db& db,const J& value,const std::string& table,const
   const auto visible=policy->read(endpoint_policy,metadata,historical,exporting);
   if(!visible.contains("entityKey"))return {};
  }
- Statement s(db.db,"SELECT value_json,valid_from,valid_to FROM temporal_versions "
-  "WHERE relation=? AND entity_key=? AND tx_from<=? AND (tx_to IS NULL OR tx_to>?) "
-  "AND (? IS NULL OR valid_from<?) AND (valid_to IS NULL OR valid_to>?) AND json_extract(value_json,'$.tenant')=? "
-  "ORDER BY valid_from");
- s.text(1,table);s.text(2,key);s.integer(3,rev);s.integer(4,rev);
- s.end(5,to);s.end(6,to);s.integer(7,static_cast<I>(from));s.text(8,tenant);
  Spans result;
- while(s.row()){
+ for(const auto& [candidate,unused_class]:endpoint_relations(db,value,table,rev)){
+  (void)unused_class;
   if(++work>scan_limit)throw IntegrityReject("Assertion endpoint scan limit");
-  if(policy&&policy->read(table,J::parse(s.str(0)),historical,exporting).is_null())continue;
-  const double start=double(s.number(1)),end=s.null(2)?INF:double(s.number(2));
-  result.emplace_back(std::max(from,start),std::min(to,end));
+  Statement s(db.db,"SELECT value_json,valid_from,valid_to FROM temporal_versions "
+   "WHERE relation=? AND entity_key=? AND tx_from<=? AND (tx_to IS NULL OR tx_to>?) "
+   "AND (? IS NULL OR valid_from<?) AND (valid_to IS NULL OR valid_to>?) AND json_extract(value_json,'$.tenant')=? "
+   "ORDER BY valid_from");
+  s.text(1,candidate);s.text(2,key);s.integer(3,rev);s.integer(4,rev);
+  s.end(5,to);s.end(6,to);s.integer(7,static_cast<I>(from));s.text(8,tenant);
+  while(s.row()){
+   if(++work>scan_limit)throw IntegrityReject("Assertion endpoint scan limit");
+   if(policy&&policy->read(candidate,J::parse(s.str(0)),historical,exporting).is_null())continue;
+   const double start=double(s.number(1)),end=s.null(2)?INF:double(s.number(2));
+   result.emplace_back(std::max(from,start),std::min(to,end));
+  }
  }
  return result;
 }

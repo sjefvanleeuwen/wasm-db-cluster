@@ -108,6 +108,14 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
   }
   return found->second;
  };
+ const auto is_member=[&](const std::string& target,const std::string& entity){
+  for(auto item=classes.begin();item!=classes.end();++item){
+   if(!classes_by_type.count({item.key(),target}))continue;
+   if(!entity_at(db,item.value().at("relation").get<std::string>(),entity,tenant,revision,at).is_null())
+    return true;
+  }
+  return false;
+ };
  std::set<std::string> outputs,object_target_predicates;
  for(const auto& shape:published.at("shapes")){
   if(shape.contains("property"))continue;
@@ -318,9 +326,16 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
     linked_subjects.insert(item->first.second);
    }
   }
-  const auto& focused=selects_objects?linked_objects[shape.at("targetPredicate").get<std::string>()]:
-   shape.contains("targetPredicate")?linked_subjects:members(target);
-  for(const auto& subject:focused){
+  std::set<std::string> target_node_focus;
+  const std::set<std::string>* focused=nullptr;
+  if(selects_objects)focused=&linked_objects[shape.at("targetPredicate").get<std::string>()];
+  else if(shape.contains("targetPredicate"))focused=&linked_subjects;
+  else if(shape.contains("targetNode")){
+   const auto& entity=shape.at("targetNode").get_ref<const std::string&>();
+   if(is_member(target,entity))target_node_focus.insert(entity);
+   focused=&target_node_focus;
+  }else focused=&members(target);
+  for(const auto& subject:*focused){
    require(++checks<=1000,"Ontology validation check limit");
    const auto values=objects.find({predicate,subject});
    const auto count=values==objects.end()?0:values->second.size();
