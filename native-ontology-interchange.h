@@ -808,7 +808,13 @@ static Model compile(const Dataset& data){
   if(!target)continue;
   require(!target->literal,"SHACL target must name a class or object property");
   const std::string target_entity=node_target?term_id(target->object,false):std::string{};
-  if(node_target)require(target_entity.size()<=100,"SHACL targetNode exceeds entity key limit");
+  if(node_target){
+   require(target_entity.size()<=100,"SHACL targetNode exceeds entity key limit");
+   for(const auto& statement:data)if(statement.subject==term&&
+      (statement.predicate==iri(rdf,"type")||statement.predicate==iri(shacl,"targetNode")||
+       statement.predicate==iri(shacl,"property")))
+    require(statement.graph==target->graph,"SHACL targetNode shape declarations must share one graph");
+  }
   const auto target_predicate=(target_class||node_target)?std::string{}:relationships.at(target->object);
   std::string focus_class;
   if(target_class)focus_class=classes.at(target->object);
