@@ -1299,6 +1299,16 @@ test('check conditional inclusive gateway participants against upstream message 
     'Incremental editing stays available; export remains blocked until visibility is repaired');
   assert.equal(await page.locator('[data-bpmn-id="UseReserved"]').count(), 1);
   assert.equal(await page.locator('[data-bpmn-id="Standard"]').count(), 1);
+
+  const looped = hidden.replace(
+    '<bpmn:sequenceFlow id="EscalateJoin" sourceRef="Escalate" targetRef="Join"/>',
+    '<bpmn:sequenceFlow id="EscalateJoin" sourceRef="Escalate" targetRef="Choose"/>');
+  assert.notEqual(looped, hidden);
+  await page.locator('#open-file').setInputFiles({ name: 'inclusive-loopback.bpmn', mimeType: 'application/xml', buffer: Buffer.from(looped) });
+  const loopbackDownload = page.waitForEvent('download', { timeout: 1000 }).then(() => true, () => false);
+  await page.getByRole('button', { name: 'Save BPMN' }).click();
+  assert.equal(await loopbackDownload, false, 'A branch message reached by looping back cannot make gateway data visible on its first evaluation');
+  await page.getByRole('status').filter({ hasText: 'Every participant affected by a conditional inclusive gateway must send or receive an upstream choreography message' }).waitFor();
 });
 
 test('exchange a complex choreography gateway and its threshold and default flow', async t => {
