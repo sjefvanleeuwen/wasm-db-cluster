@@ -1509,6 +1509,14 @@ const BpmnEditorAuthoring = (() => {
       throw new Error('An instantiating event-based gateway cannot have an incoming sequence flow.');
   }
 
+  function verifyEventGatewayExport(document) {
+    for (const model of document.index.values()) {
+      if (!local(model, 'eventBasedGateway')) continue;
+      if (outgoingSequenceFlows(document, indexId(model)).length < 2)
+        throw new Error('Event-based gateways need at least two outgoing sequence flows before BPMN export or publication.');
+    }
+  }
+
   function setEventGateway(model, type, instantiate) {
     if (type !== (attribute(model, 'eventGatewayType') || 'Exclusive')) model.setAttribute('eventGatewayType', type);
     if (instantiate !== ['true', '1'].includes(attribute(model, 'instantiate')))
@@ -1519,7 +1527,7 @@ const BpmnEditorAuthoring = (() => {
     isCompensationActivity, verifyCompensationChange,
     choreographyCollaboration, choreographyChoices, attachChoreography, choreographyMappingOptions, setChoreographyMapping,
     verifyPoolChange, setPool, deletion, verifyCalledElement, dataStores, setDataStore, sequenceProperties, verifySequenceProperties,
-    setSequenceProperties, verifyEventGateway, setEventGateway, verifyGatewayDirection, messages, setMessage, isActivity: model => activities.has(model?.localName),
+    setSequenceProperties, verifyEventGateway, setEventGateway, verifyEventGatewayExport, verifyGatewayDirection, messages, setMessage, isActivity: model => activities.has(model?.localName),
     loopType, setLoop, setDocumentation, isConversation, incompleteConversations, verifyCalledCollaboration,
     availableConversationMessages, selectedConversationMessages: (document, node) => conversationMembers(document, node, 'messageFlowRef'),
     setConversationMessages, addActivityPort: (document, activity, output) => dataPort(document, activity, output).port,
