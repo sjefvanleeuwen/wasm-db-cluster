@@ -3271,18 +3271,18 @@ def verify_closed_shapes(request, write, draft, publish):
     assert closed_shape["closedProperties"] == ["active", "approved-note", "has-approved-supplier"]
 
     ignored = closed_fixture()
-    ignored[1]["@graph"][0][SH + "ignoredProperties"] = [ref("_:ignored-property-list")]
+    next(node for node in ignored[1]["@graph"] if node.get("@id") == BASE + "closed-order-shape")[SH + "ignoredProperties"] = [ref("_:ignored-property-list")]
     unsupported = draft("closed-ignored-properties", "ignored", ignored, catalog=catalog)
     assert unsupported["supported"] is False and "ignoredProperties" in unsupported["diagnostic"]
 
     alternate = closed_fixture()
-    alternate[1]["@graph"][0].pop(SH + "targetClass")
-    alternate[1]["@graph"][0][SH + "targetSubjectsOf"] = [ref(BASE + "has-private-supplier")]
+    next(node for node in alternate[1]["@graph"] if node.get("@id") == BASE + "closed-order-shape").pop(SH + "targetClass")
+    next(node for node in alternate[1]["@graph"] if node.get("@id") == BASE + "closed-order-shape")[SH + "targetSubjectsOf"] = [ref(BASE + "has-private-supplier")]
     unsupported = draft("closed-alternate-target", "alternate", alternate, catalog=catalog)
     assert unsupported["supported"] is False and "targetClass" in unsupported["diagnostic"]
 
     cross_graph = closed_fixture()
-    cross_graph[1]["@graph"][0].pop(SH + "closed")
+    next(node for node in cross_graph[1]["@graph"] if node.get("@id") == BASE + "closed-order-shape").pop(SH + "closed")
     cross_graph[0]["@graph"].append({"@id": BASE + "closed-order-shape",
                                      SH + "closed": [literal("true", XSD + "boolean")]})
     unsupported = draft("closed-cross-graph", "cross-graph", cross_graph, catalog=catalog)
@@ -3300,25 +3300,25 @@ def verify_closed_shapes(request, write, draft, publish):
     assert unsupported["supported"] is False and "path declarations must share one graph" in unsupported["diagnostic"]
 
     annotated_path = closed_fixture()
-    annotated_path[1]["@graph"][2][RDFS + "label"] = [literal("Active flag", XSD + "string")]
+    next(node for node in annotated_path[1]["@graph"] if node.get("@id") == "_:approved-note-shape")[RDFS + "label"] = [literal("Active flag", XSD + "string")]
     assert draft("closed-annotated-path", "annotated-path", annotated_path, catalog=catalog)["supported"] is True
 
     node_type_cross_graph = closed_fixture()
-    node_type_cross_graph[1]["@graph"][0].pop("@type")
+    next(node for node in node_type_cross_graph[1]["@graph"] if node.get("@id") == BASE + "closed-order-shape").pop("@type")
     node_type_cross_graph[0]["@graph"].append({"@id": BASE + "closed-order-shape", "@type": [SH + "NodeShape"]})
     unsupported = draft("closed-node-type-cross-graph", "node-type-cross-graph", node_type_cross_graph,
                         catalog=catalog)
     assert unsupported["supported"] is False and "NodeShape declaration" in unsupported["diagnostic"]
 
     property_type_cross_graph = closed_fixture()
-    property_type_cross_graph[1]["@graph"][1].pop("@type")
+    next(node for node in property_type_cross_graph[1]["@graph"] if node.get("@id") == "_:approved-note-shape").pop("@type")
     property_type_cross_graph[0]["@graph"].append({"@id": "_:approved-note-shape", "@type": [SH + "PropertyShape"]})
     unsupported = draft("closed-property-type-cross-graph", "property-type-cross-graph", property_type_cross_graph,
                         catalog=catalog)
     assert unsupported["supported"] is False and "PropertyShape declaration" in unsupported["diagnostic"]
 
     complex_path = closed_fixture()
-    complex_path[1]["@graph"][1][SH + "path"] = [ref("_:complex-path")]
+    next(node for node in complex_path[1]["@graph"] if node.get("@id") == "_:approved-note-shape")[SH + "path"] = [ref("_:complex-path")]
     unsupported = draft("closed-complex-path", "complex-path", complex_path, catalog=catalog)
     assert unsupported["supported"] is False and "named property IRI" in unsupported["diagnostic"]
 
