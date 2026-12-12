@@ -3379,9 +3379,12 @@ def verify_closed_shapes(request, write, draft, publish):
     allowed_import_document = assertion_export.replace('"closed-approved-edge"', '"closed-approved-edge-import"')
     allowed_import = import_closed_assertions(allowed_import_document, "closed-import-allowed", baseline)
     assert allowed_import["outcome"] == "applied"
+    # Assertion-export rows encode predicate and entity values as typed string literals,
+    # not RDF resource IRIs. Rewrite the literal fields so the denial case remains a
+    # valid export profile and reaches the closed-shape gate.
     unauthorized_import_document = assertion_export.replace(
         '"closed-approved-edge"', '"closed-private-edge-import"').replace(
-        f"<{BASE}has-approved-supplier>", f"<{BASE}has-private-supplier>")
+        '"has-approved-supplier"', '"has-private-supplier"')
     rejected_import = import_closed_assertions(
         unauthorized_import_document, "closed-import-unauthorized", allowed_import["revision"], 409)
     assert rejected_import["outcome"] == "rejected: ontology graph constraint"
@@ -3391,7 +3394,7 @@ def verify_closed_shapes(request, write, draft, publish):
     assert not denied_rows
     allowed_import_on_invalid_focus = import_closed_assertions(
         assertion_export.replace('"closed-approved-edge"', '"closed-approved-legacy-edge"')
-                        .replace(f"<{BASE}closed-good>", f"<{BASE}closed-legacy>"),
+                        .replace('"closed-good"', '"closed-legacy"'),
         "closed-import-allowed-on-invalid-focus", allowed_import["revision"], 409)
     assert allowed_import_on_invalid_focus["outcome"] == "rejected: ontology graph constraint"
     baseline = allowed_import["revision"]
