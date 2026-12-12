@@ -1137,9 +1137,9 @@ def verify_token_binding_outputs(executor, api, submit, token, leader, until):
     assert request({**complete, 'ik': 'token-output-valid', 'values': valid_values}) == accepted
     current = request(query)['state']
     assert current['instanceRevision'] == before['instanceRevision'] + 1, current
-    assert current['data']['approvalStatus'] == 'approved', current['data']
-    assert current['data']['approvalFlag'] is True, current['data']
-    assert current['data']['approvalScore'] == 0.1, current['data']
-    assert current['data']['approvalCount'] == 9007199254740991, current['data']
+    assert current['data']['approvalStatusObject'] == 'approved', current['data']
+    assert current['data']['approvalFlagObject'] is True, current['data']
+    assert current['data']['approvalScoreObject'] == 0.1, current['data']
+    assert current['data']['approvalCountObject'] == 9007199254740991, current['data']
     assert 'approve' not in {work['element'] for work in current['work']}, current['work']
 

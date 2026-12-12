@@ -3,14 +3,14 @@
                   id="tokenOutputDefinitions" targetNamespace="urn:raftdb:token-output">
   <bpmn:process id="token-output" isExecutable="true">
     <bpmn:startEvent id="start"/>
-    <bpmn:dataObject id="approvalStatus"/>
-    <bpmn:dataObjectReference id="approvalStatusRef" dataObjectRef="approvalStatus"/>
-    <bpmn:dataObject id="approvalFlag"/>
-    <bpmn:dataObjectReference id="approvalFlagRef" dataObjectRef="approvalFlag"/>
-    <bpmn:dataObject id="approvalScore"/>
-    <bpmn:dataObjectReference id="approvalScoreRef" dataObjectRef="approvalScore"/>
-    <bpmn:dataObject id="approvalCount"/>
-    <bpmn:dataObjectReference id="approvalCountRef" dataObjectRef="approvalCount"/>
+    <bpmn:dataObject id="approvalStatusObject"/>
+    <bpmn:dataObjectReference id="approvalStatusRef" dataObjectRef="approvalStatusObject"/>
+    <bpmn:dataObject id="approvalFlagObject"/>
+    <bpmn:dataObjectReference id="approvalFlagRef" dataObjectRef="approvalFlagObject"/>
+    <bpmn:dataObject id="approvalScoreObject"/>
+    <bpmn:dataObjectReference id="approvalScoreRef" dataObjectRef="approvalScoreObject"/>
+    <bpmn:dataObject id="approvalCountObject"/>
+    <bpmn:dataObjectReference id="approvalCountRef" dataObjectRef="approvalCountObject"/>
     <bpmn:userTask id="approve">
       <bpmn:ioSpecification>
         <bpmn:dataOutput id="approvalStatus"/>
