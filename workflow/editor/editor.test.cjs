@@ -2933,6 +2933,20 @@ test('exchange analytic flow conditions, loop markers and event-based gateway se
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'sendTask_1');
   await page.getByRole('status').filter({ hasText: 'to a receive task' }).waitFor();
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'receiveTask_2');
+  await page.locator('[name="sequence-kind"]').selectOption('conditional');
+  await page.locator('[name="condition"]').fill('true()');
+  await apply();
+  await page.getByRole('status').filter({
+    hasText: 'Event-based gateway outgoing sequence flows cannot have conditions.'
+  }).waitFor();
+  const rejectedGatewayCondition = await page.evaluate(xml => {
+    const modelNs = 'http://www.omg.org/spec/BPMN/20100524/MODEL';
+    const document = new DOMParser().parseFromString(xml, 'application/xml');
+    const gatewayFlows = [...document.getElementsByTagNameNS(modelNs, 'sequenceFlow')]
+      .filter(flow => flow.getAttribute('sourceRef') === 'eventBasedGateway_1');
+    return gatewayFlows.map(flow => flow.getElementsByTagNameNS(modelNs, 'conditionExpression').length > 0);
+  }, await download(page));
+  assert.deepEqual(rejectedGatewayCondition, [false]);
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'receiveTask_3');
   await addElement(page, 'boundaryTimer', 'receiveTask_2');
   await page.getByRole('status').filter({ hasText: 'cannot have an attached boundary event' }).waitFor();
