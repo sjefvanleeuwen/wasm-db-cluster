@@ -3271,6 +3271,9 @@ def verify_closed_shapes(request, write, draft, publish):
     assert closed_shape["closedProperties"] == ["active", "approved-note", "has-approved-supplier"]
 
     disabled_closed = closed_fixture()
+    disabled_active = next(node for node in disabled_closed[0]["@graph"]
+                           if node.get("@id") == BASE + "active")
+    disabled_active[RDFS + "range"] = [ref(XSD + "string")]
     disabled_shape = next(node for node in disabled_closed[1]["@graph"]
                           if node.get("@id") == BASE + "closed-order-shape")
     disabled_shape[SH + "closed"] = [literal("false", XSD + "boolean")]
