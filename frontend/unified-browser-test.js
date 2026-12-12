@@ -1873,14 +1873,22 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    const closedParent=closedPlan.classes['closed-parent-order'];
    const closedFields=Object.fromEntries(closedClass.properties.map(property=>[property.id,property.field]));
    const closedParentFields=Object.fromEntries(closedParent.properties.map(property=>[property.id,property.field]));
-   const closedLegacy=write('secWrite',{changes:[
-    {op:'set',table:closedParent.relation,key:'closed-legacy',from:10,to:20,
-     value:{tenant:'A',[closedParentFields['closed-private']]:'legacy'}},
+   // Keep each secured write within the replicated command's 512-byte envelope.
+   write('secWrite',{changes:[
     {op:'set',table:closedParent.relation,key:'closed-good',from:0,to:30,value:{tenant:'A'}},
+    {op:'set',table:closedParent.relation,key:'closed-parent-only',from:0,to:30,value:{tenant:'A'}}
+   ]});
+   write('secWrite',{changes:[
+    {op:'set',table:closedParent.relation,key:'closed-legacy',from:10,to:20,
+     value:{tenant:'A',[closedParentFields['closed-private']]:'legacy'}}
+   ]});
+   write('secWrite',{changes:[
     {op:'set',table:closedClass.relation,key:'closed-legacy',from:10,to:20,
      value:{tenant:'A',[closedFields['closed-approved']]:'ok'}},
     {op:'set',table:closedClass.relation,key:'closed-good',from:0,to:30,
-     value:{tenant:'A',[closedFields['closed-approved']]:'ok'}},
+     value:{tenant:'A',[closedFields['closed-approved']]:'ok'}}
+   ]});
+   const closedLegacy=write('secWrite',{changes:[
     {op:'set',table:closedPlan.classes['closed-supplier'].relation,key:'closed-supplier',from:0,
      value:{tenant:'A'}}
    ]});
