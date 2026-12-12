@@ -341,6 +341,7 @@ def self_test() -> None:
     target_node_bundle = TARGET_NODE_FILES
     and_bundle = AND_SETUP_FILES
     not_bundle = NOT_SETUP_FILES
+    closed_bundle = SHACL_CLOSED_FILES
     pattern_bundle = PATTERN_SETUP_FILES
     token_program_bundle = TOKEN_PROGRAM_MIGRATION_FILES
     cases = [
