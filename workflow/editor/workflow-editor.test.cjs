@@ -106,3 +106,81 @@ test('authenticated ontology binding survives project save/reopen and publishes 
   assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length), 0);
   assert.deepEqual(failures, []);
 });
+
+test('author and round-trip a normal-flow Compensation Intermediate Throw Event', async t => {
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE }).catch(error => {
+    console.error('Chromium launch failed:', process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE, error.stack);
+    throw error;
+  });
+  const context = await browser.newContext({ acceptDownloads: true });
+  t.after(async () => {
+    await context.close().catch(() => {});
+    await browser.close().catch(() => {});
+    await new Promise(resolve => server.close(resolve));
+  });
+  const page = await context.newPage();
+  const failures = [];
+  page.on('pageerror', error => failures.push(error.message));
+  await page.goto(`${origin}/editor.html`);
+  await page.locator('#new-type').selectOption('process');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  const add = async kind => {
+    await page.locator('#shape-kind').selectOption(kind);
+    await page.locator('#shape-scope').selectOption('Process_1');
+    await page.getByRole('button', { name: 'Add element', exact: true }).click();
+  };
+  await add('startEvent');
+  await add('compensateThrow');
+  await add('endEvent');
+  const panel = page.locator('details').filter({ hasText: 'Connect elements' });
+  if (!(await panel.evaluate(details => details.open))) await panel.locator('summary').click();
+  await page.locator('#edge-kind').selectOption('sequenceFlow');
+  for (const [source, target] of [['startEvent_1', 'intermediateThrowEvent_1'],
+    ['intermediateThrowEvent_1', 'endEvent_1']]) {
+    for (const [side, id] of [['source', source], ['target', target]]) {
+      const select = page.locator(`#edge-${side}`);
+      const value = await select.locator('option').evaluateAll((choices, key) =>
+        choices.find(option => option.textContent.endsWith(`(${key})`))?.value, id);
+      assert.ok(value, `Diagram shape ${id} is missing`);
+      await select.selectOption(value);
+    }
+    await page.getByRole('button', { name: 'Add connection', exact: true }).click();
+  }
+  const authored = page.locator('[data-bpmn-id="intermediateThrowEvent_1"]');
+  await authored.waitFor();
+  const markerPath = 'M -9,0 L 0,-7 V 7 Z M 0,0 L 9,-7 V 7 Z';
+  const authoredMarker = authored.locator('.event-trigger');
+  assert.equal(await authoredMarker.getAttribute('d'), markerPath);
+  assert.equal(await authoredMarker.getAttribute('class'), 'filled-symbol event-trigger');
+  const bpmnDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Save BPMN' }).click();
+  const xml = await fs.readFile(await (await bpmnDownload).path(), 'utf8');
+  const { BpmnModdle } = await import('bpmn-moddle');
+  const moddle = new BpmnModdle();
+  const parsed = await moddle.fromXML(xml);
+  assert.deepEqual(parsed.warnings, []);
+  const compensationThrow = parsed.elementsById.intermediateThrowEvent_1;
+  assert.equal(compensationThrow.$type, 'bpmn:IntermediateThrowEvent');
+  assert.equal(compensationThrow.eventDefinitions[0].$type, 'bpmn:CompensateEventDefinition');
+  assert.equal(compensationThrow.eventDefinitions[0].activityRef, undefined);
+  assert.equal(compensationThrow.eventDefinitions[0].waitForCompletion, true);
+  const compensationDefinitionXml = xml.match(/<(?:[A-Za-z0-9_]+:)?compensateEventDefinition\b[^>]*\/?\s*>/)?.[0];
+  assert.ok(compensationDefinitionXml);
+  assert.doesNotMatch(compensationDefinitionXml, /(?:^|\s)waitForCompletion=/);
+  assert.equal(compensationThrow.attachedToRef, undefined);
+  assert.equal(parsed.elementsById.sequenceFlow_1.sourceRef.id, 'startEvent_1');
+  assert.equal(parsed.elementsById.sequenceFlow_1.targetRef.id, 'intermediateThrowEvent_1');
+  assert.equal(parsed.elementsById.sequenceFlow_2.sourceRef.id, 'intermediateThrowEvent_1');
+  assert.equal(parsed.elementsById.sequenceFlow_2.targetRef.id, 'endEvent_1');
+  const returned = await moddle.toXML(parsed.rootElement);
+  await page.locator('#open-file').setInputFiles({
+    name: 'compensation-throw-round-trip.bpmn', mimeType: 'application/xml', buffer: Buffer.from(returned.xml)
+  });
+  await page.locator('#document option:checked').filter({ hasText: 'compensation-throw-round-trip.bpmn' }).waitFor({ state: 'attached' });
+  const reopenedMarker = page.locator('[data-bpmn-id="intermediateThrowEvent_1"] .event-trigger');
+  assert.equal(await reopenedMarker.getAttribute('d'), markerPath);
+  assert.equal(await reopenedMarker.getAttribute('class'), 'filled-symbol event-trigger');
+  assert.deepEqual(failures, []);
+});

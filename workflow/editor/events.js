@@ -20,6 +20,7 @@ const BpmnEditorEvents = (() => {
     signalCatch: ['Catch signal event', 'intermediateCatchEvent', 'signal'],
     signalThrow: ['Throw signal event', 'intermediateThrowEvent', 'signal'],
     escalationThrow: ['Throw escalation event', 'intermediateThrowEvent', 'escalation'],
+    compensateThrow: ['Throw compensation event', 'intermediateThrowEvent', 'compensate'],
     conditionalCatch: ['Catch conditional event', 'intermediateCatchEvent', 'conditional'],
     linkCatch: ['Catch link event', 'intermediateCatchEvent', 'link'],
     linkThrow: ['Throw link event', 'intermediateThrowEvent', 'link'],
