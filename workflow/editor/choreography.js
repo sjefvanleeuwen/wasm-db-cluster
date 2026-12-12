@@ -499,6 +499,12 @@ const BpmnEditorChoreography = (() => {
     if (!hosts.size) return;
     const participants = activity => activity === edit.activity ? edit.participants : refs(document, activity, 'participantRef').map(id);
     const connections = sequenceConnections(document, scope, edit.connection);
+    const incoming = new Map();
+    for (const connection of connections) {
+      const [source, target] = connection;
+      if (!incoming.has(target)) incoming.set(target, []);
+      incoming.get(target).push(connection);
+    }
     const sameConnection = (left, right) => left && right && left[0] === right[0] && left[1] === right[1];
     for (const host of hosts) {
       const pending = [host], visited = new Set(), predecessors = new Set();
@@ -507,9 +513,8 @@ const BpmnEditorChoreography = (() => {
         const current = pending.pop();
         if (visited.has(current)) continue;
         visited.add(current);
-        for (const connection of connections) {
-          const [source, target] = connection;
-          if (target !== current) continue;
+        for (const connection of incoming.get(current) ?? []) {
+          const [source] = connection;
           if (sameConnection(connection, edit.connection)) touchedPath = true;
           if (isActivity(source)) predecessors.add(source);
           else if (isGateway(source)) pending.push(source);

@@ -333,6 +333,20 @@ BpmnInspection BpmnBundle::inspect() const {
   const auto& source=entry.second;
   for (const auto& id:source.duplicate_ids)
    result.diagnostics.push_back({address(file,source.ids.at(id)),"duplicate-id","ID occurs multiple times in this document"});
+  std::map<xmlNode*,std::map<xmlNode*,std::vector<xmlNode*>>> sequence_predecessors_by_scope;
+  visit_model(xmlDocGetRootElement(source.document.get()),[&](xmlNode* scope) {
+   if (!semantic(scope,"choreography") && !semantic(scope,"subChoreography")) return;
+   auto& predecessors=sequence_predecessors_by_scope[scope];
+   for (auto* flow=scope->children; flow; flow=flow->next) {
+    if (!semantic(flow,"sequenceFlow")) continue;
+    const auto source_ref=resolve(file,flow,property(flow,"sourceRef"),true);
+    const auto target_ref=resolve(file,flow,property(flow,"targetRef"),true);
+    if (!source_ref || !target_ref || source_ref->file!=file || target_ref->file!=file) continue;
+    auto* source_node=element(source_ref->file,source_ref->id);
+    auto* target_node=element(target_ref->file,target_ref->id);
+    if (source_node && target_node) predecessors[target_node].push_back(source_node);
+   }
+  });
   visit_model(xmlDocGetRootElement(source.document.get()),[&](xmlNode* node) {
    const auto id=property(node,"id");
    if (!id.empty() && xmlValidateNCName(BAD_CAST id.c_str(),0)!=0)
@@ -630,16 +644,17 @@ BpmnInspection BpmnBundle::inspect() const {
      issue("invalid-choreography-boundary-attachment","Attach a compatible boundary event to an activity in its own choreography scope");
     else if (timer) {
      const auto required=activity_participants(host);
-     std::vector<xmlNode*> predecessors{host};
+     std::vector<xmlNode*> pending{host};
      std::set<xmlNode*> visited;
      bool incompatible=false;
-     while (!predecessors.empty() && !incompatible) {
-      auto* current=predecessors.back();
-      predecessors.pop_back();
+     const auto scope_predecessors=sequence_predecessors_by_scope.find(node->parent);
+     while (!pending.empty() && !incompatible && scope_predecessors!=sequence_predecessors_by_scope.end()) {
+      auto* current=pending.back();
+      pending.pop_back();
       if (!visited.insert(current).second) continue;
-      for (auto* flow=node->parent->children; flow; flow=flow->next) {
-       if (!semantic(flow,"sequenceFlow") || target_of(flow,property(flow,"targetRef"))!=current) continue;
-       auto* preceding=target_of(flow,property(flow,"sourceRef"));
+      const auto incoming=scope_predecessors->second.find(current);
+      if (incoming==scope_predecessors->second.end()) continue;
+      for (auto* preceding:incoming->second) {
        if (choreography_activity(preceding)) {
         const auto participants=activity_participants(preceding);
         if (!std::includes(participants.begin(),participants.end(),required.begin(),required.end(),std::less<xmlNode*>{})) {
@@ -651,7 +666,7 @@ BpmnInspection BpmnBundle::inspect() const {
        const std::string kind=preceding && preceding->name
         ? reinterpret_cast<const char*>(preceding->name) : std::string{};
        if (kind.size()>=7 && kind.compare(kind.size()-7,7,"Gateway")==0)
-        predecessors.push_back(preceding);
+        pending.push_back(preceding);
       }
      }
      if (incompatible)

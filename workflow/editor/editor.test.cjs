@@ -1422,6 +1422,56 @@ test('enforce choreography boundary timer participants across a gateway predeces
   assert.equal(after.flowElements.find(node => node.id === 'boundaryEvent_1').attachedToRef.id, 'choreographyTask_2');
 });
 
+test('reject incompatible timed-activity gateway connections without changing the model', async t => {
+  const page = await openEditor(t);
+  await page.locator('#new-type').selectOption('choreography');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  for (const kind of ['choreographyTask', 'exclusiveGateway', 'choreographyTask', 'choreographyTask'])
+    await addElement(page, kind);
+
+  const timed = page.locator('[data-bpmn-id="choreographyTask_2"] .shape');
+  await timed.click();
+  await page.locator('[name="choreography-top"]').selectOption('@new');
+  await page.locator('[name="choreography-top-name"]').fill('Auditor');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await addElement(page, 'boundaryTimer', 'choreographyTask_2');
+  await page.getByLabel('Timer kind').selectOption('timeDuration');
+  await page.getByLabel('Trigger expression').fill('PT10M');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'choreographyTask_1', 'exclusiveGateway_1');
+  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'choreographyTask_3');
+  const beforeRejectedConnection = await page.locator('[data-bpmn-id^="sequenceFlow_"]').count();
+  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'choreographyTask_2');
+  await page.getByRole('status').filter({
+    hasText: 'All participants of an activity with a boundary timer must participate in the preceding choreography activity'
+  }).waitFor();
+  assert.equal(await page.locator('[data-bpmn-id^="sequenceFlow_"]').count(), beforeRejectedConnection,
+    'an incompatible gateway path must be rolled back');
+
+  await timed.click();
+  await page.locator('[name="choreography-top"]').selectOption('participant_1');
+  await page.locator('[name="choreography-bottom"]').selectOption('participant_2');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'choreographyTask_2');
+  assert.equal(await page.locator('[data-bpmn-id^="sequenceFlow_"]').count(), beforeRejectedConnection + 1,
+    'the compatible gateway path must be accepted');
+
+  const { BpmnModdle } = await import('bpmn-moddle');
+  const { rootElement, warnings } = await new BpmnModdle().fromXML(await download(page));
+  assert.deepEqual(warnings, []);
+  const choreography = rootElement.rootElements.find(node => node.$type === 'bpmn:Choreography');
+  const taskParticipants = choreography.flowElements.find(node => node.id === 'choreographyTask_1')
+    .participantRef.map(participant => participant.id);
+  assert.deepEqual(choreography.flowElements.find(node => node.id === 'choreographyTask_2')
+    .participantRef.map(participant => participant.id), taskParticipants);
+  assert.deepEqual(choreography.flowElements.filter(node => node.$type === 'bpmn:SequenceFlow')
+    .map(flow => [flow.sourceRef.id, flow.targetRef.id]),
+  [['choreographyTask_1', 'exclusiveGateway_1'], ['exclusiveGateway_1', 'choreographyTask_3'],
+    ['exclusiveGateway_1', 'choreographyTask_2']]);
+});
+
 test('attach choreography boundary events to the activity frame or a receiving band', async t => {
   const page = await openEditor(t);
   await page.locator('#new-type').selectOption('choreography');
