@@ -41,7 +41,7 @@ def package():
 
 
 def verify_publication(api, submit, token, leader, until, call, start, stop, editor_gateway=None, decision_mcp=None,
-                       focus_actions=False):
+                       focus_actions=False, focus_feel_decimal=False):
     alice = token('alice')
     submit('secIdentity', actor='root', subject='outside', value={'tenant': 'B', 'roles': ['writer']})
     outside = token('outside')
@@ -165,6 +165,7 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
                               'ik': 'workflow-schema-apply-v1'})
     order_binding = schema_plan['classes']['order']
     risk_field = next(item['field'] for item in order_binding['properties'] if item['id'] == 'risk')
+    amount_field = next(item['field'] for item in order_binding['properties'] if item['id'] == 'order-total')
     review_status_field = next(item['field'] for item in order_binding['properties']
                                if item['id'] == 'review-status')
     for action in ('read', 'history', 'write'):
@@ -191,18 +192,25 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
                               'property': 'review-status', 'ik': 'review-status-source-register-v1'}
     registered_review_status_operation = request(review_status_operation)
     assert request(review_status_operation) == registered_review_status_operation
+    amount_operation = {'op': 'workflowOperationRegister', 'tenant': 'A',
+                       'operation': 'amount-source', 'version': 'v1', 'catalog': 'procurement',
+                       'ontologyVersion': 'v1', 'property': 'order-total',
+                       'ik': 'amount-source-register-v1'}
+    registered_amount_operation = request(amount_operation)
+    assert request(amount_operation) == registered_amount_operation
 
     operation_listing = {'op': 'workflowOperations', 'tenant': 'A', 'catalog': 'procurement',
                          'ontologyVersion': 'v1'}
     listed = request(operation_listing)
     by_name = {item['operation']: item for item in listed['operations']}
-    assert set(by_name) == {'risk-source', 'decision-result-source', 'review-status-source'}, by_name
+    assert set(by_name) == {'risk-source', 'decision-result-source', 'review-status-source', 'amount-source'}, by_name
     assert listed['revision'] == listed['checkpointRevision']
     assert all(item['publicationRevision'] == catalog_published['publicationRevision'] and
                item['schemaRevision'] == schema_applied['schemaRevision'] and
                'publisher' not in item for item in by_name.values())
     assert by_name['risk-source']['revision'] == registered_operation['revision']
     assert by_name['risk-source']['property'] == 'risk' and by_name['risk-source']['type'] == 'string'
+    assert by_name['amount-source']['property'] == 'order-total' and by_name['amount-source']['type'] == 'decimal'
     before_registration = request({**operation_listing, 'revision': registered_operation['revision'] - 1})
     assert before_registration['operations'] == []
     request(operation_listing, outside, 403)
@@ -352,6 +360,131 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
                                             'definition': 'RiskReview', 'version': 'v4'})
     assert default_operation_definition['bindings']['tasks'][0]['operation']['id'] == 'decision-table-default-v1'
     assert default_operation_definition['bindings']['tasks'][0]['operation']['default'] == 'manual'
+    feel_package = json.loads(json.dumps(decision_package))
+    feel_package['graph']['id'] = 'RiskReviewFeelDecimal'
+    feel_package['graph']['version'] = 'v1'
+    feel_xml = base64.b64decode(feel_package['source']['files']['risk.bpmn'])
+    feel_xml = feel_xml.replace(b'RiskReview', b'RiskReviewFeelDecimal')
+    feel_package['source']['files']['risk.bpmn'] = base64.b64encode(feel_xml).decode()
+    feel_task = feel_package['bindings']['tasks'][0]
+    feel_task['inputs'] = {
+        'amount': {'property': 'order-total', 'type': 'decimal',
+                   'sourceOperation': {'operation': 'amount-source', 'version': 'v1'}},
+        'guard': {'property': 'order-total', 'type': 'decimal',
+                  'sourceOperation': {'operation': 'amount-source', 'version': 'v1'}},
+    }
+    feel_task['operation'] = {
+        'id': 'decision-table-feel-decimal-v1', 'hitPolicy': 'unique',
+        'result': 'decisionResult', 'inputTypes': {'amount': 'decimal', 'guard': 'decimal'},
+        'rules': [
+            {'when': {'amount': '< 100.00', 'guard': '-'}, 'result': 'manual'},
+            {'when': {'amount': '[100.00..250.00]', 'guard': '-'}, 'result': 'approve'},
+            {'when': {'amount': '> 250.00', 'guard': '-'}, 'result': 'review-again'},
+        ],
+    }
+    feel_deploy = candidate(feel_package, 'risk-review-feel-decimal-v1', deploy_status=200)
+    assert feel_deploy['outcome'] == 'applied', feel_deploy
+    feel_definition = request({'op': 'workflowDefinition', 'tenant': 'A',
+                               'definition': 'RiskReviewFeelDecimal', 'version': 'v1'})
+    assert feel_definition['bindings']['tasks'][0]['operation']['inputTypes'] == {
+        'amount': 'decimal', 'guard': 'decimal'}
+    invalid_feel = json.loads(json.dumps(feel_package))
+    invalid_feel['graph']['version'] = 'v2'
+    invalid_feel['bindings']['tasks'][0]['operation']['rules'][0]['when']['amount'] = 'not(> 1)'
+    invalid_feel_deploy = candidate(invalid_feel, 'risk-review-feel-invalid-v2')
+    assert invalid_feel_deploy.get('outcome') == 'workflow-invalid', invalid_feel_deploy
+
+    def feel_profile_with_rule(version, unary_test):
+        value = json.loads(json.dumps(feel_package))
+        value['graph']['version'] = version
+        value['bindings']['tasks'][0]['operation']['rules'] = [
+            {'when': {'amount': unary_test, 'guard': '-'}, 'result': 'approve'}]
+        return value
+
+    max_length_unary = '>= 0' + (' ' * 252)
+    assert len(max_length_unary.encode()) == 256
+    max_length_deploy = candidate(feel_profile_with_rule('v2', max_length_unary),
+                                  'risk-review-feel-max-length-v2', deploy_status=200)
+    assert max_length_deploy['outcome'] == 'applied', max_length_deploy
+    sixteen_alternatives = ','.join(['0'] * 16)
+    alternatives_deploy = candidate(feel_profile_with_rule('v3', sixteen_alternatives),
+                                     'risk-review-feel-max-alternatives-v3', deploy_status=200)
+    assert alternatives_deploy['outcome'] == 'applied', alternatives_deploy
+    too_many_alternatives = candidate(feel_profile_with_rule('v4', ','.join(['0'] * 17)),
+                                      'risk-review-feel-too-many-alternatives-v4')
+    assert too_many_alternatives.get('outcome') == 'workflow-invalid', too_many_alternatives
+    too_long_unary = candidate(feel_profile_with_rule('v5', max_length_unary + ' '),
+                               'risk-review-feel-too-long-v5')
+    assert too_long_unary.get('outcome') == 'workflow-invalid', too_long_unary
+    feel_scope = {'tenant': 'A', 'definition': 'RiskReviewFeelDecimal', 'version': 'v1',
+                  'instance': 'risk-feel-decimal-boundary'}
+    request({'op': 'secWrite', 'ik': 'feel-decimal-source-write', 'changes': [{
+        'op': 'set', 'table': order_binding['relation'], 'key': 'order-feel-1', 'from': 0,
+        'value': {'tenant': 'A', amount_field: {'$raftdb.scalar/v1': {'type': 'decimal', 'value': '100.00'}}},
+    }]})
+    request({'op': 'secWrite', 'ik': 'feel-decimal-guard-source-write', 'changes': [{
+        'op': 'set', 'table': order_binding['relation'], 'key': 'order-feel-guard', 'from': 0,
+        'value': {'tenant': 'A', amount_field: {'$raftdb.scalar/v1': {'type': 'decimal', 'value': '0'}}},
+    }]})
+    request({'op': 'secWrite', 'ik': 'feel-decimal-nonrepresentable-write', 'changes': [{
+        'op': 'set', 'table': order_binding['relation'], 'key': 'order-feel-nonrepresentable', 'from': 0,
+        'value': {'tenant': 'A', amount_field: {'$raftdb.scalar/v1': {
+            'type': 'decimal', 'value': '12345678901234567890123456789012345'}}},
+    }]})
+    request({'op': 'workflowStart', **feel_scope, 'at': 210, 'ik': 'feel-decimal-start'})
+    request({'op': 'workflowSignal', **feel_scope, 'at': 211, 'event': 'enter',
+             'expected': 1, 'ik': 'feel-decimal-enter'})
+    invalid_number = request({'op': 'workflowDecision', **feel_scope, 'at': 212, 'expected': 2,
+                              'values': {'amount': {'entity': 'order-feel-1'}, 'guard': {'entity': 'order-feel-nonrepresentable'}},
+                              'ik': 'feel-decimal-rounding'}, status=409)
+    assert invalid_number['outcome'] == 'workflow-invalid', invalid_number
+    feel_command = {'op': 'workflowDecision', **feel_scope, 'at': 212, 'expected': 2,
+                    'values': {'amount': {'entity': 'order-feel-1'}, 'guard': {'entity': 'order-feel-guard'}},
+                    'ik': 'feel-decimal-decision'}
+    feel_decided = request(feel_command)
+    assert feel_decided['outcome'] == 'applied' and feel_decided['decision']['event'] == 'approve'
+    assert feel_decided['decision']['inputs'] == {'amount': '100.00', 'guard': '0'}
+    feel_source = feel_decided['decision']['inputEvidence']['amount']
+    assert feel_source['entityKey'] == 'order-feel-1' and feel_source['field'] == amount_field
+    assert feel_decided['decision']['inputEvidence']['guard']['entityKey'] == 'order-feel-guard'
+    assert request(feel_command) == feel_decided
+    feel_state = request({'op': 'workflowState', 'tenant': 'A', 'instance': feel_scope['instance']})['state']
+    assert feel_state['state'] == 'Approved' and feel_state['instanceRevision'] == 3
+    feel_explanation = request({'op': 'workflowDecisionExplain', 'tenant': 'A', 'instance': feel_scope['instance'],
+                                'caseRevision': feel_state['instanceRevision'],
+                                'revision': feel_decided['revision']})
+    assert feel_explanation['reproduction'] == 'matched'
+    assert feel_explanation['evidence']['matchedRule']['when'] == {
+        'amount': '[100.00..250.00]', 'guard': '-'}
+    assert feel_explanation['recorded']['inputEvidence']['amount'] == feel_source
+    feel_preview_args = {'op': 'workflowDecisionPreview', 'tenant': 'A', 'instance': feel_scope['instance'],
+                         'caseRevision': feel_state['instanceRevision'], 'revision': feel_decided['revision'],
+                         'selectedRevision': feel_source['selectedRevision']}
+    feel_preview = request(feel_preview_args)
+    assert feel_preview['preview']['outcome'] == 'matched'
+    assert feel_preview['preview']['event'] == 'approve'
+    feel_candidate_rules = [
+        {'when': {'amount': '< 100.00', 'guard': '-'}, 'result': 'manual'},
+        {'when': {'amount': '>= 100.00', 'guard': '-'}, 'result': 'approve'},
+    ]
+    feel_candidate = request({**feel_preview_args, 'op': 'workflowDecisionCandidatePreview',
+                              'candidateRules': feel_candidate_rules})
+    assert feel_candidate['candidate']['event'] == 'approve'
+    assert feel_candidate['candidate']['ruleSource'] == 'candidate'
+    invalid_unused_guard = request({'op': 'secWrite', 'ik': 'feel-decimal-guard-nonrepresentable-write',
+        'changes': [{'op': 'set', 'table': order_binding['relation'], 'key': 'order-feel-guard', 'from': 0,
+                     'value': {'tenant': 'A', amount_field: {'$raftdb.scalar/v1': {
+                         'type': 'decimal', 'value': '12345678901234567890123456789012345'}}}}]})
+    invalid_selected_revision = invalid_unused_guard['revision']
+    invalid_preview = request({**feel_preview_args, 'selectedRevision': invalid_selected_revision}, status=404)
+    assert 'preview' not in invalid_preview
+    short_circuit_candidate = [{'when': {'amount': '> 100.00', 'guard': '-'}, 'result': 'approve'}]
+    invalid_candidate = request({**feel_preview_args, 'op': 'workflowDecisionCandidatePreview',
+                                 'selectedRevision': invalid_selected_revision,
+                                 'candidateRules': short_circuit_candidate}, status=404)
+    assert 'candidate' not in invalid_candidate
+    if focus_feel_decimal:
+        return {'feel_decimal': 'verified'}
     invalid_default_package = json.loads(json.dumps(default_operation_package))
     invalid_default_package['graph']['version'] = 'v5'
     invalid_default_package['bindings']['tasks'][0]['operation']['default'] = 'not-an-outgoing-event'
@@ -549,7 +682,7 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert until(synchronized_restored_cluster, 30) is not None
 
     lagging = next(i for i in range(3) if i != decision_leader)
-    if not focus_actions:
+    if not (focus_actions or focus_feel_decimal):
         stop(lagging)
     draft = {'op': 'workflowDraft', **scope, **staged, 'ik': 'pkg-draft-1', 'parts': len(encoded_parts)}
     request(draft)
@@ -565,7 +698,7 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     request(read, status=404)
     request(deploy, outside, 403)
     elected = until(leader)
-    if not focus_actions:
+    if not (focus_actions or focus_feel_decimal):
         remaining = next(i for i in range(3) if i not in (elected, lagging))
         commit = call(elected, 'status')['commit']
         stop(remaining)
@@ -574,7 +707,7 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         start(remaining)
     deployed = request(deploy)
     assert request(deploy) == deployed
-    if not focus_actions:
+    if not (focus_actions or focus_feel_decimal):
         assert deployed['publicationRevision'] > commit
     assert request({**deploy, 'ik': 'pkg-repeat-ready'})['publicationRevision'] == deployed['publicationRevision']
     definition = request(read)
@@ -740,7 +873,7 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         verify_preview_mcp(case_revision, recording_revision, source_evidence['selectedRevision'],
                            mode='masked')
         submit('secPolicy', actor='root', key='candidate-mcp-hide-source', value=None)
-    if not focus_actions:
+    if not (focus_actions or focus_feel_decimal):
         snapshot = call(elected, 'compact')['base']
         assert snapshot >= advanced['revision']
         start(lagging)
@@ -1328,3 +1461,4 @@ if __name__ == '__main__':
     assert bundled['source']['entry'] == source.name
     assert base64.b64decode(bundled['source']['files'][source.name], validate=True) == source.read_bytes()
     print('PASS: validated BPMN package preserves the exact original bytes and executable graph')
+

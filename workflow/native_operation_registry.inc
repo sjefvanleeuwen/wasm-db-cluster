@@ -138,7 +138,8 @@ static int execute(Host& host,const Policy& policy){
  const auto& properties=version.at("definition").at("properties");
  const J* property=nullptr;
  for(const auto& item:properties)if(item.at("id")==body.at("property")){property=&item;break;}
- if(!property||property->at("type")!="string"||!schema.at("classes").contains(property->at("class").get<std::string>())){
+ if(!property||(property->at("type")!="string"&&property->at("type")!="decimal")||
+    !schema.at("classes").contains(property->at("class").get<std::string>())){
   host.outcome="workflow-invalid";return 1;
  }
  const auto& classInfo=schema.at("classes").at(property->at("class").get<std::string>());
@@ -174,8 +175,9 @@ static J property_value(Db& db,const Policy& policy,const J& operation,const std
  if(rows.row()||!raw.is_object()||raw.value("tenant",std::string())!=operation.at("tenant"))return nullptr;
  const auto visibleRow=policy.read(operation.at("relation").get<std::string>(),raw,true);
  const auto field=operation.at("field").get<std::string>();
+ const auto& type=operation.at("type").get_ref<const std::string&>();
  if(!visibleRow.is_object()||!visibleRow.contains(field)||
-    !native_ontology_schema::value_type(visibleRow.at(field),"string"))return nullptr;
+    !native_ontology_schema::value_type(visibleRow.at(field),type))return nullptr;
  if(evidence)*evidence={{"operation",operation.at("operation")},{"operationVersion",operation.at("version")},
                         {"operationRevision",operation.at("revision")},{"evaluator",operation.at("evaluator")},
                         {"ontology",{{"tenant",operation.at("tenant")},{"catalog",operation.at("catalog")},
@@ -186,6 +188,12 @@ static J property_value(Db& db,const Policy& policy,const J& operation,const std
                         {"relation",operation.at("relation")},{"entityKey",entity},{"field",field},
                         {"recordingRevision",sourceRevision},{"selectedRevision",revision},
                         {"validFrom",validFrom},{"validTo",validTo==INF?J(nullptr):J(static_cast<I>(validTo))}};
+ if(type=="decimal"){
+  const auto scalar=typed_values::scalar(visibleRow.at(field));
+  if(!scalar||scalar.kind!=typed_values::Kind::decimal)return nullptr;
+  return std::string(scalar.text);
+ }
  return visibleRow.at(field);
 }
 }}
+

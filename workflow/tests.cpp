@@ -1,4 +1,4 @@
-#include "engine.hpp"
+#include "governance.hpp"
 #include <iostream>
 #include <cstdlib>
 using namespace raftdb::workflow;
@@ -21,6 +21,75 @@ public:
     }
 };
 int main() {
+    check(feel_decimal::matches("= 0.10", "0.1"));
+    check(feel_decimal::matches("!= 0.10", "0.1001"));
+    check(feel_decimal::matches("> 9007199254740992.99", "9007199254740993.00"));
+    check(feel_decimal::matches("= 10000000000000000000000000000000000",
+                                "10000000000000000000000000000000000"));
+    check(feel_decimal::matches("= 0", "-0.000"));
+    check(feel_decimal::matches("<= -0.10", "-0.1"));
+    check(feel_decimal::matches("[0.10..0.20]", "0.2"));
+    check(feel_decimal::matches("[0.10..0.20]", "0.10"));
+    check(feel_decimal::matches("(0.10..0.20)", "0.15"));
+    check(!feel_decimal::matches("(0.10..0.20)", "0.10"));
+    check(!feel_decimal::matches("[0.10..0.20]", "0.09"));
+    check(!feel_decimal::matches("[0.10..0.20]", "0.21"));
+    check(feel_decimal::matches("]0.10..0.20[", "0.15"));
+    check(feel_decimal::matches("0.10, >= 0.90", "0.1"));
+    check(feel_decimal::matches("0.10, >= 0.90", "0.9"));
+    check(feel_decimal::matches("-", "12345678901234567890123456789012.34"));
+    bool invalid_feel=false;
+    try { (void)feel_decimal::matches("not(> 1)", "2"); }
+    catch(const std::invalid_argument&) { invalid_feel=true; }
+    check(invalid_feel);
+    invalid_feel=false;
+    try { (void)feel_decimal::matches(">= 1e3", "1000"); }
+    catch(const std::invalid_argument&) { invalid_feel=true; }
+    check(invalid_feel);
+    invalid_feel=false;
+    try { (void)feel_decimal::matches("= 12345678901234567890123456789012345", "1"); }
+    catch(const std::invalid_argument&) { invalid_feel=true; }
+    check(invalid_feel);
+    invalid_feel=false;
+    try { (void)feel_decimal::matches("[2..1]", "1.5"); }
+    catch(const std::invalid_argument&) { invalid_feel=true; }
+    check(invalid_feel);
+    const std::string decimal_128_bytes="1"+std::string(127,'0');
+    check(feel_decimal::matches("-",decimal_128_bytes));
+    invalid_feel=false;
+    try { (void)feel_decimal::matches("-","1"+std::string(128,'0')); }
+    catch(const std::invalid_argument&) { invalid_feel=true; }
+    check(invalid_feel);
+    const std::string unary_256_bytes=">= 0"+std::string(252,' ');
+    check(unary_256_bytes.size()==256&&feel_decimal::matches(unary_256_bytes,"0"));
+    invalid_feel=false;
+    try { (void)feel_decimal::matches(unary_256_bytes+" ","0"); }
+    catch(const std::invalid_argument&) { invalid_feel=true; }
+    check(invalid_feel);
+    const std::string alternatives_16=[](){std::string out;for(int i=0;i<16;++i){if(i)out+=',';out+='0';}return out;}();
+    check(feel_decimal::matches(alternatives_16,"0"));
+    invalid_feel=false;
+    try { (void)feel_decimal::matches(alternatives_16+",0","0"); }
+    catch(const std::invalid_argument&) { invalid_feel=true; }
+    check(invalid_feel);
+    std::vector<Rule> decimal_rules={{{{"amount","< 100.00"}},"low"},
+                                     {{{"amount","[100.00..250.00]"}},"review"},
+                                     {{{"amount","> 250.00"}},"high"}};
+    check(feel_decimal::decide(decimal_rules,{{"amount","100.0"}})=="review");
+    check(feel_decimal::decide(decimal_rules,{{"amount","250.01"}})=="high");
+    const std::vector<Rule> short_circuit_rules={{{{"amount","> 100"},{"unused","-"}},"high"}};
+    invalid_feel=false;
+    try { (void)feel_decimal::decide(short_circuit_rules,{{"amount","0"},{"unused",std::string(35,'9')}}); }
+    catch(const std::invalid_argument&) { invalid_feel=true; }
+    check(invalid_feel);
+    const std::vector<Rule> overlapping_rules={{{{"amount","> 100"}},"high"},
+                                               {{{"amount","> 200"}},"very-high"}};
+    invalid_feel=false;
+    try { (void)feel_decimal::decide(overlapping_rules,{{"amount","250"}}); }
+    catch(const std::invalid_argument&) { invalid_feel=true; }
+    check(invalid_feel);
+    check(feel_decimal::decide(overlapping_rules,{{"amount","250"}},true)=="high");
+    std::cout << "workflow FEEL decimal unary tests: passed\n";
     Definition d{"purchase", "1", "review", {
         {"review", {false, {{"approve","approved"},{"reject","rejected"},{"revise","draft"}}}},
         {"draft", {false, {{"submit","review"}}}},
@@ -54,3 +123,4 @@ int main() {
     check(rejected);
     std::cout << "workflow kernel: all 18 checks passed\n";
 }
+

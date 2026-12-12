@@ -9,6 +9,22 @@ import sys
 
 ALL = {"native": True, "browser": True, "wasi": True, "ode": True,
        "migration_preview": True, "workflow_migration_map": False}
+FEEL_DECIMAL_ACCEPTANCE = "workflow-feel-decimal-acceptance"
+FEEL_DECIMAL_ACCEPTANCE_FILES = {
+    "ROADMAP.md",
+    "workflow/README.md",
+    "workflow/governance.hpp",
+    "workflow/native_operation_registry.inc",
+    "workflow/native_secured.inc",
+    "workflow/publication_tests.py",
+    "workflow/tests.cpp",
+    "native-client-tests.py",
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    ".github/workflows/core.yml",
+    ".github/workflows/workflow-engine.yml",
+    ".github/workflows/pages.yml",
+}
 ACTION_ACCEPTANCE = "workflow-action-acceptance"
 ACTION_ACCEPTANCE_FILES = {
     ".github/scripts/ontology_ci_paths.py",
@@ -125,6 +141,9 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
     normalized = {path.replace("\\", "/") for path in paths}
     if len(normalized) != len(paths):
         return ALL.copy()
+    if event == "pull_request" and normalized == FEEL_DECIMAL_ACCEPTANCE_FILES:
+        return {"native": True, "browser": False, "wasi": False, "ode": False,
+                "migration_preview": False, "workflow_impact": False, "workflow_feel_decimal": True}
     if event == "pull_request" and normalized == ACTION_ACCEPTANCE_FILES:
         return {"native": False, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": False, "workflow_impact": False}
@@ -237,6 +256,17 @@ def self_test() -> None:
         (sorted(pattern_bundle - {"ontology_interchange_tests.py"}), "pull_request", ALL),
         (sorted(pattern_bundle | {"unknown-pattern-file"}), "pull_request", ALL),
         (sorted(pattern_bundle) + ["ontology_interchange_tests.py"], "pull_request", ALL),
+        (
+            sorted(FEEL_DECIMAL_ACCEPTANCE_FILES),
+            "pull_request",
+            {"native": True, "browser": False, "wasi": False, "ode": False,
+             "migration_preview": False, "workflow_impact": False, "workflow_feel_decimal": True},
+        ),
+        (sorted(FEEL_DECIMAL_ACCEPTANCE_FILES), "push", ALL),
+        (sorted(FEEL_DECIMAL_ACCEPTANCE_FILES), "workflow_run", ALL),
+        (sorted(FEEL_DECIMAL_ACCEPTANCE_FILES), "workflow_dispatch", ALL),
+        (sorted(FEEL_DECIMAL_ACCEPTANCE_FILES - {"workflow/tests.cpp"}), "pull_request", ALL),
+        (sorted(FEEL_DECIMAL_ACCEPTANCE_FILES | {"workflow/unrelated.cpp"}), "pull_request", ALL),
         (
             sorted(ACTION_ACCEPTANCE_FILES),
             "pull_request",
