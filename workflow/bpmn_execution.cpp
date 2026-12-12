@@ -1155,7 +1155,8 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
   std::string condition;
   bool condition_seen = false;
   const bool ignored_default_condition =
-    (from.kind == Kind::exclusive || from.kind == Kind::inclusive) &&
+    (from.kind == Kind::exclusive || from.kind == Kind::inclusive ||
+     from.kind == Kind::complex) &&
     attr(nodes[source->second],"default") == id;
   for (auto* child : elements(flow)) {
    if (!is(child,"conditionExpression") || condition_seen || !decision(from.kind))
