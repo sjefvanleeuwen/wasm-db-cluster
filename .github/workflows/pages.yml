@@ -91,7 +91,9 @@ jobs:
           if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
       - name: Install pinned Emscripten and SQLite source
         run: |
-          sudo apt-get update && sudo apt-get install -y clang lld tcl-dev tcl unzip nlohmann-json3-dev
+          sudo apt-get update || echo "A third-party apt source is unavailable; continuing with the refreshed Ubuntu indexes."
+          sudo apt-get install -y clang lld tcl-dev tcl unzip nlohmann-json3-dev
+          test -d /usr/include/nlohmann
           git clone --depth 1 --branch 4.0.15 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
           "$RUNNER_TEMP/emsdk/emsdk" install 4.0.15
           "$RUNNER_TEMP/emsdk/emsdk" activate 4.0.15
