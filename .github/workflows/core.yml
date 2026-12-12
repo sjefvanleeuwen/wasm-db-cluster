@@ -307,7 +307,7 @@ jobs:
 
   core:
     needs: scope
-    if: needs.scope.outputs.scope != 'ontology-fixture' && needs.scope.outputs.scope != 'ontology-ci-setup' && needs.scope.outputs.scope != 'workflow-migration' && needs.scope.outputs.scope != 'workflow-impact' && needs.scope.outputs.scope != 'ontology-xone-runtime' && needs.scope.outputs.scope != 'workflow-action-acceptance' && needs.scope.outputs.scope != 'workflow-decision-evidence-acceptance' && needs.scope.outputs.scope != 'workflow-feel-decimal-acceptance' && needs.scope.outputs.scope != 'ontology-pattern-runtime' && needs.scope.outputs.scope != 'ontology-rule-version' && needs.scope.outputs.scope != 'workflow-draft-validation'
+    if: needs.scope.outputs.scope != 'ontology-fixture' && needs.scope.outputs.scope != 'ontology-ci-setup' && needs.scope.outputs.scope != 'workflow-migration' && needs.scope.outputs.scope != 'workflow-impact' && needs.scope.outputs.scope != 'ontology-xone-runtime' && needs.scope.outputs.scope != 'workflow-action-acceptance' && needs.scope.outputs.scope != 'workflow-decision-evidence-acceptance' && needs.scope.outputs.scope != 'workflow-feel-decimal-acceptance' && needs.scope.outputs.scope != 'ontology-pattern-runtime' && needs.scope.outputs.scope != 'ontology-rule-version' && needs.scope.outputs.scope != 'workflow-draft-validation' && needs.scope.outputs.scope != 'workflow-token-binding-acceptance'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4

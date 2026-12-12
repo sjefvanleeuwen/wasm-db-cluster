@@ -35,6 +35,7 @@ TOKEN_BINDING_ACCEPTANCE = "workflow-token-binding-acceptance"
 TOKEN_BINDING_ACCEPTANCE_FILES = {
     ".github/scripts/ontology_ci_paths.py",
     ".github/scripts/workflow_engine_ci_paths.py",
+    ".github/workflows/core.yml",
     ".github/workflows/pages.yml",
     ".github/workflows/workflow-engine.yml",
     "native-client-tests.py",
