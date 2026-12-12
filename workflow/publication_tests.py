@@ -506,7 +506,7 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         'result': 'decisionResult', 'inputTypes': {'amount': 'decimal', 'guard': 'decimal'},
         'rules': [
             {'when': {'amount': '< 100.00', 'guard': '-'}, 'result': 'manual'},
-            {'when': {'amount': '[100.00..250.00]', 'guard': 'not(> 1)'}, 'result': 'approve'},
+            {'when': {'amount': '[100.00..250.00]', 'guard': 'not((1..2])'}, 'result': 'approve'},
             {'when': {'amount': '> 250.00', 'guard': '-'}, 'result': 'review-again'},
         ],
     }
@@ -598,7 +598,7 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
                                 'revision': feel_decided['revision']})
     assert feel_explanation['reproduction'] == 'matched'
     assert feel_explanation['evidence']['matchedRule']['when'] == {
-        'amount': '[100.00..250.00]', 'guard': 'not(> 1)'}
+        'amount': '[100.00..250.00]', 'guard': 'not((1..2])'}
     assert feel_explanation['recorded']['inputEvidence']['amount'] == feel_source
     feel_preview_args = {'op': 'workflowDecisionPreview', 'tenant': 'A', 'instance': feel_scope['instance'],
                          'caseRevision': feel_state['instanceRevision'], 'revision': feel_decided['revision'],
@@ -608,7 +608,7 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert feel_preview['preview']['event'] == 'approve'
     feel_candidate_rules = [
         {'when': {'amount': '< 100.00', 'guard': '-'}, 'result': 'manual'},
-        {'when': {'amount': '>= 100.00', 'guard': 'not(> 1)'}, 'result': 'approve'},
+        {'when': {'amount': '>= 100.00', 'guard': 'not([1..2))'}, 'result': 'approve'},
     ]
     feel_candidate = request({**feel_preview_args, 'op': 'workflowDecisionCandidatePreview',
                               'candidateRules': feel_candidate_rules})

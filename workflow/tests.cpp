@@ -44,6 +44,10 @@ int main() {
     check(feel_decimal::matches(" not ( [1..2], > 5 ) , = 8 ", "3"));
     check(!feel_decimal::matches("not((1..2))", "1.5"));
     check(feel_decimal::matches("not((1..2))", "2"));
+    check(feel_decimal::matches("not((1..2])", "1"));
+    check(!feel_decimal::matches("not((1..2])", "1.5"));
+    check(feel_decimal::matches("not([1..2))", "2"));
+    check(!feel_decimal::matches("not([1..2))", "1.5"));
     check(feel_decimal::matches("-", "12345678901234567890123456789012.34"));
     bool invalid_feel=false;
     try { (void)feel_decimal::matches("not(> 1", "2"); }

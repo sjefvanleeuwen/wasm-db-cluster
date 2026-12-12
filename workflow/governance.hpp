@@ -152,7 +152,22 @@ inline std::vector<Test> parse_tests(const std::string& text){
    auto open=first+3;while(open<text.size()&&(text[open]==' '||text[open]=='\t'||text[open]=='\r'||text[open]=='\n'))++open;
    if(open<text.size()&&text[open]=='('){
     std::size_t depth=1,close=open+1;
-    for(;close<text.size()&&depth;++close){if(text[close]=='(')++depth;else if(text[close]==')')--depth;}
+    for(;close<text.size()&&depth;){
+     // FEEL intervals may themselves start with '(' and end with any of ')',
+     // ']' or '['. Skip that delimiter pair before balancing the outer not().
+     if(text[close]=='('||text[close]=='['||text[close]==']'){
+      const auto split=text.find("..",close+1);
+      const auto comma=text.find(',',close+1);
+      if(split!=std::string::npos&&(comma==std::string::npos||split<comma)){
+       const auto interval_end=text.find_first_of(")][",split+2);
+       if(interval_end!=std::string::npos&&(comma==std::string::npos||interval_end<comma)){
+        close=interval_end+1;continue;
+       }
+      }
+     }
+     if(text[close]=='(')++depth;else if(text[close]==')')--depth;
+     ++close;
+    }
     if(depth)throw std::invalid_argument("unterminated FEEL unary-test negation");
     end=close;
     while(end<text.size()&&(text[end]==' '||text[end]=='\t'||text[end]=='\r'||text[end]=='\n'))++end;
