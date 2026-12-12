@@ -758,7 +758,7 @@ def verify_target_nodes(request, write, draft, publish):
     target_value = foreign[1]["@graph"][0].pop(SH + "targetNode")
     foreign.append({"@id": BASE + "foreign-targets", "@graph": [
         {"@id": BASE + "approval-shape", SH + "targetNode": target_value}]})
-    unsupported("target-node-cross-graph", foreign, "share its target's graph")
+    unsupported("target-node-cross-graph", foreign, "share one graph")
     datatype_path = target_node_fixture()
     datatype_path[0]["@graph"].append({
         "@id": BASE + "order-label", "@type": [OWL + "DatatypeProperty"],
@@ -787,6 +787,8 @@ def verify_target_nodes(request, write, draft, publish):
         for key in (target_key, "ordinary")
     ] + [
         {"op": "set", "table": classes["review"]["relation"], "key": "review-source",
+         "from": 0, "value": {"tenant": "A"}},
+        {"op": "set", "table": classes["approver"]["relation"], "key": target_key,
          "from": 0, "value": {"tenant": "A"}},
         {"op": "set", "table": classes["approver"]["relation"], "key": "approver",
          "from": 0, "value": {"tenant": "A"}},
@@ -843,6 +845,29 @@ def verify_target_nodes(request, write, draft, publish):
     imported = write("ontologyAssertionImportApply", 409, **import_draft)
     assert imported["outcome"] == "rejected: ontology graph constraint"
     assert report(imported["revision"], 13)["conforms"]
+
+    # An incoming assertion can mention the target as its object without changing
+    # the targetNode shape's forward PropertyShape path.
+    incoming = write("ontologyGraphWrite", **{**graph, "dataRevision": target_write["revision"],
+                                               "from": 25, "to": 30}, edits=[
+        ["connect", "approved-by", "target-node-incoming", "ordinary", target_key]])
+    target_failure(report(incoming["revision"], 26))
+    incoming_document = request({"op": "ontologyAssertions", **scope, "predicate": "approved-by",
+                                 "entity": "ordinary", "direction": "outgoing", "at": 26,
+                                 "revision": incoming["revision"], "from": 25, "to": 30,
+                                 "format": "nquads-v1"})["document"]
+    incoming_raw = incoming_document.encode("utf-8")
+    incoming_parts = [incoming_raw[offset:offset + 96].hex()
+                      for offset in range(0, len(incoming_raw), 96)]
+    incoming_import = {"tenant": "A", "draft": "target-node-import-incoming"}
+    write("ontologyAssertionImportDraft", **{**scope, **incoming_import}, format="nquads-v1",
+          base=incoming["revision"], parts=len(incoming_parts))
+    for index, chunk in enumerate(incoming_parts):
+        write("ontologyAssertionImportPart", **incoming_import, index=index, hex=chunk)
+    accepted_incoming = write("ontologyAssertionImportApply", **incoming_import)
+    assert accepted_incoming["outcome"] == "applied", accepted_incoming
+    target_failure(report(accepted_incoming["revision"], 26))
+
     print("PASS: SHACL targetNode exact named-IRI focus, graph/term rejection, pinned snapshots, target-vs-object selection, "
           "unrelated-write isolation, atomic edge rollback and trusted-import enforcement")
 
