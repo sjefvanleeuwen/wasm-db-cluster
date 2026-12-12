@@ -1801,12 +1801,15 @@ void error_boundary(const std::filesystem::path& fixture) {
  auto resumed=Execution::restore(program,instance.checkpoint());
  const auto caught=resumed.complete(risky.activation,{},1100);
  const auto handler=pending(caught,"handler");
- check(caught.status==Status::waiting && caught.error_code.empty() &&
-       caught.scopes.size()==1 && caught.work.size()==1 && handler.element=="handler" &&
-       event(caught,"activity.throw","reject") && event(caught,"process.error","OrderRejected") &&
-       event(caught,"activity.catch","recoverOrder") && event(caught,"activity.discard","reviewSub") &&
-       !event(caught,"flow.take","reviewAccepted"),
-       "matching Error Boundary catches a nested Error End, cancels its owner and routes to its handler");
+ check(caught.status==Status::waiting,"caught nested Error leaves the handler waiting");
+ check(caught.error_code.empty(),"caught nested Error does not fail the process");
+ check(caught.scopes.size()==1 && caught.work.size()==1,"caught nested Error withdraws child scope and boundary work");
+ check(handler.element=="handler","caught nested Error activates the configured handler");
+ check(event(caught,"activity.throw","reject"),"nested Error End is traced as a throw");
+ check(event(caught,"process.error","OrderRejected"),"nested Error carries its declared code");
+ check(event(caught,"activity.catch","recoverOrder"),"matching Error Boundary catches the nested Error End");
+ check(event(caught,"activity.discard","reviewSub"),"Error Boundary interrupts the owning Subprocess");
+ check(!event(caught,"flow.take","reviewAccepted"),"Error Boundary does not take the normal Subprocess flow");
  const auto completed=Execution::restore(program,resumed.checkpoint()).complete(handler.activation,{},1200);
  check(completed.status==Status::completed && completed.work.empty() && completed.scopes.empty() &&
        completed.error_code.empty() && event(completed,"activity.end","handler") &&
