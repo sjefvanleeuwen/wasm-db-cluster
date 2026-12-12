@@ -263,6 +263,10 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
             submit("secPolicy", actor="root", key=f"migration-preview-root-{table}", value={
                 "effect": "allow", "action": "write", "role": "security-admin",
                 "table": table, "columns": "*"})
+            for action in ("read", "history"):
+                submit("secPolicy", actor="root", key=f"migration-preview-writer-{table}-{action}", value={
+                    "effect": "allow", "action": action, "role": "writer",
+                    "table": table, "columns": "*"})
         submit("secWrite", actor="root", changes=[
             {"op": "set", "table": order_table, "key": "order-1", "from": 0,
              "value": {"tenant": "A"}},
