@@ -279,7 +279,7 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    write('ontologySchemaDraft',{...schema,...scope,parts:0});
    const preview=client(c,{op:'ontologySchemaPreview',...schema});
    write('ontologySchemaApply',{...schema,base:preview.base});
-   const set=(table,key)=>({op:'set',table,key,from:0,value:{tenant:'A'}});
+   const set=(table,key,value={tenant:'A'},from=0,to=null)=>({op:'set',table,key,from,to,value});
    write('secWrite',{changes:[set(preview.classes.order.relation,'order-1'),
     set(preview.classes.supplier.relation,'supplier-a'),set(preview.classes.supplier.relation,'supplier-b')]});
    const first=write('ontologyAssert',{...assertion,object:'supplier-a',source:'urn:order:original',from:0});
