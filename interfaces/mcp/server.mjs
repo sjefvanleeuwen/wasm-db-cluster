@@ -23,6 +23,14 @@ const argsTraverse = z.object({
 });
 const argsRecall = z.object({ ...entityShape, ...pointShape, evidencePredicate: stableId });
 const argsWorkflowState = z.object({ tenant: stableId, instance: stableId, ...pointShape });
+const argsWorkflowImpact = z.strictObject({
+  tenant: stableId, catalog: stableId,
+  node: z.tuple([z.enum(['property', 'rule', 'class', 'operation']), stableId, stableId]),
+  ...pointShape,
+  depth: z.number().int().min(1).max(16).optional(),
+  caseDepth: z.number().int().min(1).max(256).optional(),
+  limit: z.number().int().min(1).max(128).optional(),
+});
 const tokenMigrationFields = {
   tenant: stableId, instance: stableId, definition: stableId, fromVersion: stableId, toVersion: stableId,
   expectedInstanceRevision: revisionType.positive(), expectedDataRevision: revisionType,
@@ -234,6 +242,9 @@ export function createMcpServer(createExecutor) {
         proposalActions: Array.isArray(result.proposalActions) ? result.proposalActions : [],
       };
     });
+  readTool('read_workflow_impact', 'Read authorized workflow dependencies and running cases affected by one versioned ontology term or registered API operation at a selected revision and checkpoint. Bounded scans report incomplete coverage when references or traversal cannot be resolved.',
+    argsWorkflowImpact, (args, run) => run({ op: 'workflowImpact', ...args }),
+    { unavailable: 'Workflow impact or its authorized evidence is unavailable' });
   readTool('explain_decision',
     'Reproduce one recorded decision from its committed case event and immutable definition; the default profile reproduces its explicit route on no-match.',
     argsDecisionExplain, async (args, run) => {

@@ -119,6 +119,10 @@ EXTERNAL_CHECKPOINT_MCP_GAP_SETUP = {
     ".github/scripts/workflow_engine_ci_paths.py",
     "workflow/secured_tests.py",
     "interfaces/mcp/workflow-state-raft-test.mjs",
+    "interfaces/mcp/server.mjs",
+    "interfaces/mcp/raft-test.mjs",
+    "interfaces/mcp/workflow-impact-contract-test.mjs",
+    "interfaces/mcp/README.md",
     "ROADMAP.md",
 }
 TOKEN_PROGRAM_MIGRATION_FILES = {
@@ -502,6 +506,9 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
     if event == "pull_request" and normalized == EXTERNAL_CHECKPOINT_MCP_GAP_SETUP:
         return {"native": True, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": False, "workflow_impact": True}
+    if event == "pull_request" and normalized == EXTERNAL_CHECKPOINT_MCP_GAP_SETUP - {"workflow/secured_tests.py"}:
+        return {"native": True, "browser": False, "wasi": False, "ode": False,
+                "migration_preview": False, "workflow_impact": True}
 
     if event == "pull_request" and normalized == EXTERNAL_CHECKPOINT_TEST_SETUP:
         return {"native": True, "browser": False, "wasi": False, "ode": False,
@@ -585,6 +592,7 @@ def self_test() -> None:
     token_program_bundle = TOKEN_PROGRAM_MIGRATION_FILES
     external_checkpoint_bundle = EXTERNAL_CHECKPOINT_ACCEPTANCE
     external_mcp_gap_bundle = EXTERNAL_CHECKPOINT_MCP_GAP_SETUP
+    external_mcp_tool_bundle = external_mcp_gap_bundle - {"workflow/secured_tests.py"}
     pattern_target = {"native": False, "browser": False, "wasi": False, "ode": False,
                       "migration_preview": False, "workflow_impact": False, "ontology_xone": False,
                       "ontology_pattern": True}
@@ -768,6 +776,9 @@ def self_test() -> None:
         (sorted(EXTERNAL_CHECKPOINT_TEST_SETUP | {"workflow/native_impact.inc"}),
          "pull_request", ALL),
         (sorted(external_mcp_gap_bundle), "pull_request",
+         {"native": True, "browser": False, "wasi": False, "ode": False,
+          "migration_preview": False, "workflow_impact": True}),
+        (sorted(external_mcp_tool_bundle), "pull_request",
          {"native": True, "browser": False, "wasi": False, "ode": False,
           "migration_preview": False, "workflow_impact": True}),
         (sorted(external_mcp_gap_bundle), "push", ALL),

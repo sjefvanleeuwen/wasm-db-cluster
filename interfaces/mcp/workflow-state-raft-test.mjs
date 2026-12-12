@@ -25,10 +25,44 @@ assert.ok(instance);
 const alice = await connect(process.env.RAFTDB_ACCESS_TOKEN);
 try {
   const args = { tenant: 'A', instance };
+  if (externalMode && !unavailableMode) {
+    const { tools } = await alice.listTools();
+    const impactTool = tools.find(item => item.name === 'read_workflow_impact');
+    assert.ok(impactTool, 'missing MCP tool read_workflow_impact');
+    assert.equal(impactTool.annotations?.readOnlyHint, true);
+  }
   const current = await alice.callTool({ name: 'read_workflow_state', arguments: args });
   if (unavailableMode) {
     assert.equal(current.isError, true);
     assert.equal(current.structuredContent, undefined);
+    if (mode === 'external-hidden') {
+      const impact = await alice.callTool({ name: 'read_workflow_impact', arguments: {
+        tenant: 'A', catalog: 'external-catalog', node: ['property', 'v1', 'approval-status'],
+      } });
+      assert.ok(impact.structuredContent, JSON.stringify(impact.content));
+      const report = impact.structuredContent;
+      const hiddenFeed = report.coverage.externalCheckpoints.find(
+        item => item.engine === 'approval-engine');
+      assert.ok(hiddenFeed, JSON.stringify(report.coverage));
+      assert.equal(hiddenFeed.status, 'unavailable');
+      assert.ok(report.coverage.issues.includes('external-engine-checkpoint-policy-filtered'));
+      assert.equal(report.paths.some(item => item.engine === 'approval-engine'), false);
+      assert.equal(report.cases.some(item => item.engine === 'approval-engine'), false);
+      assert.equal(report.coverage.complete, false);
+    } else if (mode === 'external-ambiguous') {
+      const impact = await alice.callTool({ name: 'read_workflow_impact', arguments: {
+        tenant: 'A', catalog: 'external-catalog', node: ['property', 'v1', 'approval-status'],
+      } });
+      assert.ok(impact.structuredContent, JSON.stringify(impact.content));
+      const report = impact.structuredContent;
+      const maskedFeed = report.coverage.externalCheckpoints.find(
+        item => item.engine === 'approval-engine-masked');
+      assert.ok(maskedFeed, JSON.stringify(report.coverage));
+      assert.equal(maskedFeed.status, 'incomplete');
+      assert.ok(report.coverage.issues.includes('external-details-policy-filtered'));
+      assert.equal(report.cases.some(item => item.engine === 'approval-engine-masked'), false);
+      assert.equal(JSON.stringify(report.cases).includes('MaskedApproval'), false);
+    }
   } else {
     assert.ok(current.structuredContent, JSON.stringify(current.content));
     assert.deepEqual(Object.keys(current.structuredContent).sort(), ['actions', 'activeStep', 'asOfRevision', 'caseRevision', 'checkpoint', 'freshness', 'instance', 'processVersion', 'proposalActions', 'state', 'tenant']);
@@ -58,6 +92,31 @@ try {
     assert.ok(observation.checkpoint.fenceRevision >= observation.checkpoint.observedRevision);
     assert.deepEqual(observation.actions, []);
     assert.deepEqual(observation.proposalActions, []);
+    const impact = await alice.callTool({ name: 'read_workflow_impact', arguments: {
+      tenant: 'A', catalog: 'external-catalog', node: ['property', 'v1', 'approval-status'],
+    } });
+    assert.ok(impact.structuredContent, JSON.stringify(impact.content));
+    const report = impact.structuredContent;
+    assert.deepEqual(report.root, ['property', 'v1', 'approval-status']);
+    assert.equal(report.freshness.status, 'current');
+    assert.equal(report.checkpoint.revision, report.freshness.checkpointRevision);
+    const feed = report.coverage.externalCheckpoints.find(item => item.engine === 'approval-engine');
+    assert.ok(feed, JSON.stringify(report.coverage));
+    assert.equal(feed.status, expected === 'current' ? 'current' : expectedFreshness);
+    const projectedPaths = report.paths.filter(item => item.engine === 'approval-engine');
+    const projectedCases = report.cases.filter(item => item.engine === 'approval-engine');
+    if (expected === 'current') {
+      assert.equal(projectedPaths.length, 1, JSON.stringify(report));
+      assert.equal(projectedPaths[0].step, 'review');
+      assert.equal(projectedPaths[0].checkpointStatus, 'current');
+      assert.equal(projectedCases.length, 1, JSON.stringify(report));
+      assert.equal(projectedCases[0].instance, instance);
+      assert.equal(projectedCases[0].checkpointStatus, 'current');
+    } else {
+      assert.deepEqual(projectedPaths, []);
+      assert.deepEqual(projectedCases, []);
+      assert.equal(report.coverage.complete, false);
+    }
     const task = await alice.callTool({ name: 'read_task', arguments: args });
     assert.ok(task.structuredContent, JSON.stringify(task.content));
     assert.deepEqual(task.structuredContent.actions, []);
