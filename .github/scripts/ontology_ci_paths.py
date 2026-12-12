@@ -20,6 +20,17 @@ SETUP_FILES = {
     ".github/workflows/core.yml",
     ".github/workflows/pages.yml",
 }
+WORKFLOW_IMPACT_SETUP = {
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/workflows/core.yml",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    ".github/workflows/workflow-engine.yml",
+}
+WORKFLOW_IMPACT_FEATURE = {
+    "workflow/native_impact.inc",
+    "workflow/token_journal_tests.py",
+    "workflow/IMPACT.md",
+}
 ALLOWED = {
     "ONTOLOGY-CATALOG.md",
     "ontology_interchange_tests.py",
@@ -34,6 +45,8 @@ def route(paths: list[str], event: str) -> str:
     normalized = {path.replace("\\", "/") for path in paths}
     if len(normalized) != len(paths):
         return FULL
+    if normalized == WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE:
+        return "workflow-impact"
     if normalized == SETUP_FILES:
         return SETUP
     if normalized == ALLOWED:
@@ -59,6 +72,10 @@ def self_test() -> None:
           "frontend/unified-browser-test.js"], "pull_request", FOCUSED),
         (["ontology_interchange_tests.py"], "pull_request", FULL),
         (["ONTOLOGY-CATALOG.md", "ontology_interchange_tests.py"], "pull_request", FULL),
+        (sorted(WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE),
+         "pull_request", "workflow-impact"),
+        (sorted((WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE) | {"workflow/unrelated.cpp"}),
+         "pull_request", FULL),
         ([".github/scripts/ontology_ci_paths.py", ".github/workflows/core.yml",
           ".github/workflows/pages.yml"], "pull_request", SETUP),
         ([".github/scripts/ontology_ci_paths.py", ".github/workflows/core.yml"],
