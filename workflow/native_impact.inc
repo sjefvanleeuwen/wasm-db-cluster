@@ -113,6 +113,8 @@ static std::map<std::string, Definition> impact_definitions(Db& db, const J& bod
     if (rule || property_match(task, "inputs", node) || property_match(task, "outputs", node)) matches.push_back(node);
    }
    if (matches.empty()) continue;
+   // Case position is based on every matched task, even when path details hit the output cap.
+   definition.impacted_steps.emplace(step, dependencies::path_json(reachable.at(matches.front().key())));
    for (const auto& match : matches) {
     if (paths.size() >= limit) { issues.insert("path-limit"); break; }
     auto path = reachable.at(match.key());
@@ -120,7 +122,6 @@ static std::map<std::string, Definition> impact_definitions(Db& db, const J& bod
     nodes.push_back(J::array({"definition", visible.at("version"), visible.at("definition")}));
     paths.push_back({{"nodes", std::move(nodes)}, {"status", "resolved"}, {"step", step},
                      {"definitionRevision", visible.at("revision")}});
-    definition.impacted_steps.emplace(step, dependencies::path_json(path));
    }
   }
   if (!definition.impacted_steps.empty()) result.emplace(rows.str(0), std::move(definition));
