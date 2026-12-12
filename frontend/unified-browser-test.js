@@ -1833,6 +1833,8 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    if(closedShape.closedProperties.join(',')!=='closed-active,closed-approved,closed-approved-link')
     throw Error('Chromium SHACL closed profile did not pin the adopted allow-list: '+JSON.stringify(closedPreview));
    const disabledClosedRdf=closedRdf
+    .replace([iri('closed-active'),'<'+rdfs+'range>','<'+xs+'boolean>',closedModel].join(' ')+' .',
+             [iri('closed-active'),'<'+rdfs+'range>','<'+xs+'string>',closedModel].join(' ')+' .')
     .replace('"true"^^<'+xs+'boolean>','"false"^^<'+xs+'boolean>')+'\n'+
     [iri('closed-shape'),'<'+sh+'ignoredProperties>','_:closed-ignored-properties',closedShapes].join(' ')+' .';
    const disabledClosedPreview=stageTypedShape('browser-closed-disabled','browser-shacl-closed-disabled',disabledClosedRdf);
