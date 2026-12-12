@@ -107,6 +107,7 @@ EXTERNAL_CHECKPOINT_ACCEPTANCE = {
     "workflow/native_impact.inc",
     "workflow/secured_tests.py",
 }
+# Keep pending, stale, and forward-sequence-gap projection checks on the focused native acceptance route.
 EXTERNAL_CHECKPOINT_TEST_SETUP = {
     ".github/scripts/ontology_ci_paths.py",
     ".github/scripts/workflow_engine_ci_paths.py",
