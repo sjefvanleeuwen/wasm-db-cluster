@@ -1305,6 +1305,7 @@
     if (!projectBindings?.ontology) throw new Error('Select a published ontology before publishing.');
     const errors = workflowBindings.validate(projectBindings, publishedOntology.definition, currentTaskIds());
     if (errors.length) throw new Error(errors.join(' '));
+    verifyBpmnBundleExport();
     const draft = `draft-${crypto.randomUUID().replaceAll('-', '')}`;
     const result = await workflowRequest('/v1/workflow/publish', {
       tenant: scope.tenant, definition: scope.definition, version: scope.version, draft,
@@ -1315,23 +1316,35 @@
     workflowMessage(`Published ${scope.definition}@${scope.version} at Raft revision ${result.publication.publicationRevision}.`);
   }
 
+  function verifyBpmnBundleExport() {
+    for (const file of documents.values()) {
+      if (file.kind === 'bpmn') authoring.verifyEventGatewayExport(file);
+    }
+  }
+
   function download() {
-    const link = document.createElement('a');
-    link.href = URL.createObjectURL(documentModel.exportFile(current));
-    link.download = current.path.split('/').at(-1);
-    document.body.append(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-    status(`Saved ${current.path}.`);
+    try {
+      authoring.verifyEventGatewayExport(current);
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(documentModel.exportFile(current));
+      link.download = current.path.split('/').at(-1);
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      status(`Saved ${current.path}.`);
+    } catch (error) {
+      status(error.message);
+    }
   }
 
   async function writeFolder() {
-    const snapshot = Array.from(documents.values(), file => ({ path: file.path, kind: file.kind, data: documentModel.exportFile(file) }));
     const button = control('save-folder');
     const created = [];
     button.disabled = true;
     try {
+      verifyBpmnBundleExport();
+      const snapshot = Array.from(documents.values(), file => ({ path: file.path, kind: file.kind, data: documentModel.exportFile(file) }));
       const root = await window.showDirectoryPicker({ mode: 'readwrite' });
       const existing = [];
       for await (const name of root.keys()) existing.push(name);
