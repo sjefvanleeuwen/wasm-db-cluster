@@ -41,7 +41,8 @@ def package():
 
 
 def verify_publication(api, submit, token, leader, until, call, start, stop, editor_gateway=None, decision_mcp=None,
-                       focus_actions=False, focus_feel_decimal=False, draft_validation_only=False):
+                       focus_actions=False, focus_feel_decimal=False, draft_validation_only=False,
+                       focus_decision_evidence=False):
     alice = token('alice')
     submit('secIdentity', actor='root', subject='outside', value={'tenant': 'B', 'roles': ['writer']})
     outside = token('outside')
@@ -411,6 +412,11 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     multi_input_definition = request({'op': 'workflowDefinition', 'tenant': 'A',
                                       'definition': 'RiskReview', 'version': 'v3'})
     assert set(multi_input_definition['bindings']['tasks'][0]['inputs']) == {'risk', 'reviewStatus'}
+    if focus_decision_evidence:
+        from workflow.action_tests import verify_actions
+        return verify_actions(request, token, leader, until, call, start, stop, None, None,
+            graph['id'], graph['version'], 'RiskReview', 'v1', 'v2', 'v3', 'v4',
+            order_binding['relation'], risk_field, review_status_field, decision_evidence_only=True)
     default_operation_package = json.loads(json.dumps(multi_input_package))
     default_operation_package['graph']['version'] = 'v4'
     default_operation_package['bindings']['tasks'][0]['operation']['id'] = 'decision-table-default-v1'

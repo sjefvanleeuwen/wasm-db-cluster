@@ -9,7 +9,8 @@ import sys
 
 def verify_actions(request, token, leader, until, call, start, stop, stopped, mcp, definition, version,
                    decision_definition, decision_version, literal_decision_version, multi_input_decision_version,
-                   default_operation_version, order_table, risk_field, review_status_field, failover_replay=False):
+                   default_operation_version, order_table, risk_field, review_status_field, failover_replay=False,
+                   decision_evidence_only=False):
     tenant = 'A'
     proposer, delegate, reviewer, starter, outsider = (
         'action-proposer', 'action-delegate', 'action-reviewer', 'action-starter', 'action-outsider')
@@ -111,9 +112,10 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
                            token('alice'))
     assert reset_source['outcome'] == 'applied', reset_source
 
-    for instance in ('governed-allow', 'governed-revoked', 'governed-stale',
-                     'governed-review-revoked', 'governed-reject', 'governed-mcp'):
-        start_case(instance)
+    if not decision_evidence_only:
+        for instance in ('governed-allow', 'governed-revoked', 'governed-stale',
+                         'governed-review-revoked', 'governed-reject', 'governed-mcp'):
+            start_case(instance)
 
     def start_decision_case(instance, version=decision_version):
         started = invoke('workflowStart', starter, definition=decision_definition, version=version,
@@ -123,19 +125,22 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
                          instance=instance, event='enter', expected=1, at=11, ik='enter-' + instance)
         assert entered['outcome'] == 'applied', entered
 
-    start_decision_case('governed-decision-native')
-    start_decision_case('governed-decision-mcp')
-    start_decision_case('governed-decision-mcp-no-match')
-    start_decision_case('governed-decision-no-literal')
-    start_decision_case('governed-decision-native-literal', literal_decision_version)
-    start_decision_case('governed-decision-mcp-literal', literal_decision_version)
-    start_decision_case('governed-decision-mcp-literal-no-operation', literal_decision_version)
-    start_decision_case('governed-decision-native-multi', multi_input_decision_version)
-    start_decision_case('governed-decision-mcp-multi', multi_input_decision_version)
-    start_decision_case('governed-decision-native-default', default_operation_version)
-    start_decision_case('governed-decision-native-default-literal', default_operation_version)
-    start_decision_case('governed-decision-mcp-default', default_operation_version)
-    start_decision_case('governed-decision-mcp-default-literal', default_operation_version)
+    if decision_evidence_only:
+        start_decision_case('governed-decision-native-multi', multi_input_decision_version)
+    else:
+        start_decision_case('governed-decision-native')
+        start_decision_case('governed-decision-mcp')
+        start_decision_case('governed-decision-mcp-no-match')
+        start_decision_case('governed-decision-no-literal')
+        start_decision_case('governed-decision-native-literal', literal_decision_version)
+        start_decision_case('governed-decision-mcp-literal', literal_decision_version)
+        start_decision_case('governed-decision-mcp-literal-no-operation', literal_decision_version)
+        start_decision_case('governed-decision-native-multi', multi_input_decision_version)
+        start_decision_case('governed-decision-mcp-multi', multi_input_decision_version)
+        start_decision_case('governed-decision-native-default', default_operation_version)
+        start_decision_case('governed-decision-native-default-literal', default_operation_version)
+        start_decision_case('governed-decision-mcp-default', default_operation_version)
+        start_decision_case('governed-decision-mcp-default-literal', default_operation_version)
 
     # A two-input action checks each binding independently. A denied entity
     # source blocks an all-entity action; replacing just that input with an
@@ -174,6 +179,35 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
     assert mixed_after['state']['decision']['inputSources'] == {
         'risk': 'ontology-property', 'reviewStatus': 'caller'}
     assert mixed_after['state']['decision']['inputSource'] == 'mixed'
+    if decision_evidence_only:
+        mixed_decision = mixed_after['state']['decision']
+        mixed_preview = invoke('workflowDecisionPreview', delegate, instance=multi_instance,
+            caseRevision=mixed_after['state']['instanceRevision'], revision=mixed_execution['revision'],
+            selectedRevision=mixed_decision['inputEvidence']['risk']['selectedRevision'])
+        assert mixed_preview['kind'] == 'counterfactual-preview', mixed_preview
+        assert mixed_preview['preview']['inputs'] == {'risk': 'high', 'reviewStatus': 'manual'}, mixed_preview
+        assert set(mixed_preview['preview']['inputEvidence']) == {'risk'}, mixed_preview
+        mixed_explanation = invoke('workflowDecisionExplain', delegate, instance=multi_instance,
+            caseRevision=mixed_after['state']['instanceRevision'], revision=mixed_execution['revision'])
+        assert mixed_explanation['reproduction'] == 'matched', mixed_explanation
+        assert mixed_explanation['recorded']['inputSource'] == 'mixed', mixed_explanation
+        assert mixed_explanation['recorded']['inputSources'] == {
+            'risk': 'ontology-property', 'reviewStatus': 'caller'}, mixed_explanation
+        assert mixed_explanation['recorded']['inputs'] == {
+            'risk': 'high', 'reviewStatus': 'manual'}, mixed_explanation
+        assert set(mixed_explanation['recorded']['inputEvidence']) == {'risk'}, mixed_explanation
+        assert set(mixed_explanation['evidence']['inputEvidence']) == {'risk'}, mixed_explanation
+        assert 'reviewStatus' not in mixed_explanation['recorded']['inputEvidence'], mixed_explanation
+        assert 'reviewStatus' not in mixed_explanation['evidence']['inputEvidence'], mixed_explanation
+        for mode in ('read', 'history'):
+            admin('secPolicy', key=f'action-source-risk-{mode}', value=None)
+        hidden_explanation = invoke('workflowDecisionExplain', delegate, status=404,
+            instance=multi_instance, caseRevision=mixed_after['state']['instanceRevision'],
+            revision=mixed_execution['revision'])
+        assert 'recorded' not in hidden_explanation and 'evidence' not in hidden_explanation, hidden_explanation
+        for mode in ('read', 'history'):
+            policy(f'action-source-risk-{mode}', delegate, mode, order_table, columns=[risk_field])
+        return {'decision_evidence': 'verified'}
     default_instance = 'governed-decision-native-default'
     default_task = task(default_instance, proposer)
     default_template = default_task['proposalActions'][0]
@@ -231,6 +265,30 @@ def verify_actions(request, token, leader, until, call, start, stop, stopped, mc
     assert mixed_preview['kind'] == 'counterfactual-preview', mixed_preview
     assert mixed_preview['preview']['inputs'] == {'risk': 'high', 'reviewStatus': 'manual'}, mixed_preview
     assert set(mixed_preview['preview']['inputEvidence']) == {'risk'}, mixed_preview
+    mixed_explanation = invoke('workflowDecisionExplain', delegate, instance=multi_instance,
+        caseRevision=mixed_after['state']['instanceRevision'], revision=mixed_execution['revision'])
+    assert mixed_explanation['reproduction'] == 'matched', mixed_explanation
+    assert mixed_explanation['recorded']['inputSource'] == 'mixed', mixed_explanation
+    assert mixed_explanation['recorded']['inputSources'] == {
+        'risk': 'ontology-property', 'reviewStatus': 'caller'}, mixed_explanation
+    assert mixed_explanation['recorded']['inputs'] == {
+        'risk': 'high', 'reviewStatus': 'manual'}, mixed_explanation
+    assert set(mixed_explanation['recorded']['inputEvidence']) == {'risk'}, mixed_explanation
+    assert set(mixed_explanation['evidence']['inputEvidence']) == {'risk'}, mixed_explanation
+    assert 'reviewStatus' not in mixed_explanation['recorded']['inputEvidence'], mixed_explanation
+    assert 'reviewStatus' not in mixed_explanation['evidence']['inputEvidence'], mixed_explanation
+
+    # Replaying a mixed decision still requires current access to the entity
+    # source. A denied source must hide the entire explanation.
+    for mode in ('read', 'history'):
+        admin('secPolicy', key=f'action-source-risk-{mode}', value=None)
+    hidden_explanation = invoke('workflowDecisionExplain', delegate, status=404,
+        instance=multi_instance, caseRevision=mixed_after['state']['instanceRevision'],
+        revision=mixed_execution['revision'])
+    assert 'recorded' not in hidden_explanation and 'evidence' not in hidden_explanation, hidden_explanation
+    for mode in ('read', 'history'):
+        policy(f'action-source-risk-{mode}', delegate, mode, order_table, columns=[risk_field])
+
     for mode in ('read', 'history'):
         admin('secPolicy', key=f'action-source-review-status-operation-{mode}', value=None)
         policy(f'action-source-WorkflowOperation-{mode}', delegate, mode, 'WorkflowOperation')

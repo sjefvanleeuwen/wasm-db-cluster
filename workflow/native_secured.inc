@@ -2022,6 +2022,7 @@ static J decision_explanation(Db& db,const J& query,const native_domain::Policy&
   recorded["inputSource"]=decision.at("inputSource");
   recorded["outputs"]=decision.at("outputs");
   recorded["inputEvidence"]=decision.at("inputEvidence");
+  if(decision.contains("inputSources"))recorded["inputSources"]=decision.at("inputSources");
   recorded["evaluator"]=decision.at("evaluator");
   if(decision.contains("activityId"))recorded["activityId"]=decision.at("activityId");
   if(decision.contains("activityOccurrenceId"))recorded["activityOccurrenceId"]=decision.at("activityOccurrenceId");

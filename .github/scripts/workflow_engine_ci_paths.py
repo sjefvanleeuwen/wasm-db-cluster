@@ -30,6 +30,17 @@ ACTION_RETRY_ACCEPTANCE_FILES = {
     ".github/scripts/workflow_engine_ci_paths.py",
     "workflow/action_tests.py",
 }
+DECISION_EVIDENCE_ACCEPTANCE = "workflow-decision-evidence-acceptance"
+DECISION_EVIDENCE_ACCEPTANCE_FILES = {
+    "workflow/publication_tests.py",
+    "native-client-tests.py",
+    ".github/workflows/core.yml",
+    ".github/workflows/pages.yml",
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    "workflow/action_tests.py",
+    "workflow/native_secured.inc",
+}
 
 ACTION_ACCEPTANCE_FILES = {
     ".github/scripts/ontology_ci_paths.py",
@@ -200,6 +211,9 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
     if event == "pull_request" and normalized == ACTION_RETRY_ACCEPTANCE_FILES:
         return {"native": False, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": False, "workflow_impact": False}
+    if event == "pull_request" and normalized == DECISION_EVIDENCE_ACCEPTANCE_FILES:
+        return {"native": False, "browser": False, "wasi": False, "ode": False,
+                "migration_preview": False, "workflow_impact": False}
     if event == "pull_request" and normalized == ACTION_ACCEPTANCE_FILES:
         return {"native": False, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": False, "workflow_impact": False}
@@ -349,6 +363,19 @@ def self_test() -> None:
         (sorted(ACTION_RETRY_ACCEPTANCE_FILES - {"workflow/action_tests.py"}), "pull_request", ALL),
         (sorted(ACTION_RETRY_ACCEPTANCE_FILES | {"workflow/unrelated.cpp"}), "pull_request", ALL),
         (sorted(ACTION_RETRY_ACCEPTANCE_FILES) + ["workflow/action_tests.py"], "pull_request", ALL),
+        (
+            sorted(DECISION_EVIDENCE_ACCEPTANCE_FILES),
+            "pull_request",
+            {"native": False, "browser": False, "wasi": False, "ode": False,
+             "migration_preview": False, "workflow_impact": False},
+        ),
+        (sorted(DECISION_EVIDENCE_ACCEPTANCE_FILES), "push", ALL),
+        (sorted(DECISION_EVIDENCE_ACCEPTANCE_FILES), "workflow_run", ALL),
+        (sorted(DECISION_EVIDENCE_ACCEPTANCE_FILES), "workflow_dispatch", ALL),
+        (sorted(DECISION_EVIDENCE_ACCEPTANCE_FILES - {"workflow/action_tests.py"}), "pull_request", ALL),
+        (sorted(DECISION_EVIDENCE_ACCEPTANCE_FILES - {"workflow/native_secured.inc"}), "pull_request", ALL),
+        (sorted(DECISION_EVIDENCE_ACCEPTANCE_FILES | {"workflow/unrelated.cpp"}), "pull_request", ALL),
+        (sorted(DECISION_EVIDENCE_ACCEPTANCE_FILES) + ["workflow/action_tests.py"], "pull_request", ALL),
         (
             sorted(ACTION_ACCEPTANCE_FILES),
             "pull_request",
