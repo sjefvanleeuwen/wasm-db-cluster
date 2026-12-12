@@ -1935,7 +1935,8 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
       closedDeniedEdges.length)
     throw Error('Chromium closed-profile trusted import did not reject atomically: '+JSON.stringify({
      outcome:closedDeniedImport.outcome,report:closedReport(closedDeniedImport.revision,15).results,
-     baseline:closedReport(closedAllowedImport.revision,15).results,deniedEdges:closedDeniedEdges
+     baseline:closedReport(closedAllowedImport.revision,15).results,deniedEdges:closedDeniedEdges,
+     document:closedDeniedDocument
     }));
    const closedInvalidFocusDocument=closedAssertionExport.replace('"closed-approved-edge"','"closed-approved-legacy-edge"')
     .split('"closed-good"').join('"closed-legacy"');
