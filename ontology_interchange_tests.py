@@ -2344,12 +2344,14 @@ def verify_in_constraint(request, write, draft, publish):
     print("PASS: SHACL sh:in named-IRI profile, RDF roundtrip, rejection cases, temporal snapshots and atomic rollback/correction")
 
 
-def logical_or_fixture(include_shapes=True, *, singleton=False, nested=False, datatype=False):
+def logical_or_fixture(include_shapes=True, *, singleton=False, nested=False, datatype=False, include_or=True):
     model = {"@id": MODEL, "@graph": [
         {"@id": BASE + "order", "@type": [OWL + "Class"]},
         {"@id": BASE + "party", "@type": [OWL + "Class"]},
         {"@id": BASE + "person", "@type": [OWL + "Class"], RDFS + "subClassOf": [ref(BASE + "party")]},
         {"@id": BASE + "organization", "@type": [OWL + "Class"], RDFS + "subClassOf": [ref(BASE + "party")]},
+        {"@id": BASE + "hybrid", "@type": [OWL + "Class"],
+         RDFS + "subClassOf": [ref(BASE + "person"), ref(BASE + "organization")]},
         {"@id": BASE + "customer", "@type": [OWL + "ObjectProperty"],
          RDFS + "domain": [ref(BASE + "order")], RDFS + "range": [ref(BASE + "party")]},
         {"@id": BASE + "customer-of", "@type": [OWL + "ObjectProperty"],
@@ -2368,7 +2370,8 @@ def logical_or_fixture(include_shapes=True, *, singleton=False, nested=False, da
         {"@id": "_:or-customer", "@type": [SH + "PropertyShape"],
          SH + "path": [ref(BASE + ("code" if datatype else "customer"))],
          **({SH + "datatype": [ref(XSD + "string")]} if datatype else {}),
-         SH + "or": [ref("_:or-list-1")]},
+         **({SH + "or": [ref("_:or-list-1")]} if include_or else {}),
+         SH + "xone": [ref("_:or-list-1")]},
         {"@id": "_:or-list-1", RDF + "first": [ref(operands[0])],
          RDF + "rest": [ref("_:or-list-2" if len(operands) > 1 else RDF + "nil")]},
         *([{"@id": "_:or-list-2", RDF + "first": [ref(operands[1])], RDF + "rest": [ref(RDF + "nil")]}]
@@ -2389,12 +2392,18 @@ def verify_logical_or(request, write, draft, publish):
     for name, document, diagnostic in [
         ("or-singleton", logical_or_fixture(singleton=True), "2 through 8"),
         ("or-nested", logical_or_fixture(nested=True), "only one named sh:class"),
+        ("xone-singleton", logical_or_fixture(singleton=True, include_or=False), "2 through 8"),
+        ("xone-nested", logical_or_fixture(nested=True, include_or=False), "only one named sh:class"),
         ("or-datatype", logical_or_fixture(datatype=True), "relationship PropertyShape"),
+        ("xone-datatype", logical_or_fixture(datatype=True, include_or=False), "relationship PropertyShape"),
     ]:
         preview = draft(name, "unused", document, catalog=catalog)
         assert not preview["supported"] and diagnostic in preview["diagnostic"], (name, preview)
         rejected = write("ontologyValidate", 409, tenant="A", draft=name)
         assert rejected["outcome"] == "rejected: invalid ontology definition"
+
+    xone_only = draft("xone-only-compile", "v-unused-xone", logical_or_fixture(include_or=False), catalog=catalog)
+    assert xone_only["supported"] and xone_only["shapes"][0]["xoneClasses"] == ["person", "organization"]
 
     base_model = logical_or_fixture(include_shapes=False)
     base_preview = draft("or-base", "v0", base_model, catalog=catalog)
@@ -2409,9 +2418,9 @@ def verify_logical_or(request, write, draft, publish):
     base_graph = {"tenant": "A", "catalog": catalog, "version": "v0", "schemaRevision": base_schema_revision,
                   "from": 0, "to": 30, "source": "urn:or:test"}
     for class_id, key in [
-        *[("order", key) for key in ("bad-order", "person-order", "org-order", "write-order", "inferred-order")],
-        *[("party", key) for key in ("party-bad", "party-person", "party-org")],
-        ("person", "party-person"), ("organization", "party-org"),
+        *[("order", key) for key in ("bad-order", "person-order", "org-order", "write-order", "inferred-order", "hybrid-order")],
+        *[("party", key) for key in ("party-bad", "party-person", "party-org", "party-hybrid")],
+        ("person", "party-person"), ("organization", "party-org"), ("hybrid", "party-hybrid"),
     ]:
         created = write("ontologyGraphWrite", **{**base_graph, "dataRevision": base_data_revision},
                         edits=[["create", class_id, key, {}]])
@@ -2422,6 +2431,7 @@ def verify_logical_or(request, write, draft, publish):
     assert preview["supported"], preview
     shape, = preview["shapes"]
     assert shape["predicate"] == "customer" and shape["orClasses"] == ["person", "organization"]
+    assert shape["xoneClasses"] == ["person", "organization"]
     publication = publish("or-profile")
     exported = request({"op": "ontologyExport", **scope, "format": "nquads-v1"})["document"]
     roundtrip = draft("or-roundtrip", "v2", exported, "nquads-v1", catalog=catalog)
@@ -2441,12 +2451,14 @@ def verify_logical_or(request, write, draft, publish):
     data_revision = edge("bad-legacy", "bad-order", "party-bad")
     data_revision = edge("person-legacy", "person-order", "party-person")
     data_revision = edge("inferred-only", "party-bad", "inferred-order", predicate="customer-of")
+    data_revision = edge("hybrid-legacy", "hybrid-order", "party-hybrid")
 
     def report(revision, at, facts="asserted"):
         return request({"op": "ontologyValidateSnapshot", **scope, "revision": revision, "at": at, "facts": facts})
 
     invalid = report(data_revision, 5)
-    issue, = [result for result in invalid["results"] if result["focus"] == "bad-order"]
+    issue, = [result for result in invalid["results"] if result["focus"] == "bad-order" and
+               result["component"] == SH + "OrConstraintComponent"]
     assert not invalid["conforms"] and issue["component"] == SH + "OrConstraintComponent"
     assert issue["value"] == "party-bad"
     asserted = report(data_revision, 5, "asserted")
@@ -2457,6 +2469,9 @@ def verify_logical_or(request, write, draft, publish):
     assert report(data_revision, 5)["conforms"] is False
     assert not [r for r in report(data_revision, 5)["results"] if r["focus"] == "person-order"]
     assert not [r for r in report(data_revision, 5)["results"] if r["focus"] == "org-order"]
+    hybrid_results = [r for r in report(data_revision, 5)["results"] if r["focus"] == "hybrid-order"]
+    assert not [r for r in hybrid_results if r["component"] == SH + "OrConstraintComponent"]
+    assert any(r["component"] == SH + "XoneConstraintComponent" for r in hybrid_results)
 
     graph = {"tenant": "A", "catalog": catalog, "version": "v1", "schemaRevision": schema_revision,
              "dataRevision": data_revision, "from": 0, "to": 30, "source": "urn:or:test"}
@@ -2469,6 +2484,19 @@ def verify_logical_or(request, write, draft, publish):
     assert report(valid_org, 5)["conforms"] is False
     assert not [r for r in report(valid_org, 5)["results"] if r["focus"] == "org-order"]
 
+    rejected_xone = write("ontologyGraphWrite", 409, **{**graph, "dataRevision": valid_org, "from": 10, "to": 20},
+                         edits=[["connect", "customer", "hybrid-write", "write-order", "party-hybrid"]])
+    assert rejected_xone["outcome"] == "rejected: ontology graph constraint"
+    assert not [r for r in report(rejected_xone["revision"], 15)["results"]
+                if r["focus"] == "write-order" and r["value"] == "party-hybrid"]
+
+    rejected_overlap = write("ontologyGraphWrite", 409,
+                             **{**graph, "dataRevision": valid_org, "from": 10, "to": 20},
+                             edits=[["create", "person", "party-org", {}]])
+    assert rejected_overlap["outcome"] == "rejected: ontology graph constraint"
+    assert not [r for r in report(rejected_overlap["revision"], 15)["results"]
+                if r["focus"] == "org-order" and r["component"] == SH + "XoneConstraintComponent"]
+
     rejected = write("ontologyGraphWrite", 409, **{**graph, "dataRevision": valid_org, "from": 10, "to": 20},
                      edits=[["connect", "customer", "bad-write", "person-order", "party-bad"]])
     assert rejected["outcome"] == "rejected: ontology graph constraint"
@@ -2479,5 +2507,45 @@ def verify_logical_or(request, write, draft, publish):
                        edits=[["create", "person", "party-bad", {}]])["revision"]
     assert not [r for r in report(classified, 15)["results"] if r["focus"] == "bad-order"]
     assert [r for r in report(classified, 20)["results"] if r["focus"] == "bad-order"]
-    print("PASS: bounded SHACL relationship sh:or class alternatives, RDF round trip, pinned temporal snapshots, "
-          "asserted/entailed profiles and atomic edge/classification writes")
+    # Publish and exercise xone alone so neither zero-match rejection nor
+    # failed atomic writes can be satisfied by the independent sh:or check.
+    xone_scope = {"tenant": "A", "catalog": catalog, "version": "v2"}
+    xone_preview = draft("xone-only-profile", "v2", logical_or_fixture(include_or=False), catalog=catalog)
+    assert xone_preview["supported"] and xone_preview["shapes"][0]["xoneClasses"] == ["person", "organization"]
+    publish("xone-only-profile")
+    xone_schema = {"tenant": "A", "draft": "xone-schema-v2"}
+    write("ontologySchemaDraft", **{**xone_scope, **xone_schema}, parts=0)
+    xone_plan = request({"op": "ontologySchemaPreview", **xone_schema})
+    xone_schema_revision = write("ontologySchemaApply", **xone_schema, base=xone_plan["base"])["schemaRevision"]
+    xone_graph = {"tenant": "A", "catalog": catalog, "version": "v2", "schemaRevision": xone_schema_revision,
+                  "from": 0, "to": 30, "source": "urn:xone-only:test"}
+    xone_data_revision = xone_schema_revision
+    for class_id, key in [
+        ("order", "xone-zero-snapshot-order"), ("party", "xone-zero-snapshot-party"),
+        ("order", "xone-zero-write-order"), ("party", "xone-zero-write-party"),
+    ]:
+        created = write("ontologyGraphWrite", **{**xone_graph, "dataRevision": xone_data_revision},
+                        edits=[["create", class_id, key, {}]])
+        xone_data_revision = created["revision"]
+    xone_bad = write("ontologyAssert", **{**xone_scope, "assertion": "xone-zero-legacy",
+        "predicate": "customer", "subject": "xone-zero-snapshot-order", "object": "xone-zero-snapshot-party",
+        "source": "urn:xone-only:test", "from": 0, "to": 30})["revision"]
+
+    def xone_report(revision, at):
+        return request({"op": "ontologyValidateSnapshot", **xone_scope, "revision": revision, "at": at,
+                        "facts": "asserted"})
+
+    xone_zero = xone_report(xone_bad, 5)
+    zero_issue, = [result for result in xone_zero["results"]
+                   if result["focus"] == "xone-zero-snapshot-order"]
+    assert not xone_zero["conforms"] and zero_issue["component"] == SH + "XoneConstraintComponent"
+    assert zero_issue["value"] == "xone-zero-snapshot-party" and zero_issue["matchedAlternatives"] == 0
+    xone_rejected = write("ontologyGraphWrite", 409,
+        **{**xone_graph, "dataRevision": xone_bad, "from": 10, "to": 20},
+        edits=[["connect", "customer", "xone-zero-write-edge",
+                "xone-zero-write-order", "xone-zero-write-party"]])
+    assert xone_rejected["outcome"] == "rejected: ontology graph constraint"
+    assert not [result for result in xone_report(xone_rejected["revision"], 15)["results"]
+                if result["focus"] == "xone-zero-write-order"]
+    print("PASS: bounded SHACL relationship sh:or/sh:xone alternatives, xone-only zero-match snapshots and atomic rejection,"
+          " RDF round trip, pinned temporal profiles and edge/classification writes")

@@ -1092,6 +1092,9 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     [iri('or-person'),'<'+rdfs+'subClassOf>',iri('or-party'),orModel],
     [iri('or-organization'),type,'<'+owl+'Class>',orModel],
     [iri('or-organization'),'<'+rdfs+'subClassOf>',iri('or-party'),orModel],
+    [iri('or-hybrid'),type,'<'+owl+'Class>',orModel],
+    [iri('or-hybrid'),'<'+rdfs+'subClassOf>',iri('or-person'),orModel],
+    [iri('or-hybrid'),'<'+rdfs+'subClassOf>',iri('or-organization'),orModel],
     [iri('or-customer'),type,'<'+owl+'ObjectProperty>',orModel],
     [iri('or-customer'),'<'+rdfs+'domain>',iri('or-order'),orModel],
     [iri('or-customer'),'<'+rdfs+'range>',iri('or-party'),orModel],
@@ -1105,6 +1108,7 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     ['_:or-customer-shape',type,'<'+sh+'PropertyShape>',orShapes],
     ['_:or-customer-shape','<'+sh+'path>',iri('or-customer'),orShapes],
     ['_:or-customer-shape','<'+sh+'or>','_:or-list-1',orShapes],
+    ['_:or-customer-shape','<'+sh+'xone>','_:or-list-1',orShapes],
     ['_:or-list-1','<'+rdfNs+'first>','_:or-person-shape',orShapes],
     ['_:or-list-1','<'+rdfNs+'rest>','_:or-list-2',orShapes],
     ['_:or-list-2','<'+rdfNs+'first>','_:or-organization-shape',orShapes],
@@ -1116,8 +1120,50 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    ].map(line=>line.join(' ')+' .').join('\n');
    const orPreview=stageTypedShape('browser-or-profile','browser-shacl-or',orTerms);
    if(!orPreview.supported||orPreview.shapes.length!==1||
-      JSON.stringify(orPreview.shapes[0].orClasses)!==JSON.stringify(['or-person','or-organization']))
+      JSON.stringify(orPreview.shapes[0].orClasses)!==JSON.stringify(['or-person','or-organization'])||
+      JSON.stringify(orPreview.shapes[0].xoneClasses)!==JSON.stringify(['or-person','or-organization']))
     throw Error('Chromium bounded SHACL sh:or compile response: '+JSON.stringify(orPreview));
+   const xoneOnlyTerms=orTerms.split('\n').filter(line=>!line.includes('<'+sh+'or>')).join('\n');
+   const xoneOnlyPreview=stageTypedShape('browser-xone-only-profile','browser-shacl-xone-only',xoneOnlyTerms);
+   if(!xoneOnlyPreview.supported||xoneOnlyPreview.shapes.length!==1||
+      JSON.stringify(xoneOnlyPreview.shapes[0].xoneClasses)!==JSON.stringify(['or-person','or-organization']))
+    throw Error('Chromium standalone SHACL sh:xone compilation failed: '+JSON.stringify(xoneOnlyPreview));
+   const xoneOnlyScope={tenant:'A',catalog:'browser-shacl-xone-only',version:'v1'};
+   const xoneOnlyDraft={tenant:'A',draft:'browser-xone-only-profile'};
+   for(const op of ['ontologyValidate','ontologyReview','ontologyPublish'])write(op,xoneOnlyDraft);
+   const xoneOnlySchemaDraft={tenant:'A',draft:'browser-xone-only-schema'};
+   write('ontologySchemaDraft',{...xoneOnlyScope,...xoneOnlySchemaDraft,parts:0});
+   const xoneOnlySchemaPlan=client(c,{op:'ontologySchemaPreview',...xoneOnlySchemaDraft});
+   const xoneOnlySchema=write('ontologySchemaApply',{...xoneOnlySchemaDraft,base:xoneOnlySchemaPlan.base});
+   let xoneOnlyRevision=xoneOnlySchema.revision;
+   const xoneOnlyGraph={...xoneOnlyScope,schemaRevision:xoneOnlySchema.schemaRevision,
+    dataRevision:xoneOnlyRevision,from:0,to:30,source:'urn:xone-only:browser'};
+   for(const [classId,key] of [
+    ['or-order','xone-zero-snapshot-order'],['or-party','xone-zero-snapshot-party'],
+    ['or-order','xone-zero-write-order'],['or-party','xone-zero-write-party']
+   ]){
+    const receipt=write('ontologyGraphWrite',{...xoneOnlyGraph,dataRevision:xoneOnlyRevision,
+     edits:[['create',classId,key,{}]]});
+    xoneOnlyRevision=receipt.revision;
+   }
+   const xoneOnlyBad=write('ontologyAssert',{...xoneOnlyScope,assertion:'xone-zero-legacy',
+    predicate:'or-customer',subject:'xone-zero-snapshot-order',object:'xone-zero-snapshot-party',
+    source:'urn:xone-only:browser',from:0,to:30});
+   xoneOnlyRevision=xoneOnlyBad.revision;
+   const xoneOnlyReport=(revision,at=5)=>client(c,{op:'ontologyValidateSnapshot',...xoneOnlyScope,
+    revision,at,facts:'asserted'});
+   const xoneOnlyZero=xoneOnlyReport(xoneOnlyRevision);
+   const xoneZeroIssue=xoneOnlyZero.results.find(result=>result.focus==='xone-zero-snapshot-order');
+   if(xoneOnlyZero.conforms||!xoneZeroIssue||xoneZeroIssue.component!==sh+'XoneConstraintComponent'||
+      xoneZeroIssue.value!=='xone-zero-snapshot-party'||xoneZeroIssue.matchedAlternatives!==0)
+    throw Error('Chromium standalone SHACL sh:xone snapshot must reject a zero-match value: '+JSON.stringify(xoneOnlyZero));
+   const xoneOnlyRejected=write('ontologyGraphWrite',{...xoneOnlyGraph,dataRevision:xoneOnlyRevision,from:10,to:20,
+    edits:[['connect','or-customer','xone-zero-write-edge','xone-zero-write-order','xone-zero-write-party']]},409);
+   const xoneAfterReject=xoneOnlyReport(xoneOnlyRejected.revision,15);
+   if(xoneOnlyRejected.outcome!=='rejected: ontology graph constraint'||
+      xoneAfterReject.results.some(result=>result.focus==='xone-zero-write-order'))
+    throw Error('Chromium standalone SHACL sh:xone atomic zero-match rollback failed: '+JSON.stringify(xoneOnlyRejected));
+   console.log('PASS: Chromium standalone SHACL sh:xone zero-match snapshot and atomic rollback');
    const orScope={tenant:'A',catalog:'browser-shacl-or',version:'v1'};
    const orDraft={tenant:'A',draft:'browser-or-profile'};
    for(const op of ['ontologyValidate','ontologyReview','ontologyPublish'])write(op,orDraft);
@@ -1133,18 +1179,22 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
      edits:[['create',classId,key,{}]]});
     orRevision=receipt.revision;
    };
-   for(const key of ['bad-order','person-order','org-order','write-order','inferred-order'])
+   for(const key of ['bad-order','person-order','org-order','write-order','inferred-order','hybrid-order'])
     addOrEntity('or-order',key);
-   for(const key of ['party-bad','party-person','party-org'])
+   for(const key of ['party-bad','party-person','party-org','party-hybrid'])
     addOrEntity('or-party',key);
    addOrEntity('or-person','party-person');
    addOrEntity('or-organization','party-org');
+   addOrEntity('or-hybrid','party-hybrid');
    const badOrEdge=write('ontologyAssert',{...orScope,assertion:'bad-or-edge',predicate:'or-customer',
     subject:'bad-order',object:'party-bad',source:'urn:or:browser',from:0,to:30});
    orRevision=badOrEdge.revision;
    const inferredOrEdge=write('ontologyAssert',{...orScope,assertion:'inferred-or-edge',predicate:'or-customer-of',
     subject:'party-bad',object:'inferred-order',source:'urn:or:browser',from:0,to:30});
    orRevision=inferredOrEdge.revision;
+   const hybridOrEdge=write('ontologyAssert',{...orScope,assertion:'hybrid-or-edge',predicate:'or-customer',
+    subject:'hybrid-order',object:'party-hybrid',source:'urn:or:browser',from:0,to:30});
+   orRevision=hybridOrEdge.revision;
    const orReport=(revision,at=5,facts='asserted')=>client(c,{op:'ontologyValidateSnapshot',...orScope,revision,at,facts});
    const assertedOrReport=orReport(orRevision,5,'asserted');
    const entailedOrReport=orReport(orRevision,5,'entailed');
@@ -1163,9 +1213,23 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    const organizationOrWrite=write('ontologyGraphWrite',{...orGraph,dataRevision:orRevision,
     edits:[['connect','or-customer','organization-or-write','org-order','party-org']]});
    orRevision=organizationOrWrite.revision;
+   const hybridOrResults=orReport(orRevision,5).results.filter(result=>result.focus==='hybrid-order');
    if(!orReport(orRevision,5).results.some(result=>result.focus==='bad-order')||
-      orReport(orRevision,5).results.some(result=>result.focus==='person-order'||result.focus==='org-order'))
-    throw Error('Chromium SHACL sh:or must accept each declared class alternative');
+      orReport(orRevision,5).results.some(result=>result.focus==='person-order'||result.focus==='org-order')||
+      hybridOrResults.some(result=>result.component===sh+'OrConstraintComponent')||
+      !hybridOrResults.some(result=>result.component===sh+'XoneConstraintComponent'))
+    throw Error('Chromium SHACL sh:or and sh:xone must distinguish one match from two matches');
+   const rejectedXoneWrite=write('ontologyGraphWrite',{...orGraph,dataRevision:orRevision,from:10,to:20,
+    edits:[['connect','or-customer','hybrid-or-write','write-order','party-hybrid']]},409);
+   if(rejectedXoneWrite.outcome!=='rejected: ontology graph constraint'||
+      orReport(rejectedXoneWrite.revision,15).results.some(result=>result.focus==='write-order'&&result.value==='party-hybrid'))
+    throw Error('Chromium SHACL sh:xone must reject overlapping alternatives atomically');
+   const rejectedXoneClass=write('ontologyGraphWrite',{...orGraph,dataRevision:orRevision,from:10,to:20,
+    edits:[['create','or-person','party-org',{}]]},409);
+   if(rejectedXoneClass.outcome!=='rejected: ontology graph constraint'||
+      orReport(rejectedXoneClass.revision,15).results.some(result=>
+       result.focus==='org-order'&&result.component===sh+'XoneConstraintComponent'))
+    throw Error('Chromium SHACL sh:xone must reject class changes that create overlap atomically');
    const rejectedOrWrite=write('ontologyGraphWrite',{...orGraph,dataRevision:orRevision,from:10,to:20,
     edits:[['connect','or-customer','invalid-or-write','person-order','party-bad']]},409);
    if(rejectedOrWrite.outcome!=='rejected: ontology graph constraint'||
@@ -1176,7 +1240,7 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    if(orReport(classifiedOr.revision,15).results.some(result=>result.focus==='bad-order')||
       !orReport(classifiedOr.revision,20).results.some(result=>result.focus==='bad-order'))
     throw Error('Chromium SHACL sh:or must recheck staged class membership at half-open boundaries');
-   console.log('PASS: Chromium bounded SHACL sh:or class alternatives, temporal snapshots and atomic edge/class writes');
+   console.log('PASS: Chromium bounded SHACL sh:or/sh:xone class alternatives, temporal snapshots and atomic edge/class writes');
    const equalsModel=iri('equals-model'),equalsShapes=iri('equals-shapes');
    const equalsTerms=[
     [iri('equals-order'),type,'<'+owl+'Class>',equalsModel],
