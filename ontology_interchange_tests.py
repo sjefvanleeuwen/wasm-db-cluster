@@ -1499,9 +1499,6 @@ def verify_datatype_in(request, write, draft, publish):
             value[fields["score"]] = scalar("decimal", score)
         if sequence is not None:
             value[fields["sequence"]] = scalar("bigint", sequence)
-        for property_id, value_ in (("memo", memo), ("memo-copy", memo_copy)):
-            if value_ is not None:
-                value[fields[property_id]] = value_
         return {"op": "set", "table": table, "key": key, "from": start, "to": end, "value": value}
 
     assert table == legacy_table and fields == legacy_fields
@@ -1802,6 +1799,9 @@ def verify_datatype_equals(request, write, draft, publish):
         for property_id, value_ in (("sequence", sequence), ("sequence-copy", sequence_copy)):
             if value_ is not None:
                 value[fields[property_id]] = scalar("bigint", value_)
+        for property_id, value_ in (("memo", memo), ("memo-copy", memo_copy)):
+            if value_ is not None:
+                value[fields[property_id]] = value_
         return {"op": "set", "table": table, "key": key, "from": start, "to": end, "value": value}
 
     baseline = 0
