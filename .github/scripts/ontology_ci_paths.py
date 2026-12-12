@@ -119,6 +119,7 @@ OR_ACCEPTANCE_FILES = {
     "frontend/unified-browser-test.js",
     "ontology_interchange_tests.py",
     ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
 }
 AND_FEATURE_FILES = XONE_FEATURE_FILES
 AND_SETUP_FILES = AND_FEATURE_FILES | {
