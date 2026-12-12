@@ -255,6 +255,7 @@ def verify_interchange(api, token, leader, until, call, start, stop):
     verify_string_patterns(request, write, draft, publish)
     verify_in_constraint(request, write, draft, publish)
     verify_logical_or(request, write, draft, publish)
+    verify_logical_or_only(request, write, draft, publish)
     verify_logical_and(request, write, draft, publish)
     verify_logical_not(request, write, draft, publish)
 
@@ -2404,8 +2405,7 @@ def verify_in_constraint(request, write, draft, publish):
     print("PASS: SHACL sh:in named-IRI profile, RDF roundtrip, rejection cases, temporal snapshots and atomic rollback/correction")
 
 
-def logical_or_fixture(include_shapes=True, *, singleton=False, nested=False, datatype=False, include_or=True,
-                       include_xone=False):
+def logical_or_fixture(include_shapes=True, *, singleton=False, nested=False, datatype=False, include_or=True):
     model = {"@id": MODEL, "@graph": [
         {"@id": BASE + "order", "@type": [OWL + "Class"]},
         {"@id": BASE + "party", "@type": [OWL + "Class"]},
@@ -2432,7 +2432,7 @@ def logical_or_fixture(include_shapes=True, *, singleton=False, nested=False, da
          SH + "path": [ref(BASE + ("code" if datatype else "customer"))],
          **({SH + "datatype": [ref(XSD + "string")]} if datatype else {}),
          **({SH + "or": [ref("_:or-list-1")]} if include_or else {}),
-         **({SH + "xone": [ref("_:or-list-1")]} if include_xone else {})},
+         SH + "xone": [ref("_:or-list-1")]},
         {"@id": "_:or-list-1", RDF + "first": [ref(operands[0])],
          RDF + "rest": [ref("_:or-list-2" if len(operands) > 1 else RDF + "nil")]},
         *([{"@id": "_:or-list-2", RDF + "first": [ref(operands[1])], RDF + "rest": [ref(RDF + "nil")]}]
@@ -2447,11 +2447,18 @@ def logical_or_fixture(include_shapes=True, *, singleton=False, nested=False, da
     return [model, shapes]
 
 
+def logical_or_only_fixture(**kwargs):
+    document = logical_or_fixture(**kwargs)
+    if len(document) > 1:
+        property_shape = next(node for node in document[1]["@graph"] if node.get("@id") == "_:or-customer")
+        property_shape.pop(SH + "xone", None)
+    return document
+
 
 def logical_and_fixture(include_shapes=True, *, singleton=False, nested=False, datatype=False,
                         mixed=False, node_shape=False, duplicate=False):
     documents = logical_or_fixture(include_shapes, singleton=singleton, nested=nested,
-                                   datatype=datatype, include_or=False, include_xone=True)
+                                   datatype=datatype, include_or=False)
     if not include_shapes:
         return documents
     shapes = documents[1]["@graph"]
@@ -2556,7 +2563,7 @@ def verify_logical_and(request, write, draft, publish):
 
 def logical_not_fixture(include_shapes=True, *, nested=False, datatype=False,
                          mixed=False, node_shape=False, duplicate=False, missing_class=False):
-    documents = logical_or_fixture(include_shapes, datatype=datatype, include_or=False, include_xone=True)
+    documents = logical_or_fixture(include_shapes, datatype=datatype, include_or=False)
     if not include_shapes:
         return documents
     shapes = documents[1]["@graph"]
@@ -2702,55 +2709,20 @@ def verify_logical_not(request, write, draft, publish):
 def verify_logical_or(request, write, draft, publish):
     catalog = "or-classes"
     scope = {"tenant": "A", "catalog": catalog, "version": "v1"}
-    cross_graph = logical_or_fixture()
-    foreign_cells = [node for node in cross_graph[1]["@graph"]
-                     if node.get("@id") in ("_:or-list-1", "_:or-list-2")]
-    cross_graph[1]["@graph"] = [node for node in cross_graph[1]["@graph"] if node not in foreign_cells]
-    cross_graph.append({"@id": BASE + "foreign-shapes", "@graph": foreign_cells})
-    duplicate_class = logical_or_fixture()
-    duplicate_node = next(node for node in duplicate_class[1]["@graph"]
-                          if node.get("@id") == "_:or-organization")
-    duplicate_node[SH + "class"] = [ref(BASE + "person")]
-    too_many = logical_or_fixture()
-    too_many[0]["@graph"].extend(
-        {"@id": BASE + f"extra-class-{index}", "@type": [OWL + "Class"]} for index in range(7)
-    )
-    too_many_graph = too_many[1]["@graph"]
-    too_many_graph[:] = [node for node in too_many_graph
-                         if not (isinstance(node.get("@id"), str) and node["@id"].startswith("_:or-list-")) and
-                         node.get("@id") not in ("_:or-person-shape", "_:or-organization-shape")]
-    too_many_shapes = [("or-extra-shape-" + str(index), BASE + "extra-class-" + str(index))
-                       for index in range(7)]
-    list_cells = ["_:or-many-" + str(index) for index in range(9)]
-    alternatives = [("_:or-person-shape", BASE + "person"),
-                    ("_:or-organization-shape", BASE + "organization"),
-                    *too_many_shapes]
-    too_many_property = next(node for node in too_many_graph if node.get("@id") == "_:or-customer")
-    too_many_property[SH + "or"] = [ref(list_cells[0])]
-    for index, (shape_id, class_iri) in enumerate(alternatives):
-        too_many_graph.append({"@id": shape_id, "@type": [SH + "NodeShape"], SH + "class": [ref(class_iri)]})
-        too_many_graph.append({"@id": list_cells[index], RDF + "first": [ref(shape_id)],
-                               RDF + "rest": [ref(list_cells[index + 1] if index < 8 else RDF + "nil")]})
-    invalid_profiles = [
+    for name, document, diagnostic in [
         ("or-singleton", logical_or_fixture(singleton=True), "2 through 8"),
         ("or-nested", logical_or_fixture(nested=True), "only one named sh:class"),
-        ("xone-singleton", logical_or_fixture(singleton=True, include_or=False, include_xone=True), "2 through 8"),
-        ("xone-nested", logical_or_fixture(nested=True, include_or=False, include_xone=True), "only one named sh:class"),
+        ("xone-singleton", logical_or_fixture(singleton=True, include_or=False), "2 through 8"),
+        ("xone-nested", logical_or_fixture(nested=True, include_or=False), "only one named sh:class"),
         ("or-datatype", logical_or_fixture(datatype=True), "relationship PropertyShape"),
-        ("or-xone-mixed", logical_or_fixture(include_xone=True), "cannot be combined with sh:xone"),
-        ("or-duplicate-class", duplicate_class, "class alternatives must be distinct"),
-        ("or-too-many", too_many, "2 through 8 class alternatives"),
-        ("xone-datatype", logical_or_fixture(datatype=True, include_or=False, include_xone=True), "relationship PropertyShape"),
-        ("or-cross-graph", cross_graph, "property shape graph"),
-    ]
-    for name, document, diagnostic in invalid_profiles:
+        ("xone-datatype", logical_or_fixture(datatype=True, include_or=False), "relationship PropertyShape"),
+    ]:
         preview = draft(name, "unused", document, catalog=catalog)
         assert not preview["supported"] and diagnostic in preview["diagnostic"], (name, preview)
         rejected = write("ontologyValidate", 409, tenant="A", draft=name)
         assert rejected["outcome"] == "rejected: invalid ontology definition"
 
-    xone_only = draft("xone-only-compile", "v-unused-xone",
-                       logical_or_fixture(include_or=False, include_xone=True), catalog=catalog)
+    xone_only = draft("xone-only-compile", "v-unused-xone", logical_or_fixture(include_or=False), catalog=catalog)
     assert xone_only["supported"] and xone_only["shapes"][0]["xoneClasses"] == ["person", "organization"]
 
     base_model = logical_or_fixture(include_shapes=False)
@@ -2779,7 +2751,7 @@ def verify_logical_or(request, write, draft, publish):
     assert preview["supported"], preview
     shape, = preview["shapes"]
     assert shape["predicate"] == "customer" and shape["orClasses"] == ["person", "organization"]
-    assert "xoneClasses" not in shape
+    assert shape["xoneClasses"] == ["person", "organization"]
     publication = publish("or-profile")
     exported = request({"op": "ontologyExport", **scope, "format": "nquads-v1"})["document"]
     roundtrip = draft("or-roundtrip", "v2", exported, "nquads-v1", catalog=catalog)
@@ -2818,7 +2790,8 @@ def verify_logical_or(request, write, draft, publish):
     assert not [r for r in report(data_revision, 5)["results"] if r["focus"] == "person-order"]
     assert not [r for r in report(data_revision, 5)["results"] if r["focus"] == "org-order"]
     hybrid_results = [r for r in report(data_revision, 5)["results"] if r["focus"] == "hybrid-order"]
-    assert not [r for r in hybrid_results if r["component"] in (SH + "OrConstraintComponent", SH + "XoneConstraintComponent")]
+    assert not [r for r in hybrid_results if r["component"] == SH + "OrConstraintComponent"]
+    assert any(r["component"] == SH + "XoneConstraintComponent" for r in hybrid_results)
 
     graph = {"tenant": "A", "catalog": catalog, "version": "v1", "schemaRevision": schema_revision,
              "dataRevision": data_revision, "from": 0, "to": 30, "source": "urn:or:test"}
@@ -2831,42 +2804,33 @@ def verify_logical_or(request, write, draft, publish):
     assert report(valid_org, 5)["conforms"] is False
     assert not [r for r in report(valid_org, 5)["results"] if r["focus"] == "org-order"]
 
-    overlapping = write("ontologyGraphWrite", **{**graph, "dataRevision": valid_org, "from": 10, "to": 20},
-                        edits=[["connect", "customer", "hybrid-write", "write-order", "party-hybrid"]])
-    assert not [r for r in report(overlapping["revision"], 15)["results"]
-                if r["focus"] == "write-order" and r["component"] == SH + "OrConstraintComponent"]
+    rejected_xone = write("ontologyGraphWrite", 409, **{**graph, "dataRevision": valid_org, "from": 10, "to": 20},
+                         edits=[["connect", "customer", "hybrid-write", "write-order", "party-hybrid"]])
+    assert rejected_xone["outcome"] == "rejected: ontology graph constraint"
+    assert not [r for r in report(rejected_xone["revision"], 15)["results"]
+                if r["focus"] == "write-order" and r["value"] == "party-hybrid"]
 
-    overlap_class = write("ontologyGraphWrite",
-                          **{**graph, "dataRevision": overlapping["revision"], "from": 10, "to": 20},
-                          edits=[["create", "person", "party-org", {}]])
-    assert not [r for r in report(overlap_class["revision"], 15)["results"]
-                if r["focus"] == "org-order" and r["component"] == SH + "OrConstraintComponent"]
+    rejected_overlap = write("ontologyGraphWrite", 409,
+                             **{**graph, "dataRevision": valid_org, "from": 10, "to": 20},
+                             edits=[["create", "person", "party-org", {}]])
+    assert rejected_overlap["outcome"] == "rejected: ontology graph constraint"
+    assert not [r for r in report(rejected_overlap["revision"], 15)["results"]
+                if r["focus"] == "org-order" and r["component"] == SH + "XoneConstraintComponent"]
 
-    rejected = write("ontologyGraphWrite", 409,
-                     **{**graph, "dataRevision": overlap_class["revision"], "from": 10, "to": 20},
+    rejected = write("ontologyGraphWrite", 409, **{**graph, "dataRevision": valid_org, "from": 10, "to": 20},
                      edits=[["connect", "customer", "bad-write", "person-order", "party-bad"]])
     assert rejected["outcome"] == "rejected: ontology graph constraint"
     after_reject = report(rejected["revision"], 15)
     assert not [r for r in after_reject["results"] if r["focus"] == "person-order"]
-    rejected_class_and_edge = write("ontologyGraphWrite", 409,
-        **{**graph, "dataRevision": overlap_class["revision"]},
-        edits=[["create", "order", "class-rollback-order", {}],
-               ["connect", "customer", "class-rollback-edge", "class-rollback-order", "party-bad"]])
-    assert rejected_class_and_edge["outcome"] == "rejected: ontology graph constraint"
-    assert request({"op": "query", "at": 15, "plan": {
-        "op": "scan", "table": classes["order"]["relation"], "key": "class-rollback-order"
-    }})["rows"] == []
-
     # Classification changes are checked against already linked entities.
-    classified = write("ontologyGraphWrite", **{**graph, "dataRevision": overlap_class["revision"], "from": 10, "to": 20},
+    classified = write("ontologyGraphWrite", **{**graph, "dataRevision": valid_org, "from": 10, "to": 20},
                        edits=[["create", "person", "party-bad", {}]])["revision"]
     assert not [r for r in report(classified, 15)["results"] if r["focus"] == "bad-order"]
     assert [r for r in report(classified, 20)["results"] if r["focus"] == "bad-order"]
     # Publish and exercise xone alone so neither zero-match rejection nor
     # failed atomic writes can be satisfied by the independent sh:or check.
     xone_scope = {"tenant": "A", "catalog": catalog, "version": "v2"}
-    xone_preview = draft("xone-only-profile", "v2",
-                         logical_or_fixture(include_or=False, include_xone=True), catalog=catalog)
+    xone_preview = draft("xone-only-profile", "v2", logical_or_fixture(include_or=False), catalog=catalog)
     assert xone_preview["supported"] and xone_preview["shapes"][0]["xoneClasses"] == ["person", "organization"]
     publish("xone-only-profile")
     xone_schema = {"tenant": "A", "draft": "xone-schema-v2"}
@@ -2905,3 +2869,144 @@ def verify_logical_or(request, write, draft, publish):
                 if result["focus"] == "xone-zero-write-order"]
     print("PASS: bounded SHACL relationship sh:or/sh:xone alternatives, xone-only zero-match snapshots and atomic rejection,"
           " RDF round trip, pinned temporal profiles and edge/classification writes")
+
+
+def verify_logical_or_only(request, write, draft, publish):
+    catalog = "or-only-classes"
+    scope = {"tenant": "A", "catalog": catalog, "version": "v1"}
+
+    cross_graph = logical_or_only_fixture()
+    foreign_cells = [node for node in cross_graph[1]["@graph"]
+                     if node.get("@id") in ("_:or-list-1", "_:or-list-2")]
+    cross_graph[1]["@graph"] = [node for node in cross_graph[1]["@graph"] if node not in foreign_cells]
+    cross_graph.append({"@id": BASE + "foreign-shapes", "@graph": foreign_cells})
+    duplicate = logical_or_only_fixture()
+    duplicate_node = next(node for node in duplicate[1]["@graph"]
+                          if node.get("@id") == "_:or-organization-shape")
+    duplicate_node[SH + "class"] = [ref(BASE + "person")]
+    too_many = logical_or_only_fixture()
+    too_many[0]["@graph"].extend(
+        {"@id": BASE + f"or-extra-class-{index}", "@type": [OWL + "Class"]} for index in range(7)
+    )
+    too_many_graph = too_many[1]["@graph"]
+    too_many_graph[:] = [node for node in too_many_graph
+                         if not (isinstance(node.get("@id"), str) and node["@id"].startswith("_:or-list-")) and
+                         node.get("@id") not in ("_:or-person-shape", "_:or-organization-shape")]
+    too_many_shapes = [("or-extra-shape-" + str(index), BASE + "or-extra-class-" + str(index))
+                       for index in range(7)]
+    list_cells = ["_:or-many-" + str(index) for index in range(9)]
+    alternatives = [("_:or-person-shape", BASE + "person"),
+                    ("_:or-organization-shape", BASE + "organization"),
+                    *too_many_shapes]
+    too_many_property = next(node for node in too_many_graph if node.get("@id") == "_:or-customer")
+    too_many_property[SH + "or"] = [ref(list_cells[0])]
+    for index, (shape_id, class_iri) in enumerate(alternatives):
+        too_many_graph.append({"@id": shape_id, "@type": [SH + "NodeShape"], SH + "class": [ref(class_iri)]})
+        too_many_graph.append({"@id": list_cells[index], RDF + "first": [ref(shape_id)],
+                               RDF + "rest": [ref(list_cells[index + 1] if index < 8 else RDF + "nil")]})
+    for name, document, diagnostic in [
+        ("or-only-singleton", logical_or_only_fixture(singleton=True), "2 through 8"),
+        ("or-only-nested", logical_or_only_fixture(nested=True), "only one named sh:class"),
+        ("or-only-datatype", logical_or_only_fixture(datatype=True), "relationship PropertyShape"),
+        ("or-only-duplicate", duplicate, "class alternatives must be distinct"),
+        ("or-only-over-eight", too_many, "2 through 8 class alternatives"),
+        ("or-only-cross-graph", cross_graph, "property shape graph"),
+    ]:
+        invalid = draft(name, "unused", document, catalog=catalog)
+        assert not invalid["supported"] and diagnostic in invalid["diagnostic"], (name, invalid)
+        rejected = write("ontologyValidate", 409, tenant="A", draft=name)
+        assert rejected["outcome"] == "rejected: invalid ontology definition"
+
+    base_model = logical_or_only_fixture(include_shapes=False)
+    base_preview = draft("or-only-base", "v0", base_model, catalog=catalog)
+    assert base_preview["supported"] and not base_preview["shapes"]
+    publish("or-only-base")
+    base_schema = {"tenant": "A", "draft": "or-only-schema-v0"}
+    write("ontologySchemaDraft", **{**scope, **base_schema, "version": "v0"}, parts=0)
+    base_plan = request({"op": "ontologySchemaPreview", **base_schema})
+    base_schema_revision = write("ontologySchemaApply", **base_schema, base=base_plan["base"])["schemaRevision"]
+    classes = base_plan["classes"]
+    revision = base_schema_revision
+    base_graph = {"tenant": "A", "catalog": catalog, "version": "v0", "schemaRevision": base_schema_revision,
+                  "from": 0, "to": 30, "source": "urn:or-only:test"}
+    entities = [
+        *[("order", "or-only-" + name + "-order")
+          for name in ("zero", "person", "organization", "hybrid", "edge-rollback", "temporal")],
+        *[("party", "or-only-" + name + "-party")
+          for name in ("zero", "person", "organization", "hybrid", "edge-rollback", "class-rollback", "temporal")],
+        ("person", "or-only-person-party"),
+        ("organization", "or-only-organization-party"),
+        ("hybrid", "or-only-hybrid-party"),
+    ]
+    for class_id, key in entities:
+        created = write("ontologyGraphWrite", **{**base_graph, "dataRevision": revision},
+                        edits=[["create", class_id, key, {}]])
+        revision = created["revision"]
+
+    preview = draft("or-only-profile", "v1", logical_or_only_fixture(), catalog=catalog)
+    assert preview["supported"], preview
+    shape, = preview["shapes"]
+    assert shape["predicate"] == "customer" and shape["orClasses"] == ["person", "organization"]
+    assert "xoneClasses" not in shape
+    publication = publish("or-only-profile")
+    exported = request({"op": "ontologyExport", **scope, "format": "nquads-v1"})["document"]
+    roundtrip = draft("or-only-roundtrip", "v2", exported, "nquads-v1", catalog=catalog)
+    assert roundtrip["shapes"] == preview["shapes"] and roundtrip["definition"] == preview["definition"]
+
+    schema = {"tenant": "A", "draft": "or-only-schema-v1"}
+    write("ontologySchemaDraft", **{**scope, **schema}, parts=0)
+    plan = request({"op": "ontologySchemaPreview", **schema})
+    schema_revision = write("ontologySchemaApply", **schema, base=plan["base"])["schemaRevision"]
+    graph = {"tenant": "A", "catalog": catalog, "version": "v1", "schemaRevision": schema_revision,
+             "dataRevision": revision, "from": 0, "to": 30, "source": "urn:or-only:test"}
+
+    def edge(assertion, subject, obj, start=0, stop=30):
+        nonlocal revision
+        receipt = write("ontologyAssert", **{**scope, "assertion": assertion, "predicate": "customer",
+                       "subject": subject, "object": obj, "source": "urn:or-only:test",
+                       "from": start, "to": stop})
+        revision = receipt["revision"]
+        return revision
+
+    edge("or-only-zero-edge", "or-only-zero-order", "or-only-zero-party")
+    edge("or-only-person-edge", "or-only-person-order", "or-only-person-party")
+    edge("or-only-organization-edge", "or-only-organization-order", "or-only-organization-party")
+    edge("or-only-overlap-edge", "or-only-hybrid-order", "or-only-hybrid-party")
+    edge("or-only-temporal-edge", "or-only-temporal-order", "or-only-temporal-party")
+
+    def report(at, pinned=revision):
+        return request({"op": "ontologyValidateSnapshot", **scope, "revision": pinned, "at": at, "facts": "asserted"})
+
+    initial = report(5)
+    issue, = [result for result in initial["results"] if result["focus"] == "or-only-zero-order"]
+    assert not initial["conforms"] and issue["component"] == SH + "OrConstraintComponent"
+    assert issue["value"] == "or-only-zero-party"
+    assert not [result for result in initial["results"]
+                if result["focus"] in ("or-only-person-order", "or-only-organization-order", "or-only-hybrid-order")]
+
+    temporal_change = write("ontologyGraphWrite", **{**graph, "dataRevision": revision, "from": 10, "to": 20},
+                            edits=[["create", "hybrid", "or-only-temporal-party", {}]])["revision"]
+    before, during, after = report(5, temporal_change), report(15, temporal_change), report(20, temporal_change)
+    assert [r for r in before["results"] if r["focus"] == "or-only-temporal-order"]
+    assert not [r for r in during["results"] if r["focus"] == "or-only-temporal-order"]
+    assert [r for r in after["results"] if r["focus"] == "or-only-temporal-order"]
+
+    edge_rollback = write("ontologyGraphWrite", 409,
+        **{**graph, "dataRevision": temporal_change, "from": 10, "to": 20},
+        edits=[["connect", "customer", "or-only-invalid-edge",
+                "or-only-edge-rollback-order", "or-only-zero-party"]])
+    assert edge_rollback["outcome"] == "rejected: ontology graph constraint"
+    assert not [r for r in report(15, edge_rollback["revision"])["results"]
+                if r["focus"] == "or-only-edge-rollback-order"]
+
+    class_rollback = write("ontologyGraphWrite", 409,
+        **{**graph, "dataRevision": temporal_change},
+        edits=[["create", "order", "or-only-class-rollback-order", {}],
+               ["connect", "customer", "or-only-invalid-class-edge",
+                "or-only-class-rollback-order", "or-only-class-rollback-party"]])
+    assert class_rollback["outcome"] == "rejected: ontology graph constraint"
+    assert request({"op": "query", "at": 15, "plan": {
+        "op": "scan", "table": classes["order"]["relation"], "key": "or-only-class-rollback-order"
+    }})["rows"] == []
+    print("PASS: SHACL relationship sh:or independently accepts one or overlapping subclass matches, "
+          "rejects zero matches, pins half-open class history, rolls back edge/class batches, and round-trips RDF")
