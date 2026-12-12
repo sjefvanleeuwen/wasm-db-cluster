@@ -61,6 +61,8 @@ struct Node {
  std::vector<std::size_t> boundaries;
  bool interrupting = true;
  bool terminate = false;
+ bool error_end = false;
+ std::string error_code;
  bool loop_test_before = false;
  bool compensation_handler = false;
  bool compensation_boundary = false;
@@ -97,6 +99,7 @@ struct Process {
  std::map<std::string,SharedEventDefinition> event_definitions;
  std::map<std::string,std::vector<Binding>> message_keys;
  std::map<std::size_t,ScopeDefinition> scopes;
+ std::map<std::string,std::string> errors;
 };
 
 struct Pending {
@@ -136,6 +139,8 @@ struct ActiveScope {
 struct State {
  bool started = false;
  bool terminated = false;
+ bool failed = false;
+ std::string error_code;
  // Scope zero is the process. Every other scope is keyed by its owning activity activation.
  std::map<std::uint64_t,ActiveScope> scopes{{0,{process_scope,0,{},{}}}};
  std::map<std::uint64_t,Pending> work;
@@ -676,8 +681,20 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
  bool has_multi_instance = false;
  for (auto* child : elements(element)) {
   if (is(child,"incoming") || is(child,"outgoing")) continue;
-  if (node.kind == Kind::end && !node.terminate && is(child,"terminateEventDefinition") &&
-      elements(child).empty()) {
+  if (node.kind == Kind::end && !node.terminate && !node.error_end &&
+      is(child,"errorEventDefinition")) {
+   if (!elements(child).empty() || !attr(child,"structureRef").empty())
+    reject(child,"this execution profile supports data-free Error End Events only");
+   const auto reference = local_reference(child,attr(child,"errorRef"));
+   const auto declared = process.errors.find(reference);
+   if (declared == process.errors.end())
+    reject(child,"Error End Event must reference one local Error with an NCName errorCode");
+   node.error_end = true;
+   node.error_code = declared->second;
+   continue;
+  }
+  if (node.kind == Kind::end && !node.terminate && !node.error_end &&
+      is(child,"terminateEventDefinition") && elements(child).empty()) {
    node.terminate = true;
    continue;
   }
@@ -1009,6 +1026,13 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
    const auto required = attr(child,"mustUnderstand");
    if (!required.empty() && required != "false" && required != "0")
     reject(child,"required extension has no BPMN execution implementation");
+  } else if (is(child,"error")) {
+   if (!attr(child,"structureRef").empty() || !elements(child).empty())
+    reject(child,"only data-free Error definitions are supported by this execution profile");
+   const auto id = required_id(child);
+   const auto code = attr(child,"errorCode");
+   if (!identifier(code) || !result.errors.emplace(id,code).second)
+    reject(child,"Error requires a unique ID and an NCName errorCode");
   } else if (is(child,"message") || is(child,"signal") || is(child,"escalation")) {
    if (!elements(child).empty() || !attr(child,"itemRef").empty() || !attr(child,"structureRef").empty())
     reject(child,"message, signal and escalation payload schemas are outside the execution profile");
@@ -1093,6 +1117,10 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
    continue;
   }
   node_details(nodes[i],result,node,language);
+  if (node.error_end && node.container != process_scope)
+   reject(nodes[i],"Error End Events are supported only in the root process scope");
+  if (choreography && node.error_end)
+   reject(nodes[i],"Error End Events require a root process scope");
   if ((node.compensation_handler || node.compensation_boundary || node.compensation_throw) &&
       node.container != process_scope)
    reject(nodes[i],"the executable compensation profile is process-scope only");
@@ -1163,6 +1191,10 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
   for (const auto boundary : node.boundaries)
    if (!result.nodes[boundary].compensation_boundary)
     reject(nodes[boundary],"compensation-enabled activities cannot combine compensation with other boundary triggers in this profile");
+ const auto error_ends = std::count_if(result.nodes.begin(),result.nodes.end(),
+  [](const Node& node) { return node.error_end; });
+ if (error_ends != result.errors.size() || error_ends > 1)
+  reject(definitions,"the execution profile supports one local, data-free root Error End and its matching Error definition");
  load_correlation(result,subscription,collaboration,properties,language);
  for (const auto& [flow,container] : flows) {
   const auto id = required_id(flow);
@@ -1410,6 +1442,8 @@ struct Execution::Impl {
   result.program = program->fingerprint;
   result.started = state.started;
   result.terminated = state.terminated;
+  result.failed = state.failed;
+  result.error_code = state.error_code;
   result.next_activation = state.next;
   result.next_completion_order = state.next_completion_order;
   for (const auto& completed : state.completed_activities)
@@ -1489,13 +1523,13 @@ struct Execution::Impl {
  }
 
  void restore(const Checkpoint& saved) {
-  if ((saved.format != 1 && saved.format != 2 && saved.format != 3) || saved.program != program->fingerprint)
+  if ((saved.format != 1 && saved.format != 2 && saved.format != 3 && saved.format != 4) || saved.program != program->fingerprint)
    throw std::invalid_argument("checkpoint belongs to a different BPMN program or format");
   if (!saved.started) {
    if (saved.next_activation != 1 || !saved.tokens.empty() || !saved.work.empty() ||
        !saved.data.empty() || !saved.resetting.empty() || !saved.races.empty() || !saved.scopes.empty() ||
        !saved.completed_activities.empty() || !saved.compensation_runs.empty() || !saved.compensation_work.empty() ||
-       saved.terminated)
+       saved.terminated || saved.failed || !saved.error_code.empty())
     throw std::invalid_argument("unstarted BPMN checkpoint contains execution state");
    return;
   }
@@ -1511,9 +1545,20 @@ struct Execution::Impl {
        return node.container == process_scope && node.terminate;
       })))
    throw std::invalid_argument("invalid terminated BPMN checkpoint");
+  if (saved.failed && (saved.format < 4 || saved.terminated || saved.error_code.empty() || saved.error_code.size() > 128 ||
+      !saved.tokens.empty() || !saved.work.empty() || !saved.resetting.empty() || !saved.races.empty() ||
+      !saved.scopes.empty() || !saved.compensation_runs.empty() || !saved.compensation_work.empty() ||
+      std::none_of(model.nodes.begin(),model.nodes.end(),[&](const Node& node) {
+       return node.container == process_scope && node.error_end && node.error_code == saved.error_code;
+      })))
+   throw std::invalid_argument("invalid failed BPMN checkpoint");
+  if (!saved.failed && !saved.error_code.empty())
+   throw std::invalid_argument("BPMN checkpoint error code requires a failed state");
   State loaded;
   loaded.started = true;
   loaded.terminated = saved.terminated;
+  loaded.failed = saved.failed;
+  loaded.error_code = saved.error_code;
   loaded.next = saved.next_activation;
   loaded.next_completion_order = saved.next_completion_order;
   auto restore_completed = [&](const CheckpointCompletedActivity& item) {
@@ -1707,7 +1752,9 @@ struct Execution::Impl {
   result.work.push_back({activation,node.id,work.inputs,work.awaiting_reply ? node.reply : node.trigger,work.due,
                           model.message_keys.count(node.trigger)!=0,work.attached_to,work.scope,work.loop_counter});
   }
-  if (current.terminated) result.status = Status::terminated;
+  result.error_code = current.error_code;
+  if (current.failed) result.status = Status::failed;
+  else if (current.terminated) result.status = Status::terminated;
   else if (current.started) result.status = !result.work.empty() ? Status::waiting
      : result.tokens.empty() && result.scopes.empty() ? Status::completed : Status::blocked;
   return result;
@@ -2002,6 +2049,18 @@ struct Execution::Impl {
    current.scopes.emplace(activation,ActiveScope{index,scope,{},{}});
    for (const auto boundary : node.boundaries) arm_boundary(current,trace,boundary,activation,effective);
    enter(current,trace,model.scopes.at(index).initial,effective,activation);
+   return;
+  }
+  if (node.error_end) {
+   trace.push_back({"activity.throw",node.id,activation});
+   trace.push_back({"activity.leave",node.id,activation});
+   trace.push_back({"process.error",node.error_code,activation});
+   withdraw_scope_contents(current,trace,scope);
+   current.completed_activities.clear();
+   current.compensation_runs.clear();
+   current.compensation_work.clear();
+   current.failed = true;
+   current.error_code = node.error_code;
    return;
   }
   trace.push_back({"activity.end",node.id,activation});
