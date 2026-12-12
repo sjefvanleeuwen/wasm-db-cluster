@@ -34,13 +34,36 @@ try {
   assert.ok(tools.some(candidate => candidate.name === 'read_workflow_state'));
 
   const candidateDmnMode = mode === 'candidate-dmn';
-  const stateArgs = { tenant: 'A', instance: candidateDmnMode ? 'risk-candidate-dmn-preview' : 'risk-order-1' };
+  const feelDecimalMode = mode === 'feel-decimal-candidate';
+  const stateArgs = { tenant: 'A', instance: feelDecimalMode ? 'risk-feel-decimal-boundary' :
+    candidateDmnMode ? 'risk-candidate-dmn-preview' : 'risk-order-1' };
   let before;
   if (mode !== 'tenant-denied') {
     before = await client.callTool({ name: 'read_workflow_state', arguments: stateArgs });
     assert.ok(before.structuredContent, JSON.stringify(before.content));
   }
-  if (candidateDmnMode) {
+  if (feelDecimalMode) {
+    const arguments_ = { tenant: 'A', instance: 'risk-feel-decimal-boundary', caseRevision, revision, selectedRevision };
+    const baseline = await client.callTool({ name: 'preview_decision', arguments: arguments_ });
+    assert.notEqual(baseline.isError, true, JSON.stringify(baseline.content));
+    assert.equal(baseline.structuredContent.preview.outcome, 'matched');
+    assert.equal(baseline.structuredContent.preview.event, 'approve');
+    assert.equal(baseline.structuredContent.preview.selectedRevision, selectedRevision);
+    const candidateRules = [{ when: { amount: '>= 100.00', guard: '-' }, result: 'approve' }];
+    const candidate = await client.callTool({ name: 'preview_candidate_rule',
+      arguments: { ...arguments_, candidateRules } });
+    assert.notEqual(candidate.isError, true, JSON.stringify(candidate.content));
+    assert.equal(candidate.structuredContent.baseline.event, 'approve');
+    assert.equal(candidate.structuredContent.candidate.outcome, 'matched');
+    assert.equal(candidate.structuredContent.candidate.event, 'approve');
+    assert.equal(candidate.structuredContent.candidate.ruleSource, 'candidate');
+    const replay = await client.callTool({ name: 'preview_candidate_rule',
+      arguments: { ...arguments_, candidateRules } });
+    assert.deepEqual(replay.structuredContent, candidate.structuredContent);
+    const after = await client.callTool({ name: 'read_workflow_state', arguments: stateArgs });
+    assert.deepEqual(after.structuredContent.state, before.structuredContent.state);
+    console.log('PASS: MCP decimal FEEL baseline/candidate preview is deterministic and read-only');
+  } else if (candidateDmnMode) {
     const arguments_ = { tenant: 'A', instance: 'risk-candidate-dmn-preview', caseRevision, revision, selectedRevision };
     const overlappingCandidates = [
       { when: { risk: 'medium', reviewStatus: 'not-applicable' }, result: 'approve' },
