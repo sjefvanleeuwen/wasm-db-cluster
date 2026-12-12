@@ -3118,7 +3118,8 @@ test('validate exclusive and inclusive gateway defaults reference an outgoing fl
     { type: 'exclusiveGateway', reference: 'tns:defaultFlow', accepted: true },
     { type: 'exclusiveGateway', reference: 'foreignFlow', accepted: false },
     { type: 'inclusiveGateway', reference: 'missingFlow', accepted: false },
-    { type: 'exclusiveGateway', reference: 'target_1', accepted: false }
+    { type: 'exclusiveGateway', reference: 'target_1', accepted: false },
+    { type: 'exclusiveGateway', reference: '', accepted: false }
   ];
   const evidence = await page.evaluate(async rows => {
     const build = ({ type, reference }) => `<bpmn:definitions
@@ -3154,6 +3155,7 @@ test('validate exclusive and inclusive gateway defaults reference an outgoing fl
   assert.match(evidence[3].message, /Gateway default must reference one of its outgoing sequence flows/);
   assert.match(evidence[4].message, /Gateway default must reference one of its outgoing sequence flows/);
   assert.match(evidence[5].message, /Gateway default must reference one of its outgoing sequence flows/);
+  assert.match(evidence[6].message, /Gateway default must reference one of its outgoing sequence flows/);
 
   const { BpmnModdle } = await import('bpmn-moddle');
   const valid = evidence[0].xml;
@@ -3170,15 +3172,18 @@ test('validate exclusive and inclusive gateway defaults reference an outgoing fl
 
   let downloads = 0;
   page.on('download', () => { downloads += 1; });
-  await page.locator('#open-file').setInputFiles({
-    name: 'invalid-gateway-default.bpmn', mimeType: 'application/xml', buffer: Buffer.from(evidence[3].xml)
-  });
-  await page.locator('#document option[value="invalid-gateway-default.bpmn"]').waitFor({ state: 'attached' });
-  await page.getByRole('button', { name: 'Save BPMN' }).click();
-  await page.getByRole('status').filter({
-    hasText: 'Gateway default must reference one of its outgoing sequence flows before BPMN export or publication.'
-  }).waitFor();
-  assert.equal(downloads, 0);
+  for (const [index, label] of [[3, 'foreign'], [6, 'empty']]) {
+    const name = `invalid-gateway-default-${label}.bpmn`;
+    await page.locator('#open-file').setInputFiles({
+      name, mimeType: 'application/xml', buffer: Buffer.from(evidence[index].xml)
+    });
+    await page.locator(`#document option[value="${name}"]`).waitFor({ state: 'attached' });
+    await page.getByRole('button', { name: 'Save BPMN' }).click();
+    await page.getByRole('status').filter({
+      hasText: 'Gateway default must reference one of its outgoing sequence flows before BPMN export or publication.'
+    }).waitFor();
+    assert.equal(downloads, 0);
+  }
 });
 
 
