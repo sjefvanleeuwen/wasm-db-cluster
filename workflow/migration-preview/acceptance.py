@@ -201,9 +201,10 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
                 "effect": "allow", "action": action, "role": "security-admin",
                 "table": "*", "columns": "*"})
         submit("secIdentity", actor="root", subject="alice", value={
-            "tenant": "A", "roles": ["writer", "ontology-author", "ontology-reviewer", "ontology-publisher"]})
+            "tenant": "A", "roles": ["writer", "ontology-author", "ontology-reviewer",
+                                      "ontology-publisher", "token-migration-author"]})
         submit("secIdentity", actor="root", subject="bob", value={
-            "tenant": "A", "roles": ["writer", "ontology-reader"]})
+            "tenant": "A", "roles": ["writer", "ontology-reader", "token-migration-reviewer"]})
         for action in ("read", "history", "write"):
             for table in ("WorkflowDefinition", "WorkflowCase"):
                 submit("secPolicy", actor="root", key=f"migration-preview-{table}-{action}", value={
@@ -212,6 +213,14 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
             policy_key = "migration-preview-proposal-write" if table == "WorkflowMigrationProposal" else "migration-preview-review-write"
             submit("secPolicy", actor="root", key=policy_key, value={
                 "effect": "allow", "action": "write", "role": "writer", "table": table, "columns": "*"})
+        for role, table in (
+            ("token-migration-author", "WorkflowCase"),
+            ("token-migration-author", "WorkflowMigrationProposal"),
+            ("token-migration-reviewer", "WorkflowCase"),
+            ("token-migration-reviewer", "WorkflowMigrationReview"),
+        ):
+            submit("secPolicy", actor="root", key=f"migration-preview-{role}-{table}-write", value={
+                "effect": "allow", "action": "write", "role": role, "table": table, "columns": "*"})
         for action in ("read", "history", "write"):
             submit("secPolicy", actor="root", key=f"migration-preview-OntologyAssertions-{action}", value={
                 "effect": "allow", "action": action, "role": "writer",
@@ -868,6 +877,43 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
         assert denied_apply.get("outcome") == "rejected: authorization denied", denied_apply
         assert request({"op": "workflowState", "tenant": "A",
                         "instance": token_instance})["state"] == token_before
+
+        # The author must still be allowed to write the checkpoint pinned to
+        # its v1 token fingerprint at commit time.
+        submit("secPolicy", actor="root", key="token-migration-author-source-deny", value={
+            "effect": "deny", "action": "write", "role": "token-migration-author",
+            "table": "WorkflowCase", "columns": "*",
+            "where": {"field": "programFingerprint",
+                      "equals": token_v1["program"]["fingerprint"]}})
+        source_author_denied = write("workflowMigrationApply", bearer=bob, expected_status=403,
+                                     tenant="A", migrationId=token_migration_id)
+        assert source_author_denied.get("outcome") == "rejected: authorization denied", source_author_denied
+        assert request({"op": "workflowState", "tenant": "A",
+                        "instance": token_instance})["state"] == token_before
+        submit("secPolicy", actor="root", key="token-migration-author-source-deny", value={
+            "effect": "allow", "action": "write", "role": "token-migration-author",
+            "table": "WorkflowCase", "columns": "*",
+            "where": {"field": "programFingerprint",
+                      "equals": token_v1["program"]["fingerprint"]}})
+
+        # The applying reviewer is independently checked against the same
+        # source fingerprint before a target event can be appended.
+        submit("secPolicy", actor="root", key="token-migration-reviewer-source-deny", value={
+            "effect": "deny", "action": "write", "role": "token-migration-reviewer",
+            "table": "WorkflowCase", "columns": "*",
+            "where": {"field": "programFingerprint",
+                      "equals": token_v1["program"]["fingerprint"]}})
+        source_reviewer_denied = write("workflowMigrationApply", bearer=bob, expected_status=403,
+                                       tenant="A", migrationId=token_migration_id)
+        assert source_reviewer_denied.get("outcome") == "rejected: authorization denied", source_reviewer_denied
+        assert request({"op": "workflowState", "tenant": "A",
+                        "instance": token_instance})["state"] == token_before
+        submit("secPolicy", actor="root", key="token-migration-reviewer-source-deny", value={
+            "effect": "allow", "action": "write", "role": "token-migration-reviewer",
+            "table": "WorkflowCase", "columns": "*",
+            "where": {"field": "programFingerprint",
+                      "equals": token_v1["program"]["fingerprint"]}})
+
         submit("secPolicy", actor="root", key="token-migration-review-target-deny", value={
             "effect": "allow", "action": "write", "role": "writer", "table": "WorkflowCase",
             "columns": "*", "where": {"field": "programFingerprint",
