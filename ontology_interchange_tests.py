@@ -883,7 +883,11 @@ def verify_target_nodes(request, write, draft, publish):
 
     # An incoming assertion can mention the target as its object without changing
     # the targetNode shape's forward PropertyShape path.
-    incoming = write("ontologyGraphWrite", **{**graph, "dataRevision": target_write["revision"],
+    incoming_membership = write("secWrite", changes=[
+        {"op": "set", "table": classes["express-order"]["relation"], "key": target_key,
+         "from": 25, "to": 30, "value": {"tenant": "A"}},
+    ])["revision"]
+    incoming = write("ontologyGraphWrite", **{**graph, "dataRevision": incoming_membership,
                                                "from": 25, "to": 30}, edits=[
         ["connect", "approved-by", "target-node-incoming", "ordinary", target_key]])
     target_failure(report(incoming["revision"], 26))
