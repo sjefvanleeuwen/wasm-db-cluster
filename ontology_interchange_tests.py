@@ -3385,6 +3385,11 @@ def verify_closed_shapes(request, write, draft, publish):
     rejected_import = import_closed_assertions(
         unauthorized_import_document, "closed-import-unauthorized", allowed_import["revision"], 409)
     assert rejected_import["outcome"] == "rejected: ontology graph constraint"
+    assert report(15, rejected_import["revision"])["results"] == report(15, allowed_import["revision"])["results"]
+    denied_rows = request({"op": "ontologyAssertions", **scope, "predicate": "has-private-supplier",
+        "entity": "closed-good", "direction": "outgoing", "at": 15,
+        "revision": rejected_import["revision"]})["rows"]
+    assert not denied_rows
     allowed_import_on_invalid_focus = import_closed_assertions(
         assertion_export.replace('"closed-approved-edge"', '"closed-approved-legacy-edge"')
                         .replace('"closed-good"', '"closed-legacy"'),
@@ -3396,7 +3401,7 @@ def verify_closed_shapes(request, write, draft, publish):
         return request({"op": "ontologyValidateSnapshot", **scope, "at": at,
                        "revision": revision, "facts": "asserted"})
 
-    assert report(15, rejected_import["revision"])["conforms"] is True
+    assert report(15, rejected_import["revision"])["results"] == report(15, allowed_import["revision"])["results"]
     assert report(15, allowed_import_on_invalid_focus["revision"])["results"] == report(15, baseline)["results"]
     assert report(9)["conforms"] is True
     during = report(15)
