@@ -360,7 +360,8 @@ int main(int argc,char** argv) {
   auto role_mismatch_xml=inclusive_split_roles.xml_documents().at(inclusive_split_roles_file);
   const auto replace_once=[&](const std::string& before,const std::string& after) {
    const auto at=role_mismatch_xml.find(before);
-   check(at!=std::string::npos,"Expected inclusive split role fixture text: "+before);
+   const auto message="Expected inclusive split role fixture text: "+before;
+   check(at!=std::string::npos,message.c_str());
    if (at!=std::string::npos) role_mismatch_xml.replace(at,before.size(),after);
   };
   replace_once("id=\"Reserve\" initiatingParticipantRef=\"Broker\"",
