@@ -699,7 +699,7 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     ['connect','target-node-approval','target-node-approval-edge',targetNodeKey,'approved-party']
    ]});
    if(!targetNodeReport(targetApproval.revision,10).conforms||
-      targetNodeReport(targetApproval.revision,20).results[0].focus!==targetNodeKey||
+      targetNodeReport(targetApproval.revision,20).checked!==0||
       targetNodeReport(unrelatedWrite.revision,15).results[0].focus!==targetNodeKey)
     throw Error('Chromium targetNode snapshot scope or half-open interval mismatch');
    const targetNodeRollback=write('ontologyGraphWrite',{...targetNodeGraph,dataRevision:targetApproval.revision,
