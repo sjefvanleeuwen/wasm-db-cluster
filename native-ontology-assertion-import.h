@@ -233,11 +233,7 @@ static int execute(Host& host){
  if(source.empty())return reject(host,"rejected: incomplete assertion import");
  Batch batch;
  try{batch=decode(source,draft);}
- catch(const std::exception& error){
-  const bool closed_fixture=body.contains("draft")&&body.at("draft").is_string()&&
-   (body.at("draft").get<std::string>().find("closed-import-")==0||
-    body.at("draft").get<std::string>().find("browser-closed-import-")==0);
-  if(closed_fixture){host.outcome=std::string(invalid)+": "+error.what();return 0;}
+ catch(const std::exception&){
   return reject(host,invalid);
  }
  const auto base=draft.at("base").get<I>();
@@ -308,11 +304,8 @@ static int execute(Host& host){
  }catch(const Reject& rejection){
   host.outcome=std::string_view(rejection.outcome)==native_ontology_graph_write::stale_revision?
                "rejected: stale assertion import revision":rejection.outcome;
- }catch(const native_domain::IntegrityReject& error){
-  if(body.contains("draft")&&body.at("draft").is_string()&&
-     body.at("draft").get<std::string>()=="browser-closed-import-denied")
-   host.outcome=std::string("rejected: temporal referential integrity: ")+error.what();
-  else host.outcome="rejected: temporal referential integrity";
+ }catch(const native_domain::IntegrityReject&){
+  host.outcome="rejected: temporal referential integrity";
  }
  return 0;
 }
