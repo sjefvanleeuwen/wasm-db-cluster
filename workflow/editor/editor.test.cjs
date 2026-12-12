@@ -2982,6 +2982,36 @@ test('require two event gateway branches before BPMN export while allowing incre
   const process = rootElement.rootElements.find(node => node.$type === 'bpmn:Process');
   const gateway = process.flowElements.find(node => node.id === 'eventBasedGateway_1');
   assert.equal(process.flowElements.filter(node => node.$type === 'bpmn:SequenceFlow' && node.sourceRef === gateway).length, 2);
+  
+  const references = await page.evaluate(async sourceXml => {
+    const modelNs = 'http://www.omg.org/spec/BPMN/20100524/MODEL';
+    const xmlnsNs = 'http://www.w3.org/2000/xmlns/';
+    const noIdXml = new DOMParser().parseFromString(sourceXml, 'application/xml');
+    noIdXml.getElementsByTagNameNS(modelNs, 'eventBasedGateway')[0].removeAttribute('id');
+    const noIdDocument = await BpmnEditorDocument.parse('anonymous-gateway.bpmn',
+      new File([new XMLSerializer().serializeToString(noIdXml)], 'anonymous-gateway.bpmn', { type: 'application/xml' }));
+    let noIdRejected = false;
+    try {
+      BpmnEditorAuthoring.verifyEventGatewayExport(noIdDocument);
+    } catch (error) {
+      noIdRejected = /at least two outgoing sequence flows/.test(error.message);
+    }
+
+    const qualifiedXml = new DOMParser().parseFromString(sourceXml, 'application/xml');
+    const root = qualifiedXml.documentElement;
+    root.setAttributeNS(xmlnsNs, 'xmlns:tns', root.getAttribute('targetNamespace'));
+    const gatewayId = 'eventBasedGateway_1';
+    for (const flow of qualifiedXml.getElementsByTagNameNS(modelNs, 'sequenceFlow')) {
+      flow.removeAttribute('id');
+      flow.setAttribute('sourceRef', 'tns:' + gatewayId);
+      flow.setAttribute('targetRef', 'tns:' + flow.getAttribute('targetRef'));
+    }
+    const qualifiedDocument = await BpmnEditorDocument.parse('qualified-gateway.bpmn',
+      new File([new XMLSerializer().serializeToString(qualifiedXml)], 'qualified-gateway.bpmn', { type: 'application/xml' }));
+    BpmnEditorAuthoring.verifyEventGatewayExport(qualifiedDocument);
+    return { noIdRejected, qualifiedAccepted: true };
+  }, xml);
+  assert.deepEqual(references, { noIdRejected: true, qualifiedAccepted: true });
 });
 
 
