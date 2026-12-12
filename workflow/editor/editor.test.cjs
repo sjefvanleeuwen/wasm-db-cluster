@@ -3110,6 +3110,83 @@ test('validate declared gateway directions at BPMN export while keeping unspecif
 });
 
 
+test('validate exclusive and inclusive gateway defaults reference an outgoing flow', async t => {
+  const page = await openEditor(t);
+  const cases = [
+    { type: 'exclusiveGateway', reference: 'defaultFlow', accepted: true },
+    { type: 'inclusiveGateway', reference: 'defaultFlow', accepted: true },
+    { type: 'exclusiveGateway', reference: 'tns:defaultFlow', accepted: true },
+    { type: 'exclusiveGateway', reference: 'foreignFlow', accepted: false },
+    { type: 'inclusiveGateway', reference: 'missingFlow', accepted: false },
+    { type: 'exclusiveGateway', reference: 'target_1', accepted: false },
+    { type: 'exclusiveGateway', reference: '', accepted: false }
+  ];
+  const evidence = await page.evaluate(async rows => {
+    const build = ({ type, reference }) => `<bpmn:definitions
+      xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+      xmlns:tns="urn:default-flow" targetNamespace="urn:default-flow">
+      <bpmn:process id="Process">
+        <bpmn:task id="other"/>
+        <bpmn:task id="target_1"/>
+        <bpmn:task id="target_2"/>
+        <bpmn:task id="target_3"/>
+        <bpmn:${type} id="gateway" default="${reference}"/>
+        <bpmn:sequenceFlow id="defaultFlow" sourceRef="gateway" targetRef="target_1"/>
+        <bpmn:sequenceFlow id="otherFlow" sourceRef="gateway" targetRef="target_2"/>
+        <bpmn:sequenceFlow id="foreignFlow" sourceRef="other" targetRef="target_3"/>
+      </bpmn:process>
+    </bpmn:definitions>`;
+    const results = [];
+    for (let index = 0; index < rows.length; index += 1) {
+      const row = rows[index];
+      const xml = build(row);
+      const document = await BpmnEditorDocument.parse(`default-${index}.bpmn`,
+        new File([xml], `default-${index}.bpmn`, { type: 'application/xml' }));
+      try {
+        BpmnEditorAuthoring.verifyGatewayExport(document);
+        results.push({ accepted: true, message: '', xml });
+      } catch (error) {
+        results.push({ accepted: false, message: error.message, xml });
+      }
+    }
+    return results;
+  }, cases);
+  assert.deepEqual(evidence.map(result => result.accepted), cases.map(row => row.accepted));
+  assert.match(evidence[3].message, /Gateway default must reference one of its outgoing sequence flows/);
+  assert.match(evidence[4].message, /Gateway default must reference one of its outgoing sequence flows/);
+  assert.match(evidence[5].message, /Gateway default must reference one of its outgoing sequence flows/);
+  assert.match(evidence[6].message, /Gateway default must reference one of its outgoing sequence flows/);
+
+  const { BpmnModdle } = await import('bpmn-moddle');
+  const valid = evidence[0].xml;
+  const parsed = await new BpmnModdle().fromXML(valid);
+  assert.deepEqual(parsed.warnings, []);
+  const process = parsed.rootElement.rootElements.find(node => node.$type === 'bpmn:Process');
+  const gateway = process.flowElements.find(node => node.id === 'gateway');
+  assert.equal(gateway.default.id, 'defaultFlow');
+  const serialized = await new BpmnModdle().toXML(parsed.rootElement, { format: true });
+  const reopened = await new BpmnModdle().fromXML(serialized.xml);
+  assert.deepEqual(reopened.warnings, []);
+  assert.equal(reopened.rootElement.rootElements.find(node => node.$type === 'bpmn:Process')
+    .flowElements.find(node => node.id === 'gateway').default.id, 'defaultFlow');
+
+  let downloads = 0;
+  page.on('download', () => { downloads += 1; });
+  for (const [index, label] of [[3, 'foreign'], [6, 'empty']]) {
+    const name = `invalid-gateway-default-${label}.bpmn`;
+    await page.locator('#open-file').setInputFiles({
+      name, mimeType: 'application/xml', buffer: Buffer.from(evidence[index].xml)
+    });
+    await page.locator(`#document option[value="${name}"]`).waitFor({ state: 'attached' });
+    await page.getByRole('button', { name: 'Save BPMN' }).click();
+    await page.getByRole('status').filter({
+      hasText: 'Gateway default must reference one of its outgoing sequence flows before BPMN export or publication.'
+    }).waitFor();
+    assert.equal(downloads, 0);
+  }
+});
+
+
 test('exchange analytic flow conditions, loop markers and event-based gateway settings', async t => {
   const page = await openEditor(t);
   const apply = () => page.getByRole('button', { name: 'Apply changes' }).click();
