@@ -116,7 +116,7 @@ OR_ONLY_ACCEPTANCE_TARGET = {
     "migration_preview": False, "workflow_impact": False, "ontology_xone": True,
     "ontology_pattern": False, "ontology_rule_version": False,
 }
-TARGET_NODE_ACCEPTANCE_FILES = {
+TARGET_NODE_BASE_ACCEPTANCE_FILES = {
     "ONTOLOGY-CATALOG.md",
     "ROADMAP.md",
     "frontend/unified-browser-test.js",
@@ -128,6 +128,7 @@ TARGET_NODE_ACCEPTANCE_FILES = {
     ".github/scripts/ontology_ci_paths.py",
     ".github/scripts/workflow_engine_ci_paths.py",
 }
+TARGET_NODE_ACCEPTANCE_FILES = TARGET_NODE_BASE_ACCEPTANCE_FILES | {"native-ontology-assertions.h"}
 TARGET_NODE_ACCEPTANCE_TARGET = OR_ONLY_ACCEPTANCE_TARGET.copy()
 AND_FEATURE_FILES = XONE_FEATURE_FILES
 WORKFLOW_AND_SETUP = AND_FEATURE_FILES | {
@@ -234,7 +235,7 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
         return WORKFLOW_DRAFT_VALIDATION_TARGET.copy()
     if event == "pull_request" and normalized == RULE_VERSION_SETUP:
         return RULE_VERSION_TARGET.copy()
-    if event == "pull_request" and normalized == TARGET_NODE_ACCEPTANCE_FILES:
+    if event == "pull_request" and normalized in {TARGET_NODE_BASE_ACCEPTANCE_FILES, TARGET_NODE_ACCEPTANCE_FILES}:
         return TARGET_NODE_ACCEPTANCE_TARGET.copy()
     if event == "pull_request" and normalized == OR_ONLY_ACCEPTANCE_FILES:
         return OR_ONLY_ACCEPTANCE_TARGET.copy()
@@ -335,6 +336,7 @@ def self_test() -> None:
     cases = [
         (sorted(or_bundle), "pull_request", OR_ONLY_ACCEPTANCE_TARGET),
         (sorted(target_node_bundle), "pull_request", TARGET_NODE_ACCEPTANCE_TARGET),
+        (sorted(TARGET_NODE_BASE_ACCEPTANCE_FILES), "pull_request", TARGET_NODE_ACCEPTANCE_TARGET),
         (sorted(target_node_bundle), "push", ALL),
         (sorted(target_node_bundle), "workflow_run", ALL),
         (sorted(target_node_bundle), "workflow_dispatch", ALL),
