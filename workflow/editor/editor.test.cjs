@@ -1142,7 +1142,9 @@ test('preserve choreography participation across parallel forks, joins and gatew
 
   const independent = await page.context().newPage();
   await independent.goto(`${origin}/independent-choreography`);
-  const xml = await download(page);
+  const xml = await download(page).catch(async error => {
+    throw new Error(`${error.message}; export status: ${await page.getByRole('status').textContent()}`);
+  });
   const exchanged = await independent.evaluate(async xml => {
     const modeler = new window.ChorJS({ container: '#viewer' });
     try {
@@ -2218,10 +2220,10 @@ test('author a collaboration, enforce flow constraints and exchange it with an i
   await page.locator('[data-bpmn-id="task_1"] .shape').click();
   await page.getByRole('button', { name: 'Delete element' }).click();
   assert.equal(await page.locator('[data-bpmn-id="task_1"],[data-bpmn-id="sequenceFlow_3"]').count(), 0);
-  await addElement(page, 'task', 'Process_2');
+  await addElement(page, 'serviceTask', 'Process_2');
   await page.getByText('Connect elements', { exact: true }).click();
   await connect(page, 'sequenceFlow', 'parallelGateway_1', 'serviceTask_1');
-  await connect(page, 'sequenceFlow', 'parallelGateway_1', 'task_2');
+  await connect(page, 'sequenceFlow', 'parallelGateway_1', 'serviceTask_2');
 
   const xml = await download(page);
   const independent = await page.context().newPage();
@@ -3158,13 +3160,17 @@ test('exchange analytic flow conditions, loop markers and event-based gateway se
     hasText: 'Event-based gateway outgoing sequence flows cannot have conditions.'
   }).waitFor();
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'receiveTask_3');
+  await connect(page, 'sequenceFlow', 'inclusiveGateway_1', 'exclusiveGateway_1');
+  await connect(page, 'sequenceFlow', 'inclusiveGateway_1', 'sendTask_1');
   const rejectedGatewayCondition = await page.evaluate(xml => {
     const modelNs = 'http://www.omg.org/spec/BPMN/20100524/MODEL';
     const document = new DOMParser().parseFromString(xml, 'application/xml');
     const gatewayFlows = [...document.getElementsByTagNameNS(modelNs, 'sequenceFlow')]
       .filter(flow => flow.getAttribute('sourceRef') === 'eventBasedGateway_1');
     return gatewayFlows.map(flow => flow.getElementsByTagNameNS(modelNs, 'conditionExpression').length > 0);
-  }, await download(page));
+  }, await download(page).catch(async error => {
+    throw new Error(`${error.message}; export status: ${await page.getByRole('status').textContent()}`);
+  }));
   assert.deepEqual(rejectedGatewayCondition, [false, false]);
   await addElement(page, 'boundaryTimer', 'receiveTask_2');
   await page.getByRole('status').filter({ hasText: 'cannot have an attached boundary event' }).waitFor();
@@ -3177,8 +3183,6 @@ test('exchange analytic flow conditions, loop markers and event-based gateway se
   assert.equal(await page.locator('.loop-marker.sequential').count(), 1);
   assert.equal(await page.locator('.flow-marker.default').count(), 1);
   assert.equal(await page.locator('[data-bpmn-id="inclusiveGateway_1"] .symbol').count(), 1);
-  await connect(page, 'sequenceFlow', 'inclusiveGateway_1', 'exclusiveGateway_1');
-  await connect(page, 'sequenceFlow', 'inclusiveGateway_1', 'sendTask_1');
   assert.equal(await page.locator('[data-bpmn-id^="sequenceFlow_"]').count(), 6);
 
   const xml = await download(page).catch(async error => {
@@ -4255,7 +4259,9 @@ test('enforce event gateway roles through gateway-only chains and exchange with 
   await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'choreographyTask_4');
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'subChoreography_1');
 
-  const validXml = await download(page);
+  const validXml = await download(page).catch(async error => {
+    throw new Error(`${error.message}; export status: ${await page.getByRole('status').textContent()}`);
+  });
   const { rootElement: valid, warnings: validWarnings } = await moddle.fromXML(validXml);
   assert.deepEqual(validWarnings, []);
   const choreography = valid.rootElements.find(node => node.$type === 'bpmn:Choreography');
