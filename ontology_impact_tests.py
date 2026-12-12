@@ -174,7 +174,7 @@ def verify_impact(api, token, leader, until, call, start, stop, *, mcp=False, ca
             env = {**os.environ, "RAFTDB_HTTPS_ORIGIN": f"https://127.0.0.1:{first_gateway_port + node}",
                    "RAFTDB_HTTPS_CA": str(ca), "RAFTDB_ACCESS_TOKEN": access_token,
                    "RAFTDB_TEST_ONTOLOGY_TOOLS": json.dumps({
-                       **mcp_args, "expectedProofs": expected_proofs,
+                       **mcp_args, "expectedProofPremises": expected_proofs,
                    })}
             subprocess.run(["node", script], env=env, check=True, timeout=30)
 
