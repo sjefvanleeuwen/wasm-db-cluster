@@ -1135,7 +1135,7 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
    continue;
   }
   node_details(nodes[i],result,node,language);
-remove nested restriction  if (choreography && node.error_end)
+  if (choreography && node.error_end)
    reject(nodes[i],"Error End Events require a root process scope");
   if ((node.compensation_handler || node.compensation_boundary || node.compensation_throw) &&
       node.container != process_scope)
