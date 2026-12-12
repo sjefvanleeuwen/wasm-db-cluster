@@ -841,6 +841,13 @@ static Model compile(const Dataset& data){
    require(!field->literal&&field->graph==target->graph,"SHACL property shape must share its target's graph");
    const auto& property_shape=field->object;
    (void)graph.declaration(property_shape,iri(shacl,"PropertyShape"));
+   if(node_target){
+    for(const auto& statement:data)
+     if(statement.subject==property_shape&&
+        (statement.predicate==iri(rdf,"type")||statement.predicate==iri(shacl,"path")))
+      require(statement.graph==field->graph,
+              "SHACL targetNode PropertyShape declarations must share one graph");
+   }
    const auto* disjunction=shape_parameter(graph,property_shape,iri(shacl,"or"),field->graph);
    const auto* exclusive_disjunction=shape_parameter(graph,property_shape,iri(shacl,"xone"),field->graph);
    const auto* conjunction=shape_parameter(graph,property_shape,iri(shacl,"and"),field->graph);
