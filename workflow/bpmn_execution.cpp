@@ -2243,7 +2243,7 @@ ExecutionStep Execution::start(const Values& input, Instant effective) {
  if (impl_->state.started) throw std::logic_error("BPMN process has already started");
  const auto& root_scope = impl_->model.scopes.at(process_scope);
  if (impl_->model.nodes.at(root_scope.initial).kind != Kind::start)
-  throw std::logic_error("BPMN process has no ordinary None Start Event; select an instantiated Event-Based Gateway start source");
+  throw std::invalid_argument("BPMN process has no ordinary None Start Event; select an instantiated Event-Based Gateway start source");
  if (input.size() > max_nodes) throw std::invalid_argument("too many initial BPMN variables");
  auto next = impl_->state;
  auto& data = next.scopes.at(0).data;
