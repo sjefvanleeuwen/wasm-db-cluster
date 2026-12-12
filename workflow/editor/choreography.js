@@ -257,18 +257,18 @@ const BpmnEditorChoreography = (() => {
       graphs.set(scope, { predecessors, successors, linkedEvents });
     }
     const contexts = new Map();
-    function reachable(start, connections) {
+    function reachable(start, connections, blocked = null) {
       const visited = new Set(), pending = [start];
       while (pending.length) {
         const current = pending.pop();
-        if (!current || visited.has(current)) continue;
+        if (!current || current === blocked || visited.has(current)) continue;
         visited.add(current);
         pending.push(...(connections.get(current) ?? []));
       }
       return visited;
     }
     function upstreamVisibility(start, graph) {
-      const visible = new Set(), downstream = reachable(start, graph.successors);
+      const visible = new Set(), downstream = reachable(start, graph.successors, start);
       const visited = new Set(), pending = [start];
       let unresolvedCall = false;
       while (pending.length) {
@@ -287,7 +287,7 @@ const BpmnEditorChoreography = (() => {
       return { visible, unresolvedCall };
     }
     function branchActivities(gateway, graph) {
-      const branches = (graph.successors.get(gateway) ?? []).map(target => reachable(target, graph.successors));
+      const branches = (graph.successors.get(gateway) ?? []).map(target => reachable(target, graph.successors, gateway));
       const arrivals = new Map();
       for (const branch of branches)
         for (const node of branch) arrivals.set(node, (arrivals.get(node) ?? 0) + 1);
