@@ -372,6 +372,11 @@ int main(int argc,char** argv) {
   check(loopback_position!=std::string::npos,"Expected the downstream broker exchange before the inclusive merge");
   loopback_xml.replace(loopback_position,loopback_flow.size(),
                        "<bpmn:sequenceFlow id=\"EscalateJoin\" sourceRef=\"Escalate\" targetRef=\"Choose\"/>");
+  const std::string diverging_gateway="<bpmn:inclusiveGateway id=\"Choose\" default=\"Standard\" gatewayDirection=\"Diverging\"/>";
+  const auto gateway_direction=loopback_xml.find(diverging_gateway);
+  check(gateway_direction!=std::string::npos,"Expected the loopback gateway direction");
+  loopback_xml.replace(gateway_direction,diverging_gateway.size(),
+                       "<bpmn:inclusiveGateway id=\"Choose\" default=\"Standard\" gatewayDirection=\"Mixed\"/>");
   const auto loopback_path=scratch.directory/"choreography-inclusive-loopback.bpmn";
   std::ofstream(loopback_path,std::ios::binary)<<loopback_xml;
   auto loopback_gateway=BpmnBundle::read(loopback_path,"choreography-inclusive-loopback");
