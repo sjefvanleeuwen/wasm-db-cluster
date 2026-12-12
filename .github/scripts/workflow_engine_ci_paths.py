@@ -114,6 +114,13 @@ EXTERNAL_CHECKPOINT_TEST_SETUP = {
     "workflow/secured_tests.py",
     "workflow/IMPACT.md",
 }
+EXTERNAL_CHECKPOINT_MCP_GAP_SETUP = {
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    "workflow/secured_tests.py",
+    "interfaces/mcp/workflow-state-raft-test.mjs",
+    "ROADMAP.md",
+}
 TOKEN_PROGRAM_MIGRATION_FILES = {
     "workflow/native_secured.inc",
     "workflow/migration-preview/acceptance.py",
@@ -455,6 +462,10 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
         return {"native": True, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": False, "workflow_impact": True}
 
+    if event == "pull_request" and normalized == EXTERNAL_CHECKPOINT_MCP_GAP_SETUP:
+        return {"native": True, "browser": False, "wasi": False, "ode": False,
+                "migration_preview": False, "workflow_impact": True}
+
     if event == "pull_request" and normalized == EXTERNAL_CHECKPOINT_TEST_SETUP:
         return {"native": True, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": False, "workflow_impact": True}
@@ -535,6 +546,7 @@ def self_test() -> None:
     pattern_bundle = WORKFLOW_PATTERN_SETUP | PATTERN_FEATURE_FILES
     token_program_bundle = TOKEN_PROGRAM_MIGRATION_FILES
     external_checkpoint_bundle = EXTERNAL_CHECKPOINT_ACCEPTANCE
+    external_mcp_gap_bundle = EXTERNAL_CHECKPOINT_MCP_GAP_SETUP
     pattern_target = {"native": False, "browser": False, "wasi": False, "ode": False,
                       "migration_preview": False, "workflow_impact": False, "ontology_xone": False,
                       "ontology_pattern": True}
@@ -709,6 +721,14 @@ def self_test() -> None:
         (sorted(EXTERNAL_CHECKPOINT_TEST_SETUP - {"workflow/secured_tests.py"}),
          "pull_request", ALL),
         (sorted(EXTERNAL_CHECKPOINT_TEST_SETUP | {"workflow/native_impact.inc"}),
+         "pull_request", ALL),
+        (sorted(external_mcp_gap_bundle), "pull_request",
+         {"native": True, "browser": False, "wasi": False, "ode": False,
+          "migration_preview": False, "workflow_impact": True}),
+        (sorted(external_mcp_gap_bundle), "push", ALL),
+        (sorted(external_mcp_gap_bundle - {"interfaces/mcp/workflow-state-raft-test.mjs"}),
+         "pull_request", ALL),
+        (sorted(external_mcp_gap_bundle | {"workflow/native_impact.inc"}),
          "pull_request", ALL),
         (
             sorted(impact_bundle),
