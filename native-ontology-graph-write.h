@@ -222,6 +222,10 @@ static void check_shape(Host& host,const J& scope_body,const J& shape,const J& c
   const auto type=alternative.get<std::string>();
   if(!types.count({range,type}))membership_checks.insert(type);
  }
+ if(shape.contains("andClasses"))for(const auto& required:shape.at("andClasses")){
+  const auto type=required.get<std::string>();
+  if(!types.count({range,type}))membership_checks.insert(type);
+ }
  std::map<std::string,std::map<std::string,Spans>> object_types;
  std::set<double> points{double(from),to};
  const auto add_points=[&](const Spans& spans){
@@ -311,6 +315,14 @@ static void check_shape(Host& host,const J& scope_body,const J& shape,const J& c
     if(types.count({range,type})||active(object_types.at(key).at(type),at,work))++matches;
    }
    if(matches!=1)throw Reject{invalid_graph};
+  }
+  if(shape.contains("andClasses"))for(const auto& key:values){
+   bool accepted=true;
+   for(const auto& required:shape.at("andClasses")){
+    const auto type=required.get<std::string>();
+    if(!types.count({range,type})&&!active(object_types.at(key).at(type),at,work))accepted=false;
+   }
+   if(!accepted)throw Reject{invalid_graph};
   }
   if(!qualified_class.empty()){
    std::size_t qualified_count=values.size();
@@ -427,6 +439,8 @@ static void check_imported_shapes(Host& host,const J& publication,const J& class
    membership_classes.insert(alternative.get<std::string>());
   if(shape.contains("xoneClasses"))for(const auto& alternative:shape.at("xoneClasses"))
    membership_classes.insert(alternative.get<std::string>());
+  if(shape.contains("andClasses"))for(const auto& required:shape.at("andClasses"))
+   membership_classes.insert(required.get<std::string>());
   auto scope=host.body;
   scope["predicate"]=predicate;
   for(const auto& edit:host.body.at("edits")){

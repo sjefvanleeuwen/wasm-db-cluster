@@ -132,7 +132,7 @@ jobs:
         run: bash build-wasi.sh
       - name: Install pinned Wasmer release
         uses: ./.github/actions/wasmer
-      - name: Run bounded SHACL xone acceptance in Wasmer Raft guests
+      - name: Run bounded SHACL relationship logical acceptance in Wasmer Raft guests
         if: needs.changes.outputs.ontology_xone == 'true'
         run: |
           chmod +x wasmer-raft-guest.sh

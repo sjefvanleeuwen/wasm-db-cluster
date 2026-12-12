@@ -82,6 +82,12 @@ XONE_SETUP_FILES = XONE_FEATURE_FILES | {
     ".github/workflows/workflow-engine.yml",
     ".github/workflows/wasi.yml",
 }
+AND_FEATURE_FILES = XONE_FEATURE_FILES
+AND_SETUP_FILES = AND_FEATURE_FILES | {
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    ".github/workflows/wasi.yml",
+}
 PATTERN = "ontology-pattern-runtime"
 PATTERN_FEATURE_FILES = {
     "ONTOLOGY-CATALOG.md",
@@ -108,6 +114,8 @@ def route(paths: list[str], event: str) -> str:
         return FULL
     if normalized == ACTION_ACCEPTANCE_FILES:
         return ACTION_ACCEPTANCE
+    if normalized == AND_SETUP_FILES:
+        return XONE
     if normalized == PATTERN_SETUP_FILES:
         return PATTERN
     if normalized == XONE_SETUP_FILES:
@@ -138,6 +146,7 @@ def changed_paths(event: str, base: str, head: str) -> list[str]:
 def self_test() -> None:
     impact_bundle = WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE
     xone_bundle = XONE_SETUP_FILES
+    and_bundle = AND_SETUP_FILES
     pattern_bundle = PATTERN_SETUP_FILES
     cases = [
         (sorted(pattern_bundle), "pull_request", PATTERN),
@@ -158,6 +167,11 @@ def self_test() -> None:
         (sorted(xone_bundle - {"native-ontology-interchange.h"}), "pull_request", FULL),
         (sorted(xone_bundle | {"unexpected-change.txt"}), "pull_request", FULL),
         (sorted(xone_bundle) + ["native-ontology-interchange.h"], "pull_request", FULL),
+        (sorted(and_bundle), "pull_request", XONE),
+        (sorted(and_bundle), "push", FULL),
+        (sorted(and_bundle - {"native-ontology-interchange.h"}), "pull_request", FULL),
+        (sorted(and_bundle | {"unknown-and-file"}), "pull_request", FULL),
+        (sorted(and_bundle) + ["native-ontology-interchange.h"], "pull_request", FULL),
         (sorted(impact_bundle), "pull_request", "workflow-impact"),
         (sorted(impact_bundle), "push", FULL),
         (sorted(impact_bundle - {"workflow/native_impact.inc"}), "pull_request", FULL),
