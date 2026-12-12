@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Route only exact ontology acceptance-fixture changes to focused tests.
 
-Any production source, workflow, mixed, unknown, empty, or unsupported event
-change selects the full Core and Frontend matrix. This intentionally supports
-the fixture-only SHACL `sh:equals` acceptance slice, not implementation work.
+Only the exact SHACL fixture set or the exact three-file CI-router bootstrap
+bundle may select focused acceptance. Production source, other workflow,
+mixed, unknown, empty, and unsupported-event changes select the full matrix.
 """
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ REQUIRED = {"ontology_interchange_tests.py", "frontend/unified-browser-test.js"}
 
 
 def route(paths: list[str], event: str) -> str:
-    """Choose focused only for the exact known test/doc-only file set."""
+    """Choose focused only for the exact fixture set or setup bundle."""
     if event != "pull_request" or not paths:
         return FULL
     normalized = {path.replace("\\", "/") for path in paths}
