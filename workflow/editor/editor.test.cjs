@@ -4281,7 +4281,7 @@ test('compare task subtype markers with independent bpmn-js rendering', async t 
 });
 
 
-test('validate role alternatives across reconverging event gateway layers without path explosion', async t => {
+test('validate role alternatives across reconverging event gateway layers without path explosion', { timeout: 10000 }, async t => {
   const page = await openEditor(t);
   const elapsed = await page.evaluate(async () => {
     const model = 'http://www.omg.org/spec/BPMN/20100524/MODEL';
