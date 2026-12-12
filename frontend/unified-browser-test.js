@@ -816,18 +816,46 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     [iri('typed-equals-total'),type,'<'+owl+'DatatypeProperty>',typedEqualsModel],
     [iri('typed-equals-total'),'<'+rdfs+'domain>',iri('typed-equals-invoice'),typedEqualsModel],
     [iri('typed-equals-total'),'<'+rdfs+'range>','<'+xs+'decimal>',typedEqualsModel],
+    [iri('typed-equals-memo'),type,'<'+owl+'DatatypeProperty>',typedEqualsModel],
+    [iri('typed-equals-memo'),'<'+rdfs+'domain>',iri('typed-equals-invoice'),typedEqualsModel],
+    [iri('typed-equals-memo'),'<'+rdfs+'range>','<'+xs+'string>',typedEqualsModel],
+    [iri('typed-equals-memo-copy'),type,'<'+owl+'DatatypeProperty>',typedEqualsModel],
+    [iri('typed-equals-memo-copy'),'<'+rdfs+'domain>',iri('typed-equals-invoice'),typedEqualsModel],
+    [iri('typed-equals-memo-copy'),'<'+rdfs+'range>','<'+xs+'string>',typedEqualsModel],
     [iri('typed-equals-shape'),type,'<'+sh+'NodeShape>',typedEqualsShapes],
     [iri('typed-equals-shape'),'<'+sh+'targetClass>',iri('typed-equals-invoice'),typedEqualsShapes],
     [iri('typed-equals-shape'),'<'+sh+'property>','_:typed-equals-property',typedEqualsShapes],
+    [iri('typed-equals-shape'),'<'+sh+'property>','_:typed-equals-memo-property',typedEqualsShapes],
     ['_:typed-equals-property','<'+sh+'path>',iri('typed-equals-subtotal'),typedEqualsShapes],
     ['_:typed-equals-property','<'+sh+'datatype>','<'+xs+'decimal>',typedEqualsShapes],
-    ['_:typed-equals-property','<'+sh+'equals>',iri('typed-equals-total'),typedEqualsShapes]
+    ['_:typed-equals-property','<'+sh+'equals>',iri('typed-equals-total'),typedEqualsShapes],
+    ['_:typed-equals-memo-property','<'+sh+'path>',iri('typed-equals-memo'),typedEqualsShapes],
+    ['_:typed-equals-memo-property','<'+sh+'datatype>','<'+xs+'string>',typedEqualsShapes],
+    ['_:typed-equals-memo-property','<'+sh+'equals>',iri('typed-equals-memo-copy'),typedEqualsShapes]
    ].map(line=>line.join(' ')+' .').join('\n');
    const typedEqualsScope={tenant:'A',catalog:'browser-typed-equals',version:'v1'};
    const typedEqualsPreview=stageTypedShape('typed-equals','browser-typed-equals',typedEqualsTerms);
    if(!typedEqualsPreview.supported||
-      typedEqualsPreview.shapes.find(shape=>shape.property==='typed-equals-subtotal')?.equalsProperty!=='typed-equals-total')
-    throw Error('Chromium typed-property sh:equals must compile to the same-range adopted property');
+      typedEqualsPreview.shapes.find(shape=>shape.property==='typed-equals-subtotal')?.equalsProperty!=='typed-equals-total'||
+      typedEqualsPreview.shapes.find(shape=>shape.property==='typed-equals-memo')?.equalsProperty!=='typed-equals-memo-copy')
+    throw Error('Chromium typed-property sh:equals must compile same-range decimal and string properties');
+   const typedEqualsSubtotalEqualsQuad=['_:typed-equals-property','<'+sh+'equals>',
+    iri('typed-equals-total'),typedEqualsShapes].join(' ')+' .';
+   const typedEqualsCrossFocusQuads=[
+    [iri('typed-equals-other'),type,'<'+owl+'Class>',typedEqualsModel],
+    [iri('typed-equals-cross-total'),type,'<'+owl+'DatatypeProperty>',typedEqualsModel],
+    [iri('typed-equals-cross-total'),'<'+rdfs+'domain>',iri('typed-equals-other'),typedEqualsModel],
+    [iri('typed-equals-cross-total'),'<'+rdfs+'range>','<'+xs+'decimal>',typedEqualsModel],
+    ['_:typed-equals-property','<'+sh+'equals>',iri('typed-equals-cross-total'),typedEqualsShapes]
+   ];
+   const typedEqualsCrossFocusTerms=typedEqualsTerms.split('\n')
+    .filter(line=>line!==typedEqualsSubtotalEqualsQuad)
+    .concat(typedEqualsCrossFocusQuads.map(line=>line.join(' ')+' .'))
+    .join('\n');
+   const typedEqualsCrossFocus=stageTypedShape('typed-equals-cross-focus','browser-typed-equals-cross-focus',
+    typedEqualsCrossFocusTerms);
+   if(typedEqualsCrossFocus.supported||!typedEqualsCrossFocus.diagnostic?.includes('share the focus class'))
+    throw Error('Chromium typed-property sh:equals must reject a same-range property on another focus class');
    const typedEqualsDraft={tenant:'A',draft:'typed-equals'};
    for(const op of ['ontologyValidate','ontologyReview','ontologyPublish'])write(op,typedEqualsDraft);
    const typedEqualsRoundtrip=stageTypedShape('typed-equals-roundtrip','browser-typed-equals-roundtrip',
@@ -845,19 +873,25 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    const typedEqualsScalar=value=>({'$raftdb.scalar/v1':{type:'decimal',value}});
    const typedEqualsSeed=write('secWrite',{changes:[{op:'set',table:typedEqualsTable,key:'typed-equals-mismatch',
     from:0,to:10,value:{tenant:'A',[typedEqualsFields['typed-equals-subtotal']]:typedEqualsScalar('3.5'),
-     [typedEqualsFields['typed-equals-total']]:typedEqualsScalar('3.50')}}]});
+     [typedEqualsFields['typed-equals-total']]:typedEqualsScalar('3.50'),
+     [typedEqualsFields['typed-equals-memo']]:'review',
+     [typedEqualsFields['typed-equals-memo-copy']]:'review '}}]});
    const typedEqualsReport=(revision,at=5)=>client(c,{op:'ontologyValidateSnapshot',...typedEqualsScope,
     revision,at,facts:'asserted'});
    const typedEqualsMismatch=typedEqualsReport(typedEqualsSeed.revision);
    const typedEqualsIssues=typedEqualsMismatch.results.filter(issue=>issue.component===sh+'EqualsConstraintComponent');
-   if(typedEqualsMismatch.conforms||typedEqualsIssues.length!==2||
-      new Set(typedEqualsIssues.map(issue=>issue.value?.['$raftdb.scalar/v1']?.value)).size!==2)
-    throw Error('Chromium typed-property sh:equals must compare decimal RDF lexical terms exactly');
+   const typedEqualsDecimalIssues=typedEqualsIssues.filter(issue=>issue.property==='typed-equals-subtotal');
+   const typedEqualsStringIssues=typedEqualsIssues.filter(issue=>issue.property==='typed-equals-memo');
+   if(typedEqualsMismatch.conforms||typedEqualsDecimalIssues.length!==2||typedEqualsStringIssues.length!==2||
+      new Set(typedEqualsDecimalIssues.map(issue=>issue.value?.['$raftdb.scalar/v1']?.value)).size!==2||
+      new Set(typedEqualsStringIssues.map(issue=>issue.value)).size!==2)
+    throw Error('Chromium typed-property sh:equals must compare string and decimal RDF terms exactly');
    const typedEqualsGraph={...typedEqualsScope,schemaRevision:typedEqualsAdoption.schemaRevision,
     dataRevision:typedEqualsSeed.revision,from:10,to:20};
    const typedEqualsGood=write('ontologyGraphWrite',{...typedEqualsGraph,edits:[
     ['create','typed-equals-invoice','typed-equals-valid',{
-     'typed-equals-subtotal':typedEqualsScalar('1.00'),'typed-equals-total':typedEqualsScalar('1.00')}]
+     'typed-equals-subtotal':typedEqualsScalar('1.00'),'typed-equals-total':typedEqualsScalar('1.00'),
+     'typed-equals-memo':'approved','typed-equals-memo-copy':'approved'}]
    ]});
    if(!typedEqualsReport(typedEqualsGood.revision,15).conforms)
     throw Error('Chromium typed-property sh:equals should accept an identical decimal RDF term');
@@ -866,7 +900,14 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
      'typed-equals-subtotal':typedEqualsScalar('3.5'),'typed-equals-total':typedEqualsScalar('3.50')}]]},409);
    if(typedEqualsRejected.outcome!=='rejected: ontology graph constraint'||
       client(c,{op:'query',at:25,plan:{op:'scan',table:typedEqualsTable,key:'typed-equals-rejected'}}).rows.length)
-    throw Error('Chromium typed-property sh:equals atomic rejection failed');
+    throw Error('Chromium typed-property decimal sh:equals atomic rejection failed');
+   const typedEqualsStringRejected=write('ontologyGraphWrite',{...typedEqualsGraph,dataRevision:typedEqualsGood.revision,
+    from:30,to:40,edits:[['create','typed-equals-invoice','typed-equals-string-rejected',{
+     'typed-equals-memo':'approved','typed-equals-memo-copy':'approved '}]]},409);
+   if(typedEqualsStringRejected.outcome!=='rejected: ontology graph constraint'||
+      client(c,{op:'query',at:35,plan:{op:'scan',table:typedEqualsTable,key:'typed-equals-string-rejected'}}).rows.length||
+      !typedEqualsReport(typedEqualsStringRejected.revision,35).conforms)
+    throw Error('Chromium typed-property string sh:equals atomic rollback or temporal snapshot failed');
    const typedLessModel=iri('typed-less-model'),typedLessShapes=iri('typed-less-shapes');
    const typedLessTerms=[
     [iri('typed-less-invoice'),type,'<'+owl+'Class>',typedLessModel],
