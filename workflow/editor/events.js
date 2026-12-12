@@ -7,6 +7,7 @@ const BpmnEditorEvents = (() => {
     timerStartEvent: ['Timer start event', 'startEvent', 'timer'],
     signalStartEvent: ['Signal start event', 'startEvent', 'signal'],
     conditionalStartEvent: ['Conditional start event', 'startEvent', 'conditional'],
+    compensationStartEvent: ['Compensation start event', 'startEvent', 'compensate'],
     choreographyMultipleStart: ['Multiple start event', 'startEvent', 'multiple'],
     messageEndEvent: ['Message end event', 'endEvent', 'message'],
     signalEndEvent: ['Signal end event', 'endEvent', 'signal'],
