@@ -1446,10 +1446,11 @@ void call_activity_standard_loop(const std::filesystem::path& fixture) {
 
  auto skipped_source=program.source();
  const auto post_test=skipped_source.find("testBefore=\"false\"");
- const auto condition=skipped_source.find("$loopCounter &lt; 2");
- check(post_test!=std::string::npos && condition!=std::string::npos,
+ check(post_test!=std::string::npos && skipped_source.find("$loopCounter &lt; 2")!=std::string::npos,
        "fixture has post-test settings to derive a pre-test boundary case");
  skipped_source.replace(post_test,std::string("testBefore=\"false\"").size(),"testBefore=\"true\"");
+ const auto condition=skipped_source.find("$loopCounter &lt; 2");
+ check(condition!=std::string::npos,"fixture retains the loop condition after switching test mode");
  skipped_source.replace(condition,std::string("$loopCounter &lt; 2").size(),"$loopCounter &lt; 1");
  const auto skipped_program=Program::compile(skipped_source,"call-loop-pretest-skip");
  Execution skipped(skipped_program);
