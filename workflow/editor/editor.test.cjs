@@ -1469,6 +1469,16 @@ test('resolve called choreography exchanges when checking inclusive gateway visi
   assert.ok(booking.includes(mapping), 'The imported call fixture maps both message endpoints');
   const unresolved = booking.replace(mapping, '');
   assert.notEqual(unresolved, booking);
+  const visibleRelay = `<bpmn:choreographyTask id="VisibilityRelay" initiatingParticipantRef="Sender">
+      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef>
+      <bpmn:messageFlowRef>PlanMessage</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>`;
+  const coveringRelay = `<bpmn:choreographyTask id="VisibilityRelay" initiatingParticipantRef="Carrier">
+      <bpmn:participantRef>Carrier</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef>
+      <bpmn:messageFlowRef>PrecedingMessage</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>`;
+  assert.ok(unresolved.includes(visibleRelay), 'The fail-closed fixture keeps an activity between the call and gateway');
+  const unresolvedWithVisibleRoles = unresolved.replace(visibleRelay, coveringRelay);
   const makeBundle = async xml => {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'inclusive-call-visibility-'));
     t.after(() => fs.rm(directory, { recursive: true, force: true }));
@@ -1487,7 +1497,7 @@ test('resolve called choreography exchanges when checking inclusive gateway visi
   assert.match(exported, /calledChoreographyRef="library:Reusable"/);
   assert.match(exported, /VisibilityMapCarrier/);
 
-  const hiddenDirectory = await makeBundle(unresolved);
+  const hiddenDirectory = await makeBundle(unresolvedWithVisibleRoles);
   const hiddenPage = await openEditor(t);
   await importBundle(hiddenPage, hiddenDirectory);
   const downloadStarted = hiddenPage.waitForEvent('download', { timeout: 1000 }).then(() => true, () => false);
