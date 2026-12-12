@@ -608,13 +608,16 @@ test('edit externally referenced multiple choreography start definitions', async
     const viewer = new window.BpmnJS({ container: '#viewer' });
     try {
       await viewer.importXML(xml);
-      const event = viewer.get('elementRegistry').get('startEvent_1').businessObject;
       const { xml: serialized } = await viewer.saveXML({ format: true });
-      return { refs: event.eventDefinitionRef.map(definition => definition.id), serialized };
+      return { serialized };
     } finally { viewer.destroy(); }
   }, await download(page));
-  assert.deepEqual(checked.refs, ['QuoteReadyDefinition', 'ContractReadyDefinition', 'OrderReadyDefinition']);
-  assert.match(checked.serialized, /<bpmn:eventDefinitionRef>OrderReadyDefinition<\/bpmn:eventDefinitionRef>/);
+  const { rootElement: independent, warnings: independentWarnings } = await moddle.fromXML(checked.serialized);
+  assert.deepEqual(independentWarnings, []);
+  const independentStart = independent.rootElements.find(node => node.$type === 'bpmn:Choreography')
+    .flowElements.find(node => node.id === 'startEvent_1');
+  assert.deepEqual(independentStart.eventDefinitionRef.map(node => node.id),
+    ['QuoteReadyDefinition', 'ContractReadyDefinition', 'OrderReadyDefinition']);
   await page.locator('#open-file').setInputFiles({
     name: 'external-start-roundtrip.bpmn', mimeType: 'application/xml', buffer: Buffer.from(checked.serialized)
   });
@@ -674,13 +677,15 @@ test('edit externally referenced multiple timer choreography start definitions',
     const viewer = new window.BpmnJS({ container: '#viewer' });
     try {
       await viewer.importXML(xml);
-      const event = viewer.get('elementRegistry').get('startEvent_1').businessObject;
       const { xml: serialized } = await viewer.saveXML({ format: true });
-      return { refs: event.eventDefinitionRef.map(definition => definition.id), serialized };
+      return { serialized };
     } finally { viewer.destroy(); }
   }, await download(page));
-  assert.deepEqual(checked.refs, ['DurationDefinition', 'AbsoluteDateDefinition']);
-  assert.match(checked.serialized, /<bpmn:eventDefinitionRef>AbsoluteDateDefinition<\/bpmn:eventDefinitionRef>/);
+  const { rootElement: independent, warnings: independentWarnings } = await moddle.fromXML(checked.serialized);
+  assert.deepEqual(independentWarnings, []);
+  const independentStart = independent.rootElements.find(node => node.$type === 'bpmn:Choreography')
+    .flowElements.find(node => node.id === 'startEvent_1');
+  assert.deepEqual(independentStart.eventDefinitionRef.map(node => node.id), ['DurationDefinition', 'AbsoluteDateDefinition']);
   await page.locator('#open-file').setInputFiles({
     name: 'external-timer-start-roundtrip.bpmn', mimeType: 'application/xml', buffer: Buffer.from(checked.serialized)
   });
