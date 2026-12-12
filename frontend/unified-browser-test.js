@@ -1294,7 +1294,7 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     from:0,to:30,source:'urn:not:browser'};
    for(const [classId,key] of [
     ['or-order','not-order'],['or-order','not-org-order'],['or-order','not-hybrid-order'],
-    ['or-order','not-write-order'],['or-order','not-edge-order'],['or-order','not-empty-order'],
+    ['or-order','not-write-order'],['or-order','not-edge-order'],['or-order','not-empty-order'],['or-order','not-zero-order'],
     ['or-party','not-person'],['or-party','not-organization'],['or-party','not-hybrid'],['or-party','not-plain']
    ]){
     const receipt=write('ontologyGraphWrite',{...notGraph,dataRevision:notRevision,
@@ -1318,6 +1318,17 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
      subject,object,source:'urn:not:browser',from,to});
     notRevision=receipt.revision;
    }
+   for(const [assertion,subject,object] of [
+    ['not-valid-person-write','not-empty-order','not-person'],
+    ['not-valid-plain-write','not-empty-order','not-plain']
+   ]){
+    const receipt=write('ontologyGraphWrite',{...notGraph,dataRevision:notRevision,
+     edits:[['connect','or-customer',assertion,subject,object]]});
+    notRevision=receipt.revision;
+   }
+   const permittedNotClass=write('ontologyGraphWrite',{...notGraph,dataRevision:notRevision,
+    edits:[['create','or-person','not-plain',{}]]});
+   notRevision=permittedNotClass.revision;
    const notReport=(revision,at=5)=>client(c,{op:'ontologyValidateSnapshot',...notScope,revision,at,facts:'asserted'});
    const notInitial=notReport(notRevision);
    const notIssues=notInitial.results.filter(result=>result.component===sh+'NotConstraintComponent');
@@ -1325,7 +1336,7 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
       JSON.stringify(['not-hybrid-order','not-org-order'])||
       JSON.stringify(notIssues.map(result=>result.value).sort())!==
       JSON.stringify(['not-hybrid','not-organization'])||
-      notInitial.results.some(result=>result.focus==='not-empty-order'))
+      notInitial.results.some(result=>['not-empty-order','not-zero-order'].includes(result.focus)))
     throw Error('Chromium SHACL sh:not subclass/empty snapshot failed: '+JSON.stringify(notInitial));
    const notDuring=notReport(notRevision,15);
    if(!notDuring.results.some(result=>result.focus==='not-write-order'&&
