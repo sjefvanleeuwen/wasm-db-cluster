@@ -1067,8 +1067,14 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
             until(lambda: True if call(lagging, 'status')['base'] >= snapshot else None,
                   seconds=60)
         except AssertionError as error:
-            leader_status = call(elected, 'status')
-            lagging_status = call(lagging, 'status')
+            try:
+                leader_status = call(elected, 'status')
+            except Exception as status_error:
+                leader_status = {'statusProbeError': f'{type(status_error).__name__}: {status_error}'}
+            try:
+                lagging_status = call(lagging, 'status')
+            except Exception as status_error:
+                lagging_status = {'statusProbeError': f'{type(status_error).__name__}: {status_error}'}
             raise AssertionError(
                 f'lagging voter did not install compacted snapshot base {snapshot} '
                 f'within 60s; leader={leader_status}; lagging={lagging_status}'
