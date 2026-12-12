@@ -218,6 +218,7 @@ def exercise_cases(api, submit, token, leader, *, mcp=False, ca=None, first_gate
     assert not gap_impact['coverage']['complete'], gap_impact
     assert not any(item.get('engine') == 'approval-engine' for item in gap_impact['paths']), gap_impact
     assert not any(item.get('engine') == 'approval-engine' for item in gap_impact['cases']), gap_impact
+    verify_mcp_state(leader, 'external-gap')
 
     submit('secPolicy', actor='root', key='wf-engine-checkpoint-read', value=None)
     verify_mcp_state(leader, 'external-hidden')
