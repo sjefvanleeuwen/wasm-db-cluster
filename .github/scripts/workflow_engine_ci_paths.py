@@ -212,6 +212,24 @@ WORKFLOW_DRAFT_VALIDATION_TARGET = {
     "native": False, "browser": False, "wasi": False, "ode": False,
     "migration_preview": False, "workflow_impact": False,
 }
+SYNTRIQ_PUBLISH_ACCEPTANCE_FILES = {
+    "workflow/editor/syntriq-adapter.mjs",
+    "workflow/editor/syntriq-adapter.test.mjs",
+    "workflow/editor/SYNTRIQ-INTEGRATION.md",
+}
+SYNTRIQ_PUBLISH_ACCEPTANCE_SETUP = SYNTRIQ_PUBLISH_ACCEPTANCE_FILES | {
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    ".github/workflows/core.yml",
+    ".github/workflows/pages.yml",
+    ".github/workflows/workflow-engine.yml",
+}
+SYNTRIQ_PUBLISH_ACCEPTANCE_TARGET = {
+    "native": False, "browser": False, "wasi": False, "ode": False,
+    "migration_preview": False, "workflow_impact": False,
+    "workflow_token_binding": False, "workflow_execution_focus": False,
+    "syntriq_publish_acceptance": True,
+}
 WORKFLOW_EXECUTION_FOCUS_FILES = {
     "workflow/bpmn_execution.cpp",
     "workflow/bpmn_execution_tests.cpp",
@@ -291,6 +309,8 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
                 "migration_preview": False, "workflow_impact": False}
     if event == "pull_request" and normalized == WORKFLOW_DRAFT_VALIDATION_SETUP:
         return WORKFLOW_DRAFT_VALIDATION_TARGET.copy()
+    if event == "pull_request" and normalized == SYNTRIQ_PUBLISH_ACCEPTANCE_SETUP:
+        return SYNTRIQ_PUBLISH_ACCEPTANCE_TARGET.copy()
     if event == "pull_request" and normalized == RULE_VERSION_SETUP:
         return RULE_VERSION_TARGET.copy()
     if event == "pull_request" and (normalized == TARGET_NODE_BASE_ACCEPTANCE_FILES or normalized == TARGET_NODE_ACCEPTANCE_FILES):
@@ -660,6 +680,10 @@ def self_test() -> None:
         (sorted(WORKFLOW_DRAFT_VALIDATION_SETUP), "workflow_run", ALL),
         (sorted(WORKFLOW_DRAFT_VALIDATION_SETUP - {"workflow/publication_tests.py"}), "pull_request", ALL),
         (sorted(WORKFLOW_DRAFT_VALIDATION_SETUP | {"unknown-draft-file"}), "pull_request", ALL),
+        (sorted(SYNTRIQ_PUBLISH_ACCEPTANCE_SETUP), "pull_request", SYNTRIQ_PUBLISH_ACCEPTANCE_TARGET),
+        (sorted(SYNTRIQ_PUBLISH_ACCEPTANCE_SETUP), "push", ALL),
+        (sorted(SYNTRIQ_PUBLISH_ACCEPTANCE_SETUP - {"workflow/editor/syntriq-adapter.test.mjs"}), "pull_request", ALL),
+        (sorted(SYNTRIQ_PUBLISH_ACCEPTANCE_SETUP | {"workflow/editor/unrelated.mjs"}), "pull_request", ALL),
         (sorted(WORKFLOW_DRAFT_VALIDATION_SETUP) + ["workflow/publication_tests.py"], "pull_request", ALL),
         (sorted(RULE_VERSION_SETUP), "pull_request", RULE_VERSION_TARGET),
         (sorted(RULE_VERSION_SETUP), "push", ALL),
@@ -695,6 +719,7 @@ def main() -> int:
     selected.setdefault("ontology_pattern", False)
     selected.setdefault("workflow_migration_map", False)
     selected.setdefault("workflow_token_binding", False)
+    selected.setdefault("syntriq_publish_acceptance", False)
     selected.setdefault("workflow_execution_focus", False)
     print(f"Changed paths: {paths}", file=sys.stderr)
     print(f"Selected jobs: {selected}", file=sys.stderr)

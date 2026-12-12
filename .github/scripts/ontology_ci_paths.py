@@ -228,6 +228,17 @@ WORKFLOW_DRAFT_VALIDATION_SETUP_FILES = WORKFLOW_DRAFT_VALIDATION_FILES | {
     ".github/workflows/core.yml",
     ".github/workflows/pages.yml",
 }
+SYNTRIQ_PUBLISH_BRIDGE = "syntriq-publish-bridge"
+SYNTRIQ_PUBLISH_BRIDGE_SETUP_FILES = {
+    "workflow/editor/syntriq-adapter.mjs",
+    "workflow/editor/syntriq-adapter.test.mjs",
+    "workflow/editor/SYNTRIQ-INTEGRATION.md",
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    ".github/workflows/core.yml",
+    ".github/workflows/pages.yml",
+    ".github/workflows/workflow-engine.yml",
+}
 
 
 def route(paths: list[str], event: str) -> str:
@@ -263,6 +274,8 @@ def route(paths: list[str], event: str) -> str:
         return RULE_VERSION
     if normalized == WORKFLOW_DRAFT_VALIDATION_SETUP_FILES:
         return WORKFLOW_DRAFT_VALIDATION
+    if normalized == SYNTRIQ_PUBLISH_BRIDGE_SETUP_FILES:
+        return SYNTRIQ_PUBLISH_BRIDGE
     if normalized == XONE_SETUP_FILES:
         return XONE
     if normalized == WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE:
@@ -321,6 +334,10 @@ def self_test() -> None:
         (sorted(WORKFLOW_DRAFT_VALIDATION_SETUP_FILES), "push", FULL),
         (sorted(WORKFLOW_DRAFT_VALIDATION_SETUP_FILES - {"workflow/publication_tests.py"}), "pull_request", FULL),
         (sorted(WORKFLOW_DRAFT_VALIDATION_SETUP_FILES | {"unknown-draft-file"}), "pull_request", FULL),
+        (sorted(SYNTRIQ_PUBLISH_BRIDGE_SETUP_FILES), "pull_request", SYNTRIQ_PUBLISH_BRIDGE),
+        (sorted(SYNTRIQ_PUBLISH_BRIDGE_SETUP_FILES), "push", FULL),
+        (sorted(SYNTRIQ_PUBLISH_BRIDGE_SETUP_FILES - {"workflow/editor/syntriq-adapter.test.mjs"}), "pull_request", FULL),
+        (sorted(SYNTRIQ_PUBLISH_BRIDGE_SETUP_FILES | {"workflow/editor/unrelated.mjs"}), "pull_request", FULL),
         (sorted(WORKFLOW_DRAFT_VALIDATION_SETUP_FILES) + ["workflow/publication_tests.py"], "pull_request", FULL),
         (sorted(FEEL_DECIMAL_ACCEPTANCE_FILES), "pull_request", FEEL_DECIMAL_ACCEPTANCE),
         (sorted(FEEL_DECIMAL_ACCEPTANCE_FILES), "push", FULL),

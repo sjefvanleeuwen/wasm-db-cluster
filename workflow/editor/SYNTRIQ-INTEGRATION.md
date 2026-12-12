@@ -12,6 +12,10 @@ The adapter pins the operation name/version, registry revision, evaluator, publi
 
 The same-origin gateway also exposes RaftDB's authenticated, read-only `workflowDraftValidate` command. `createWorkflowDesignerApi` binds the tenant at construction and forwards registry and staged-draft reads through the host's existing authenticated `execute` callback. The callback retains the user's current credentials and fixed gateway origin; the adapter never accepts a caller-selected tenant or server URL. Draft validation requires a draft that the host has already staged, returns the server's authorized diagnostics, and never publishes.
 
+## Explicit publication bridge
+
+Designer **Save** and reopen are local project operations. `createSyntriqDesignerProps` calls only the host's local `saveDraft`; the component has no publish callback. Publication is a separate, explicit host action through `workflowApi.publishWorkflow(...)`. Supply the currently selected ontology pin, project bindings and BPMN file map; the adapter rejects a tenant override, malformed project IDs or paths, a missing entry document, and bindings whose catalog/version differ from the selected ontology. The host's publish callback sends the scoped payload to the same-origin `/v1/workflow/publish` endpoint with the user's current credential. RaftDB remains authoritative: the gateway rereads the selected ontology and publication validates its immutable bindings and current authorization. A rejected or stale publish is returned to the host without an implicit retry.
+
 ## Syntriq host usage
 
 ```tsx
@@ -21,6 +25,7 @@ import '@syntriq/bpmn-designer/styles.css'
 import '@syntriq/ontology-viewer/styles.css'
 import {
   createSyntriqDesignerProps,
+  createWorkflowDesignerApi,
   listRegisteredOperationChoices,
   diagnoseOperationBindings,
   createWorkflowDesignerApi,
@@ -44,6 +49,18 @@ const registry = await workflowApi.listOperations({
 const choices = listRegisteredOperationChoices(registry.operations, ontology)
 const draftReport = await workflowApi.validateDraft({ draft: stagedDraft.id })
 
+const workflowApi = createWorkflowDesignerApi({
+  tenant: currentTenant,
+  execute: command => executeInRaftDb(command),
+  publish: project => publishThroughAuthenticatedGateway(project),
+})
+// Invoke only from a distinct user action. Saving or reopening local drafts does not publish.
+await workflowApi.publishWorkflow({
+  ontology: selectedOntologyPin,
+  definition: 'approval', version: 'v2', draft: 'approval-v2',
+  entry: draft.entry, files: draft.files, bindings: draft.bindings,
+})
+
 // Render BpmnDesigner for authoring. Render OntologyViewer for browsing the
 // host-adapted, authorized catalog data. Keep selection and validation in the
 // host inspector; do not add another BPMN canvas to RaftDB.
@@ -51,5 +68,5 @@ const draftReport = await workflowApi.validateDraft({ draft: stagedDraft.id })
 
 The ontology viewer accepts display records (`classes` and `relations`) from a host adapter and supports controlled selection. It is a read/display surface, not an OWL/SHACL parser or validator. Map only records returned by the authorized RaftDB catalog read; retain stable RaftDB IDs for inspector actions and provenance.
 
-Contract tests run with `node --test workflow/editor/syntriq-adapter.test.mjs` and do not require React or a local copy of the Syntriq package. They cover operation pinning, tenant binding, registry revision forwarding, read-only staged-draft validation, diagnostic passthrough, and authorization-error propagation. This is the host adapter and operation-binding slice only; full Phase 6.7 acceptance still requires the Syntriq host to mount the component, wire draft persistence/reopen and publication, and verify those flows end to end.
+Contract tests run with `node --test workflow/editor/syntriq-adapter.test.mjs` and do not require React or a local copy of the Syntriq package. They cover operation pinning, tenant binding, registry revision forwarding, read-only staged-draft validation, local save/reopen without publication, explicit publish callback scoping, malformed binding rejection and authorization-error propagation. This is RaftDB's host bridge contract, not evidence that the private Syntriq host has mounted the component. Full Phase 6.7 acceptance still requires a host-side browser acceptance that mounts the actual component and verifies create/edit/save/reopen/publish, operation pins and v1/v2 compatibility in one flow.
 
