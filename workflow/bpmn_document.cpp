@@ -630,16 +630,32 @@ BpmnInspection BpmnBundle::inspect() const {
      issue("invalid-choreography-boundary-attachment","Attach a compatible boundary event to an activity in its own choreography scope");
     else if (timer) {
      const auto required=activity_participants(host);
-     for (auto* flow=node->parent->children; flow; flow=flow->next) {
-      if (!semantic(flow,"sequenceFlow") || target_of(flow,property(flow,"targetRef"))!=host) continue;
-      auto* preceding=target_of(flow,property(flow,"sourceRef"));
-      if (!choreography_activity(preceding)) continue;
-      const auto participants=activity_participants(preceding);
-      if (!std::includes(participants.begin(),participants.end(),required.begin(),required.end(),std::less<xmlNode*>{})) {
-       issue("invalid-choreography-boundary-timer","All participants of the timed activity must participate in the preceding choreography activity");
-       break;
+     std::vector<xmlNode*> predecessors{host};
+     std::set<xmlNode*> visited;
+     bool incompatible=false;
+     while (!predecessors.empty() && !incompatible) {
+      auto* current=predecessors.back();
+      predecessors.pop_back();
+      if (!visited.insert(current).second) continue;
+      for (auto* flow=node->parent->children; flow; flow=flow->next) {
+       if (!semantic(flow,"sequenceFlow") || target_of(flow,property(flow,"targetRef"))!=current) continue;
+       auto* preceding=target_of(flow,property(flow,"sourceRef"));
+       if (choreography_activity(preceding)) {
+        const auto participants=activity_participants(preceding);
+        if (!std::includes(participants.begin(),participants.end(),required.begin(),required.end(),std::less<xmlNode*>{})) {
+         incompatible=true;
+         break;
+        }
+        continue;
+       }
+       const std::string kind=preceding && preceding->name
+        ? reinterpret_cast<const char*>(preceding->name) : std::string{};
+       if (kind.size()>=7 && kind.compare(kind.size()-7,7,"Gateway")==0)
+        predecessors.push_back(preceding);
       }
      }
+     if (incompatible)
+      issue("invalid-choreography-boundary-timer","All participants of the timed activity must participate in the preceding choreography activity");
     }
     const auto cancel_activity=trim_space(property(node,"cancelActivity"));
     if (cancel && (cancel_activity=="false" || cancel_activity=="0"))

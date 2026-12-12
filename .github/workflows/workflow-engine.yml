@@ -56,6 +56,7 @@ jobs:
       workflow_candidate_dmn: ${{ steps.route.outputs.workflow_candidate_dmn }}
       workflow_token_binding: ${{ steps.route.outputs.workflow_token_binding }}
       workflow_execution_focus: ${{ steps.route.outputs.workflow_execution_focus }}
+      workflow_document_focus: ${{ steps.route.outputs.workflow_document_focus }}
       syntriq_publish_acceptance: ${{ steps.route.outputs.syntriq_publish_acceptance }}
     steps:
       - uses: actions/checkout@v4
@@ -211,11 +212,14 @@ jobs:
           WORKFLOW_IMPACT_FOCUS: ${{ needs.changes.outputs.workflow_impact }}
           WORKFLOW_FEEL_DECIMAL_FOCUS: ${{ needs.changes.outputs.workflow_feel_decimal }}
           WORKFLOW_EXECUTION_FOCUS: ${{ needs.changes.outputs.workflow_execution_focus }}
+          WORKFLOW_DOCUMENT_FOCUS: ${{ needs.changes.outputs.workflow_document_focus }}
         run: |
           if [[ "$WORKFLOW_FEEL_DECIMAL_FOCUS" == "true" ]]; then
             ctest --test-dir build/workflow --output-on-failure -R '^workflow_kernel$'
           elif [[ "$WORKFLOW_IMPACT_FOCUS" == "true" ]]; then
             ctest --test-dir build/workflow --output-on-failure -R '^workflow_bpmn_token_journal$'
+          elif [[ "$WORKFLOW_DOCUMENT_FOCUS" == "true" ]]; then
+            ctest --test-dir build/workflow --output-on-failure -R '^workflow_bpmn_documents$'
           elif [[ "$WORKFLOW_EXECUTION_FOCUS" == "true" ]]; then
             ctest --test-dir build/workflow --output-on-failure -R '^workflow_bpmn_execution$'
           else

@@ -1376,6 +1376,52 @@ test('model named choreography links and verify the equivalent activity sequence
   assert.deepEqual(retained.get('intermediateCatchEvent_1').source.map(node => node.id), ['linkEventDefinition_1']);
 });
 
+test('enforce choreography boundary timer participants across a gateway predecessor path', async t => {
+  const page = await openEditor(t);
+  await page.locator('#new-type').selectOption('choreography');
+  await page.getByRole('button', { name: 'Create BPMN' }).click();
+  for (const kind of ['choreographyTask', 'exclusiveGateway', 'choreographyTask', 'choreographyTask'])
+    await addElement(page, kind);
+
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'choreographyTask_1', 'exclusiveGateway_1');
+  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'choreographyTask_2');
+  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'choreographyTask_3');
+  await addElement(page, 'boundaryTimer', 'choreographyTask_2');
+  await page.getByLabel('Timer kind').selectOption('timeDuration');
+  await page.getByLabel('Trigger expression').fill('PT10M');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+
+  const { BpmnModdle } = await import('bpmn-moddle');
+  const moddle = new BpmnModdle();
+  const readModel = async () => {
+    const { rootElement, warnings } = await moddle.fromXML(await download(page));
+    assert.deepEqual(warnings, []);
+    return rootElement.rootElements.find(node => node.$type === 'bpmn:Choreography');
+  };
+  const before = await readModel();
+  const originalParticipants = before.flowElements.find(node => node.id === 'choreographyTask_2')
+    .participantRef.map(participant => participant.id);
+  assert.deepEqual(before.flowElements.filter(node => node.$type === 'bpmn:SequenceFlow')
+    .map(flow => [flow.sourceRef.id, flow.targetRef.id]),
+  [['choreographyTask_1', 'exclusiveGateway_1'], ['exclusiveGateway_1', 'choreographyTask_2'],
+    ['exclusiveGateway_1', 'choreographyTask_3']]);
+
+  await page.locator('[data-bpmn-id="choreographyTask_2"] .shape').click();
+  await page.locator('[name="choreography-top"]').selectOption('@new');
+  await page.locator('[name="choreography-top-name"]').fill('Auditor');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('status').filter({
+    hasText: 'All participants of an activity with a boundary timer must participate in the preceding choreography activity'
+  }).waitFor();
+
+  const after = await readModel();
+  assert.deepEqual(after.flowElements.find(node => node.id === 'choreographyTask_2')
+    .participantRef.map(participant => participant.id), originalParticipants,
+    'a participant edit rejected across a gateway must preserve the timed activity');
+  assert.equal(after.flowElements.find(node => node.id === 'boundaryEvent_1').attachedToRef.id, 'choreographyTask_2');
+});
+
 test('attach choreography boundary events to the activity frame or a receiving band', async t => {
   const page = await openEditor(t);
   await page.locator('#new-type').selectOption('choreography');
