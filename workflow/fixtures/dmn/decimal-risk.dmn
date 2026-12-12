@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/"
+             xmlns:feel="https://www.omg.org/spec/DMN/20230324/FEEL/"
+             id="riskModel" name="Risk model">
+  <decision id="riskDecision" name="Risk decision">
+    <decisionTable id="riskTable" hitPolicy="FIRST">
+      <input id="amountInput" label="Amount">
+        <inputExpression id="amountExpression" typeRef="feel:number">
+          <text>amount</text>
+        </inputExpression>
+      </input>
+      <input id="guardInput" label="Guard">
+        <inputExpression id="guardExpression" typeRef="feel:number">
+          <text>guard</text>
+        </inputExpression>
+      </input>
+      <output id="decisionOutput" name="decisionResult" typeRef="feel:string"/>
+      <rule id="manualRule">
+        <inputEntry id="manualAmount"><text>&lt; 100</text></inputEntry>
+        <inputEntry id="manualGuard"><text>-</text></inputEntry>
+        <outputEntry id="manualOutput"><text>"review"</text></outputEntry>
+      </rule>
+      <rule id="approveRule">
+        <inputEntry id="approveAmount"><text>[100..250]</text></inputEntry>
+        <inputEntry id="approveGuard"><text>&gt;= 1</text></inputEntry>
+        <outputEntry id="approveOutput"><text>"approve"</text></outputEntry>
+      </rule>
+      <rule id="fallbackRule">
+        <inputEntry id="fallbackAmount"><text>&gt; 250</text></inputEntry>
+        <inputEntry id="fallbackGuard"><text>-</text></inputEntry>
+        <outputEntry id="fallbackOutput"><text>"review-again"</text></outputEntry>
+      </rule>
+    </decisionTable>
+  </decision>
+</definitions>

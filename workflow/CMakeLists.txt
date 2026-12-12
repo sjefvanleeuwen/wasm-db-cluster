@@ -87,6 +87,9 @@ if(WORKFLOW_XML)
     find_package(Python3 QUIET COMPONENTS Interpreter)
   endif()
   if(Python3_Interpreter_FOUND)
+    add_test(NAME workflow_dmn_decimal_import COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/dmn_decimal_import_test.py
+      $<TARGET_FILE:workflow_model> ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/dmn/decimal-risk.dmn)
     if(TARGET workflow_raftdb_cluster)
       add_test(NAME workflow_operation_listing_http COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/../native-client-tests.py $<TARGET_FILE:workflow_raftdb_cluster>

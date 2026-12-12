@@ -1,6 +1,9 @@
 #include "bpmn_document.hpp"
 #include "publication_bundle.hpp"
+#include <algorithm>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 
 namespace {
 using namespace raftdb::workflow::xml;
@@ -38,6 +41,30 @@ std::string package(const BpmnBundle& bundle,const raftdb::workflow::Definition&
 
 int main(int argc,char** argv){
  try{
+  if(argc==3&&std::string(argv[1])=="--import-dmn-decimal"){
+   std::ifstream file(std::filesystem::u8path(argv[2]),std::ios::binary);
+   if(!file)throw std::invalid_argument("cannot open DMN file");
+   constexpr std::size_t max_dmn_bytes=1024*1024;
+   file.seekg(0,std::ios::end);
+   const auto file_size=file.tellg();
+   if(file_size<0||file_size>static_cast<std::streamoff>(max_dmn_bytes))
+    throw std::invalid_argument("DMN file exceeds the 1 MiB import limit");
+   file.seekg(0,std::ios::beg);
+   if(!file)throw std::invalid_argument("cannot read DMN file");
+   std::string source;source.reserve(static_cast<std::size_t>(file_size)+1);
+   char buffer[8192];
+   while(file&&source.size()<=max_dmn_bytes){
+    const auto remaining=max_dmn_bytes+1-source.size();
+    const auto request=std::min(remaining,sizeof(buffer));
+    file.read(buffer,static_cast<std::streamsize>(request));
+    const auto count=file.gcount();
+    if(count>0)source.append(buffer,static_cast<std::size_t>(count));
+   }
+   if(source.size()>max_dmn_bytes)
+    throw std::invalid_argument("DMN file exceeds the 1 MiB import limit");
+   std::cout<<decimal_operation_json(dmn_decimal(source))<<'\n';
+   return 0;
+  }
   if (argc==3) {
    const auto bundle=BpmnBundle::read(std::filesystem::u8path(argv[1]),argv[2]);
    const auto deployment=bundle.deployment();
@@ -53,6 +80,7 @@ int main(int argc,char** argv){
   const bool link=mode=="--set-reference" && argc==9;
   if (!packaging && !inspect && !exporting && !rename && !link)
    throw std::invalid_argument("usage: workflow_model BPMN_FILE VERSION\n"
+    "       workflow_model --import-dmn-decimal DMN_FILE\n"
     "       workflow_model --inspect BPMN_FILE VERSION\n"
     "       workflow_model --package BPMN_FILE VERSION\n"
     "       workflow_model --export BPMN_FILE VERSION OUTPUT_DIR\n"
