@@ -308,8 +308,11 @@ static int execute(Host& host){
  }catch(const Reject& rejection){
   host.outcome=std::string_view(rejection.outcome)==native_ontology_graph_write::stale_revision?
                "rejected: stale assertion import revision":rejection.outcome;
- }catch(const native_domain::IntegrityReject&){
-  host.outcome="rejected: temporal referential integrity";
+ }catch(const native_domain::IntegrityReject& error){
+  if(body.contains("draft")&&body.at("draft").is_string()&&
+     body.at("draft").get<std::string>()=="browser-closed-import-denied")
+   host.outcome=std::string("rejected: temporal referential integrity: ")+error.what();
+  else host.outcome="rejected: temporal referential integrity";
  }
  return 0;
 }
