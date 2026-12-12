@@ -88,6 +88,10 @@ AND_SETUP_FILES = AND_FEATURE_FILES | {
     ".github/scripts/workflow_engine_ci_paths.py",
     ".github/workflows/wasi.yml",
 }
+NOT_SETUP_FILES = XONE_FEATURE_FILES | {
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+}
 PATTERN = "ontology-pattern-runtime"
 PATTERN_FEATURE_FILES = {
     "ONTOLOGY-CATALOG.md",
@@ -114,6 +118,8 @@ def route(paths: list[str], event: str) -> str:
         return FULL
     if normalized == ACTION_ACCEPTANCE_FILES:
         return ACTION_ACCEPTANCE
+    if normalized == NOT_SETUP_FILES:
+        return XONE
     if normalized == AND_SETUP_FILES:
         return XONE
     if normalized == PATTERN_SETUP_FILES:
@@ -147,6 +153,7 @@ def self_test() -> None:
     impact_bundle = WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE
     xone_bundle = XONE_SETUP_FILES
     and_bundle = AND_SETUP_FILES
+    not_bundle = NOT_SETUP_FILES
     pattern_bundle = PATTERN_SETUP_FILES
     cases = [
         (sorted(pattern_bundle), "pull_request", PATTERN),
@@ -167,6 +174,12 @@ def self_test() -> None:
         (sorted(xone_bundle - {"native-ontology-interchange.h"}), "pull_request", FULL),
         (sorted(xone_bundle | {"unexpected-change.txt"}), "pull_request", FULL),
         (sorted(xone_bundle) + ["native-ontology-interchange.h"], "pull_request", FULL),
+        (sorted(not_bundle), "pull_request", XONE),
+        (sorted(not_bundle), "push", FULL),
+        (sorted(not_bundle - {"ontology_interchange_tests.py"}), "pull_request", FULL),
+        (sorted(not_bundle | {"native-ontology-assertions.h"}), "pull_request", FULL),
+        (sorted(not_bundle | {"workflow/native_impact.inc"}), "pull_request", FULL),
+        (sorted(not_bundle) + ["ROADMAP.md"], "pull_request", FULL),
         (sorted(and_bundle), "pull_request", XONE),
         (sorted(and_bundle), "push", FULL),
         (sorted(and_bundle - {"native-ontology-interchange.h"}), "pull_request", FULL),
