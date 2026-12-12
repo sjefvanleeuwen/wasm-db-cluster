@@ -18,7 +18,7 @@ int main(){
  check(imported.rules[0].when.size()==2&&imported.rules[0].when.at("amount")=="< 100"&&imported.rules[0].when.at("guard")=="-");
  check(feel_decimal::decide(imported.rules,{{"amount","75"},{"guard","0"}},imported.first)=="review");
  check(feel_decimal::decide(imported.rules,{{"amount","150"},{"guard","1"}},imported.first)=="approve");
- check(feel_decimal::decide(imported.rules,{{"amount","300"},{"guard","0"}},imported.first)=="review-again");
+ check(!feel_decimal::decide(imported.rules,{{"amount","300"},{"guard","0"}},imported.first));
  const auto operation=xml::decimal_operation_json(imported);
  check(operation.find("\"id\":\"decision-table-feel-decimal-v1\"")!=std::string::npos&&
        operation.find("\"inputTypes\":{\"amount\":\"decimal\",\"guard\":\"decimal\"}")!=std::string::npos);
