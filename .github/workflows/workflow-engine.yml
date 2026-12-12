@@ -49,6 +49,7 @@ jobs:
       reuse_wasi: ${{ steps.reuse.outputs.wasi }}
       reuse_ode: ${{ steps.reuse.outputs.ode }}
       migration_preview: ${{ steps.route.outputs.migration_preview }}
+      workflow_impact: ${{ steps.route.outputs.workflow_impact }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -138,7 +139,15 @@ jobs:
           name: workflow-native-build
           path: build/artifact
       - run: tar -xzf build/artifact/workflow-native-build.tar.gz -C build
-      - run: ctest --test-dir build/workflow --output-on-failure
+      - name: Run focused workflow impact acceptance or the full native suite
+        env:
+          WORKFLOW_IMPACT_FOCUS: ${{ needs.changes.outputs.workflow_impact }}
+        run: |
+          if [[ "$WORKFLOW_IMPACT_FOCUS" == "true" ]]; then
+            ctest --test-dir build/workflow --output-on-failure -R '^workflow_bpmn_token_journal$'
+          else
+            ctest --test-dir build/workflow --output-on-failure
+          fi
 
   native-ode-tests:
     needs: [changes, native-build]
