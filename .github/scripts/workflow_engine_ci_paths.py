@@ -184,6 +184,14 @@ WORKFLOW_OPERATION_IMPACT_ACCEPTANCE = {
     "workflow/fixtures/execution/impact-parallel.bpmn",
     "workflow/IMPACT.md",
 }
+WORKFLOW_OPERATION_IMPACT_MCP_ACCEPTANCE = {
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    ".github/workflows/workflow-engine.yml",
+    "interfaces/mcp/workflow-impact-operation-raft-test.mjs",
+    "native-client-tests.py",
+    "workflow/token_journal_tests.py",
+}
 XONE_FEATURE_FILES = {
     "ONTOLOGY-CATALOG.md",
     "ROADMAP.md",
@@ -509,6 +517,9 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
     if event == "pull_request" and normalized == WORKFLOW_OPERATION_IMPACT_ACCEPTANCE:
         return {"native": True, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": False, "workflow_impact": True}
+    if event == "pull_request" and normalized == WORKFLOW_OPERATION_IMPACT_MCP_ACCEPTANCE:
+        return {"native": True, "browser": False, "wasi": False, "ode": False,
+                "migration_preview": False, "workflow_impact": True}
     if event == "pull_request" and normalized == impact_bundle:
         return {"native": True, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": False, "workflow_impact": True}
@@ -811,6 +822,11 @@ def self_test() -> None:
             {"native": True, "browser": False, "wasi": False, "ode": False,
              "migration_preview": False, "workflow_impact": True},
         ),
+        (sorted(WORKFLOW_OPERATION_IMPACT_MCP_ACCEPTANCE), "pull_request",
+         {"native": True, "browser": False, "wasi": False, "ode": False,
+          "migration_preview": False, "workflow_impact": True}),
+        (sorted(WORKFLOW_OPERATION_IMPACT_MCP_ACCEPTANCE | {"workflow/unrelated.cpp"}), "pull_request", ALL),
+        (sorted(WORKFLOW_OPERATION_IMPACT_MCP_ACCEPTANCE - {"native-client-tests.py"}), "pull_request", ALL),
         (sorted(WORKFLOW_OPERATION_IMPACT_ACCEPTANCE | {"workflow/unrelated.cpp"}), "pull_request", ALL),
         (sorted(WORKFLOW_OPERATION_IMPACT_ACCEPTANCE - {"workflow/native_impact.inc"}), "pull_request", ALL),
         (sorted(impact_bundle), "push", ALL),

@@ -207,9 +207,19 @@ jobs:
           name: workflow-native-build
           path: build/artifact
       - run: tar -xzf build/artifact/workflow-native-build.tar.gz -C build
+      - uses: actions/setup-node@v4
+        if: needs.changes.outputs.workflow_impact == 'true'
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: interfaces/mcp/package-lock.json
+      - name: Install MCP HTTPS integration-test dependencies
+        if: needs.changes.outputs.workflow_impact == 'true'
+        run: npm --prefix interfaces/mcp ci --ignore-scripts --no-audit --no-fund
       - name: Run focused workflow impact acceptance or the full native suite
         env:
           WORKFLOW_IMPACT_FOCUS: ${{ needs.changes.outputs.workflow_impact }}
+          RAFTDB_TEST_WORKFLOW_OPERATION_IMPACT_MCP: ${{ needs.changes.outputs.workflow_impact }}
           WORKFLOW_FEEL_DECIMAL_FOCUS: ${{ needs.changes.outputs.workflow_feel_decimal }}
           WORKFLOW_EXECUTION_FOCUS: ${{ needs.changes.outputs.workflow_execution_focus }}
           WORKFLOW_DOCUMENT_FOCUS: ${{ needs.changes.outputs.workflow_document_focus }}

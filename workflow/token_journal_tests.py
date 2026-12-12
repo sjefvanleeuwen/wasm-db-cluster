@@ -2,12 +2,13 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import time
 
 
-def verify_token_journal(executor, api, submit, token, leader, until, call, start, stop):
+def verify_token_journal(executor, api, submit, token, leader, until, call, start, stop, mcp=None):
     fixtures = Path(__file__).parent / 'fixtures' / 'execution'
     alice = token('alice')
     submit('secIdentity', actor='root', subject='outside', value={'tenant': 'B', 'roles': ['writer']})
@@ -178,6 +179,18 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
         {'element': 'check', 'status': 'at-affected-step'}], operation_case
     assert not operation_impact['coverage']['complete'] and \
         'unregistered-binding' in operation_impact['coverage']['issues'], operation_impact['coverage']
+    if mcp is not None:
+        leader_index = until(leader)
+        test = Path(__file__).parent.parent / 'interfaces/mcp/workflow-impact-operation-raft-test.mjs'
+        env = {
+            **os.environ,
+            'RAFTDB_HTTPS_ORIGIN': f'https://127.0.0.1:{mcp["gateway_port"] + leader_index}',
+            'RAFTDB_HTTPS_CA': str(mcp['ca']),
+            'RAFTDB_ACCESS_TOKEN': token('alice'),
+            'RAFTDB_TEST_OPERATION_INSTANCE': pin['instance'],
+            'RAFTDB_TEST_OPERATION_REVISION': str(started['revision']),
+        }
+        subprocess.run(['node', test, 'visible'], env=env, check=True, timeout=30)
     operation_v2_impact = request({'op': 'workflowImpact', 'tenant': 'A',
                                    'catalog': 'impact-procurement',
                                    'node': ['operation', 'v2', 'supplier-id-source']})
@@ -205,6 +218,17 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
         'table': 'WorkflowOperation', 'columns': '*'})
     request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
              'node': ['operation', 'v1', 'supplier-id-source']}, 404)
+    if mcp is not None:
+        leader_index = until(leader)
+        env = {
+            **os.environ,
+            'RAFTDB_HTTPS_ORIGIN': f'https://127.0.0.1:{mcp["gateway_port"] + leader_index}',
+            'RAFTDB_HTTPS_CA': str(mcp['ca']),
+            'RAFTDB_ACCESS_TOKEN': token('alice'),
+            'RAFTDB_TEST_OPERATION_INSTANCE': pin['instance'],
+        }
+        test = Path(__file__).parent.parent / 'interfaces/mcp/workflow-impact-operation-raft-test.mjs'
+        subprocess.run(['node', test, 'hidden'], env=env, check=True, timeout=30)
     submit('secPolicy', actor='root', key='token-impact-hide-operation', value=None)
     impact = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
                       'node': ['property', 'v1', 'order-total']})

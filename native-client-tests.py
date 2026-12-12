@@ -37,6 +37,7 @@ with tempfile.TemporaryDirectory() as d:
     workflow_token_binding_acceptance = '--workflow-token-binding-acceptance' in sys.argv[2:]
     workflow_candidate_dmn = '--workflow-candidate-dmn-preview' in sys.argv[2:]
     workflow_external_checkpoint_acceptance = '--workflow-external-checkpoint-acceptance' in sys.argv[2:]
+    workflow_operation_impact_mcp = os.environ.get('RAFTDB_TEST_WORKFLOW_OPERATION_IMPACT_MCP') == '1'
     workflow_editor_test = ('--workflow-publication' in sys.argv[2:] or workflow_draft_validation or
                             workflow_candidate_dmn or '--ontology-catalog' in sys.argv[2:])
     memory_mcp = '--ontology-memory' in sys.argv[2:] and '--mcp' in sys.argv[2:]
@@ -49,7 +50,7 @@ with tempfile.TemporaryDirectory() as d:
     for i in range(3):
         openssl('req','-newkey','rsa:2048','-nodes','-subj',f'/CN=node{i}','-keyout',p/f'node{i}.key','-out',p/f'node{i}.csr')
         extra = []
-        if vault_fixture or graphql_test or memory_mcp or impact_mcp or workflow_mcp or workflow_editor_test or workflow_external_checkpoint_acceptance:
+        if vault_fixture or graphql_test or memory_mcp or impact_mcp or workflow_mcp or workflow_editor_test or workflow_external_checkpoint_acceptance or workflow_operation_impact_mcp:
             extensions = p/'gateway.cnf'
             extensions.write_text('subjectAltName=IP:127.0.0.1\n')
             extra = ['-extfile', extensions]
@@ -178,7 +179,8 @@ with tempfile.TemporaryDirectory() as d:
         if '--bpmn-token-journal' in sys.argv[2:]:
             from workflow.token_journal_tests import verify_token_journal
             executor = sys.argv[sys.argv.index('--bpmn-token-journal')+1]
-            verify_token_journal(executor,api,submit,token,leader,until,call,start,stop)
+            verify_token_journal(executor,api,submit,token,leader,until,call,start,stop,
+                                 mcp={'ca':p/'ca.pem','gateway_port':port+3} if workflow_operation_impact_mcp else None)
             # This scenario changes the test cluster's workflow permissions
             # and exercises failover. Keep the generic client suite isolated.
             sys.exit(0)
