@@ -3454,10 +3454,12 @@ def verify_closed_shapes(request, write, draft, publish):
         source="urn:closed:multiple-inheritance",
         edits=[["correct", "independent-owner", "closed-mi", {"independent-note": "omitted by closed target"}]])
     assert mixed_rejected["outcome"] == "rejected: ontology graph constraint"
-    owner_table = classes["independent-owner"]["relation"]
+    owner_class = classes["independent-owner"]
+    owner_table = owner_class["relation"]
+    owner_field = next(prop["field"] for prop in owner_class["properties"] if prop["id"] == "independent-note")
     owner_rows = request({"op": "query", "at": 33, "revision": mixed_rejected["revision"],
                           "plan": {"op": "scan", "table": owner_table, "key": "closed-mi"}})["rows"]
-    assert owner_rows and "independent_note" not in owner_rows[0]["values"]
+    assert owner_rows and owner_field not in owner_rows[0]["values"]
 
     print("PASS: bounded SHACL sh:closed targetClass profile rejects undeclared adopted properties, "
           "reports pinned half-open snapshots, rolls back staged writes, and preserves RDF round trips")
