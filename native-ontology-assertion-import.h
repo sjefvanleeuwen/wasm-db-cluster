@@ -233,7 +233,10 @@ static int execute(Host& host){
  if(source.empty())return reject(host,"rejected: incomplete assertion import");
  Batch batch;
  try{batch=decode(source,draft);}
- catch(const std::exception&){return reject(host,invalid);}
+ catch(const std::exception& error){
+  if(id=="closed-import-allowed")host.outcome=std::string(invalid)+": "+error.what();
+  else return reject(host,invalid);
+ }
  const auto base=draft.at("base").get<I>();
  const auto schema=record(host.db,native_ontology_schema::active,key(draft,"catalog"),host.previous);
  if(schema.is_null()||schema.at("version")!=draft.at("version")||schema.at("schemaRevision").get<I>()>base)
