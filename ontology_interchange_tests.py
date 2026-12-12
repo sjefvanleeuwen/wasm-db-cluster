@@ -3373,6 +3373,11 @@ def verify_closed_shapes(request, write, draft, publish):
     rejected_import = import_closed_assertions(
         unauthorized_import_document, "closed-import-unauthorized", allowed_import["revision"], 409)
     assert rejected_import["outcome"] == "rejected: ontology graph constraint"
+    allowed_import_on_invalid_focus = import_closed_assertions(
+        assertion_export.replace('"closed-approved-edge"', '"closed-approved-legacy-edge"')
+                        .replace('"closed-good"', '"closed-legacy"'),
+        "closed-import-allowed-on-invalid-focus", allowed_import["revision"], 409)
+    assert allowed_import_on_invalid_focus["outcome"] == "rejected: ontology graph constraint"
     baseline = allowed_import["revision"]
 
     def report(at, revision=baseline):
@@ -3380,6 +3385,7 @@ def verify_closed_shapes(request, write, draft, publish):
                        "revision": revision, "facts": "asserted"})
 
     assert report(15, rejected_import["revision"])["conforms"] is True
+    assert report(15, allowed_import_on_invalid_focus["revision"])["results"] == report(15, baseline)["results"]
     assert report(9)["conforms"] is True
     during = report(15)
     assert during["conforms"] is False and len(during["results"]) == 1
