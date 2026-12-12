@@ -119,6 +119,10 @@ TOKEN_PROGRAM_MIGRATION_FILES = {
     "interfaces/mcp/README.md",
     ".github/workflows/workflow-engine.yml",
 }
+MCP_MIGRATION_IDEMPOTENCY_FILES = {
+    "workflow/migration-preview/acceptance.py",
+    "interfaces/mcp/workflow-migration-raft-test.mjs",
+}
 MIGRATION_PREVIEW_SETUP = {
     ".github/scripts/ontology_ci_paths.py",
     ".github/scripts/workflow_engine_ci_paths.py",
@@ -415,6 +419,10 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
         return {"native": False, "browser": False, "wasi": True, "ode": False,
                 "migration_preview": True, "workflow_migration_map": True}
 
+    if event == "pull_request" and normalized == MCP_MIGRATION_IDEMPOTENCY_FILES:
+        return {"native": False, "browser": False, "wasi": False, "ode": False,
+                "migration_preview": True}
+
     if event == "pull_request" and normalized == MIGRATION_PREVIEW_SETUP:
         return {"native": False, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": True}
@@ -698,6 +706,17 @@ def self_test() -> None:
             "push",
             ALL,
         ),
+        (
+            sorted(MCP_MIGRATION_IDEMPOTENCY_FILES),
+            "pull_request",
+            {"native": False, "browser": False, "wasi": False, "ode": False,
+             "migration_preview": True},
+        ),
+        (sorted(MCP_MIGRATION_IDEMPOTENCY_FILES), "push", ALL),
+        (sorted(MCP_MIGRATION_IDEMPOTENCY_FILES - {"workflow/migration-preview/acceptance.py"}),
+         "pull_request", ALL),
+        (sorted(MCP_MIGRATION_IDEMPOTENCY_FILES | {"interfaces/mcp/server.mjs"}),
+         "pull_request", ALL),
         (
             sorted(MIGRATION_PREVIEW_SETUP),
             "pull_request",
