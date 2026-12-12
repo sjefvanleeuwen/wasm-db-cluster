@@ -230,7 +230,7 @@ const BpmnEditorChoreography = (() => {
 
   function verifyInclusiveGatewayDataVisibility(document) {
     const scopes = [...document.index.values()].filter(scope =>
-      local(scope, MODEL, 'choreography') || local(scope, MODEL, 'subChoreography'));
+      local(scope, 'choreography') || local(scope, 'subChoreography'));
     const graphs = new Map();
     for (const scope of scopes) {
       const predecessors = new Map(), successors = new Map();
