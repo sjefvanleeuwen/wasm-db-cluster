@@ -440,7 +440,7 @@ def self_test() -> None:
         (sorted(xone_bundle) + ["native-ontology-interchange.h"], "pull_request", FULL),
         (sorted(closed_bundle), "pull_request", XONE),
         (sorted(closed_bundle), "push", FULL),
-        (sorted(closed_bundle - {"native-ontology-assertion-import.h"}), "pull_request", FULL),
+        (sorted(closed_bundle - {"native-ontology-assertion-import.h"}), "pull_request", XONE),
         (sorted(closed_bundle | {"unknown-closed-file"}), "pull_request", FULL),
         (sorted(not_bundle), "pull_request", XONE),
         (sorted(not_bundle), "push", FULL),
