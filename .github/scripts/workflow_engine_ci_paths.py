@@ -9,6 +9,11 @@ import sys
 
 ALL = {"native": True, "browser": True, "wasi": True, "ode": True,
        "migration_preview": True}
+MIGRATION_PREVIEW_SETUP = {
+    ".github/scripts/workflow_engine_ci_paths.py",
+    ".github/workflows/workflow-engine.yml",
+    "workflow/migration-preview/acceptance.py",
+}
 def is_editor_file(path: str) -> bool:
     return path.startswith("workflow/editor/") or path in {
         "workflow/browser_smoke.cjs",
@@ -42,6 +47,10 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
     """Unknown, mixed, and empty changes fail open to the full CI matrix."""
     if event not in {"pull_request", "push"} or not paths:
         return ALL.copy()
+
+    if set(paths) == MIGRATION_PREVIEW_SETUP and len(paths) == len(MIGRATION_PREVIEW_SETUP):
+        return {"native": False, "browser": False, "wasi": False, "ode": False,
+                "migration_preview": True}
 
     if all(path == "workflow/migration-preview/acceptance.py" for path in paths):
         return {"native": False, "browser": False, "wasi": False, "ode": False,
@@ -105,7 +114,18 @@ def self_test() -> None:
              "migration_preview": True},
         ),
         (
+            sorted(MIGRATION_PREVIEW_SETUP),
+            "pull_request",
+            {"native": False, "browser": False, "wasi": False, "ode": False,
+             "migration_preview": True},
+        ),
+        (
             ["workflow/migration-preview/acceptance.py", "workflow/editor/editor.test.cjs"],
+            "pull_request",
+            ALL,
+        ),
+        (
+            sorted(MIGRATION_PREVIEW_SETUP | {"workflow/other-change.cpp"}),
             "pull_request",
             ALL,
         ),
