@@ -611,10 +611,10 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
      [targetNodeShape,'<'+sh+'targetNode>','"target-node"^^<'+xs+'string>',targetNodeShapes].join(' ')+' .')],
     ['target-node-cross-graph',targetNodeRdf.replace(targetNodeSelector,
      [targetNodeShape,'<'+sh+'targetNode>',iri('target-node-entity'),iri('target-node-foreign')].join(' ')+' .')],
-    ['target-node-property-type-cross-graph',targetNodeRdf+'\n'+
-     ['_:target-node-property',type,'<'+sh+'PropertyShape>',iri('target-node-foreign')].join(' ')+' .'],
-    ['target-node-property-path-cross-graph',targetNodeRdf+'\n'+
-     ['_:target-node-property','<'+sh+'path>',targetNodePath,iri('target-node-foreign')].join(' ')+' .'],
+    ['target-node-property-type-cross-graph',targetNodeRdf.replaceAll('_:target-node-property',iri('target-node-property'))+'\n'+
+     [iri('target-node-property'),type,'<'+sh+'PropertyShape>',iri('target-node-foreign')].join(' ')+' .'],
+    ['target-node-property-path-cross-graph',targetNodeRdf.replaceAll('_:target-node-property',iri('target-node-property'))+'\n'+
+     [iri('target-node-property'),'<'+sh+'path>',targetNodePath,iri('target-node-foreign')].join(' ')+' .'],
     ['target-node-mixed',targetNodeRdf+'\n'+[targetNodeShape,'<'+sh+'targetClass>',iri('target-node-order-class'),targetNodeShapes].join(' ')+' .'],
     ['target-node-multiple',targetNodeRdf+'\n'+[targetNodeShape,'<'+sh+'targetNode>',iri('target-node-other'),targetNodeShapes].join(' ')+' .'],
     ['target-node-overlong',targetNodeRdf.replace(targetNodeSelector,
@@ -655,10 +655,14 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    const targetNodeMembership=write('secWrite',{changes:[
     set(targetNodePlan.classes['target-node-express-order-class'].relation,targetNodeKey,{tenant:'A'},10,20)
    ]});
-   if(targetNodeReport(targetNodeMembership.revision,9).checked!==0||
-      targetNodeReport(targetNodeMembership.revision,20).checked!==0||
-      targetNodeReport(targetNodeRangeSeed.revision,10).checked!==0)
-    throw Error('Chromium targetNode subclass membership must follow valid-time and recording snapshots');
+   const targetNodeMembershipStates=[
+    targetNodeReport(targetNodeMembership.revision,9),
+    targetNodeReport(targetNodeMembership.revision,20),
+    targetNodeReport(targetNodeRangeSeed.revision,10)
+   ];
+   if(targetNodeMembershipStates.some(result=>result.checked!==0))
+    throw Error('Chromium targetNode subclass membership must follow valid-time and recording snapshots: '+
+     JSON.stringify(targetNodeMembershipStates.map(({checked,conforms,results})=>({checked,conforms,results}))));
    const targetNodeInitial=targetNodeReport(targetNodeMembership.revision,10);
    const targetNodeEntailed=targetNodeReport(targetNodeMembership.revision,10,'entailed');
    if(targetNodeInitial.conforms||targetNodeInitial.checked!==1||
