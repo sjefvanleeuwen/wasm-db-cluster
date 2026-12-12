@@ -338,6 +338,7 @@ ERROR_BOUNDARY_ACCEPTANCE_FILES = {
     "workflow/bpmn_execution_tests.cpp",
     "workflow/fixtures/execution/error-boundary-subprocess.bpmn",
     "workflow/fixtures/execution/error-boundary-call.bpmn",
+    "workflow/fixtures/execution/error-boundary-message-collision.bpmn",
     "workflow/BPMN-CONFORMANCE.md",
     "ROADMAP.md",
 }
