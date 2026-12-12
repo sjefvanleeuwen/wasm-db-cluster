@@ -20,6 +20,20 @@ SETUP_FILES = {
     ".github/workflows/core.yml",
     ".github/workflows/pages.yml",
 }
+WORKFLOW_MIGRATION = "workflow-migration"
+WORKFLOW_MIGRATION_FEATURE_FILES = {
+    "workflow/native_secured.inc",
+    "workflow/native_migration_relationships.inc",
+    "workflow/migration-preview/acceptance.py",
+    "workflow/MIGRATION-PROPOSAL.md",
+    "ROADMAP.md",
+}
+WORKFLOW_MIGRATION_SETUP_FILES = WORKFLOW_MIGRATION_FEATURE_FILES | {
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/workflows/core.yml",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    ".github/workflows/workflow-engine.yml",
+}
 ALLOWED = {
     "ONTOLOGY-CATALOG.md",
     "ontology_interchange_tests.py",
@@ -34,6 +48,8 @@ def route(paths: list[str], event: str) -> str:
     normalized = {path.replace("\\", "/") for path in paths}
     if len(normalized) != len(paths):
         return FULL
+    if normalized == WORKFLOW_MIGRATION_FEATURE_FILES or normalized == WORKFLOW_MIGRATION_SETUP_FILES:
+        return WORKFLOW_MIGRATION
     if normalized == SETUP_FILES:
         return SETUP
     if normalized == ALLOWED:
@@ -55,6 +71,10 @@ def changed_paths(event: str, base: str, head: str) -> list[str]:
 
 def self_test() -> None:
     cases = [
+        (sorted(WORKFLOW_MIGRATION_FEATURE_FILES), "pull_request", WORKFLOW_MIGRATION),
+        (sorted(WORKFLOW_MIGRATION_SETUP_FILES), "pull_request", WORKFLOW_MIGRATION),
+        (sorted(WORKFLOW_MIGRATION_SETUP_FILES | {"native-ontology-impact.h"}),
+         "pull_request", FULL),
         (["ONTOLOGY-CATALOG.md", "ontology_interchange_tests.py",
           "frontend/unified-browser-test.js"], "pull_request", FOCUSED),
         (["ontology_interchange_tests.py"], "pull_request", FULL),
