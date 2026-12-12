@@ -218,7 +218,7 @@ def route(paths: list[str], event: str) -> str:
         return ACTION_ACCEPTANCE
     if normalized == OR_ACCEPTANCE_FILES:
         return XONE
-    if normalized in {TARGET_NODE_BASE_FILES, TARGET_NODE_FILES}:
+    if normalized == TARGET_NODE_BASE_FILES or normalized == TARGET_NODE_FILES:
         return XONE
     if normalized == NOT_SETUP_FILES:
         return XONE
