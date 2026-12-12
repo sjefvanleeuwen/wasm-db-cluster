@@ -321,7 +321,11 @@ static J assertion_export(const J& scope,I revision,double from,double to,const 
  if(to!=INF)emit(export_node,"validToMillis",static_cast<I>(to));
  emit(export_node,"includeRetracted",scope.value("includeRetracted",false));
  std::size_t next=0;
+ std::set<std::string> emitted_rows;
  for(const auto& row:rows){
+  // Query plans can surface the same temporal assertion through duplicate joins.
+  // RDF assertion exports are sets, so serialize each identical row only once.
+  if(!emitted_rows.emplace(row.dump()).second)continue;
   const auto node="_:slice"+std::to_string(++next);
   resource(export_node,iri(vocab,"slice"),node);
   resource(node,iri(rdf,"type"),iri(vocab,"AssertionSlice"));
@@ -774,6 +778,21 @@ static Model compile(const Dataset& data){
   if(graph.declaration(term,iri(owl,"SymmetricProperty")))rule({{"kind","symmetric"},{"relationship",id}});
   if(graph.declaration(term,iri(owl,"TransitiveProperty")))rule({{"kind","transitive"},{"relationship",id}});
  }
+ std::map<std::string,std::set<std::string>> class_parents;
+ for(const auto& [id,binding]:rules)if(binding.value("kind",std::string())=="subclass")
+  class_parents[binding.at("child").get<std::string>()].insert(binding.at("parent").get<std::string>());
+ const auto class_is_a=[&](const std::string& child,const std::string& parent){
+  std::set<std::string> seen;
+  std::vector<std::string> pending{child};
+  while(!pending.empty()){
+   auto current=std::move(pending.back());pending.pop_back();
+   if(current==parent)return true;
+   if(!seen.insert(current).second)continue;
+   const auto found=class_parents.find(current);
+   if(found!=class_parents.end())pending.insert(pending.end(),found->second.begin(),found->second.end());
+  }
+  return false;
+ };
  for(auto& [id,body]:rules)result.definition["rules"].push_back(std::move(body));
 
  std::set<std::string> shape_ids,qualifiers,logical_operands;
@@ -798,6 +817,27 @@ static Model compile(const Dataset& data){
   const auto subject_targets=graph.values(term,iri(shacl,"targetSubjectsOf"));
   const auto object_targets=graph.values(term,iri(shacl,"targetObjectsOf"));
   const auto node_targets=graph.values(term,iri(shacl,"targetNode"));
+  const auto closed_values=graph.values(term,iri(shacl,"closed"));
+  require(closed_values.size()<=1,"SHACL sh:closed accepts one boolean value");
+  const bool closed=!closed_values.empty()&&
+                    (closed_values.front()->object=="true"||closed_values.front()->object=="1");
+  if(closed)for(const auto& statement:data)
+   if(statement.subject==term&&statement.predicate==iri(shacl,"targetClass"))
+    require(statement.graph==closed_values.front()->graph,
+            "SHACL closed targetClass declarations must share one graph");
+  if(!closed_values.empty()){
+   const auto& value=*closed_values.front();
+   require(target_class,"SHACL sh:closed supports targetClass NodeShapes only");
+   require(value.graph==target_class->graph,"SHACL sh:closed declaration must share the target's graph");
+   for(const auto& statement:data)if(statement.subject==term&&statement.predicate==iri(rdf,"type")&&
+      statement.object==iri(shacl,"NodeShape"))
+    require(statement.graph==target_class->graph,"SHACL NodeShape declaration must share the target's graph");
+   require(value.literal&&value.datatype==iri(xsd,"boolean")&&
+           (value.object=="true"||value.object=="false"||value.object=="1"||value.object=="0"),
+           "SHACL sh:closed requires one xsd:boolean literal");
+   require(graph.values(term,iri(shacl,"ignoredProperties")).empty(),
+           "SHACL sh:ignoredProperties is unsupported in the closed profile");
+  }
   require(subject_targets.size()+object_targets.size()+std::size_t(target_class!=nullptr)+node_targets.size()<=1,
            "SHACL profile requires one target selector per node shape");
   const bool object_target=!object_targets.empty();
@@ -837,10 +877,14 @@ static Model compile(const Dataset& data){
           "SHACL sh:not is supported only on a relationship PropertyShape");
   auto fields=graph.values(term,iri(shacl,"property"));
   require(!fields.empty(),"SHACL node shape needs a property shape");
+  std::vector<std::string> closed_properties;
   for(const auto* field:fields){
    require(!field->literal&&field->graph==target->graph,"SHACL property shape must share its target's graph");
    const auto& property_shape=field->object;
    (void)graph.declaration(property_shape,iri(shacl,"PropertyShape"));
+   if(closed)for(const auto& statement:data)if(statement.subject==property_shape&&
+      statement.predicate==iri(rdf,"type")&&statement.object==iri(shacl,"PropertyShape"))
+    require(statement.graph==field->graph,"SHACL PropertyShape declaration must share the target's graph");
    if(node_target){
     for(const auto& statement:data)
      if(statement.subject==property_shape&&
@@ -852,9 +896,47 @@ static Model compile(const Dataset& data){
    const auto* exclusive_disjunction=shape_parameter(graph,property_shape,iri(shacl,"xone"),field->graph);
    const auto* conjunction=shape_parameter(graph,property_shape,iri(shacl,"and"),field->graph);
    const auto* negated_shape=shape_parameter(graph,property_shape,iri(shacl,"not"),field->graph);
+   // Check every declaration before graph.one selects a representative.
+   // Duplicate RDF statements can be otherwise identical except for graph, and
+   // the representative's sort order must not decide whether a closed shape is accepted.
+   if(closed)for(const auto& statement:data)
+    if(statement.subject==property_shape&&statement.predicate==iri(shacl,"path"))
+     require(statement.graph==field->graph,
+             "SHACL closed path declarations must share one graph");
    const auto* path=graph.one(property_shape,iri(shacl,"path"),true);
    require(path->graph==field->graph&&!path->literal,"SHACL path must be a named property in the shape graph");
+   if(closed)require(path->object.compare(0,2,"_:")!=0,
+                     "SHACL closed path must be a named property IRI");
    const bool numeric_property=properties.count(path->object)!=0;
+   if(closed){
+    require(path->object.compare(0,2,"_:")!=0,
+            "SHACL closed path must be a named property IRI");
+    if(numeric_property){
+     const auto property=properties.at(path->object);
+     require(class_is_a(focus_class,property_classes.at(property)),
+             "SHACL closed datatype path must be adopted by the target class or one of its supertypes");
+     closed_properties.push_back(property);
+    }else{
+     const auto path_term=term_id(path->object,false);
+     const auto relation=relationships.find(path_term);
+     require(relation!=relationships.end(),"SHACL closed path must name an adopted property");
+     require(class_is_a(focus_class,endpoint_types.at(relation->second).first),
+             "SHACL closed relationship path must be adopted by the target class or one of its supertypes");
+     closed_properties.push_back(relation->second);
+    }
+   }
+   bool path_only_closed=closed;
+   const std::set<std::string> closed_annotations={iri(rdfs,"label"),iri(rdfs,"comment"),iri(owl,"versionIRI"),iri(owl,"versionInfo"),
+      "http://www.w3.org/ns/prov#wasDerivedFrom","http://purl.org/dc/terms/source",
+      "http://purl.org/dc/terms/created","http://purl.org/dc/terms/modified"};
+   if(closed)for(const auto& statement:data)if(statement.subject==property_shape&&
+      statement.predicate!=iri(rdf,"type")&&statement.predicate!=iri(shacl,"path")&&
+      !closed_annotations.count(statement.predicate))path_only_closed=false;
+   if(path_only_closed){
+    metadata(graph,property_shape);
+    (void)display_label(graph,property_shape,"");
+    continue;
+   }
    if(node_target){
     require(!numeric_property,"SHACL targetNode supports relationship PropertyShapes only");
     const auto path_term=term_id(path->object,false);
@@ -1211,11 +1293,22 @@ static Model compile(const Dataset& data){
    (void)display_label(graph,property_shape,"");
    result.shapes.push_back(std::move(shape));
   }
+  if(closed){
+   require(!closed_properties.empty(),"SHACL closed NodeShape needs named adopted property paths");
+   std::sort(closed_properties.begin(),closed_properties.end());
+   closed_properties.erase(std::unique(closed_properties.begin(),closed_properties.end()),closed_properties.end());
+   const auto id=generated_id("rdf-closed-shape-",J::array({target->graph,term}));
+   result.shapes.push_back({{"id",id},{"shapeIri",term},
+                            {"graph",target->graph.empty()?J(nullptr):J(target->graph)},
+                            {"class",focus_class},{"closedOnly",true},{"closedProperties",std::move(closed_properties)}});
+  }
  }
  graph.verify_complete();
  require(!classes.empty(),"RDF model must declare at least one class");
  return result;
 }
 }
+
+
 
 
