@@ -146,3 +146,55 @@ export function pinWorkflowOperation(operation) {
   return reference(operation);
 }
 
+
+function requiredScopeText(value, label) {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 256 || value.trim() !== value) {
+    throw new TypeError(`${label} must be a non-empty scoped identifier`);
+  }
+  return value;
+}
+
+function readRevision(options) {
+  if (Object.hasOwn(options, 'revision') &&
+      (!Number.isSafeInteger(options.revision) || options.revision < 0)) {
+    throw new TypeError('revision must be a non-negative safe integer');
+  }
+  return Object.hasOwn(options, 'revision') ? { revision: options.revision } : {};
+}
+
+function rejectTenantOverride(options) {
+  if (Object.hasOwn(options, 'tenant')) throw new TypeError('tenant is fixed when the workflow API is created');
+}
+
+/**
+ * Authenticated host bridge for workflow registry reads and staged draft validation.
+ * The execute callback owns the caller's existing auth context and fixed gateway route.
+ */
+export function createWorkflowDesignerApi({ tenant, execute }) {
+  const fixedTenant = requiredScopeText(tenant, 'tenant');
+  if (typeof execute !== 'function') throw new TypeError('execute callback is required');
+
+  async function send(command) {
+    return await execute(Object.freeze({ ...command, tenant: fixedTenant }));
+  }
+
+  return Object.freeze({
+    async listOperations(options = {}) {
+      rejectTenantOverride(options);
+      return send({
+        op: 'workflowOperations',
+        catalog: requiredScopeText(options.catalog, 'catalog'),
+        ontologyVersion: requiredScopeText(options.ontologyVersion, 'ontologyVersion'),
+        ...readRevision(options),
+      });
+    },
+    async validateDraft(options = {}) {
+      rejectTenantOverride(options);
+      return send({
+        op: 'workflowDraftValidate',
+        draft: requiredScopeText(options.draft, 'draft'),
+        ...readRevision(options),
+      });
+    },
+  });
+}
