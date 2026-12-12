@@ -1152,6 +1152,10 @@ remove nested restriction  if (choreography && node.error_end)
   if (owner == node_ids.end() || result.nodes[owner->second].container != node.container ||
       !boundary_owner(result.nodes[owner->second].kind))
    reject(nodes[i],"boundary event requires a supported activity in its own scope");
+  if (node.trigger_type==Trigger::error &&
+      result.nodes[owner->second].kind!=Kind::subprocess &&
+      result.nodes[owner->second].kind!=Kind::call)
+   reject(nodes[i],"this Error Boundary profile is limited to embedded Subprocess and local Call Activity owners");
   node.attached_to = owner->second;
   result.nodes[owner->second].boundaries.push_back(i);
  }
