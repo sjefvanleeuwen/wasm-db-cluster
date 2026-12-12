@@ -724,6 +724,8 @@ def has_value_fixture(required=BASE + "mandatory-approver"):
 
 def target_node_fixture(target=BASE + "flagged"):
     model = subject_target_fixture()
+    model[0]["@graph"].append({"@id": BASE + "express-order", "@type": [OWL + "Class"],
+                               RDFS + "subClassOf": [ref(BASE + "order")]})
     node = model[1]["@graph"][0]
     del node[SH + "targetSubjectsOf"]
     node[SH + "targetNode"] = [ref(target)]
@@ -759,6 +761,16 @@ def verify_target_nodes(request, write, draft, publish):
     foreign.append({"@id": BASE + "foreign-targets", "@graph": [
         {"@id": BASE + "approval-shape", SH + "targetNode": target_value}]})
     unsupported("target-node-cross-graph", foreign, "share one graph")
+    foreign_property_type = target_node_fixture()
+    foreign_property_type.append({"@id": BASE + "foreign-property-shapes", "@graph": [
+        {"@id": "_:required-approver", "@type": [SH + "PropertyShape"]}]})
+    unsupported("target-node-property-type-cross-graph", foreign_property_type,
+                "PropertyShape declarations must share one graph")
+    foreign_property_path = target_node_fixture()
+    foreign_property_path.append({"@id": BASE + "foreign-property-paths", "@graph": [
+        {"@id": "_:required-approver", SH + "path": [ref(BASE + "approved-by")]}]})
+    unsupported("target-node-property-path-cross-graph", foreign_property_path,
+                "PropertyShape declarations must share one graph")
     datatype_path = target_node_fixture()
     datatype_path[0]["@graph"].append({
         "@id": BASE + "order-label", "@type": [OWL + "DatatypeProperty"],
@@ -783,21 +795,23 @@ def verify_target_nodes(request, write, draft, publish):
     adoption = write("ontologySchemaApply", **schema, base=plan["base"])["schemaRevision"]
     classes = plan["classes"]
     revision = write("secWrite", changes=[
-        {"op": "set", "table": classes["order"]["relation"], "key": key, "from": 0, "value": {"tenant": "A"}}
-        for key in (target_key, "ordinary")
+        {"op": "set", "table": classes["order"]["relation"], "key": "ordinary", "from": 0,
+         "value": {"tenant": "A"}}
     ] + [
-        {"op": "set", "table": classes["review"]["relation"], "key": "review-source",
-         "from": 0, "value": {"tenant": "A"}},
+        {"op": "set", "table": classes["review"]["relation"], "key": key,
+         "from": 0, "value": {"tenant": "A"}}
+        for key in ("review-source", target_key)
+    ] + [
         {"op": "set", "table": classes["approver"]["relation"], "key": "approver",
          "from": 0, "value": {"tenant": "A"}},
     ])["revision"]
-    revision = write("secWrite", changes=[
+    source_only_revision = write("secWrite", changes=[
         {"op": "set", "table": classes["approver"]["relation"], "key": target_key,
          "from": 0, "value": {"tenant": "A"}},
     ])["revision"]
 
-    def report(rev, at):
-        return request({"op": "ontologyValidateSnapshot", **scope, "revision": rev, "at": at, "facts": "asserted"})
+    def report(rev, at, facts="asserted"):
+        return request({"op": "ontologyValidateSnapshot", **scope, "revision": rev, "at": at, "facts": facts})
 
     def target_failure(result):
         assert not result["conforms"] and result["checked"] == 1, result
@@ -807,8 +821,19 @@ def verify_target_nodes(request, write, draft, publish):
         assert issue["observed"] == 0 and issue["minCount"] == 1
         assert "targetPredicate" not in issue
 
-    initial = report(revision, 10)
-    target_failure(initial)  # targetNode applies without a targetSubjectsOf trigger.
+    assert report(adoption, 10)["checked"] == 0  # The target is absent at the pinned schema revision.
+    assert report(source_only_revision, 10)["checked"] == 0  # Same key exists only in review/approver classes.
+    subclass_membership_revision = write("secWrite", changes=[
+        {"op": "set", "table": classes["express-order"]["relation"], "key": target_key,
+         "from": 10, "to": 20, "value": {"tenant": "A"}},
+    ])["revision"]
+    assert report(subclass_membership_revision, 9)["checked"] == 0
+    assert report(subclass_membership_revision, 20)["checked"] == 0
+    assert report(source_only_revision, 10)["checked"] == 0  # Recording revision still pins pre-membership state.
+    initial = report(subclass_membership_revision, 10)
+    target_failure(initial)  # Subclass membership activates the exact target in its effective interval.
+    target_failure(report(subclass_membership_revision, 10, "entailed"))
+    revision = subclass_membership_revision
     unrelated_trigger = write("ontologyAssert", **scope, assertion="target-node-unrelated-trigger",
                               predicate="review-of", subject="review-source", object="ordinary",
                               source="urn:target-node:test", **{"from": 10, "to": 20})["revision"]
@@ -870,8 +895,22 @@ def verify_target_nodes(request, write, draft, publish):
     assert accepted_incoming["outcome"] == "applied", accepted_incoming
     target_failure(report(accepted_incoming["revision"], 26))
 
-    print("PASS: SHACL targetNode exact named-IRI focus, graph/term rejection, pinned snapshots, target-vs-object selection, "
-          "unrelated-write isolation, atomic edge rollback and trusted-import enforcement")
+    # A target-only focus lookup must not enumerate/fail at the class-wide 1,000-member cap.
+    bulk_changes = []
+    bulk_revision = accepted_incoming["revision"]
+    for index in range(1000):
+        bulk_changes.append({"op": "set", "table": classes["express-order"]["relation"],
+                             "key": f"bulk-{index:04}", "from": 0, "value": {"tenant": "A"}})
+        if len(bulk_changes) == 4:
+            bulk_revision = write("secWrite", changes=bulk_changes)["revision"]
+            bulk_changes = []
+    if bulk_changes:
+        bulk_revision = write("secWrite", changes=bulk_changes)["revision"]
+    assert report(bulk_revision, 15)["checked"] == 1
+
+    print("PASS: SHACL targetNode exact named-IRI focus, graph/term rejection, recording/valid-time subclass membership, "
+          "asserted/entailed snapshots, large-class exact lookup, target-vs-object selection, unrelated-write isolation, "
+          "atomic edge rollback and trusted-import enforcement")
 
 def verify_has_value(request, write, draft, publish):
     scope = {"tenant": "A", "catalog": "required-approver", "version": "v1"}
