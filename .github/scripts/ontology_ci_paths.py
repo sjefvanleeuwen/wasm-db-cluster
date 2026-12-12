@@ -187,6 +187,9 @@ WORKFLOW_EXTERNAL_CHECKPOINT_TEST_SETUP = {
 WORKFLOW_EXTERNAL_CHECKPOINT_MCP_GAP_SETUP = {
     "workflow/secured_tests.py",
     "interfaces/mcp/workflow-state-raft-test.mjs",
+    "interfaces/mcp/server.mjs",
+    "interfaces/mcp/raft-test.mjs",
+    "interfaces/mcp/README.md",
     "ROADMAP.md",
     ".github/scripts/ontology_ci_paths.py",
     ".github/scripts/workflow_engine_ci_paths.py",
@@ -345,6 +348,8 @@ def route(paths: list[str], event: str) -> str:
         return XONE
     if normalized == WORKFLOW_EXTERNAL_CHECKPOINT_MCP_GAP_SETUP:
         return WORKFLOW_EXTERNAL_CHECKPOINT_ACCEPTANCE
+    if normalized == WORKFLOW_EXTERNAL_CHECKPOINT_MCP_GAP_SETUP - {"workflow/secured_tests.py"}:
+        return WORKFLOW_EXTERNAL_CHECKPOINT_ACCEPTANCE
     if normalized == WORKFLOW_EXTERNAL_CHECKPOINT_TEST_SETUP:
         return WORKFLOW_EXTERNAL_CHECKPOINT_ACCEPTANCE
     if normalized == WORKFLOW_EXTERNAL_CHECKPOINT_SETUP | WORKFLOW_EXTERNAL_CHECKPOINT_FEATURE:
@@ -383,6 +388,7 @@ def self_test() -> None:
     impact_bundle = WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE
     external_checkpoint_bundle = WORKFLOW_EXTERNAL_CHECKPOINT_SETUP | WORKFLOW_EXTERNAL_CHECKPOINT_FEATURE
     external_mcp_gap_bundle = WORKFLOW_EXTERNAL_CHECKPOINT_MCP_GAP_SETUP
+    external_mcp_tool_bundle = external_mcp_gap_bundle - {"workflow/secured_tests.py"}
     xone_bundle = XONE_SETUP_FILES
     or_bundle = OR_ACCEPTANCE_FILES
     target_node_bundle = TARGET_NODE_FILES
@@ -515,8 +521,10 @@ def self_test() -> None:
         (sorted(WORKFLOW_EXTERNAL_CHECKPOINT_TEST_SETUP - {"workflow/secured_tests.py"}), "pull_request", FULL),
         (sorted(WORKFLOW_EXTERNAL_CHECKPOINT_TEST_SETUP | {"workflow/native_impact.inc"}), "pull_request", FULL),
         (sorted(external_mcp_gap_bundle), "pull_request", WORKFLOW_EXTERNAL_CHECKPOINT_ACCEPTANCE),
+        (sorted(external_mcp_tool_bundle), "pull_request", WORKFLOW_EXTERNAL_CHECKPOINT_ACCEPTANCE),
         (sorted(external_mcp_gap_bundle), "push", FULL),
         (sorted(external_mcp_gap_bundle - {"interfaces/mcp/workflow-state-raft-test.mjs"}), "pull_request", FULL),
+        (sorted(external_mcp_tool_bundle | {"workflow/secured_tests.py", "unknown-feed-test.py"}), "pull_request", FULL),
         (sorted(external_mcp_gap_bundle | {"workflow/native_impact.inc"}), "pull_request", FULL),
         (sorted(external_checkpoint_bundle), "pull_request", WORKFLOW_EXTERNAL_CHECKPOINT_ACCEPTANCE),
         (sorted(external_checkpoint_bundle), "push", FULL),
