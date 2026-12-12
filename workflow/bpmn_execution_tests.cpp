@@ -1868,6 +1868,29 @@ void error_boundary(const std::filesystem::path& fixture, const std::filesystem:
   "<bpmn:boundaryEvent id=\"recoverOrder\" attachedToRef=\"reviewSub\" cancelActivity=\"false\">");
  rejects([&] { Program::compile(non_interrupting,"noninterrupting-error-boundary"); });
 }
+
+void error_boundary_message_collision(const std::filesystem::path& fixture) {
+ const auto program=Program::load(fixture,"error-message-collision-v1");
+ const std::string order="R-987";
+ Execution instance(program);
+ const auto started=instance.start({{"order",order},{"attempt",1.0}},1800);
+ const auto risky=pending(started,"risky");
+ const auto boundary=pending(started,"errorHandler");
+ const auto message=pending(started,"received");
+ check(boundary.trigger=="acknowledgement" && message.trigger==boundary.trigger,
+       "fixture deliberately collides an Error code with a Message ID");
+ auto resumed=Execution::restore(program,instance.checkpoint());
+ const auto caught=resumed.complete(risky.activation,{},1900);
+ check(event(caught,"activity.catch","errorHandler") &&
+       pending(caught,"received").activation==message.activation,
+       "Error End catches only its Error Boundary while the correlated Message wait remains armed");
+ const auto delivered=resumed.deliver("acknowledgement",
+  {{"incomingOrder",order},{"incomingAttempt",1.0}},2000);
+ check(delivered.status==Status::completed && event(delivered,"activity.catch","received") &&
+       event(delivered,"flow.take","fulfilled"),
+       "a Message with the same identifier as the Error code is delivered only to the Message catch");
+}
+
 void terminate_subprocess(const std::filesystem::path& fixture) {
  const auto program = Program::load(fixture,"v1");
  Execution instance(program);
@@ -1969,6 +1992,7 @@ int main(int argc, char** argv) {
   terminate_process(fixtures/"terminate-process.bpmn");
   error_end(fixtures/"error-end-root.bpmn");
   error_boundary(fixtures/"error-boundary-subprocess.bpmn",fixtures/"error-boundary-call.bpmn");
+  error_boundary_message_collision(fixtures/"error-boundary-message-collision.bpmn");
   terminate_subprocess(fixtures/"terminate-subprocess.bpmn");
   choreography_reply_retry(fixtures/"choreography-reply-retry.bpmn");
  } catch (const std::exception& failure) {
