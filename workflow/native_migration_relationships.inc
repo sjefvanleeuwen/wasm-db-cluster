@@ -13,6 +13,48 @@ static void validate_relationship_mapping_request(const J& input){
   require(targets.insert(target).second,"Workflow relationship mappings must be one-to-one");
  }
 }
+static std::string migration_upload_key(const J& value){
+ return value.at("tenant").get<std::string>()+"/"+value.at("migrationId").get<std::string>()+"/"+
+        value.at("uploadId").get<std::string>();
+}
+static J migration_upload_scope(const J& value){
+ return {{"tenant",value.at("tenant")},{"migrationId",value.at("migrationId")},
+         {"instance",value.at("instance")},{"definition",value.at("definition")},
+         {"fromVersion",value.at("fromVersion")},{"toVersion",value.at("toVersion")}};
+}
+static J migration_uploaded_relationship_map(Db& db,const J& query,I revision){
+ try{
+  if(!query.contains("migrationId")||!query.contains("relationshipMappingUpload"))return nullptr;
+  const auto& ref=query.at("relationshipMappingUpload");
+  const auto key=migration_upload_key({{"tenant",query.at("tenant")},{"migrationId",query.at("migrationId")},
+                                        {"uploadId",ref.at("uploadId")}});
+  const auto manifest=record(db,migration_uploads,key,revision);
+  if(manifest.is_null())return nullptr;
+  for(const char* field:{"tenant","migrationId","instance","definition","fromVersion","toVersion"})
+   if(!manifest.contains(field)||manifest.at(field)!=query.at(field))return nullptr;
+  if(manifest.value("uploadId",std::string())!=ref.at("uploadId").get<std::string>()||
+     manifest.value("entryCount",I(-1))!=ref.at("entryCount").get<I>()||
+     manifest.value("mappingDigest",std::string())!=ref.at("digest").get<std::string>())return nullptr;
+  const auto count=manifest.at("partCount").get<std::size_t>();
+  const auto& chunks=manifest.at("chunks");
+  if(!chunks.is_object()||chunks.size()!=count)return nullptr;
+  std::string encoded;
+  for(std::size_t i=0;i<count;++i){
+   const auto part_key=std::to_string(i);
+   if(!chunks.contains(part_key)||!chunks.at(part_key).is_string())return nullptr;
+   encoded+=chunks.at(part_key).get_ref<const std::string&>();
+   if(encoded.size()>engine_detail_max_bytes)return nullptr;
+  }
+  const auto mapping=J::parse(encoded);
+  if(!mapping.is_object()||mapping.size()!=manifest.at("entryCount").get<std::size_t>()||
+     mapping.size()>24||engine_detail_digest(mapping)!=manifest.at("mappingDigest").get<std::string>())return nullptr;
+  std::set<std::string> targets;
+  for(auto item=mapping.begin();item!=mapping.end();++item)
+   if(sec_name(J(item.key())).empty()||!item.value().is_string()||
+      !targets.insert(sec_name(item.value())).second)return nullptr;
+  return mapping;
+ }catch(const std::exception&){return nullptr;}
+}
 static J migration_relationship_compatibility_failure(const char* code){
  return {{"ready",false},{"code",code}};
 }
@@ -20,8 +62,14 @@ static J migration_relationship_contract(J value){
  value.erase("id");value.erase("name");return value;
 }
 static J migration_relationship_mapping(Db& db,const J& query,const J& old_model,const J& new_model,
-                                        const native_domain::Policy& policy,I revision){
- const J supplied=query.value("relationshipMapping",J::object());
+                                        const native_domain::Policy& policy,I revision,I upload_revision){
+ J resolved_query=query;
+ if(query.contains("relationshipMappingUpload")){
+  const auto uploaded=migration_uploaded_relationship_map(db,query,upload_revision);
+  if(!uploaded.is_object())return migration_relationship_compatibility_failure("incomplete-relationship-mapping-upload");
+  resolved_query["relationshipMapping"]=uploaded;
+ }
+ const J supplied=resolved_query.value("relationshipMapping",J::object());
  const bool old_bindings=old_model.contains("bindings"),new_bindings=new_model.contains("bindings");
  if(old_bindings!=new_bindings)
   return migration_relationship_compatibility_failure("incompatible-workflow-binding");
