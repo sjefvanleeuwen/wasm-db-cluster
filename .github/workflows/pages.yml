@@ -25,6 +25,7 @@ on:
       - 'raft-node.cpp'
       - 'analytics_profile.py'
       - '.github/workflows/pages.yml'
+      - '.github/scripts/ontology_ci_paths.py'
   workflow_run:
     workflows: ["RaftDB Core CI"]
     types: [completed]
@@ -36,7 +37,26 @@ concurrency:
   group: raftdb-frontend-${{ (github.event_name == 'pull_request' && github.ref) || github.event.workflow_run.head_sha || github.sha }}
   cancel-in-progress: true
 jobs:
+  scope:
+    runs-on: ubuntu-24.04
+    outputs:
+      scope: ${{ steps.route.outputs.scope }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Route exact ontology fixture-only changes
+        id: route
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
+        run: |
+          python3 .github/scripts/ontology_ci_paths.py --self-test
+          python3 .github/scripts/ontology_ci_paths.py
+
   frontend:
+    needs: scope
     if: >-
       github.event_name != 'workflow_run' ||
       (github.event.workflow_run.conclusion == 'success' &&
@@ -57,6 +77,7 @@ jobs:
           node-version: '22'
       - name: Consume verified core build (rebuild only on cache miss)
         id: core
+        if: needs.scope.outputs.scope != 'ontology-fixture'
         uses: ./.github/actions/core
       - name: Install frontend-only dependencies
         run: |
@@ -68,7 +89,7 @@ jobs:
         run: npm run build:reference
       - name: Install pinned Emscripten and SQLite source
         run: |
-          sudo apt-get update && sudo apt-get install -y tcl-dev tcl unzip nlohmann-json3-dev
+          sudo apt-get update && sudo apt-get install -y clang lld tcl-dev tcl unzip nlohmann-json3-dev
           git clone --depth 1 --branch 4.0.15 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
           "$RUNNER_TEMP/emsdk/emsdk" install 4.0.15
           "$RUNNER_TEMP/emsdk/emsdk" activate 4.0.15
@@ -78,6 +99,21 @@ jobs:
           python3 -c "import hashlib; assert hashlib.sha3_256(open('sqlite.zip','rb').read()).hexdigest()=='877c6f4996ce7adb368686bce21638de9e3d91534832ad3d9d119037d1bc22ad'"
           unzip -q sqlite.zip
           echo "SQLITE_SOURCE=$PWD/sqlite-src-3540100" >> "$GITHUB_ENV"
+      - name: Build only core browser assets for focused ontology acceptance
+        if: needs.scope.outputs.scope == 'ontology-fixture'
+        run: |
+          mkdir -p core-dist/vendor/sqljs
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          clang++ --target=wasm32 -O2 -std=c++17 -nostdlib -fno-builtin \\
+            -Wl,--no-entry -Wl,--export-all -Wl,--allow-undefined -Wl,--strip-all \\
+            raft-node.cpp -o core-dist/raft-node.wasm
+          clang++ --target=wasm32 -O3 -std=c++17 -nostdlib -fno-builtin \\
+            -Wl,--no-entry -Wl,--export-all -Wl,--strip-all \\
+            query-kernel.cpp -o core-dist/query-kernel.wasm
+          clang++ --target=wasm32 -O2 -std=c++17 -nostdlib -fno-builtin \\
+            -Wl,--no-entry -Wl,--export-all -Wl,--allow-undefined -Wl,--strip-all \\
+            state-machine.cpp -o core-dist/state-machine.wasm
+          cp node_modules/sql.js/dist/sql-wasm.js node_modules/sql.js/dist/sql-wasm.wasm core-dist/vendor/sqljs/
       - name: Build unified C++ browser engine
         run: |
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
