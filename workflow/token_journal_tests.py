@@ -1435,5 +1435,3 @@ def verify_token_binding_outputs(executor, api, submit, token, leader, until):
     assert transitioned['data']['countObject'] == 7
     verify, = [work for work in transitioned['work'] if work['element'] == 'verify']
     assert verify['inputs'] == {'countInput': 7}, verify
-
-
