@@ -333,6 +333,12 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
                         'maxCheckpointAge': max_age, 'ik': f'impact-engine-register-{engine}'},
                        actor=admin or engine_admin)
 
+    external_steps = {
+        'start': ['route0'], 'route64': ['checkSupplier'],
+        'checkSupplier': ['approve'], 'approve': [], 'archive': []
+    }
+    for route_index in range(64):
+        external_steps[f'route{route_index}'] = [f'route{route_index + 1}']
     external_details = {
         'dependencies': [{
             'source': ['property', 'v1', 'order-total'],
@@ -343,14 +349,15 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
             'definition': 'ExternalApproval', 'version': 'v1', 'revision': 7,
             'catalog': 'impact-procurement', 'ontologyVersion': 'v1',
             'publicationRevision': 3, 'schemaRevision': 3,
-            'steps': {'start': ['checkSupplier'], 'checkSupplier': ['approve'],
-                      'approve': [], 'archive': []}
+            'steps': external_steps
         }],
         'cases': [
             {'instance': 'external-case-1', 'definition': 'ExternalApproval', 'version': 'v1',
              'instanceRevision': 12, 'dataRevision': 9, 'activeSteps': ['start']},
             {'instance': 'external-case-waiting', 'definition': 'ExternalApproval', 'version': 'v1',
              'instanceRevision': 13, 'dataRevision': 10, 'activeSteps': ['checkSupplier']},
+            {'instance': 'external-case-mixed', 'definition': 'ExternalApproval', 'version': 'v1',
+             'instanceRevision': 15, 'dataRevision': 12, 'activeSteps': ['checkSupplier', 'start']},
             {'instance': 'external-case-safe', 'definition': 'ExternalApproval', 'version': 'v1',
              'instanceRevision': 14, 'dataRevision': 11, 'activeSteps': ['archive']}
         ]
@@ -464,7 +471,7 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
                             409, actor=engine_feed)
     assert conflict_part['outcome'] == 'workflow-conflict', conflict_part
     current_feed = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
-                            'node': ['property', 'v1', 'order-total'], 'at': 300})
+                            'node': ['property', 'v1', 'order-total'], 'at': 300, 'caseDepth': 128})
     absent_feed = next(item for item in current_feed['coverage']['externalCheckpoints']
                        if item['engine'] == 'impact-absent')
     assert absent_feed['status'] == 'absent', absent_feed
@@ -485,6 +492,27 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     external_case = next(item for item in current_feed['cases'] if item.get('instance') == 'external-case-1')
     assert external_case['position'] == 'can-reach-affected-step', external_case
     assert external_case['migrationStatus'] == 'may-reach-affected-step', external_case
+    bounded_external = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
+                                'node': ['property', 'v1', 'order-total'], 'at': 300, 'caseDepth': 64})
+    bounded_external_case = next(item for item in bounded_external['cases']
+                                 if item.get('instance') == 'external-case-1')
+    assert bounded_external_case['position'] == 'unknown', bounded_external_case
+    assert bounded_external_case['reachability'] == 'partial', bounded_external_case
+    assert bounded_external_case['migrationStatus'] == 'unknown', bounded_external_case
+    assert not bounded_external['coverage']['complete'], bounded_external['coverage']
+    assert ('external-case-reachability-incomplete' in
+            bounded_external['coverage']['issues']), bounded_external['coverage']
+    assert ('external-impact-result-limit' not in
+            bounded_external['coverage']['issues']), bounded_external['coverage']
+    mixed_external_case = next(item for item in bounded_external['cases']
+                               if item.get('instance') == 'external-case-mixed')
+    assert mixed_external_case['position'] == 'at-affected-step', mixed_external_case
+    assert mixed_external_case['reachability'] == 'partial', mixed_external_case
+    assert mixed_external_case['migrationStatus'] == 'waiting-at-affected-step', mixed_external_case
+    assert mixed_external_case['activeStepReachability'] == [
+        {'element': 'checkSupplier', 'status': 'at-affected-step'},
+        {'element': 'start', 'status': 'unknown'}
+    ], mixed_external_case
     assert external_case['engineSourceRevision'] == 'impact-fresh-revision-1', external_case
     assert external_case['checkpointSequence'] == fresh_feed['sequence'] == 1, external_case
     assert external_case['engineCheckpointTime'] == fresh_feed['checkpointTime'] == 200, external_case
