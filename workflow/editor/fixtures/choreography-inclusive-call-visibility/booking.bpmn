@@ -35,7 +35,7 @@
       </bpmn:choreographyTask>
     </bpmn:subChoreography>
     <bpmn:exclusiveGateway id="BeforeSplit" gatewayDirection="Mixed"/>
-    <bpmn:exclusiveGateway id="CallVisibilityGate"/>
+    <bpmn:exclusiveGateway id="CallVisibilityGate" gatewayDirection="Diverging"/>
     <bpmn:inclusiveGateway id="Choose" default="CallPath" gatewayDirection="Mixed"/>
     <bpmn:exclusiveGateway id="Relay"/>
     <bpmn:callChoreography id="PrecedingActivity" calledChoreographyRef="library:Reusable" initiatingParticipantRef="Carrier">
@@ -90,6 +90,7 @@
     <bpmn:sequenceFlow id="OpenPrecedingActivity" sourceRef="BeforeSplit" targetRef="PrecedingActivity"/>
     <bpmn:sequenceFlow id="PrecedingChoice" sourceRef="PrecedingActivity" targetRef="CallVisibilityGate"/>
     <bpmn:sequenceFlow id="CallVisibilityRelay" sourceRef="CallVisibilityGate" targetRef="VisibilityRelay"/>
+    <bpmn:sequenceFlow id="CallVisibilityRelayDuplicate" sourceRef="CallVisibilityGate" targetRef="VisibilityRelay"/>
     <bpmn:sequenceFlow id="VisibilityRelayChoice" sourceRef="VisibilityRelay" targetRef="Choose"/>
     <bpmn:sequenceFlow id="DirectPath" sourceRef="Choose" targetRef="Relay">
       <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">$capacity &gt; 0</bpmn:conditionExpression>
