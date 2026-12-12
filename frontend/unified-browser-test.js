@@ -1923,9 +1923,9 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     'browser-closed-import-allowed',closedAllowedEdge.revision);
    if(closedAllowedImport.outcome!=='applied')
     throw Error('Chromium closed-profile trusted import rejected an adopted relationship');
-   const closedDeniedImport=importClosedAssertions(
-    closedAssertionExport.replace('"closed-approved-edge"','"closed-private-edge-import"')
-     .replace('"closed-approved-link"','"closed-private-link'),
+   const closedDeniedDocument=closedAssertionExport.replace('"closed-approved-edge"','"closed-private-edge-import')
+    .split(iri('closed-approved-link')).join(iri('closed-private-link'));
+   const closedDeniedImport=importClosedAssertions(closedDeniedDocument,
     'browser-closed-import-denied',closedAllowedImport.revision,409);
    const closedDeniedEdges=client(c,{op:'ontologyAssertions',...closedScope,predicate:'closed-private-link',
     entity:'closed-good',direction:'outgoing',at:15,revision:closedDeniedImport.revision}).rows;
@@ -1933,10 +1933,13 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
       JSON.stringify(closedReport(closedDeniedImport.revision,15).results)!==
        JSON.stringify(closedReport(closedAllowedImport.revision,15).results)||
       closedDeniedEdges.length)
-    throw Error('Chromium closed-profile trusted import did not reject atomically');
-   const closedAllowedOnInvalidFocus=importClosedAssertions(
-    closedAssertionExport.replace('"closed-approved-edge"','"closed-approved-legacy-edge"')
-     .replace('"closed-good"','"closed-legacy'),
+    throw Error('Chromium closed-profile trusted import did not reject atomically: '+JSON.stringify({
+     outcome:closedDeniedImport.outcome,report:closedReport(closedDeniedImport.revision,15).results,
+     baseline:closedReport(closedAllowedImport.revision,15).results,deniedEdges:closedDeniedEdges
+    }));
+   const closedInvalidFocusDocument=closedAssertionExport.replace('"closed-approved-edge"','"closed-approved-legacy-edge"')
+    .split(iri('closed-good')).join(iri('closed-legacy'));
+   const closedAllowedOnInvalidFocus=importClosedAssertions(closedInvalidFocusDocument,
     'browser-closed-import-on-invalid-focus',closedAllowedImport.revision,409);
    if(closedAllowedOnInvalidFocus.outcome!=='rejected: ontology graph constraint'||
       JSON.stringify(closedReport(closedAllowedOnInvalidFocus.revision,15).results)!==
