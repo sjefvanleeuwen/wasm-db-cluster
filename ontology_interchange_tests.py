@@ -2392,6 +2392,8 @@ def verify_logical_or(request, write, draft, publish):
     for name, document, diagnostic in [
         ("or-singleton", logical_or_fixture(singleton=True), "2 through 8"),
         ("or-nested", logical_or_fixture(nested=True), "only one named sh:class"),
+        ("xone-singleton", logical_or_fixture(singleton=True, include_or=False), "2 through 8"),
+        ("xone-nested", logical_or_fixture(nested=True, include_or=False), "only one named sh:class"),
         ("or-datatype", logical_or_fixture(datatype=True), "relationship PropertyShape"),
         ("xone-datatype", logical_or_fixture(datatype=True, include_or=False), "relationship PropertyShape"),
     ]:
@@ -2505,5 +2507,45 @@ def verify_logical_or(request, write, draft, publish):
                        edits=[["create", "person", "party-bad", {}]])["revision"]
     assert not [r for r in report(classified, 15)["results"] if r["focus"] == "bad-order"]
     assert [r for r in report(classified, 20)["results"] if r["focus"] == "bad-order"]
-    print("PASS: bounded SHACL relationship sh:or/sh:xone class alternatives, RDF round trip, pinned temporal snapshots,"
-          "asserted/entailed profiles and atomic edge/classification writes")
+    # Publish and exercise xone alone so neither zero-match rejection nor
+    # failed atomic writes can be satisfied by the independent sh:or check.
+    xone_scope = {"tenant": "A", "catalog": catalog, "version": "v2"}
+    xone_preview = draft("xone-only-profile", "v2", logical_or_fixture(include_or=False), catalog=catalog)
+    assert xone_preview["supported"] and xone_preview["shapes"][0]["xoneClasses"] == ["person", "organization"]
+    publish("xone-only-profile")
+    xone_schema = {"tenant": "A", "draft": "xone-schema-v2"}
+    write("ontologySchemaDraft", **{**xone_scope, **xone_schema}, parts=0)
+    xone_plan = request({"op": "ontologySchemaPreview", **xone_schema})
+    xone_schema_revision = write("ontologySchemaApply", **xone_schema, base=xone_plan["base"])["schemaRevision"]
+    xone_graph = {"tenant": "A", "catalog": catalog, "version": "v2", "schemaRevision": xone_schema_revision,
+                  "from": 0, "to": 30, "source": "urn:xone-only:test"}
+    xone_data_revision = xone_schema_revision
+    for class_id, key in [
+        ("order", "xone-zero-snapshot-order"), ("party", "xone-zero-snapshot-party"),
+        ("order", "xone-zero-write-order"), ("party", "xone-zero-write-party"),
+    ]:
+        created = write("ontologyGraphWrite", **{**xone_graph, "dataRevision": xone_data_revision},
+                        edits=[["create", class_id, key, {}]])
+        xone_data_revision = created["revision"]
+    xone_bad = write("ontologyAssert", **{**xone_scope, "assertion": "xone-zero-legacy",
+        "predicate": "customer", "subject": "xone-zero-snapshot-order", "object": "xone-zero-snapshot-party",
+        "source": "urn:xone-only:test", "from": 0, "to": 30})["revision"]
+
+    def xone_report(revision, at):
+        return request({"op": "ontologyValidateSnapshot", **xone_scope, "revision": revision, "at": at,
+                        "facts": "asserted"})
+
+    xone_zero = xone_report(xone_bad, 5)
+    zero_issue, = [result for result in xone_zero["results"]
+                   if result["focus"] == "xone-zero-snapshot-order"]
+    assert not xone_zero["conforms"] and zero_issue["component"] == SH + "XoneConstraintComponent"
+    assert zero_issue["value"] == "xone-zero-snapshot-party" and zero_issue["matchedAlternatives"] == 0
+    xone_rejected = write("ontologyGraphWrite", 409,
+        **{**xone_graph, "dataRevision": xone_bad, "from": 10, "to": 20},
+        edits=[["connect", "customer", "xone-zero-write-edge",
+                "xone-zero-write-order", "xone-zero-write-party"]])
+    assert xone_rejected["outcome"] == "rejected: ontology graph constraint"
+    assert not [result for result in xone_report(xone_rejected["revision"], 15)["results"]
+                if result["focus"] == "xone-zero-write-order"]
+    print("PASS: bounded SHACL relationship sh:or/sh:xone alternatives, xone-only zero-match snapshots and atomic rejection,"
+          " RDF round trip, pinned temporal profiles and edge/classification writes")
