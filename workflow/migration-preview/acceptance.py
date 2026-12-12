@@ -192,6 +192,11 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
             return receipt["revision"]
 
         submit("secBootstrap", subject="root", tenant="A")
+        root_token = token("root")
+        for action in ("read", "history", "write"):
+            submit("secPolicy", actor="root", key=f"migration-preview-admin-{action}", value={
+                "effect": "allow", "action": action, "role": "security-admin",
+                "table": "*", "columns": "*"})
         submit("secIdentity", actor="root", subject="alice", value={
             "tenant": "A", "roles": ["writer", "ontology-author", "ontology-reviewer", "ontology-publisher"]})
         for action in ("read", "history", "write"):
@@ -259,14 +264,6 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
         write("ontologySchemaApply", tenant="A", draft="install-v1", base=schema_preview["base"])
         order_table = schema_preview["classes"]["order"]["relation"]
         supplier_table = schema_preview["classes"]["supplier"]["relation"]
-        for label, table in (("order", order_table), ("supplier", supplier_table)):
-            submit("secPolicy", actor="root", key=f"migration-preview-root-{label}", value={
-                "effect": "allow", "action": "write", "role": "security-admin",
-                "table": table, "columns": "*"})
-            for action in ("read", "history"):
-                submit("secPolicy", actor="root", key=f"migration-preview-writer-{label}-{action}", value={
-                    "effect": "allow", "action": action, "role": "writer",
-                    "table": table, "columns": "*"})
         submit("secWrite", actor="root", changes=[
             {"op": "set", "table": order_table, "key": "order-1", "from": 0,
              "value": {"tenant": "A"}},
@@ -279,7 +276,7 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
                  "version": "v1", "predicate": "supplier-link", "subject": "order-1",
                  "object": "supplier-1", "assertion": "supplier-of",
                  "source": "urn:migration-preview:order-1", "from": 0,
-                 "ik": "migration-preview-live-relationship"})
+                 "ik": "migration-preview-live-relationship"}, bearer=root_token)
 
         source = (b'<?xml version="1.0"?><bpmn:definitions '
                   b'xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL">'
@@ -330,7 +327,7 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
         edge = request({"op": "ontologyAssertions", "tenant": "A", "catalog": "supplier-model",
                         "version": "v1", "predicate": "supplier-link", "entity": "order-1",
                         "direction": "outgoing", "at": 151,
-                        "revision": before_state["dataRevision"]})
+                        "revision": before_state["dataRevision"]}, bearer=root_token)
         assert any(row["values"]["object"] == "supplier-1" and
                    row["values"]["recordingRevision"] == live_relationship["revision"]
                    for row in edge["rows"]), edge
