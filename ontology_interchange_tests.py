@@ -259,6 +259,7 @@ def verify_interchange(api, token, leader, until, call, start, stop):
     verify_logical_or_only(request, write, draft, publish)
     verify_logical_and(request, write, draft, publish)
     verify_logical_not(request, write, draft, publish)
+    verify_closed_shapes(request, write, draft, publish)
 
 
 def qualified_fixture():
@@ -680,7 +681,7 @@ def verify_object_targets(request, write, draft, publish):
     older = request({**transfer, "at": 15})["document"]
     assert f'<urn:raftdb:vocab:object> "alpha"' in older
     rejected_import = import_assertion("review-object-rejected", older.replace('"alpha"', '"beta"'), retargeted, 409)
-    assert rejected_import["outcome"] == "rejected: ontology graph constraint"
+    assert rejected_import["outcome"] == "rejected: ontology graph constraint", {"response": rejected_import, "document": unauthorized_import_document}
     visible = {field: value for field, value in transfer.items() if field not in ("format", "revision")}
     assert request({**visible, "at": 15})["rows"][0]["values"]["object"] == "alpha"
     exported = request({**transfer, "from": 13, "to": 14})["document"]
@@ -3214,3 +3215,293 @@ def verify_logical_or_only(request, write, draft, publish):
     }})["rows"] == []
     print("PASS: SHACL relationship sh:or independently accepts one or overlapping subclass matches, "
           "rejects zero matches, pins half-open class history, rolls back edge/class batches, and round-trips RDF")
+
+
+def closed_fixture():
+    return [
+        {"@id": MODEL, "@graph": [
+            {"@id": BASE + "parent-order", "@type": [OWL + "Class"]},
+            {"@id": BASE + "order", "@type": [OWL + "Class"]},
+            {"@id": BASE + "order", RDFS + "subClassOf": [ref(BASE + "parent-order")]},
+            {"@id": BASE + "independent-owner", "@type": [OWL + "Class"]},
+            {"@id": BASE + "mixed-order", "@type": [OWL + "Class"],
+             RDFS + "subClassOf": [ref(BASE + "order"), ref(BASE + "independent-owner")]},
+            {"@id": BASE + "supplier", "@type": [OWL + "Class"]},
+            {"@id": BASE + "approved-note", "@type": [OWL + "DatatypeProperty"],
+             RDFS + "domain": [ref(BASE + "order")], RDFS + "range": [ref(XSD + "string")]},
+            {"@id": BASE + "active", "@type": [OWL + "DatatypeProperty"],
+             RDFS + "domain": [ref(BASE + "order")], RDFS + "range": [ref(XSD + "boolean")]},
+            {"@id": BASE + "private-note", "@type": [OWL + "DatatypeProperty"],
+             RDFS + "domain": [ref(BASE + "parent-order")], RDFS + "range": [ref(XSD + "string")]},
+            {"@id": BASE + "independent-note", "@type": [OWL + "DatatypeProperty"],
+             RDFS + "domain": [ref(BASE + "independent-owner")], RDFS + "range": [ref(XSD + "string")]},
+            {"@id": BASE + "has-approved-supplier", "@type": [OWL + "ObjectProperty"],
+             RDFS + "domain": [ref(BASE + "parent-order")], RDFS + "range": [ref(BASE + "supplier")]},
+            {"@id": BASE + "has-private-supplier", "@type": [OWL + "ObjectProperty"],
+             RDFS + "domain": [ref(BASE + "parent-order")], RDFS + "range": [ref(BASE + "supplier")]},
+        ]},
+        {"@id": SHAPES, "@graph": [
+            {"@id": BASE + "parent-order-open-shape", "@type": [SH + "NodeShape"],
+             SH + "targetClass": [ref(BASE + "parent-order")],
+             SH + "property": [ref("_:private-supplier-shape")]},
+            {"@id": "_:private-supplier-shape", "@type": [SH + "PropertyShape"],
+             SH + "path": [ref(BASE + "has-private-supplier")],
+             SH + "class": [ref(BASE + "supplier")]},
+            {"@id": BASE + "closed-order-shape", "@type": [SH + "NodeShape"],
+             SH + "targetClass": [ref(BASE + "order")], SH + "closed": [literal("true", XSD + "boolean")],
+             SH + "property": [ref("_:approved-note-shape"), ref("_:active-shape"),
+                              ref("_:approved-supplier-shape")]},
+            {"@id": "_:approved-note-shape", "@type": [SH + "PropertyShape"],
+             SH + "path": [ref(BASE + "approved-note")]},
+            {"@id": "_:active-shape", "@type": [SH + "PropertyShape"],
+             SH + "path": [ref(BASE + "active")]},
+            {"@id": "_:approved-supplier-shape", "@type": [SH + "PropertyShape"],
+             SH + "path": [ref(BASE + "has-approved-supplier")]},
+        ]},
+    ]
+
+
+def verify_closed_shapes(request, write, draft, publish):
+    catalog = "closed-profile"
+    scope = {"tenant": "A", "catalog": catalog, "version": "v1"}
+    model = closed_fixture()
+    preview = draft("closed-model", "v1", model, catalog=catalog)
+    assert preview["supported"] is True, preview
+    closed_shape, = [shape for shape in preview["shapes"] if "closedProperties" in shape]
+    assert closed_shape["closedProperties"] == ["active", "approved-note", "has-approved-supplier"]
+
+    disabled_closed = closed_fixture()
+    disabled_shape = next(node for node in disabled_closed[1]["@graph"]
+                          if node.get("@id") == BASE + "closed-order-shape")
+    disabled_shape[SH + "closed"] = [literal("false", XSD + "boolean")]
+    disabled_shape[SH + "ignoredProperties"] = [ref("_:ignored-property-list")]
+    disabled_preview = draft("closed-disabled", "disabled", disabled_closed, catalog=catalog)
+    assert disabled_preview["supported"] is True, disabled_preview
+    assert not any("closedProperties" in shape for shape in disabled_preview["shapes"])
+
+    ignored = closed_fixture()
+    next(node for node in ignored[1]["@graph"] if node.get("@id") == BASE + "closed-order-shape")[SH + "ignoredProperties"] = [ref("_:ignored-property-list")]
+    unsupported = draft("closed-ignored-properties", "ignored", ignored, catalog=catalog)
+    assert unsupported["supported"] is False and "ignoredProperties" in unsupported["diagnostic"]
+
+    alternate = closed_fixture()
+    next(node for node in alternate[1]["@graph"] if node.get("@id") == BASE + "closed-order-shape").pop(SH + "targetClass")
+    next(node for node in alternate[1]["@graph"] if node.get("@id") == BASE + "closed-order-shape")[SH + "targetSubjectsOf"] = [ref(BASE + "has-private-supplier")]
+    unsupported = draft("closed-alternate-target", "alternate", alternate, catalog=catalog)
+    assert unsupported["supported"] is False and "targetClass" in unsupported["diagnostic"]
+
+    cross_graph = closed_fixture()
+    next(node for node in cross_graph[1]["@graph"] if node.get("@id") == BASE + "closed-order-shape").pop(SH + "closed")
+    cross_graph[0]["@graph"].append({"@id": BASE + "closed-order-shape",
+                                     SH + "closed": [literal("true", XSD + "boolean")]})
+    unsupported = draft("closed-cross-graph", "cross-graph", cross_graph, catalog=catalog)
+    assert unsupported["supported"] is False and "targetClass declarations must share one graph" in unsupported["diagnostic"]
+
+    duplicate_target = closed_fixture()
+    duplicate_target[0]["@graph"].append({"@id": BASE + "closed-order-shape",
+        SH + "targetClass": [ref(BASE + "order")]})
+    unsupported = draft("closed-duplicate-target-graph", "duplicate-target", duplicate_target, catalog=catalog)
+    assert unsupported["supported"] is False and "targetClass declarations must share one graph" in unsupported["diagnostic"]
+
+    duplicate_path = closed_fixture()
+    duplicate_path[0]["@graph"].append({"@id": "_:active-shape", SH + "path": [ref(BASE + "active")]})
+    unsupported = draft("closed-duplicate-path-graph", "duplicate-path", duplicate_path, catalog=catalog)
+    assert unsupported["supported"] is False and "path declarations must share one graph" in unsupported["diagnostic"]
+
+    annotated_path = closed_fixture()
+    next(node for node in annotated_path[1]["@graph"] if node.get("@id") == "_:approved-note-shape")[RDFS + "label"] = [literal("Active flag", XSD + "string")]
+    assert draft("closed-annotated-path", "annotated-path", annotated_path, catalog=catalog)["supported"] is True
+
+    node_type_cross_graph = closed_fixture()
+    next(node for node in node_type_cross_graph[1]["@graph"] if node.get("@id") == BASE + "closed-order-shape").pop("@type")
+    node_type_cross_graph[0]["@graph"].append({"@id": BASE + "closed-order-shape", "@type": [SH + "NodeShape"]})
+    unsupported = draft("closed-node-type-cross-graph", "node-type-cross-graph", node_type_cross_graph,
+                        catalog=catalog)
+    assert unsupported["supported"] is False and "NodeShape declaration" in unsupported["diagnostic"]
+
+    property_type_cross_graph = closed_fixture()
+    next(node for node in property_type_cross_graph[1]["@graph"] if node.get("@id") == "_:approved-note-shape").pop("@type")
+    property_type_cross_graph[0]["@graph"].append({"@id": "_:approved-note-shape", "@type": [SH + "PropertyShape"]})
+    unsupported = draft("closed-property-type-cross-graph", "property-type-cross-graph", property_type_cross_graph,
+                        catalog=catalog)
+    assert unsupported["supported"] is False and "PropertyShape declaration" in unsupported["diagnostic"]
+
+    complex_path = closed_fixture()
+    next(node for node in complex_path[1]["@graph"] if node.get("@id") == "_:approved-note-shape")[SH + "path"] = [ref("_:complex-path")]
+    unsupported = draft("closed-complex-path", "complex-path", complex_path, catalog=catalog)
+    assert unsupported["supported"] is False and "named property IRI" in unsupported["diagnostic"]
+
+    publication = publish("closed-model")
+    exported = request({"op": "ontologyExport", **scope, "format": "nquads-v1", "revision": publication})["document"]
+    assert f"<{SH}closed> \"true\"^^<{XSD}boolean>" in exported
+    roundtrip = draft("closed-roundtrip", "v2", exported, "nquads-v1", catalog=catalog)
+    assert roundtrip["supported"] is True
+    assert [shape["closedProperties"] for shape in roundtrip["shapes"] if "closedProperties" in shape] == [
+        ["active", "approved-note", "has-approved-supplier"]
+    ]
+
+    schema_draft = "closed-schema"
+    write("ontologySchemaDraft", tenant="A", catalog=catalog, version="v1", draft=schema_draft, parts=0)
+    plan = request({"op": "ontologySchemaPreview", "tenant": "A", "draft": schema_draft})
+    schema_revision = write("ontologySchemaApply", tenant="A", draft=schema_draft, base=plan["base"])["schemaRevision"]
+    classes = plan["classes"]
+    order_table = classes["order"]["relation"]
+    parent_table = classes["parent-order"]["relation"]
+    allowed_field = next(prop["field"] for prop in classes["order"]["properties"] if prop["id"] == "approved-note")
+    parent_private_field = next(prop["field"] for prop in classes["parent-order"]["properties"] if prop["id"] == "private-note")
+    # Keep each secured write within the replicated command's 512-byte envelope.
+    baseline = write("secWrite", changes=[
+        {"op": "set", "table": parent_table, "key": "closed-good", "from": 0, "to": 30,
+         "value": {"tenant": "A"}},
+        {"op": "set", "table": parent_table, "key": "closed-parent-only", "from": 0, "to": 30,
+         "value": {"tenant": "A"}},
+    ])["revision"]
+    baseline = write("secWrite", changes=[
+        {"op": "set", "table": parent_table, "key": "closed-legacy", "from": 10, "to": 20,
+         "value": {"tenant": "A", parent_private_field: "legacy"}},
+    ])["revision"]
+    baseline = write("secWrite", changes=[
+        {"op": "set", "table": order_table, "key": "closed-good", "from": 0, "to": 30,
+         "value": {"tenant": "A", allowed_field: "approved"}},
+        {"op": "set", "table": order_table, "key": "closed-legacy", "from": 10, "to": 20,
+         "value": {"tenant": "A", allowed_field: "ok"}},
+    ])["revision"]
+    baseline = write("secWrite", changes=[
+        {"op": "set", "table": classes["supplier"]["relation"], "key": "closed-supplier", "from": 0,
+         "value": {"tenant": "A"}},
+    ])["revision"]
+    baseline = write("ontologyAssert", **scope, predicate="has-approved-supplier", subject="closed-good",
+                     assertion="closed-approved-edge", object="closed-supplier", source="urn:closed:allowed",
+                     **{"from": 0, "to": 30})["revision"]
+
+    write("secPolicy", key="closed-assertion-export", value={
+        "effect": "allow", "action": "export", "role": "security-admin", "table": "*", "columns": "*",
+    })
+    assertion_export = request({"op": "ontologyAssertions", **scope, "predicate": "has-approved-supplier",
+        "entity": "closed-good", "direction": "outgoing", "at": 15, "revision": baseline,
+        "format": "nquads-v1"})["document"]
+
+    assert assertion_export.count("AssertionSlice") == 1, assertion_export
+
+    def import_closed_assertions(document, draft_name, base, status=200):
+        raw = document.encode("utf-8")
+        chunks = [raw[offset:offset+96].hex() for offset in range(0, len(raw), 96)]
+        key = {"tenant": "A", "draft": draft_name}
+        write("ontologyAssertionImportDraft", **{**scope, **key}, format="nquads-v1",
+              base=base, parts=len(chunks))
+        for index, chunk in enumerate(chunks):
+            write("ontologyAssertionImportPart", **{**scope, **key}, index=index, hex=chunk)
+        return write("ontologyAssertionImportApply", status, **{**scope, **key})
+
+    allowed_import = import_closed_assertions(assertion_export, "closed-import-allowed", baseline)
+    assert allowed_import["outcome"] == "applied", allowed_import
+    # Assertion-export rows encode predicate and entity values as typed string literals,
+    # not RDF resource IRIs. Rewrite the literal fields so the denial case remains a
+    # valid export profile and reaches the closed-shape gate.
+    unauthorized_import_document = assertion_export.replace(
+        '"has-approved-supplier"', '"has-private-supplier"').replace(
+        '"closed-approved-edge"', '"closed-private-edge"')
+    rejected_import = import_closed_assertions(
+        unauthorized_import_document, "closed-import-unauthorized", allowed_import["revision"], 409)
+    assert rejected_import["outcome"] == "rejected: ontology graph constraint"
+    denied_rows = request({"op": "ontologyAssertions", **scope, "predicate": "has-private-supplier",
+        "entity": "closed-good", "direction": "outgoing", "at": 15,
+        "revision": rejected_import["revision"]})["rows"]
+    assert not denied_rows
+    allowed_import_on_invalid_focus = import_closed_assertions(
+        assertion_export.replace('"closed-good"', '"closed-legacy"').replace(
+            '"closed-approved-edge"', '"closed-invalid-focus-edge"'),
+        "closed-import-allowed-on-invalid-focus", allowed_import["revision"], 409)
+    assert allowed_import_on_invalid_focus["outcome"] == "rejected: ontology graph constraint"
+    invalid_focus_edges = request({"op": "ontologyAssertions", **scope, "predicate": "has-approved-supplier",
+        "entity": "closed-legacy", "direction": "outgoing", "at": 15,
+        "revision": allowed_import_on_invalid_focus["revision"]})["rows"]
+    assert not invalid_focus_edges, invalid_focus_edges
+    baseline = allowed_import["revision"]
+
+    def report(at, revision=baseline):
+        return request({"op": "ontologyValidateSnapshot", **scope, "at": at,
+                       "revision": revision, "facts": "asserted"})
+
+    assert report(15, rejected_import["revision"])["results"] == report(15, allowed_import["revision"])["results"]
+    assert report(15, allowed_import_on_invalid_focus["revision"])["results"] == report(15, baseline)["results"]
+    assert report(9)["conforms"] is True
+    during = report(15)
+    assert during["conforms"] is False and len(during["results"]) == 1
+    issue, = during["results"]
+    assert issue["component"] == SH + "ClosedConstraintComponent"
+    assert issue["focus"] == "closed-legacy" and issue["property"] == "private-note"
+    assert issue["value"] == "legacy"
+    assert report(20)["conforms"] is True
+
+    parent_only_edge = write("ontologyGraphWrite", tenant="A", catalog=catalog, version="v1",
+        schemaRevision=schema_revision, dataRevision=baseline, **{"from": 20}, to=25,
+        source="urn:closed:parent-only",
+        edits=[["connect", "has-private-supplier", "closed-parent-only-edge", "closed-parent-only", "closed-supplier"]])
+    assert parent_only_edge["revision"] > baseline and report(22, parent_only_edge["revision"])["conforms"] is True
+
+    private_edge = write("ontologyAssert", **scope, predicate="has-private-supplier", subject="closed-legacy",
+                         assertion="closed-private-edge", object="closed-supplier", source="urn:closed:legacy",
+                         **{"from": 12, "to": 16})["revision"]
+    edge_report = report(15, private_edge)
+    assert len(edge_report["results"]) == 2
+    assert any(issue["property"] == "has-private-supplier" and issue["value"] == "closed-supplier"
+               for issue in edge_report["results"])
+    assert report(17, private_edge)["results"][0]["property"] == "private-note"
+
+    rejected = write("ontologyGraphWrite", 409, tenant="A", catalog=catalog, version="v1",
+        schemaRevision=schema_revision, dataRevision=parent_only_edge["revision"], **{"from": 10}, source="urn:closed:test",
+        to=20, edits=[["correct", "order", "closed-legacy", {"approved-note": "would partially update"}]])
+    assert rejected["outcome"] == "rejected: ontology graph constraint"
+    owner_rejected = write("ontologyGraphWrite", 409, tenant="A", catalog=catalog, version="v1",
+        schemaRevision=schema_revision, dataRevision=baseline, **{"from": 10}, to=20, source="urn:closed:owner-edit",
+        edits=[["correct", "parent-order", "closed-good", {parent_private_field: "must roll back"}]])
+    assert owner_rejected["outcome"] == "rejected: ontology graph constraint"
+    owner_unchanged = request({"op": "query", "at": 15, "revision": owner_rejected["revision"],
+        "plan": {"op": "scan", "table": parent_table, "key": "closed-good"}})["rows"]
+    assert parent_private_field not in owner_unchanged[0]["values"]
+    unchanged = request({"op": "query", "at": 15, "revision": rejected["revision"],
+                         "plan": {"op": "scan", "table": order_table, "key": "closed-legacy"}})["rows"]
+    assert unchanged[0]["values"][allowed_field] == "ok"
+    parent_unchanged = request({"op": "query", "at": 15, "revision": rejected["revision"],
+                                "plan": {"op": "scan", "table": parent_table, "key": "closed-legacy"}})["rows"]
+    assert parent_unchanged[0]["values"][parent_private_field] == "legacy"
+    edge_rejected = write("ontologyGraphWrite", 409, tenant="A", catalog=catalog, version="v1",
+        schemaRevision=schema_revision, dataRevision=private_edge, **{"from": 20}, to=25,
+        source="urn:closed:test-edge", edits=[["connect", "has-private-supplier", "closed-private-graph-edge",
+                                                "closed-good", "closed-supplier"]])
+    assert edge_rejected["outcome"] == "rejected: ontology graph constraint"
+    assert report(22, edge_rejected["revision"])["conforms"] is True
+    accepted = write("ontologyGraphWrite", tenant="A", catalog=catalog, version="v1",
+        schemaRevision=schema_revision, dataRevision=private_edge, **{"from": 20}, to=25,
+        source="urn:closed:test", edits=[["correct", "order", "closed-good", {"approved-note": "updated"}]])
+    assert accepted["revision"] > private_edge
+    assert report(20, accepted["revision"])["conforms"] is True
+
+    mixed_revision = write("ontologyGraphWrite", tenant="A", catalog=catalog, version="v1",
+        schemaRevision=schema_revision, dataRevision=accepted["revision"], **{"from": 30}, to=40,
+        source="urn:closed:multiple-inheritance",
+        edits=[["create", "mixed-order", "closed-mi", {}],
+               ["create", "independent-owner", "closed-mi", {}]])["revision"]
+    owner_class = classes["independent-owner"]
+    owner_table = owner_class["relation"]
+    owner_field = next(prop["field"] for prop in owner_class["properties"] if prop["id"] == "independent-note")
+    mixed_rejected = write("ontologyGraphWrite", 409, tenant="A", catalog=catalog, version="v1",
+        schemaRevision=schema_revision, dataRevision=mixed_revision, **{"from": 32}, to=35,
+        source="urn:closed:multiple-inheritance",
+        edits=[["correct", "independent-owner", "closed-mi", {"independent-note": "omitted by closed target"}]])
+    assert mixed_rejected["outcome"] == "rejected: ontology graph constraint"
+    owner_rows = request({"op": "query", "at": 33, "revision": mixed_rejected["revision"],
+                          "plan": {"op": "scan", "table": owner_table, "key": "closed-mi"}})["rows"]
+    assert owner_rows and owner_field not in owner_rows[0]["values"]
+
+    mixed_seed = write("secWrite", changes=[{"op": "set", "table": owner_table, "key": "closed-mi",
+        "from": 30, "to": 40, "value": {"tenant": "A", owner_field: "legacy"}}])
+    mixed_snapshot = report(33, mixed_seed["revision"])
+    assert any(issue["focus"] == "closed-mi" and issue["property"] == "independent-note" and
+               issue["value"] == "legacy" for issue in mixed_snapshot["results"]), mixed_snapshot
+
+    print("PASS: bounded SHACL sh:closed targetClass profile rejects undeclared adopted properties, "
+          "reports pinned half-open snapshots, rolls back staged writes, and preserves RDF round trips")
+
+
