@@ -933,12 +933,13 @@ test('enforce event gateway roles through gateway-only chains and exchange with 
   for (const kind of ['choreographyTask', 'eventBasedGateway', 'exclusiveGateway',
     'choreographyTask', 'choreographyTask', 'choreographyTask']) await addElement(page, kind);
 
-  const setTask = async (id, top, bottom, names = {}) => {
+  const setTask = async (id, top, bottom, names = {}, initiating) => {
     await page.locator(`[data-bpmn-id="${id}"] .shape`).click();
     await page.locator('[name="choreography-top"]').selectOption(top);
     await page.locator('[name="choreography-bottom"]').selectOption(bottom);
     if (names.top) await page.locator('[name="choreography-top-name"]').fill(names.top);
     if (names.bottom) await page.locator('[name="choreography-bottom-name"]').fill(names.bottom);
+    if (initiating) await page.locator('[name="choreography-initiator"]').selectOption(initiating);
     await page.getByRole('button', { name: 'Apply changes' }).click();
   };
   await setTask('choreographyTask_2', '@new', '@new', { top: 'Seller', bottom: 'Buyer' });
@@ -955,6 +956,26 @@ test('enforce event gateway roles through gateway-only chains and exchange with 
   const auditor = await participant('Auditor');
   await setTask('choreographyTask_4', seller.id, '@new', { bottom: 'Inspector' });
   const inspector = await participant('Inspector');
+  await setTask('choreographyTask_3', inspector.id, buyer.id, {}, 'top');
+  await setTask('choreographyTask_4', seller.id, buyer.id, {}, 'top');
+
+  await addElement(page, 'expandedSubChoreography');
+  const sub = page.locator('[data-bpmn-id="subChoreography_1"]');
+  await sub.locator('.shape').click();
+  await page.getByRole('button', { name: 'Add participant band' }).click();
+  const members = page.locator('#subchoreography-members .choreography-member');
+  await members.nth(0).locator('select').selectOption(seller.id);
+  await members.nth(1).locator('select').selectOption(inspector.id);
+  await members.nth(2).locator('select').selectOption(buyer.id);
+  await members.nth(0).locator('input[type="radio"]').check();
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await addElement(page, 'choreographyTask', 'subChoreography_1');
+  const inner = page.locator('[data-bpmn-id="choreographyTask_5"]');
+  await inner.locator('.shape').click();
+  await page.locator('[name="choreography-top"]').selectOption(seller.id);
+  await page.locator('[name="choreography-bottom"]').selectOption(buyer.id);
+  await page.locator('[name="choreography-initiator"]').selectOption('top');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
 
   await page.getByText('Connect elements', { exact: true }).click();
   await connect(page, 'sequenceFlow', 'choreographyTask_1', 'eventBasedGateway_1');
@@ -962,6 +983,7 @@ test('enforce event gateway roles through gateway-only chains and exchange with 
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'exclusiveGateway_1');
   await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'choreographyTask_3');
   await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'choreographyTask_4');
+  await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'subChoreography_1');
 
   const validXml = await download(page);
   const { rootElement: valid, warnings: validWarnings } = await moddle.fromXML(validXml);
@@ -975,9 +997,24 @@ test('enforce event gateway roles through gateway-only chains and exchange with 
   assert.ok(flows.some(([source, target]) => source === 'exclusiveGateway_1' && target === 'choreographyTask_3'));
   assert.equal(task.initiatingParticipantRef.id, seller.id);
   assert.deepEqual(task.participantRef.map(node => node.id), [seller.id, buyer.id]);
-  assert.equal(nested.initiatingParticipantRef.id, seller.id);
+  assert.equal(nested.initiatingParticipantRef.id, inspector.id);
+  const nestedSub = choreography.flowElements.find(node => node.id === 'subChoreography_1');
+  const firstSubTask = nestedSub.flowElements.find(node => node.$type === 'bpmn:ChoreographyTask');
+  assert.equal(firstSubTask.messageFlowRef[0].sourceRef.id, seller.id);
+  assert.equal(firstSubTask.messageFlowRef[0].targetRef.id, buyer.id);
 
-  await setTask('choreographyTask_3', auditor.id, inspector.id);
+  await setTask('choreographyTask_3', '@new', '@new', { top: 'Proposed sender', bottom: 'Proposed receiver' }, 'top');
+  await page.getByRole('status').filter({
+    hasText: 'must share a sender or a receiver'
+  }).waitFor();
+  const afterNewParticipants = await moddle.fromXML(await download(page));
+  assert.deepEqual(afterNewParticipants.warnings, []);
+  const unchangedAfterNew = afterNewParticipants.rootElement.rootElements.find(node => node.$type === 'bpmn:Choreography')
+    .flowElements.find(node => node.id === 'choreographyTask_3');
+  assert.equal(unchangedAfterNew.initiatingParticipantRef.id, inspector.id);
+  assert.deepEqual(unchangedAfterNew.participantRef.map(node => node.id), [inspector.id, buyer.id]);
+
+  await setTask('choreographyTask_3', auditor.id, inspector.id, {}, 'top');
   await page.getByRole('status').filter({
     hasText: 'must share a sender or a receiver'
   }).waitFor();
@@ -985,8 +1022,8 @@ test('enforce event gateway roles through gateway-only chains and exchange with 
   assert.deepEqual(afterRejectedEdit.warnings, []);
   const unchanged = afterRejectedEdit.rootElement.rootElements.find(node => node.$type === 'bpmn:Choreography')
     .flowElements.find(node => node.id === 'choreographyTask_3');
-  assert.equal(unchanged.initiatingParticipantRef.id, seller.id);
-  assert.deepEqual(unchanged.participantRef.map(node => node.id), [seller.id, auditor.id]);
+  assert.equal(unchanged.initiatingParticipantRef.id, inspector.id);
+  assert.deepEqual(unchanged.participantRef.map(node => node.id), [inspector.id, buyer.id]);
 
   const independent = await page.context().newPage();
   await independent.goto(`${origin}/independent-choreography`);
@@ -1332,6 +1369,11 @@ test('attach choreography boundary events to the activity frame or a receiving b
 });
 
 test('create reusable choreography tasks and exchange linked calls with chor-js', async t => {
+  assert.ok(definition.sequenceFlows.some(flow => flow.sourceRef.id === 'eventBasedGateway_1' &&
+    flow.targetRef.id === 'callChoreography_1'));
+  const exchangeTask = definition.flowElements.find(node => node.id === 'choreographyTask_1');
+  assert.equal(exchangeTask.messageFlowRef[0].sourceRef.id, auditor.id);
+  assert.equal(exchangeTask.messageFlowRef[0].targetRef.id, 'participant_2');
   const page = await openEditor(t);
   await page.locator('#new-type').selectOption('choreography');
   await page.getByRole('button', { name: 'Create BPMN' }).click();
@@ -1351,6 +1393,23 @@ test('create reusable choreography tasks and exchange linked calls with chor-js'
   await page.getByRole('button', { name: 'Add element', exact: true }).click();
   await page.locator('[data-bpmn-id="callChoreography_2"] .shape').click();
   assert.ok(await page.getByLabel('Choreography definition').locator('option', { hasText: 'Request inspection' }).count());
+  await addElement(page, 'choreographyTask');
+  const task = page.locator('[data-bpmn-id="choreographyTask_1"]');
+  await task.locator('.shape').click();
+  await page.locator('[name="choreography-top"]').selectOption('@new');
+  await page.locator('[name="choreography-top-name"]').fill('Auditor');
+  await page.locator('[name="choreography-bottom"]').selectOption('participant_2');
+  await page.locator('[name="choreography-initiator"]').selectOption('top');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  const { BpmnModdle: VerifyModdle } = await import('bpmn-moddle');
+  const verifyModdle = new VerifyModdle();
+  const { rootElement: beforeGateway } = await verifyModdle.fromXML(await download(page));
+  const rootChoreography = beforeGateway.rootElements.find(node => node.$type === 'bpmn:Choreography');
+  const auditor = rootChoreography.participants.find(node => node.name === 'Auditor');
+  await addElement(page, 'eventBasedGateway');
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'callChoreography_1');
+  await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'choreographyTask_1');
   const exported = await download(page);
   assert.match(exported, /<bpmn:globalChoreographyTask[^>]*name="Request inspection"/);
   assert.match(exported, /<bpmn:innerParticipantRef>participant_3<\/bpmn:innerParticipantRef>/);
