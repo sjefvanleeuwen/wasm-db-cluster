@@ -1788,6 +1788,36 @@ void error_end(const std::filesystem::path& fixture) {
  rejects([&] { Program::compile(payload,"error-payload-unsupported"); });
 }
 
+
+void error_boundary(const std::filesystem::path& fixture) {
+ const auto program=Program::load(fixture,"v1");
+ Execution instance(program);
+ const auto started=instance.start({},1000);
+ const auto risky=pending(started,"risky");
+ const auto boundary=pending(started,"recoverOrder");
+ check(started.status==Status::waiting && boundary.attached_to==risky.scope &&
+       boundary.trigger=="OrderRejected",
+       "nested subprocess and its interrupting matching Error Boundary are checkpointed together");
+ auto resumed=Execution::restore(program,instance.checkpoint());
+ const auto caught=resumed.complete(risky.activation,{},1100);
+ const auto handler=pending(caught,"handler");
+ check(caught.status==Status::waiting && caught.error_code.empty() &&
+       caught.scopes.size()==1 && caught.work.size()==1 && handler.element=="handler" &&
+       event(caught,"activity.throw","reject") && event(caught,"process.error","OrderRejected") &&
+       event(caught,"activity.catch","recoverOrder") && event(caught,"activity.discard","reviewSub") &&
+       !event(caught,"flow.take","reviewAccepted"),
+       "matching Error Boundary catches a nested Error End, cancels its owner and routes to its handler");
+ const auto completed=Execution::restore(program,resumed.checkpoint()).complete(handler.activation,{},1200);
+ check(completed.status==Status::completed && completed.work.empty() && completed.scopes.empty() &&
+       completed.error_code.empty() && event(completed,"activity.end","handler") &&
+       event(completed,"flow.take","recoveryDone"),
+       "recovered Error Boundary path completes normally after checkpoint restore");
+ auto non_interrupting=program.source();
+ replace_fixture_text(non_interrupting,
+  "<bpmn:boundaryEvent id=\"recoverOrder\" attachedToRef=\"reviewSub\">",
+  "<bpmn:boundaryEvent id=\"recoverOrder\" attachedToRef=\"reviewSub\" cancelActivity=\"false\">");
+ rejects([&] { Program::compile(non_interrupting,"noninterrupting-error-boundary"); });
+}
 void terminate_subprocess(const std::filesystem::path& fixture) {
  const auto program = Program::load(fixture,"v1");
  Execution instance(program);
@@ -1888,6 +1918,7 @@ int main(int argc, char** argv) {
   typed_scalar_data(fixtures/"typed-scalar-data.bpmn");
   terminate_process(fixtures/"terminate-process.bpmn");
   error_end(fixtures/"error-end-root.bpmn");
+  error_boundary(fixtures/"error-boundary-subprocess.bpmn");
   terminate_subprocess(fixtures/"terminate-subprocess.bpmn");
   choreography_reply_retry(fixtures/"choreography-reply-retry.bpmn");
  } catch (const std::exception& failure) {
