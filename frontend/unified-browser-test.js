@@ -1923,7 +1923,7 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     'browser-closed-import-allowed',closedAllowedEdge.revision);
    if(closedAllowedImport.outcome!=='applied')
     throw Error('Chromium closed-profile trusted import rejected an adopted relationship: '+JSON.stringify(closedAllowedImport));
-   const closedDeniedDocument=closedAssertionExport.replace('"closed-approved-edge"','"closed-private-edge-import')
+   const closedDeniedDocument=closedAssertionExport.replace('"closed-approved-edge"','"closed-private-edge-import"')
     .split('"closed-approved-link"').join('"closed-private-link"');
    const closedDeniedImport=importClosedAssertions(closedDeniedDocument,
     'browser-closed-import-denied',closedAllowedImport.revision,409);
