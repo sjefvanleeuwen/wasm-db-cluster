@@ -265,8 +265,7 @@ static int execute(Host& host){
     if(subject&&(!shape.contains("targetNode")||edge_subject==focus_node))
      native_ontology_graph_write::check_shape(host,draft,shape,classes,types,range,
       edge_subject,slice.from,slice.to,work);
-    if(object&&(!subject||edge_object!=edge_subject)&&
-       (!shape.contains("targetNode")||edge_object==focus_node))
+    if(!shape.contains("targetNode")&&object&&(!subject||edge_object!=edge_subject))
      native_ontology_graph_write::check_shape(host,draft,shape,classes,types,range,
       edge_object,slice.from,slice.to,work);
    }
