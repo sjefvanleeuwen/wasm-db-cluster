@@ -3400,7 +3400,8 @@ def verify_closed_shapes(request, write, draft, publish):
         "revision": rejected_import["revision"]})["rows"]
     assert not denied_rows
     allowed_import_on_invalid_focus = import_closed_assertions(
-        assertion_export.replace('"closed-good"', '"closed-legacy"'),
+        assertion_export.replace('"closed-good"', '"closed-legacy"').replace(
+            '"closed-approved-edge"', '"closed-invalid-focus-edge"'),
         "closed-import-allowed-on-invalid-focus", allowed_import["revision"], 409)
     assert allowed_import_on_invalid_focus["outcome"] == "rejected: ontology graph constraint"
     baseline = allowed_import["revision"]
