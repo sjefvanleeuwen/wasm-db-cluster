@@ -117,6 +117,15 @@ PATTERN_SETUP_FILES = PATTERN_FEATURE_FILES | {
     ".github/workflows/workflow-engine.yml",
     ".github/workflows/wasi.yml",
 }
+RULE_VERSION = "ontology-rule-version"
+RULE_VERSION_FILES = {"ontology_reasoning_tests.py", "ROADMAP.md"}
+RULE_VERSION_SETUP = RULE_VERSION_FILES | {
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    ".github/workflows/core.yml",
+    ".github/workflows/pages.yml",
+    ".github/workflows/wasi.yml",
+}
 
 
 def route(paths: list[str], event: str) -> str:
@@ -134,6 +143,8 @@ def route(paths: list[str], event: str) -> str:
         return XONE
     if normalized == PATTERN_SETUP_FILES:
         return PATTERN
+    if normalized == RULE_VERSION_SETUP:
+        return RULE_VERSION
     if normalized == XONE_SETUP_FILES:
         return XONE
     if normalized == WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE:
@@ -181,6 +192,11 @@ def self_test() -> None:
         (sorted(pattern_bundle - {"ontology_interchange_tests.py"}), "pull_request", FULL),
         (sorted(pattern_bundle | {"unknown-pattern-file"}), "pull_request", FULL),
         (sorted(pattern_bundle) + ["ontology_interchange_tests.py"], "pull_request", FULL),
+        (sorted(RULE_VERSION_SETUP), "pull_request", RULE_VERSION),
+        (sorted(RULE_VERSION_SETUP), "push", FULL),
+        (sorted(RULE_VERSION_SETUP - {"ontology_reasoning_tests.py"}), "pull_request", FULL),
+        (sorted(RULE_VERSION_SETUP | {"unknown-rule-file"}), "pull_request", FULL),
+        (sorted(RULE_VERSION_SETUP) + ["ROADMAP.md"], "pull_request", FULL),
         (sorted(ACTION_ACCEPTANCE_FILES), "pull_request", ACTION_ACCEPTANCE),
         (sorted(ACTION_ACCEPTANCE_FILES), "push", FULL),
         (sorted(ACTION_ACCEPTANCE_FILES), "workflow_run", FULL),
