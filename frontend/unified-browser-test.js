@@ -673,7 +673,27 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    if(targetNodeRollback.outcome!=='rejected: ontology graph constraint'||
       !targetNodeReport(targetNodeRollback.revision,13).conforms)
     throw Error('Chromium targetNode atomic write rollback failed');
-   console.log('PASS: Chromium bounded SHACL targetNode exact focus, unsupported forms, RDF round trip, object-target distinction, snapshots and atomic writes');
+   const targetAssertionExport=client(c,{op:'ontologyAssertions',...targetNodeScope,predicate:'target-node-approval',
+    entity:targetNodeKey,direction:'outgoing',at:15,revision:targetApproval.revision,from:10,to:20,
+    format:'nquads-v1'}).document;
+   const assertedTargetTerm='<urn:raftdb:vocab:asserted> "true"^^<'+xs+'boolean>';
+   if(!targetAssertionExport.includes(assertedTargetTerm))
+    throw Error('Chromium targetNode assertion export did not include its asserted slice');
+   const targetRetraction=targetAssertionExport.replace(assertedTargetTerm,
+    '<urn:raftdb:vocab:asserted> "false"^^<'+xs+'boolean>');
+   const targetImportBytes=new TextEncoder().encode(targetRetraction);
+   const targetImportDraft={tenant:'A',draft:'target-node-retraction-import'};
+   write('ontologyAssertionImportDraft',{...targetNodeScope,...targetImportDraft,format:'nquads-v1',
+    base:targetApproval.revision,parts:Math.ceil(targetImportBytes.length/96)});
+   for(let index=0;index*96<targetImportBytes.length;index++){
+    const hex=Array.from(targetImportBytes.slice(index*96,(index+1)*96),b=>b.toString(16).padStart(2,'0')).join('');
+    write('ontologyAssertionImportPart',{...targetImportDraft,index,hex});
+   }
+   const rejectedTargetImport=write('ontologyAssertionImportApply',targetImportDraft,409);
+   if(rejectedTargetImport.outcome!=='rejected: ontology graph constraint'||
+      !targetNodeReport(rejectedTargetImport.revision,13).conforms)
+    throw Error('Chromium targetNode trusted assertion-import rollback failed');
+   console.log('PASS: Chromium bounded SHACL targetNode exact focus, unsupported forms, RDF round trip, object-target distinction, snapshots and atomic write/import enforcement');
    const decimalDatatypeStatement='_:has-value-score <'+sh+'datatype> <'+xs+'decimal> '+hasValueShapes+' .';
    const mismatchedDatatypeRdf=hasValueRdf.replace(decimalDatatypeStatement,
     '_:has-value-score <'+sh+'datatype> <'+xs+'integer> '+hasValueShapes+' .');
