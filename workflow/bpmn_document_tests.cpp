@@ -335,6 +335,7 @@ int main(int argc,char** argv) {
   const std::string inclusive_gateway_file="choreography-inclusive-gateways.bpmn";
   auto inclusive_gateway=BpmnBundle::read(choreography_path.parent_path()/inclusive_gateway_file,"choreography-inclusive-gateways");
   const auto inclusive_model=inclusive_gateway.inspect();
+  for (const auto& issue:inclusive_model.diagnostics) std::cerr << "Inclusive diagnostic " << issue.code << " " << issue.element.id << ": " << issue.reason << "\\n";
   check(inclusive_model.diagnostics.empty() &&
         resolves(inclusive_model,inclusive_gateway_file,"Choose","default",inclusive_gateway_file,"Standard"),
         "An inclusive split and merge should accept a common initiator with conditional and default flows");
