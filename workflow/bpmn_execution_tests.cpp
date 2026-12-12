@@ -109,7 +109,12 @@ void compensation_lifo(const std::filesystem::path& fixture) {
  format2["format"]=2;
  const auto decoded_format2=checkpoint_json::decode(format2);
  check(decoded_format2.format==2 && Execution::restore(program,decoded_format2).snapshot().work[0].element=="book",
-       "format-2 checkpoint compensation fields remain readable after adding format 3");
+       "format-2 checkpoint compensation fields remain readable after adding format 4");
+ auto format3=checkpoint_json::encode(execution.checkpoint());
+ format3["format"]=3;
+ const auto decoded_format3=checkpoint_json::decode(format3);
+ check(decoded_format3.format==3 && Execution::restore(program,decoded_format3).snapshot().work[0].element=="book",
+       "format-3 checkpoints preserve their historical serialized layout");
  step=execution.complete(step.work[0].activation);
  check(step.work.size()==1 && step.work[0].element=="ship",
        "first completed activity is retained while process continues");
@@ -152,7 +157,7 @@ void compensation_lifo(const std::filesystem::path& fixture) {
  legacy.erase("completedActivities"); legacy.erase("compensationRuns");
  legacy.erase("compensationWork"); legacy.erase("nextCompletionOrder");
  auto migrated=checkpoint_json::decode(legacy);
- check(migrated.format==1 && checkpoint_json::decode(checkpoint_json::encode(migrated)).format==3,
+ check(migrated.format==1 && checkpoint_json::decode(checkpoint_json::encode(migrated)).format==4,
        "legacy format-1 checkpoints round-trip through the current encoding");
 
  for (const bool timer_first : {false,true}) {
@@ -1668,6 +1673,50 @@ void terminate_process(const std::filesystem::path& fixture) {
        "root termination leaves other instances of the same model active");
 }
 
+void error_end(const std::filesystem::path& fixture) {
+ const auto program = Program::load(fixture,"v1");
+ Execution instance(program);
+ const Values input{{"reason",std::string("denied")}};
+ const auto started = instance.start(input,100);
+ const auto approve = pending(started,"approve"), observe = pending(started,"observe");
+ check(started.status==Status::waiting && approve.activation!=observe.activation,
+       "root Error End fixture begins with two independently active branches");
+ const auto failed = instance.complete(approve.activation,{},200);
+ check(failed.status==Status::failed && failed.error_code=="OrderRejected" &&
+       failed.tokens.empty() && failed.work.empty() && failed.scopes.empty() && failed.data==input,
+       "unhandled root Error End fails the process, clears active work, and retains root data");
+ check(event(failed,"activity.throw","reject") && event(failed,"process.error","OrderRejected") &&
+       event(failed,"activity.discard","observe") && !event(failed,"flow.take","joined"),
+       "root Error End exposes its error and withdraws active sibling work and the parked join");
+ const auto checkpoint = instance.checkpoint();
+ check(checkpoint.failed && checkpoint.error_code=="OrderRejected",
+       "failed terminal checkpoint stores the error code");
+ const auto encoded = checkpoint_json::encode(checkpoint);
+ check(encoded.at("format")==4 && encoded.at("failed")==true && encoded.at("errorCode")=="OrderRejected",
+       "format-4 adds failed-state fields without changing earlier checkpoint layouts");
+ const auto durable = checkpoint_json::decode(encoded);
+ auto restored = Execution::restore(program,durable);
+ check(restored.snapshot().status==Status::failed &&
+       restored.snapshot().error_code=="OrderRejected",
+       "encoded checkpoint restores failed terminal status and error code");
+ auto wrong = durable;
+ wrong.error_code="OtherError";
+ rejects([&] { Execution::restore(program,wrong); });
+ auto old_format_failure = durable;
+ old_format_failure.format = 3;
+ rejects([&] { Execution::restore(program,old_format_failure); });
+ auto unmarked = durable;
+ unmarked.failed=false;
+ rejects([&] { Execution::restore(program,unmarked); });
+ auto malformed = program.source();
+ replace_fixture_text(malformed,"errorRef=\"OrderError\"","errorRef=\"MissingError\"");
+ rejects([&] { Program::compile(malformed,"missing-error-ref"); });
+ auto payload = program.source();
+ replace_fixture_text(payload,"<errorEventDefinition errorRef=\"OrderError\"/>",
+  "<errorEventDefinition errorRef=\"OrderError\"><dataOutput id=\"payload\"/></errorEventDefinition>");
+ rejects([&] { Program::compile(payload,"error-payload-unsupported"); });
+}
+
 void terminate_subprocess(const std::filesystem::path& fixture) {
  const auto program = Program::load(fixture,"v1");
  Execution instance(program);
@@ -1766,6 +1815,7 @@ int main(int argc, char** argv) {
   scoped_data(fixtures/"subprocess-data.bpmn");
   typed_scalar_data(fixtures/"typed-scalar-data.bpmn");
   terminate_process(fixtures/"terminate-process.bpmn");
+  error_end(fixtures/"error-end-root.bpmn");
   terminate_subprocess(fixtures/"terminate-subprocess.bpmn");
   choreography_reply_retry(fixtures/"choreography-reply-retry.bpmn");
  } catch (const std::exception& failure) {

@@ -94,13 +94,14 @@ inline Json encode(const Checkpoint& saved) {
  }
  for (const auto& [activation,run] : saved.compensation_work)
   compensation_work.push_back({{"activation",activation},{"run",run}});
- Json result = {{"format",3},{"program",saved.program},{"started",saved.started},
+ Json result = {{"format",4},{"program",saved.program},{"started",saved.started},
          {"next",saved.next_activation},{"tokens",saved.tokens},{"work",std::move(work)},
          {"data",values(saved.data)},{"resetting",saved.resetting},{"races",std::move(races)},
          {"completedActivities",std::move(completed)},{"compensationRuns",std::move(runs)},
          {"compensationWork",std::move(compensation_work)},{"nextCompletionOrder",saved.next_completion_order}};
  if (!saved.scopes.empty()) result["scopes"] = scopes(saved.scopes);
  if (saved.terminated) result["terminated"] = true;
+ if (saved.failed) { result["failed"] = true; result["errorCode"] = saved.error_code; }
  return result;
 }
 
@@ -126,7 +127,11 @@ inline Checkpoint decode(const Json& json) {
   throw std::invalid_argument("unsupported BPMN checkpoint encoding");
  Checkpoint saved;
  const auto format=unsigned_number(json.at("format"));
- if ((format!=1 && format!=2 && format!=3) || json.size() != (format==1 ? 9u : 13u)+json.contains("scopes")+json.contains("terminated"))
+ const bool has_failure = json.contains("failed") || json.contains("errorCode");
+ if ((format!=1 && format!=2 && format!=3 && format!=4) ||
+     (format<4 && has_failure) || json.contains("failed") != json.contains("errorCode") ||
+     json.size() != (format==1 ? 9u : 13u)+json.contains("scopes")+json.contains("terminated")+
+                    (has_failure ? 2u : 0u))
   throw std::invalid_argument("unsupported BPMN checkpoint encoding");
  saved.format=static_cast<std::uint32_t>(format);
  saved.program = json.at("program").get<std::string>();
@@ -134,6 +139,13 @@ inline Checkpoint decode(const Json& json) {
  if (json.contains("terminated")) {
   if (json.at("terminated") != true) throw std::invalid_argument("invalid BPMN termination state");
   saved.terminated = true;
+ }
+ if (json.contains("failed")) {
+  if (json.at("failed") != true || !json.at("errorCode").is_string() ||
+      json.at("errorCode").get<std::string>().empty() || json.at("errorCode").get<std::string>().size() > 128)
+   throw std::invalid_argument("invalid BPMN failure state");
+  saved.failed = true;
+  saved.error_code = json.at("errorCode").get<std::string>();
  }
  saved.next_activation = unsigned_number(json.at("next"));
  const auto& work = json.at("work");
@@ -235,6 +247,7 @@ inline const char* status_name(Status status) {
  case Status::blocked: return "blocked";
  case Status::completed: return "completed";
  case Status::terminated: return "terminated";
+ case Status::failed: return "failed";
  }
  throw std::logic_error("unrecognized BPMN execution state");
 }

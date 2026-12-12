@@ -81,7 +81,9 @@ void resetting(const std::map<std::string,std::vector<std::string>>& marking) {
 
 void print(const Execution& engine, const ExecutionStep& step) {
  std::cout << "{\"process\":" << json(engine.process()) << ",\"version\":" << json(engine.version())
-           << ",\"state\":" << json(status_name(step.status)) << ",\"data\":";
+           << ",\"state\":" << json(status_name(step.status));
+ if (!step.error_code.empty()) std::cout << ",\"errorCode\":" << json(step.error_code);
+ std::cout << ",\"data\":";
  values(step.data);
  std::cout << ",\"tokens\":";
  tokens(step.tokens);
