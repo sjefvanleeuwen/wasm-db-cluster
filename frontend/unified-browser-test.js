@@ -670,8 +670,7 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
       !targetNodeReport(targetNodeRollback.revision,13).conforms)
     throw Error('Chromium targetNode atomic write rollback failed');
    const targetAssertionExport=client(c,{op:'ontologyAssertions',...targetNodeScope,predicate:'target-node-approval',
-    entity:targetNodeKey,direction:'outgoing',at:15,revision:targetApproval.revision,from:10,to:20,
-    format:'nquads-v1'}).document;
+    entity:targetNodeKey,direction:'outgoing',at:15,revision:targetApproval.revision,format:'nquads-v1'}).document;
    const assertedTargetTerm='<urn:raftdb:vocab:asserted> "true"^^<'+xs+'boolean>';
    if(!targetAssertionExport.includes(assertedTargetTerm))
     throw Error('Chromium targetNode assertion export did not include its asserted slice');
@@ -687,7 +686,7 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    }
    const rejectedTargetImport=write('ontologyAssertionImportApply',targetImportDraft,409);
    if(rejectedTargetImport.outcome!=='rejected: ontology graph constraint'||
-      !targetNodeReport(rejectedTargetImport.revision,13).conforms)
+      !targetNodeReport(rejectedTargetImport.revision,15).conforms)
     throw Error('Chromium targetNode trusted assertion-import rollback failed');
    const targetIncoming=write('ontologyGraphWrite',{...targetNodeGraph,dataRevision:targetApproval.revision,
     from:25,to:30,edits:[['connect','target-node-approval','target-node-incoming','ordinary-order',targetNodeKey]]});
@@ -695,8 +694,7 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    if(incomingState.conforms||incomingState.checked!==1||incomingState.results[0].focus!==targetNodeKey)
     throw Error('Chromium incoming edge must not change targetNode focus validation');
    const incomingTargetExport=client(c,{op:'ontologyAssertions',...targetNodeScope,predicate:'target-node-approval',
-    entity:'ordinary-order',direction:'outgoing',at:26,revision:targetIncoming.revision,from:25,to:30,
-    format:'nquads-v1'}).document;
+    entity:'ordinary-order',direction:'outgoing',at:26,revision:targetIncoming.revision,format:'nquads-v1'}).document;
    const incomingTargetBytes=new TextEncoder().encode(incomingTargetExport);
    const targetIncomingDraft={tenant:'A',draft:'target-node-import-incoming'};
    write('ontologyAssertionImportDraft',{...targetNodeScope,...targetIncomingDraft,format:'nquads-v1',
