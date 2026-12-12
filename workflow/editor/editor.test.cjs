@@ -612,9 +612,9 @@ test('edit externally referenced multiple choreography start definitions', async
       return { serialized };
     } finally { viewer.destroy(); }
   }, await download(page));
-  const { rootElement: independent, warnings: independentWarnings } = await moddle.fromXML(checked.serialized);
+  const { rootElement: independentRoundTrip, warnings: independentWarnings } = await moddle.fromXML(checked.serialized);
   assert.deepEqual(independentWarnings, []);
-  const independentStart = independent.rootElements.find(node => node.$type === 'bpmn:Choreography')
+  const independentStart = independentRoundTrip.rootElements.find(node => node.$type === 'bpmn:Choreography')
     .flowElements.find(node => node.id === 'startEvent_1');
   assert.deepEqual(independentStart.eventDefinitionRef.map(node => node.id),
     ['QuoteReadyDefinition', 'ContractReadyDefinition', 'OrderReadyDefinition']);
@@ -681,9 +681,9 @@ test('edit externally referenced multiple timer choreography start definitions',
       return { serialized };
     } finally { viewer.destroy(); }
   }, await download(page));
-  const { rootElement: independent, warnings: independentWarnings } = await moddle.fromXML(checked.serialized);
+  const { rootElement: independentRoundTrip, warnings: independentWarnings } = await moddle.fromXML(checked.serialized);
   assert.deepEqual(independentWarnings, []);
-  const independentStart = independent.rootElements.find(node => node.$type === 'bpmn:Choreography')
+  const independentStart = independentRoundTrip.rootElements.find(node => node.$type === 'bpmn:Choreography')
     .flowElements.find(node => node.id === 'startEvent_1');
   assert.deepEqual(independentStart.eventDefinitionRef.map(node => node.id), ['DurationDefinition', 'AbsoluteDateDefinition']);
   await page.locator('#open-file').setInputFiles({
