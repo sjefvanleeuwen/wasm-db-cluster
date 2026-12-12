@@ -131,7 +131,7 @@ OR_ACCEPTANCE_FILES = {
     ".github/scripts/ontology_ci_paths.py",
     ".github/scripts/workflow_engine_ci_paths.py",
 }
-TARGET_NODE_FILES = {
+TARGET_NODE_BASE_FILES = {
     "ONTOLOGY-CATALOG.md",
     "ROADMAP.md",
     "frontend/unified-browser-test.js",
@@ -143,6 +143,7 @@ TARGET_NODE_FILES = {
     ".github/scripts/ontology_ci_paths.py",
     ".github/scripts/workflow_engine_ci_paths.py",
 }
+TARGET_NODE_FILES = TARGET_NODE_BASE_FILES | {"native-ontology-assertions.h"}
 AND_FEATURE_FILES = XONE_FEATURE_FILES
 AND_SETUP_FILES = AND_FEATURE_FILES | {
     ".github/scripts/ontology_ci_paths.py",
@@ -217,7 +218,7 @@ def route(paths: list[str], event: str) -> str:
         return ACTION_ACCEPTANCE
     if normalized == OR_ACCEPTANCE_FILES:
         return XONE
-    if normalized == TARGET_NODE_FILES:
+    if normalized in {TARGET_NODE_BASE_FILES, TARGET_NODE_FILES}:
         return XONE
     if normalized == NOT_SETUP_FILES:
         return XONE
@@ -319,6 +320,7 @@ def self_test() -> None:
         (sorted(ACTION_ACCEPTANCE_FILES | {"ROADMAP.md"}), "pull_request", FULL),
         (sorted(or_bundle), "pull_request", XONE),
         (sorted(target_node_bundle), "pull_request", XONE),
+        (sorted(TARGET_NODE_BASE_FILES), "pull_request", XONE),
         (sorted(target_node_bundle), "push", FULL),
         (sorted(target_node_bundle), "workflow_run", FULL),
         (sorted(target_node_bundle), "workflow_dispatch", FULL),
