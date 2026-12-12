@@ -107,6 +107,11 @@ EXTERNAL_CHECKPOINT_ACCEPTANCE = {
     "workflow/native_impact.inc",
     "workflow/secured_tests.py",
 }
+EXTERNAL_CHECKPOINT_TEST_SETUP = {
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    "workflow/secured_tests.py",
+}
 TOKEN_PROGRAM_MIGRATION_FILES = {
     "workflow/native_secured.inc",
     "workflow/migration-preview/acceptance.py",
@@ -427,6 +432,10 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
         return {"native": True, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": False, "workflow_impact": True}
 
+    if event == "pull_request" and normalized == EXTERNAL_CHECKPOINT_TEST_SETUP:
+        return {"native": True, "browser": False, "wasi": False, "ode": False,
+                "migration_preview": False, "workflow_impact": True}
+
     if event == "pull_request" and normalized == EXTERNAL_CHECKPOINT_ACCEPTANCE:
         return {"native": True, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": False, "workflow_impact": True}
@@ -667,6 +676,17 @@ def self_test() -> None:
         (sorted(and_bundle - {"native-ontology-interchange.h"}), "pull_request", ALL),
         (sorted(and_bundle | {"unknown-and-file"}), "pull_request", ALL),
         (sorted(and_bundle) + ["native-ontology-interchange.h"], "pull_request", ALL),
+        (
+            sorted(EXTERNAL_CHECKPOINT_TEST_SETUP),
+            "pull_request",
+            {"native": True, "browser": False, "wasi": False, "ode": False,
+             "migration_preview": False, "workflow_impact": True},
+        ),
+        (sorted(EXTERNAL_CHECKPOINT_TEST_SETUP), "push", ALL),
+        (sorted(EXTERNAL_CHECKPOINT_TEST_SETUP - {"workflow/secured_tests.py"}),
+         "pull_request", ALL),
+        (sorted(EXTERNAL_CHECKPOINT_TEST_SETUP | {"workflow/native_impact.inc"}),
+         "pull_request", ALL),
         (
             sorted(impact_bundle),
             "pull_request",

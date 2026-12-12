@@ -166,6 +166,11 @@ WORKFLOW_EXTERNAL_CHECKPOINT_FEATURE = {
     "interfaces/mcp/workflow-state-raft-test.mjs",
     "native-client-tests.py",
 }
+WORKFLOW_EXTERNAL_CHECKPOINT_TEST_SETUP = {
+    "workflow/secured_tests.py",
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+}
 ALLOWED = {
     "ONTOLOGY-CATALOG.md",
     "ontology_interchange_tests.py",
@@ -314,6 +319,8 @@ def route(paths: list[str], event: str) -> str:
         return SYNTRIQ_PUBLISH_BRIDGE
     if normalized == XONE_SETUP_FILES:
         return XONE
+    if normalized == WORKFLOW_EXTERNAL_CHECKPOINT_TEST_SETUP:
+        return WORKFLOW_EXTERNAL_CHECKPOINT_ACCEPTANCE
     if normalized == WORKFLOW_EXTERNAL_CHECKPOINT_SETUP | WORKFLOW_EXTERNAL_CHECKPOINT_FEATURE:
         return WORKFLOW_EXTERNAL_CHECKPOINT_ACCEPTANCE
     if normalized == WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE:
@@ -468,6 +475,10 @@ def self_test() -> None:
         (sorted(and_bundle - {"native-ontology-interchange.h"}), "pull_request", FULL),
         (sorted(and_bundle | {"unknown-and-file"}), "pull_request", FULL),
         (sorted(and_bundle) + ["native-ontology-interchange.h"], "pull_request", FULL),
+        (sorted(WORKFLOW_EXTERNAL_CHECKPOINT_TEST_SETUP), "pull_request", WORKFLOW_EXTERNAL_CHECKPOINT_ACCEPTANCE),
+        (sorted(WORKFLOW_EXTERNAL_CHECKPOINT_TEST_SETUP), "push", FULL),
+        (sorted(WORKFLOW_EXTERNAL_CHECKPOINT_TEST_SETUP - {"workflow/secured_tests.py"}), "pull_request", FULL),
+        (sorted(WORKFLOW_EXTERNAL_CHECKPOINT_TEST_SETUP | {"workflow/native_impact.inc"}), "pull_request", FULL),
         (sorted(external_checkpoint_bundle), "pull_request", WORKFLOW_EXTERNAL_CHECKPOINT_ACCEPTANCE),
         (sorted(external_checkpoint_bundle), "push", FULL),
         (sorted(external_checkpoint_bundle - {"workflow/secured_tests.py"}), "pull_request", FULL),
