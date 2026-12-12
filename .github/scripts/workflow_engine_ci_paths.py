@@ -111,6 +111,7 @@ EXTERNAL_CHECKPOINT_TEST_SETUP = {
     ".github/scripts/ontology_ci_paths.py",
     ".github/scripts/workflow_engine_ci_paths.py",
     "workflow/secured_tests.py",
+    "workflow/IMPACT.md",
 }
 TOKEN_PROGRAM_MIGRATION_FILES = {
     "workflow/native_secured.inc",
