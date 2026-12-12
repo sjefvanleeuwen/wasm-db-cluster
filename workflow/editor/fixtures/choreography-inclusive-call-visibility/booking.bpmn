@@ -48,10 +48,13 @@
         <bpmn:outerParticipantRef>Broker</bpmn:outerParticipantRef>
       </bpmn:participantAssociation>
     </bpmn:callChoreography>
-    <bpmn:choreographyTask id="VisibilityRelay" initiatingParticipantRef="Sender">
-      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef>
-      <bpmn:messageFlowRef>PlanMessage</bpmn:messageFlowRef>
-    </bpmn:choreographyTask>
+    <bpmn:subChoreography id="VisibilityRelay" initiatingParticipantRef="Sender">
+      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef>
+      <bpmn:choreographyTask id="VisibilityRelayExchange" initiatingParticipantRef="Sender">
+        <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef>
+        <bpmn:messageFlowRef>PlanMessage</bpmn:messageFlowRef>
+      </bpmn:choreographyTask>
+    </bpmn:subChoreography>
     <bpmn:choreographyTask id="Reserve" initiatingParticipantRef="Broker">
       <bpmn:participantRef>Broker</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef>
       <bpmn:messageFlowRef>ReserveMessage</bpmn:messageFlowRef><bpmn:messageFlowRef>ReserveReply</bpmn:messageFlowRef>
