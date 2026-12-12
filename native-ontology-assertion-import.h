@@ -277,7 +277,7 @@ static int execute(Host& host){
      if(slice.edge.at("op")=="ontologyAssert"){
       std::set<std::string> allowed;
       for(const auto& property:shape.at("closedProperties"))allowed.insert(property.get<std::string>());
-      native_ontology_graph_write::check_closed_subject(host,publication,classes,
+      native_ontology_graph_write::check_closed_subject(host,draft,publication,classes,
        shape.at("class").get<std::string>(),allowed,slice.edge.at("subject").get<std::string>(),
        slice.from,slice.to,work);
      }
