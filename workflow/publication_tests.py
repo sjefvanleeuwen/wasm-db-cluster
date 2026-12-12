@@ -506,7 +506,7 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         'result': 'decisionResult', 'inputTypes': {'amount': 'decimal', 'guard': 'decimal'},
         'rules': [
             {'when': {'amount': '< 100.00', 'guard': '-'}, 'result': 'manual'},
-            {'when': {'amount': '[100.00..250.00]', 'guard': '-'}, 'result': 'approve'},
+            {'when': {'amount': '[100.00..250.00]', 'guard': 'not(> 1)'}, 'result': 'approve'},
             {'when': {'amount': '> 250.00', 'guard': '-'}, 'result': 'review-again'},
         ],
     }
@@ -518,7 +518,7 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         'amount': 'decimal', 'guard': 'decimal'}
     invalid_feel = json.loads(json.dumps(feel_package))
     invalid_feel['graph']['version'] = 'v2'
-    invalid_feel['bindings']['tasks'][0]['operation']['rules'][0]['when']['amount'] = 'not(> 1)'
+    invalid_feel['bindings']['tasks'][0]['operation']['rules'][0]['when']['amount'] = 'not(not(> 1))'
     invalid_feel_deploy = candidate(invalid_feel, 'risk-review-feel-invalid-v2')
     assert invalid_feel_deploy.get('outcome') == 'workflow-invalid', invalid_feel_deploy
 
@@ -541,6 +541,12 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     too_many_alternatives = candidate(feel_profile_with_rule('v4', ','.join(['0'] * 17)),
                                       'risk-review-feel-too-many-alternatives-v4')
     assert too_many_alternatives.get('outcome') == 'workflow-invalid', too_many_alternatives
+    sixteen_negated_alternatives = candidate(feel_profile_with_rule('v6', 'not(' + ','.join(['0'] * 16) + ')'),
+                                              'risk-review-feel-negated-alternatives-v6', deploy_status=200)
+    assert sixteen_negated_alternatives['outcome'] == 'applied', sixteen_negated_alternatives
+    too_many_negated_alternatives = candidate(feel_profile_with_rule('v7', 'not(' + ','.join(['0'] * 17) + ')'),
+                                                'risk-review-feel-too-many-negated-alternatives-v7')
+    assert too_many_negated_alternatives.get('outcome') == 'workflow-invalid', too_many_negated_alternatives
     too_long_unary = candidate(feel_profile_with_rule('v5', max_length_unary + ' '),
                                'risk-review-feel-too-long-v5')
     assert too_long_unary.get('outcome') == 'workflow-invalid', too_long_unary
@@ -554,6 +560,10 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
         'op': 'set', 'table': order_binding['relation'], 'key': 'order-feel-guard', 'from': 0,
         'value': {'tenant': 'A', amount_field: {'$raftdb.scalar/v1': {'type': 'decimal', 'value': '0'}}},
     }]})
+    request({'op': 'secWrite', 'ik': 'feel-decimal-guard-two-source-write', 'changes': [{
+        'op': 'set', 'table': order_binding['relation'], 'key': 'order-feel-guard-two', 'from': 0,
+        'value': {'tenant': 'A', amount_field: {'$raftdb.scalar/v1': {'type': 'decimal', 'value': '2'}}},
+    }]})
     request({'op': 'secWrite', 'ik': 'feel-decimal-nonrepresentable-write', 'changes': [{
         'op': 'set', 'table': order_binding['relation'], 'key': 'order-feel-nonrepresentable', 'from': 0,
         'value': {'tenant': 'A', amount_field: {'$raftdb.scalar/v1': {
@@ -562,6 +572,11 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     request({'op': 'workflowStart', **feel_scope, 'at': 210, 'ik': 'feel-decimal-start'})
     request({'op': 'workflowSignal', **feel_scope, 'at': 211, 'event': 'enter',
              'expected': 1, 'ik': 'feel-decimal-enter'})
+    negated_nonmatch = request({'op': 'workflowDecision', **feel_scope, 'at': 212, 'expected': 2,
+                                'values': {'amount': {'entity': 'order-feel-1'},
+                                           'guard': {'entity': 'order-feel-guard-two'}},
+                                'ik': 'feel-decimal-negated-nonmatch'}, status=409)
+    assert negated_nonmatch['outcome'] == 'workflow-invalid', negated_nonmatch
     invalid_number = request({'op': 'workflowDecision', **feel_scope, 'at': 212, 'expected': 2,
                               'values': {'amount': {'entity': 'order-feel-1'}, 'guard': {'entity': 'order-feel-nonrepresentable'}},
                               'ik': 'feel-decimal-rounding'}, status=409)
@@ -593,7 +608,7 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
     assert feel_preview['preview']['event'] == 'approve'
     feel_candidate_rules = [
         {'when': {'amount': '< 100.00', 'guard': '-'}, 'result': 'manual'},
-        {'when': {'amount': '>= 100.00', 'guard': '-'}, 'result': 'approve'},
+        {'when': {'amount': '>= 100.00', 'guard': 'not(> 1)'}, 'result': 'approve'},
     ]
     feel_candidate = request({**feel_preview_args, 'op': 'workflowDecisionCandidatePreview',
                               'candidateRules': feel_candidate_rules})

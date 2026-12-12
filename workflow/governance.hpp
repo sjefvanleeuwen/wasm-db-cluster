@@ -22,17 +22,19 @@ inline std::optional<std::string> decide(const std::vector<Rule>& rules,
 
 // Bounded FEEL unary tests for decimal-only decision inputs. This deliberately
 // implements only numeric literals, comparisons and closed/open intervals from
-// DMN 1.5 grammar rules 7-12; expressions, names, exponent notation, negation,
-// and arbitrary FEEL evaluation are rejected. Numeric literals that cannot be
+// DMN 1.5 grammar rules 7-12, including `not(...)` over positive tests;
+// expressions, names, exponent notation, and arbitrary FEEL evaluation are
+// rejected. Numeric literals that cannot be
 // represented exactly within FEEL's Decimal128 precision/range are rejected;
 // this profile never silently rounds.
 namespace feel_decimal {
 struct Decimal { bool negative=false; std::string integer="0",fraction; };
 struct Test {
- enum class Kind { any, equal, not_equal, less, less_equal, greater, greater_equal, interval };
+ enum class Kind { any, equal, not_equal, less, less_equal, greater, greater_equal, interval, negated };
  Kind kind=Kind::any;
  Decimal first,second;
  bool include_first=false,include_second=false;
+ std::vector<Test> alternatives;
 };
 
 inline std::string trim(std::string text){
@@ -91,10 +93,19 @@ inline int compare(const Decimal& a,const Decimal& b){
  if(a.negative!=b.negative)return a.negative?-1:1;
  const auto magnitude=compare_abs(a,b);return a.negative?-magnitude:magnitude;
 }
-inline Test parse_one(std::string text){
+inline std::vector<Test> parse_positive_tests(const std::string& text);
+inline Test parse_one(std::string text,bool allow_negation=true){
  text=trim(std::move(text));if(text.empty())throw std::invalid_argument("empty FEEL unary test");
  Test out;
  if(text=="-")return out;
+ if(allow_negation&&text.rfind("not",0)==0){
+  const auto expression=trim(text.substr(3));
+  if(expression.size()<2||expression.front()!='('||expression.back()!=')')
+   throw std::invalid_argument("invalid FEEL unary-test negation");
+  out.kind=Test::Kind::negated;
+  out.alternatives=parse_positive_tests(expression.substr(1,expression.size()-2));
+  return out;
+ }
  auto comparison=[&](const std::string& token,Test::Kind kind){
   if(text.rfind(token,0)!=0)return false;
   const auto endpoint=trim(text.substr(token.size()));
@@ -119,15 +130,41 @@ inline Test parse_one(std::string text){
  }
  out.kind=Test::Kind::equal;out.first=parse(text);return out;
 }
-inline std::vector<Test> parse_tests(const std::string& text){
- if(text.size()>256)throw std::invalid_argument("FEEL unary test too large");
+inline std::vector<Test> parse_positive_tests(const std::string& text){
  std::vector<Test> tests;std::size_t start=0;
  for(std::size_t i=0;i<=text.size();++i){
   if(i==text.size()||text[i]==','){
    if(tests.size()>=16)throw std::invalid_argument("too many FEEL unary-test alternatives");
-   tests.push_back(parse_one(text.substr(start,i-start)));start=i+1;
+   tests.push_back(parse_one(text.substr(start,i-start),false));start=i+1;
   }
  }
+ return tests;
+}
+inline std::vector<Test> parse_tests(const std::string& text){
+ if(text.size()>256)throw std::invalid_argument("FEEL unary test too large");
+ std::vector<Test> tests;std::size_t start=0;
+ while(start<text.size()){
+  auto first=start;while(first<text.size()&&(text[first]==' '||text[first]=='\t'||text[first]=='\r'||text[first]=='\n'))++first;
+  std::size_t end=text.find(',',start);
+  if(text.compare(first,3,"not")==0){
+   auto open=first+3;while(open<text.size()&&(text[open]==' '||text[open]=='\t'||text[open]=='\r'||text[open]=='\n'))++open;
+   if(open<text.size()&&text[open]=='('){
+    std::size_t depth=1,close=open+1;
+    for(;close<text.size()&&depth;++close){if(text[close]=='(')++depth;else if(text[close]==')')--depth;}
+    if(depth)throw std::invalid_argument("unterminated FEEL unary-test negation");
+    end=close;
+    while(end<text.size()&&(text[end]==' '||text[end]=='\t'||text[end]=='\r'||text[end]=='\n'))++end;
+    if(end<text.size()&&text[end]!=',')throw std::invalid_argument("invalid FEEL unary-test negation");
+   }
+  }
+  if(end==std::string::npos)end=text.size();
+  if(tests.size()>=16)throw std::invalid_argument("too many FEEL unary-test alternatives");
+  tests.push_back(parse_one(text.substr(start,end-start)));
+  if(end==text.size())break;
+  start=end+1;
+  if(start==text.size())throw std::invalid_argument("empty FEEL unary test");
+ }
+ if(tests.empty())throw std::invalid_argument("empty FEEL unary test");
  return tests;
 }
 inline bool matches(const Test& test,const Decimal& value){
@@ -142,6 +179,9 @@ inline bool matches(const Test& test,const Decimal& value){
    case Test::Kind::greater_equal:return first>=0;
    case Test::Kind::interval:{const auto second=compare(value,test.second);
     return (test.include_first?first>=0:first>0)&&(test.include_second?second<=0:second<0);}
+   case Test::Kind::negated:
+    return std::none_of(test.alternatives.begin(),test.alternatives.end(),
+                        [&](const Test& alternative){return matches(alternative,value);});
   }
   return false;
 }
