@@ -12,6 +12,8 @@ ALL = {"native": True, "browser": True, "wasi": True, "ode": True,
 WORKFLOW_IMPACT_SETUP = {
     ".github/scripts/workflow_engine_ci_paths.py",
     ".github/workflows/workflow-engine.yml",
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/workflows/core.yml",
 }
 WORKFLOW_IMPACT_FEATURE = {
     "workflow/native_impact.inc",
