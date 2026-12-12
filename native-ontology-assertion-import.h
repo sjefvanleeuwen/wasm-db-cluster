@@ -258,11 +258,17 @@ static int execute(Host& host){
     const auto [subject,object]=native_ontology_graph_write::affected_endpoints(shape,slice.edge.at("predicate"));
     if(!subject&&!object)continue;
     const auto range=relationships.at(shape.at("predicate").get<std::string>()).at("target").get<std::string>();
-    if(subject)native_ontology_graph_write::check_shape(host,draft,shape,classes,types,range,
-      slice.edge.at("subject").get<std::string>(),slice.from,slice.to,work);
-    if(object&&(!subject||slice.edge.at("object")!=slice.edge.at("subject")))
+    const auto& focus_node=shape.contains("targetNode")?
+      shape.at("targetNode").get_ref<const std::string&>():std::string{};
+    const auto& edge_subject=slice.edge.at("subject").get_ref<const std::string&>();
+    const auto& edge_object=slice.edge.at("object").get_ref<const std::string&>();
+    if(subject&&(!shape.contains("targetNode")||edge_subject==focus_node))
      native_ontology_graph_write::check_shape(host,draft,shape,classes,types,range,
-      slice.edge.at("object").get<std::string>(),slice.from,slice.to,work);
+      edge_subject,slice.from,slice.to,work);
+    if(object&&(!subject||edge_object!=edge_subject)&&
+       (!shape.contains("targetNode")||edge_object==focus_node))
+     native_ontology_graph_write::check_shape(host,draft,shape,classes,types,range,
+      edge_object,slice.from,slice.to,work);
    }
   }
   native_ontology_reasoning::refresh(host,draft,changed);
