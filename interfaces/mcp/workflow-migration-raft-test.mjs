@@ -106,10 +106,14 @@ try {
     tenant: 'A', migrationId, decision: 'approve', ik: 'mcp-token-migration-review',
   });
   assert.equal(review.outcome, 'applied', JSON.stringify(review));
-  const applied = await call(reviewer, 'apply_workflow_migration', {
+  const applyArgs = {
     tenant: 'A', migrationId, ik: 'mcp-token-migration-apply',
-  });
+  };
+  const applied = await call(reviewer, 'apply_workflow_migration', applyArgs);
   assert.equal(applied.outcome, 'applied', JSON.stringify(applied));
+  const appliedRetry = await call(reviewer, 'apply_workflow_migration', applyArgs);
+  assert.deepEqual(appliedRetry, applied,
+    'same-key MCP apply retry returns the original migration receipt');
   assert.equal(applied.migration.tokenProgramMapping, 'identical-source-v1');
   assert.equal(applied.migration.sourceProgramFingerprint, preview.sourceProgramFingerprint);
   assert.equal(applied.migration.targetProgramFingerprint, preview.targetProgramFingerprint);

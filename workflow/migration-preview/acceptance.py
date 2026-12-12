@@ -1018,6 +1018,7 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
         print("PASS: identical-source token checkpoint migration survives review/apply and resumes on the target version")
 
         mcp_instance = "mcp-token-program-migration"
+        mcp_migration_id = "mcp-token-program-migration"
         write("workflowTokenStart", tenant="A", definition="parallel", version="v1",
               instance=mcp_instance, at=300,
               values={"reference": "mcp-order-9", "orderTotal": 125.5})
@@ -1042,6 +1043,47 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
         })
         subprocess.run(["node", "interfaces/mcp/workflow-migration-raft-test.mjs"],
                        check=True, env=mcp_environment)
+        mcp_after = request({"op": "workflowState", "tenant": "A",
+                             "instance": mcp_instance})["state"]
+        assert mcp_after["version"] == "v2" and mcp_after["state"] == mcp_before["state"], mcp_after
+        assert mcp_after["instanceRevision"] == mcp_before["instanceRevision"] + 1, mcp_after
+        assert mcp_after["programFingerprint"] == token_v2["program"]["fingerprint"], mcp_after
+        assert mcp_after["work"] == mcp_before["work"] and mcp_after["data"] == mcp_before["data"], mcp_after
+
+        mcp_leader = until(leader)
+        mcp_database = root / f"node{mcp_leader}.sqlite"
+        with sqlite3.connect(f"file:{mcp_database}?mode=ro", uri=True) as connection:
+            mcp_event_rows = connection.execute(
+                "SELECT entity_key,value_json FROM temporal_versions "
+                "WHERE relation=? AND entity_key>=? AND entity_key<?",
+                ("@workflow/events", f"A/{mcp_instance}:", f"A/{mcp_instance};"),
+            ).fetchall()
+            mcp_audit_rows = connection.execute(
+                "SELECT value_json FROM temporal_versions WHERE relation=? AND entity_key=?",
+                ("@workflow/migration-audit", f"A/{mcp_migration_id}"),
+            ).fetchall()
+        mcp_events = [json.loads(encoded) for _, encoded in mcp_event_rows]
+        mcp_migration_events = [event for event in mcp_events
+                                if event.get("event") == "migration"]
+        assert len(mcp_events) == 2, mcp_events
+        assert len(mcp_migration_events) == 1, mcp_migration_events
+        mcp_migration_event = mcp_migration_events[0]
+        assert mcp_migration_event["version"] == "v2", mcp_migration_event
+        assert mcp_migration_event["revision"] == mcp_after["instanceRevision"], mcp_migration_event
+        assert mcp_migration_event["checkpoint"]["program"] == token_v2["program"]["fingerprint"], mcp_migration_event
+        mcp_source_events = [event for event in mcp_events if event.get("event") != "migration"]
+        assert len(mcp_source_events) == 1, mcp_source_events
+        assert mcp_source_events[0]["version"] == "v1", mcp_source_events
+        assert mcp_source_events[0]["projection"] == mcp_migration_event["projection"], mcp_events
+        assert len(mcp_audit_rows) == 1, mcp_audit_rows
+        mcp_audit = json.loads(mcp_audit_rows[0][0])
+        assert mcp_audit["migrationId"] == mcp_migration_id, mcp_audit
+        assert mcp_audit["instance"] == mcp_instance, mcp_audit
+        assert mcp_audit["caseRevision"] == mcp_after["instanceRevision"], mcp_audit
+        assert mcp_audit["author"] == "alice", mcp_audit
+        assert mcp_audit["applyActor"] == "bob" and mcp_audit["reviewer"] == "bob", mcp_audit
+        assert mcp_audit["sourceProgramFingerprint"] == token_v1["program"]["fingerprint"], mcp_audit
+        assert mcp_audit["targetProgramFingerprint"] == token_v2["program"]["fingerprint"], mcp_audit
     finally:
         for index in list(nodes):
             stop(index)
