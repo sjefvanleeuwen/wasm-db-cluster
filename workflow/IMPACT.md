@@ -1,6 +1,6 @@
 # Workflow impact reports
 
-`workflowImpact` traces a changed ontology property or rule through the published, version-pinned task bindings to live workflow cases. Its root can be a changed property, rule, or class. It is a read-only query.
+`workflowImpact` traces a changed ontology property, rule, class, or registered API operation through published, version-pinned task bindings to live workflow cases. Its root can be a changed property, rule, or class in the ontology dependency graph, or one exact version of a registered `WorkflowOperation`. It is a read-only query.
 
 ```json
 {
@@ -11,7 +11,20 @@
 }
 ```
 
-The engine scans committed workflow definitions for the selected tenant and catalog. It considers the immutable ontology pin and task bindings recorded at deployment. A task matches when it binds the selected property as an input or output, or binds the selected rule. The ontology dependency graph is also followed in reverse, so a bound rule or property reached through a registered dependency can be reported.
+For a versioned API operation used to source an input, identify the exact registry version:
+
+```json
+{
+  "op": "workflowImpact",
+  "tenant": "A",
+  "catalog": "procurement",
+  "node": ["operation", "v1", "risk-source"]
+}
+```
+
+The operation root resolves through the caller-authorized `WorkflowOperation` registry at the selected data revision. RaftDB then finds immutable task input bindings whose `sourceOperation` pins that exact operation and version, and reports their deployed definition and affected running cases at the same Raft checkpoint. Operation-root reports cover local registered workflow bindings; external engine checkpoints currently publish ontology dependency nodes, so they are not projected as operation-root dependencies.
+
+The engine scans committed workflow definitions for the selected tenant and catalog. It considers the immutable ontology pin and task bindings recorded at deployment. A task matches when it binds the selected property as an input or output, binds the selected rule, or pins the selected registered operation as an input `sourceOperation`. The ontology dependency graph is also followed in reverse, so a bound rule or property reached through a registered dependency can be reported. An unresolved, stale, malformed, or caller-masked registered operation reference makes operation-root coverage incomplete or unavailable; a traversal or result limit is surfaced in `coverage.issues`.
 
 Each definition path names the affected task step and definition revision. The report then reads active, nonterminal cases for those definitions at the same committed Raft fence. It returns each authorized case's version pin, current step, event revision, and whether it is at, can reach, or cannot reach an affected step in the pinned workflow graph. This identifies running cases that remain on older ontology versions without changing those versions or the cases.
 

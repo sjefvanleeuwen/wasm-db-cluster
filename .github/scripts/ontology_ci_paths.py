@@ -150,7 +150,18 @@ WORKFLOW_IMPACT_SETUP = {
 }
 WORKFLOW_IMPACT_FEATURE = {
     "workflow/native_impact.inc",
+    "workflow/native_secured.inc",
     "workflow/token_journal_tests.py",
+    "workflow/IMPACT.md",
+}
+WORKFLOW_OPERATION_IMPACT_ACCEPTANCE = {
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    "ROADMAP.md",
+    "workflow/native_impact.inc",
+    "workflow/native_secured.inc",
+    "workflow/token_journal_tests.py",
+    "workflow/fixtures/execution/impact-parallel.bpmn",
     "workflow/IMPACT.md",
 }
 WORKFLOW_EXTERNAL_CHECKPOINT_ACCEPTANCE = "workflow-external-checkpoint-acceptance"
@@ -338,6 +349,8 @@ def route(paths: list[str], event: str) -> str:
         return WORKFLOW_EXTERNAL_CHECKPOINT_ACCEPTANCE
     if normalized == WORKFLOW_EXTERNAL_CHECKPOINT_SETUP | WORKFLOW_EXTERNAL_CHECKPOINT_FEATURE:
         return WORKFLOW_EXTERNAL_CHECKPOINT_ACCEPTANCE
+    if normalized == WORKFLOW_OPERATION_IMPACT_ACCEPTANCE:
+        return "workflow-impact"
     if normalized == WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE:
         return "workflow-impact"
     if (normalized == WORKFLOW_MIGRATION_ACCEPTANCE_ONLY_FILES or
@@ -510,6 +523,9 @@ def self_test() -> None:
         (sorted(external_checkpoint_bundle - {"workflow/secured_tests.py"}), "pull_request", FULL),
         (sorted(external_checkpoint_bundle | {"workflow/unrelated.cpp"}), "pull_request", FULL),
         (sorted(impact_bundle), "pull_request", "workflow-impact"),
+        (sorted(WORKFLOW_OPERATION_IMPACT_ACCEPTANCE), "pull_request", "workflow-impact"),
+        (sorted(WORKFLOW_OPERATION_IMPACT_ACCEPTANCE | {"workflow/unrelated.cpp"}), "pull_request", FULL),
+        (sorted(WORKFLOW_OPERATION_IMPACT_ACCEPTANCE - {"workflow/native_impact.inc"}), "pull_request", FULL),
         (sorted(impact_bundle), "push", FULL),
         (sorted(impact_bundle - {"workflow/native_impact.inc"}), "pull_request", FULL),
         (sorted(impact_bundle | {"workflow/unrelated.cpp"}), "pull_request", FULL),
