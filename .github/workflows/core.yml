@@ -307,7 +307,7 @@ jobs:
 
   core:
     needs: scope
-    if: needs.scope.outputs.scope != 'ontology-fixture' && needs.scope.outputs.scope != 'ontology-ci-setup' && needs.scope.outputs.scope != 'workflow-migration' && needs.scope.outputs.scope != 'workflow-impact' && needs.scope.outputs.scope != 'ontology-xone-runtime' && needs.scope.outputs.scope != 'workflow-action-acceptance' && needs.scope.outputs.scope != 'workflow-feel-decimal-acceptance' && needs.scope.outputs.scope != 'ontology-pattern-runtime' && needs.scope.outputs.scope != 'ontology-rule-version' && needs.scope.outputs.scope != 'workflow-draft-validation'
+    if: needs.scope.outputs.scope != 'ontology-fixture' && needs.scope.outputs.scope != 'ontology-ci-setup' && needs.scope.outputs.scope != 'workflow-migration' && needs.scope.outputs.scope != 'workflow-impact' && needs.scope.outputs.scope != 'ontology-xone-runtime' && needs.scope.outputs.scope != 'workflow-action-acceptance' && needs.scope.outputs.scope != 'workflow-decision-evidence-acceptance' && needs.scope.outputs.scope != 'workflow-feel-decimal-acceptance' && needs.scope.outputs.scope != 'ontology-pattern-runtime' && needs.scope.outputs.scope != 'ontology-rule-version' && needs.scope.outputs.scope != 'workflow-draft-validation'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -407,6 +407,26 @@ jobs:
       - name: Verify governed action freshness, stale rejection and receipt replay
         run: python3 native-client-tests.py core-dist/raftdb-raft-local --workflow-publication --mcp --workflow-action-acceptance
 
+
+
+  workflow-decision-evidence-acceptance:
+    needs: scope
+    if: needs.scope.outputs.scope == 'workflow-decision-evidence-acceptance'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build native RaftDB node for focused decision evidence acceptance
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libsqlite3-dev libssl-dev libcurl4-openssl-dev \
+            libp11-kit-dev nlohmann-json3-dev
+          mkdir -p core-dist
+          clang++ -O2 -std=c++17 native-raft-runtime.cpp raft-node.cpp query-kernel.cpp \
+            -pthread -lsqlite3 -lssl -lcrypto -o core-dist/raftdb-raft-local
+      - name: Check focused acceptance syntax
+        run: python3 -m py_compile native-client-tests.py workflow/publication_tests.py workflow/action_tests.py
+      - name: Verify mixed decision replay, evidence filtering and current-source masking
+        run: python3 native-client-tests.py core-dist/raftdb-raft-local --workflow-decision-evidence-acceptance
 
   workflow-draft-validation:
     needs: scope

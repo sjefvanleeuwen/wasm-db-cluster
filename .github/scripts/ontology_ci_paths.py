@@ -35,6 +35,17 @@ ACTION_RETRY_ACCEPTANCE_FILES = {
     ".github/scripts/workflow_engine_ci_paths.py",
     "workflow/action_tests.py",
 }
+DECISION_EVIDENCE_ACCEPTANCE = "workflow-decision-evidence-acceptance"
+DECISION_EVIDENCE_ACCEPTANCE_FILES = {
+    "workflow/publication_tests.py",
+    "native-client-tests.py",
+    ".github/workflows/core.yml",
+    ".github/workflows/pages.yml",
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    "workflow/action_tests.py",
+    "workflow/native_secured.inc",
+}
 ACTION_ACCEPTANCE = "workflow-action-acceptance"
 ACTION_ACCEPTANCE_FILES = {
     ".github/scripts/ontology_ci_paths.py",
@@ -188,6 +199,8 @@ def route(paths: list[str], event: str) -> str:
         return FEEL_DECIMAL_ACCEPTANCE
     if normalized == ACTION_RETRY_ACCEPTANCE_FILES:
         return ACTION_RETRY_ACCEPTANCE
+    if normalized == DECISION_EVIDENCE_ACCEPTANCE_FILES:
+        return DECISION_EVIDENCE_ACCEPTANCE
     if normalized == ACTION_ACCEPTANCE_FILES:
         return ACTION_ACCEPTANCE
     if normalized == OR_ACCEPTANCE_FILES:
@@ -273,6 +286,14 @@ def self_test() -> None:
         (sorted(ACTION_RETRY_ACCEPTANCE_FILES - {"workflow/action_tests.py"}), "pull_request", FULL),
         (sorted(ACTION_RETRY_ACCEPTANCE_FILES | {"workflow/unrelated.cpp"}), "pull_request", FULL),
         (sorted(ACTION_RETRY_ACCEPTANCE_FILES) + ["workflow/action_tests.py"], "pull_request", FULL),
+        (sorted(DECISION_EVIDENCE_ACCEPTANCE_FILES), "pull_request", DECISION_EVIDENCE_ACCEPTANCE),
+        (sorted(DECISION_EVIDENCE_ACCEPTANCE_FILES), "push", FULL),
+        (sorted(DECISION_EVIDENCE_ACCEPTANCE_FILES), "workflow_run", FULL),
+        (sorted(DECISION_EVIDENCE_ACCEPTANCE_FILES), "workflow_dispatch", FULL),
+        (sorted(DECISION_EVIDENCE_ACCEPTANCE_FILES - {"workflow/action_tests.py"}), "pull_request", FULL),
+        (sorted(DECISION_EVIDENCE_ACCEPTANCE_FILES - {"workflow/native_secured.inc"}), "pull_request", FULL),
+        (sorted(DECISION_EVIDENCE_ACCEPTANCE_FILES | {"workflow/unrelated.cpp"}), "pull_request", FULL),
+        (sorted(DECISION_EVIDENCE_ACCEPTANCE_FILES) + ["workflow/action_tests.py"], "pull_request", FULL),
         (sorted(ACTION_ACCEPTANCE_FILES), "pull_request", ACTION_ACCEPTANCE),
         (sorted(ACTION_ACCEPTANCE_FILES), "push", FULL),
         (sorted(ACTION_ACCEPTANCE_FILES), "workflow_run", FULL),
