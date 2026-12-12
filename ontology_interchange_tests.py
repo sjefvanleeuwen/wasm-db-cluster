@@ -256,6 +256,7 @@ def verify_interchange(api, token, leader, until, call, start, stop):
     verify_in_constraint(request, write, draft, publish)
     verify_logical_or(request, write, draft, publish)
     verify_logical_and(request, write, draft, publish)
+    verify_logical_not(request, write, draft, publish)
 
 
 def qualified_fixture():
@@ -2550,6 +2551,139 @@ def verify_logical_and(request, write, draft, publish):
     print("PASS: bounded SHACL relationship sh:and class conjunctions, subclass closure, zero/two matches, "
           "RDF round trip, snapshots, half-open atomic edge and class edits")
 
+
+
+def logical_not_fixture(include_shapes=True, *, nested=False, datatype=False,
+                         mixed=False, node_shape=False, duplicate=False, missing_class=False):
+    documents = logical_or_fixture(include_shapes, datatype=datatype, include_or=False)
+    if not include_shapes:
+        return documents
+    shapes = documents[1]["@graph"]
+    property_shape = next(node for node in shapes if node.get("@id") == "_:or-customer")
+    property_shape.pop(SH + "xone", None)
+    if node_shape:
+        shapes[0][SH + "not"] = [ref("_:not-excluded")]
+    else:
+        property_shape[SH + "not"] = [ref("_:not-excluded")]
+    if duplicate:
+        property_shape[SH + "not"].append(ref("_:not-extra"))
+    if mixed:
+        property_shape[SH + "or"] = [ref("_:or-list-1")]
+    if not mixed:
+        shapes[:] = [node for node in shapes
+                     if node.get("@id") not in {"_:or-list-1", "_:or-list-2",
+                                                  "_:or-person", "_:or-organization"}]
+    operand = {"@id": "_:not-excluded", "@type": [SH + "NodeShape"]}
+    if not missing_class:
+        operand[SH + "class"] = [ref(BASE + "organization")]
+    if nested:
+        operand[SH + "property"] = [ref("_:not-nested")]
+    shapes.append(operand)
+    if duplicate:
+        shapes.append({"@id": "_:not-extra", "@type": [SH + "NodeShape"],
+                       SH + "class": [ref(BASE + "person")]})
+    if nested:
+        shapes.append({"@id": "_:not-nested", SH + "path": [ref(BASE + "person")]})
+    return documents
+
+
+def verify_logical_not(request, write, draft, publish):
+    catalog = "not-classes"
+    scope = {"tenant": "A", "catalog": catalog, "version": "v1"}
+    for name, document, diagnostic in [
+        ("not-nested", logical_not_fixture(nested=True), "only one named sh:class"),
+        ("not-datatype", logical_not_fixture(datatype=True), "relationship PropertyShape"),
+        ("not-mixed", logical_not_fixture(mixed=True), "cannot be combined"),
+        ("not-node-shape", logical_not_fixture(node_shape=True), "only on a relationship PropertyShape"),
+        ("not-duplicate", logical_not_fixture(duplicate=True), "parameter must occur once"),
+        ("not-missing-class", logical_not_fixture(missing_class=True), "exactly one named catalog class"),
+    ]:
+        preview = draft(name, "unused", document, catalog=catalog)
+        assert not preview["supported"] and diagnostic in preview["diagnostic"], (name, preview)
+        rejected = write("ontologyValidate", 409, tenant="A", draft=name)
+        assert rejected["outcome"] == "rejected: invalid ontology definition"
+
+    profile = logical_not_fixture()
+    preview = draft("not-profile", "v1", profile, catalog=catalog)
+    assert preview["supported"], preview
+    shape, = preview["shapes"]
+    assert shape["predicate"] == "customer" and shape["notClass"] == "organization"
+    publish("not-profile")
+    exported = request({"op": "ontologyExport", **scope, "format": "nquads-v1"})["document"]
+    roundtrip = draft("not-roundtrip", "v2", exported, "nquads-v1", catalog=catalog)
+    assert roundtrip["shapes"] == preview["shapes"] and roundtrip["definition"] == preview["definition"]
+
+    schema = {"tenant": "A", "draft": "not-schema-v1"}
+    write("ontologySchemaDraft", **{**scope, **schema}, parts=0)
+    plan = request({"op": "ontologySchemaPreview", **schema})
+    schema_revision = write("ontologySchemaApply", **schema, base=plan["base"])["schemaRevision"]
+    graph = {"tenant": "A", "catalog": catalog, "version": "v1", "schemaRevision": schema_revision,
+             "from": 0, "to": 30, "source": "urn:not:test"}
+    revision = schema_revision
+    for class_id, key in [
+        ("order", "not-order"), ("order", "not-write-order"),
+        ("order", "not-org-order"), ("order", "not-hybrid-order"),
+        ("order", "not-empty-order"), ("party", "not-person"),
+        ("party", "not-org"), ("party", "not-hybrid"), ("party", "not-plain"),
+    ]:
+        receipt = write("ontologyGraphWrite", **{**graph, "dataRevision": revision},
+                        edits=[["create", class_id, key, {}]])
+        revision = receipt["revision"]
+    for class_id, key in [("person", "not-person"), ("organization", "not-org"),
+                          ("hybrid", "not-hybrid")]:
+        receipt = write("ontologyGraphWrite", **{**graph, "dataRevision": revision},
+                        edits=[["create", class_id, key, {}]])
+        revision = receipt["revision"]
+    graph["dataRevision"] = revision
+
+    for assertion, subject, object, start, end in [
+        ("not-person-legacy", "not-order", "not-person", 0, 30),
+        ("not-org-legacy", "not-org-order", "not-org", 0, 30),
+        ("not-hybrid-legacy", "not-hybrid-order", "not-hybrid", 0, 30),
+        ("not-temporal-legacy", "not-write-order", "not-org", 10, 20),
+    ]:
+        receipt = write("ontologyAssert", **{**scope, "assertion": assertion,
+            "predicate": "customer", "subject": subject, "object": object,
+            "source": "urn:not:test", "from": start, "to": end})
+        revision = receipt["revision"]
+
+    def report(at, rev=revision):
+        return request({"op": "ontologyValidateSnapshot", **scope, "revision": rev,
+                        "at": at, "facts": "asserted"})
+
+    initial = report(5)
+    issues = [result for result in initial["results"]
+              if result["component"] == SH + "NotConstraintComponent"]
+    assert {issue["focus"] for issue in issues} == {"not-org-order", "not-hybrid-order"}, issues
+    assert {issue["value"] for issue in issues} == {"not-org", "not-hybrid"}, issues
+    assert not [result for result in initial["results"] if result["focus"] == "not-empty-order"]
+
+    temporal = report(15)
+    temporal_issue, = [result for result in temporal["results"]
+                       if result["focus"] == "not-write-order" and
+                       result["component"] == SH + "NotConstraintComponent"]
+    assert temporal_issue["value"] == "not-org" and not temporal["conforms"]
+    assert not [result for result in report(20)["results"]
+                if result["focus"] == "not-write-order" and
+                result["component"] == SH + "NotConstraintComponent"]
+
+    rejected_edge = write("ontologyGraphWrite", 409,
+        **{**graph, "dataRevision": revision, "from": 10, "to": 20},
+        edits=[["connect", "customer", "not-bad-edge", "not-write-order", "not-org"]])
+    assert rejected_edge["outcome"] == "rejected: ontology graph constraint"
+    assert not [result for result in report(20, rejected_edge["revision"])["results"]
+                if result["focus"] == "not-write-order" and
+                result["component"] == SH + "NotConstraintComponent"]
+
+    rejected_class = write("ontologyGraphWrite", 409,
+        **{**graph, "dataRevision": revision, "from": 10, "to": 20},
+        edits=[["create", "organization", "not-person", {}]])
+    assert rejected_class["outcome"] == "rejected: ontology graph constraint"
+    assert not [result for result in report(15, rejected_class["revision"])["results"]
+                if result["focus"] == "not-order" and
+                result["component"] == SH + "NotConstraintComponent"]
+    print("PASS: bounded SHACL relationship sh:not class exclusion, subclass closure, RDF round trip, "
+          "pinned snapshots, half-open atomic edge and class edits, and empty relationships")
 
 
 def verify_logical_or(request, write, draft, publish):
