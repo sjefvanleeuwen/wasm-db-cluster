@@ -380,6 +380,16 @@ CALL_ACTIVITY_STANDARD_LOOP_ACCEPTANCE = {
     "native": True, "browser": False, "wasi": False, "ode": False,
     "migration_preview": False, "workflow_execution_focus": True,
 }
+CALL_ACTIVITY_STANDARD_LOOP_REFERENCE_ACCEPTANCE_FILES = {
+    "ROADMAP.md",
+    "workflow/BPMN-CONFORMANCE.md",
+    "workflow/execution-check/call-activity-standard-loop-reference.test.js",
+    "workflow/execution-check/trace.test.js",
+    "workflow/fixtures/execution/call-activity-standard-loop-unrolled.bpmn",
+}
+CALL_ACTIVITY_STANDARD_LOOP_REFERENCE_ACCEPTANCE_SETUP = CALL_ACTIVITY_STANDARD_LOOP_REFERENCE_ACCEPTANCE_FILES | {
+    ".github/scripts/workflow_engine_ci_paths.py",
+}
 CHOREOGRAPHY_EVENT_TARGET_ACCEPTANCE_FILES = {
     "workflow/bpmn_execution_tests.cpp",
     "workflow/editor/MODELING-COVERAGE.md",
@@ -535,6 +545,8 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
         return ERROR_BOUNDARY_ACCEPTANCE.copy()
     if event == "pull_request" and normalized == CALL_ACTIVITY_STANDARD_LOOP_ACCEPTANCE_SETUP:
         return CALL_ACTIVITY_STANDARD_LOOP_ACCEPTANCE.copy()
+    if event == "pull_request" and normalized == CALL_ACTIVITY_STANDARD_LOOP_REFERENCE_ACCEPTANCE_SETUP:
+        return WORKFLOW_EXECUTION_FOCUS_TARGET.copy()
     if event == "pull_request" and normalized == FEEL_DECIMAL_MCP_ACCEPTANCE_FILES:
         return {"native": True, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": False, "workflow_impact": False,
@@ -714,6 +726,7 @@ def self_test() -> None:
     workflow_execution_code_bundle = WORKFLOW_EXECUTION_FOCUS_CODE_SETUP
     error_boundary_bundle = ERROR_BOUNDARY_ACCEPTANCE_SETUP
     call_activity_standard_loop_bundle = CALL_ACTIVITY_STANDARD_LOOP_ACCEPTANCE_SETUP
+    call_activity_standard_loop_reference_bundle = CALL_ACTIVITY_STANDARD_LOOP_REFERENCE_ACCEPTANCE_SETUP
     choreography_event_target_bundle = CHOREOGRAPHY_EVENT_TARGET_ACCEPTANCE_SETUP
     cases = [
         (sorted(EXTERNAL_REACHABILITY_ACCEPTANCE), "pull_request",
@@ -725,6 +738,10 @@ def self_test() -> None:
         (sorted(call_activity_standard_loop_bundle), "pull_request", CALL_ACTIVITY_STANDARD_LOOP_ACCEPTANCE),
         (sorted(call_activity_standard_loop_bundle - {"workflow/bpmn_execution_tests.cpp"}), "pull_request", ALL),
         (sorted(call_activity_standard_loop_bundle | {"workflow/unrelated.cpp"}), "pull_request", ALL),
+        (sorted(call_activity_standard_loop_reference_bundle), "pull_request", WORKFLOW_EXECUTION_FOCUS_TARGET),
+        (sorted(call_activity_standard_loop_reference_bundle), "push", ALL),
+        (sorted(call_activity_standard_loop_reference_bundle - {"workflow/fixtures/execution/call-activity-standard-loop-unrolled.bpmn"}), "pull_request", ALL),
+        (sorted(call_activity_standard_loop_reference_bundle | {"workflow/unrelated.cpp"}), "pull_request", ALL),
         (sorted(choreography_event_target_bundle), "pull_request", CHOREOGRAPHY_EVENT_TARGET_ACCEPTANCE),
         (sorted(choreography_event_target_bundle), "push", ALL),
         (sorted(choreography_event_target_bundle) + ["workflow/editor/choreography.js"], "pull_request", ALL),

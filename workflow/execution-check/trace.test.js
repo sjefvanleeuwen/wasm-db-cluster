@@ -100,6 +100,8 @@ const scenarios = [
     actions: [{ node: 'review' }] },
   { name: 'two distinct local Call Activities run in sequence across checkpoint restore', model: 'call-activity-multiple',
     actions: [{ node: 'review' }, { node: 'archive' }] },
+  { name: 'local Call Activity loop has the same lifecycle as two sequential calls', model: 'call-activity-standard-loop',
+    actions: [{ node: 'review' }, { node: 'review' }] },
   { name: 'terminate process withdraws its embedded race and parked join', model: 'terminate-process',
     actions: [{ node: 'stage' }, { node: 'abort' }] },
   { name: 'terminate embedded review preserves the parent join and observer', model: 'terminate-subprocess',
@@ -194,6 +196,7 @@ async function* native(scenario) {
 
 async function* reference({ model, inputs, actions }, sourceOverride) {
   const referenceModel = model === 'standard-loop' ? 'standard-loop-unrolled'
+    : model === 'call-activity-standard-loop' ? 'call-activity-standard-loop-unrolled'
     : model === 'multi-instance-sequential' ? 'multi-instance-sequential-unrolled'
     : model === 'multi-instance-completion-condition' ? 'multi-instance-completion-condition-unrolled'
     : (model === 'standard-loop-subprocess' || model === 'multi-instance-subprocess') ? 'standard-loop-subprocess-unrolled' : model;
@@ -230,7 +233,9 @@ async function* reference({ model, inputs, actions }, sourceOverride) {
   const events = [];
   const waits = new Set();
   let callerCompleted = false;
-  const callTargets = model === 'call-activity'
+  const callTargets = model === 'call-activity-standard-loop'
+    ? [['Process_Reviewer', 'invokeReviewFirst'], ['Process_Reviewer', 'invokeReviewSecond']]
+    : model === 'call-activity'
     ? [['Process_Reviewer', 'invokeReview']]
     : model === 'call-activity-multiple'
       ? [['Process_Reviewer', 'invokeReview'], ['Process_Archiver', 'invokeArchive']]
@@ -239,13 +244,17 @@ async function* reference({ model, inputs, actions }, sourceOverride) {
   listener.on('activity.timer', ({ id }) => { waits.add(id); });
   const referenceEvents = model.startsWith('escalation-boundary-')
     ? new Set([...monitored,'activity.catch']) : monitored;
+  const isDirectCalledProcess = (parent) => {
+    const processTargets = callTargets.filter(([process]) => process === parent?.id);
+    return processTargets.length > 0 && !processTargets.some(([, activity]) =>
+      parent.executionId.includes(`_${activity}_`));
+  };
   for (const type of referenceEvents) {
     listener.on(type, (api) => {
-      // bpmn-engine starts every executable process directly and also starts the
-      // called process from invokeReview. Compare only the latter execution.
+      // bpmn-engine starts every executable process directly and also starts
+      // called process instances. Compare only the called executions.
       const parent = api.content?.parent;
-      if (callTargets.some(([process, activity]) => parent?.id === process &&
-          !parent.executionId.includes(`_${activity}_`))) return;
+      if (isDirectCalledProcess(parent)) return;
       if (type === 'activity.end' && api.id === 'callerEnd') callerCompleted = true;
       events.push([type, api.id]);
     });
@@ -264,12 +273,12 @@ async function* reference({ model, inputs, actions }, sourceOverride) {
     }
     return walk(execution.getPostponed()).filter((pending) => {
       const parent = pending.content.parent;
-      return !callTargets.some(([process, activity]) => parent?.id === process &&
-        !parent.executionId.includes(`_${activity}_`));
+      return !isDirectCalledProcess(parent);
     });
   }
   const referenceId = (id) => {
     if (model === 'standard-loop' && /^review/.test(id)) return 'review';
+    if (model === 'call-activity-standard-loop' && /^invokeReview(?:First|Second)$/.test(id)) return 'invokeReview';
     if ((model === 'multi-instance-sequential' || model === 'multi-instance-completion-condition') && /^review/.test(id)) return 'review';
     if (model === 'standard-loop-subprocess' || model === 'multi-instance-subprocess') {
       if (/^reviewCycle[123]$/.test(id)) return 'reviewCycle';
@@ -283,6 +292,7 @@ async function* reference({ model, inputs, actions }, sourceOverride) {
   };
   const snapshot = () => ({
     events: events.splice(0).filter(([type, id]) => {
+      if (model === 'call-activity-standard-loop' && type === 'flow.take' && id === 'firstCallToSecond') return false;
       if ((model === 'multi-instance-sequential' || model === 'multi-instance-completion-condition') && type === 'flow.take' && /^betweenInstances/.test(id)) return false;
       if ((model === 'standard-loop-subprocess' || model === 'multi-instance-subprocess') && type === 'flow.take' && /^betweenCycles/.test(id)) return false;
       return true;
@@ -301,6 +311,7 @@ async function* reference({ model, inputs, actions }, sourceOverride) {
     for (const action of actions) {
       const referenceNode = model === 'standard-loop'
         ? (standardLoopIteration++ === 0 ? 'reviewFirst' : 'reviewSecond')
+        : model === 'call-activity-standard-loop' ? 'review'
          : (model === 'multi-instance-sequential' || model === 'multi-instance-completion-condition')
           ? (model === 'multi-instance-completion-condition' ? ['reviewFirst', 'reviewSecond'] : ['reviewFirst', 'reviewSecond', 'reviewThird'])[sequentialMultiInstanceIteration++]
           : (model === 'standard-loop-subprocess' || model === 'multi-instance-subprocess')
