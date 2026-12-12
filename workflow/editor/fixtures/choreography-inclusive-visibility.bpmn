@@ -12,7 +12,8 @@
     <bpmn:messageFlow id="PlanCarrierMessage" sourceRef="Sender" targetRef="Carrier"/>
     <bpmn:messageFlow id="PlanBrokerMessage" sourceRef="Sender" targetRef="Broker"/>
     <bpmn:messageFlow id="ReserveMessage" sourceRef="Sender" targetRef="Carrier"/>
-    <bpmn:messageFlow id="ReviewMessage" sourceRef="Sender" targetRef="Broker"/>
+    <bpmn:messageFlow id="ReviewMessage" sourceRef="Sender" targetRef="Carrier"/>
+    <bpmn:messageFlow id="EscalateMessage" sourceRef="Sender" targetRef="Broker"/>
     <bpmn:messageFlow id="ConfirmMessage" sourceRef="Sender" targetRef="Carrier"/>
     <bpmn:subChoreography id="Plan" name="Share booking facts" initiatingParticipantRef="Sender">
       <bpmn:participantRef>Sender</bpmn:participantRef>
@@ -28,41 +29,54 @@
       </bpmn:choreographyTask>
       <bpmn:sequenceFlow id="ShareCarrierThenBroker" sourceRef="PlanCarrier" targetRef="PlanBroker"/>
     </bpmn:subChoreography>
+    <bpmn:intermediateThrowEvent id="FactsThrow"><bpmn:linkEventDefinition name="BookingFacts"/></bpmn:intermediateThrowEvent>
+    <bpmn:intermediateCatchEvent id="FactsCatch"><bpmn:linkEventDefinition name="BookingFacts"/></bpmn:intermediateCatchEvent>
     <bpmn:inclusiveGateway id="Choose" default="Standard" gatewayDirection="Diverging"/>
     <bpmn:choreographyTask id="Reserve" name="Reserve" initiatingParticipantRef="Sender">
       <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef>
       <bpmn:messageFlowRef>ReserveMessage</bpmn:messageFlowRef>
     </bpmn:choreographyTask>
     <bpmn:choreographyTask id="Review" name="Review" initiatingParticipantRef="Sender">
-      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef>
+      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef>
       <bpmn:messageFlowRef>ReviewMessage</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:choreographyTask id="Escalate" name="Escalate" initiatingParticipantRef="Sender">
+      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef>
+      <bpmn:messageFlowRef>EscalateMessage</bpmn:messageFlowRef>
     </bpmn:choreographyTask>
     <bpmn:inclusiveGateway id="Join" gatewayDirection="Converging"/>
     <bpmn:choreographyTask id="Confirm" name="Confirm" initiatingParticipantRef="Sender">
       <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef>
       <bpmn:messageFlowRef>ConfirmMessage</bpmn:messageFlowRef>
     </bpmn:choreographyTask>
-    <bpmn:sequenceFlow id="PlanToChoose" sourceRef="Plan" targetRef="Choose"/>
+    <bpmn:sequenceFlow id="PlanToThrow" sourceRef="Plan" targetRef="FactsThrow"/>
+    <bpmn:sequenceFlow id="CatchToChoose" sourceRef="FactsCatch" targetRef="Choose"/>
     <bpmn:sequenceFlow id="UseReserved" sourceRef="Choose" targetRef="Reserve">
       <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">$capacity &gt; 0</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="Standard" sourceRef="Choose" targetRef="Review"/>
-    <bpmn:sequenceFlow id="ReserveJoin" sourceRef="Reserve" targetRef="Join"/>
+    <bpmn:sequenceFlow id="ReserveEscalate" sourceRef="Reserve" targetRef="Escalate"/>
+    <bpmn:sequenceFlow id="EscalateJoin" sourceRef="Escalate" targetRef="Join"/>
     <bpmn:sequenceFlow id="ReviewJoin" sourceRef="Review" targetRef="Join"/>
     <bpmn:sequenceFlow id="Finish" sourceRef="Join" targetRef="Confirm"/>
   </bpmn:choreography>
   <bpmndi:BPMNDiagram id="BookingDiagram">
     <bpmndi:BPMNPlane id="BookingPlane" bpmnElement="Booking">
       <bpmndi:BPMNShape id="PlanShape" bpmnElement="Plan"><dc:Bounds x="60" y="120" width="170" height="100"/></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="ChooseShape" bpmnElement="Choose"><dc:Bounds x="280" y="145" width="50" height="50"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="FactsThrowShape" bpmnElement="FactsThrow"><dc:Bounds x="245" y="125" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="FactsCatchShape" bpmnElement="FactsCatch"><dc:Bounds x="245" y="185" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ChooseShape" bpmnElement="Choose"><dc:Bounds x="300" y="145" width="50" height="50"/></bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="ReserveShape" bpmnElement="Reserve"><dc:Bounds x="390" y="70" width="170" height="100"/></bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="ReviewShape" bpmnElement="Review"><dc:Bounds x="390" y="220" width="170" height="100"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="EscalateShape" bpmnElement="Escalate"><dc:Bounds x="600" y="70" width="170" height="100"/></bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="JoinShape" bpmnElement="Join"><dc:Bounds x="620" y="145" width="50" height="50"/></bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="ConfirmShape" bpmnElement="Confirm"><dc:Bounds x="740" y="145" width="170" height="100"/></bpmndi:BPMNShape>
-      <bpmndi:BPMNEdge id="PlanToChooseEdge" bpmnElement="PlanToChoose"><di:waypoint x="230" y="170"/><di:waypoint x="280" y="170"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="PlanToThrowEdge" bpmnElement="PlanToThrow"><di:waypoint x="230" y="170"/><di:waypoint x="263" y="143"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="CatchToChooseEdge" bpmnElement="CatchToChoose"><di:waypoint x="263" y="203"/><di:waypoint x="300" y="170"/></bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="UseReservedEdge" bpmnElement="UseReserved"><di:waypoint x="305" y="145"/><di:waypoint x="390" y="120"/></bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="StandardEdge" bpmnElement="Standard"><di:waypoint x="305" y="195"/><di:waypoint x="390" y="270"/></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="ReserveJoinEdge" bpmnElement="ReserveJoin"><di:waypoint x="560" y="120"/><di:waypoint x="620" y="170"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="ReserveEscalateEdge" bpmnElement="ReserveEscalate"><di:waypoint x="560" y="120"/><di:waypoint x="600" y="120"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="EscalateJoinEdge" bpmnElement="EscalateJoin"><di:waypoint x="770" y="120"/><di:waypoint x="620" y="170"/></bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="ReviewJoinEdge" bpmnElement="ReviewJoin"><di:waypoint x="560" y="270"/><di:waypoint x="620" y="170"/></bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="FinishEdge" bpmnElement="Finish"><di:waypoint x="670" y="170"/><di:waypoint x="740" y="195"/></bpmndi:BPMNEdge>
     </bpmndi:BPMNPlane>
