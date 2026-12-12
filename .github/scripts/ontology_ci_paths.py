@@ -52,6 +52,24 @@ ALLOWED = {
     "ontology_interchange_tests.py",
     "frontend/unified-browser-test.js",
 }
+XONE = "ontology-xone-runtime"
+XONE_FEATURE_FILES = {
+    "ONTOLOGY-CATALOG.md",
+    "ROADMAP.md",
+    "frontend/unified-browser-test.js",
+    "native-ontology-graph-write.h",
+    "native-ontology-interchange.h",
+    "native-ontology-validation.h",
+    "ontology_interchange_tests.py",
+}
+XONE_SETUP_FILES = XONE_FEATURE_FILES | {
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/workflows/core.yml",
+    ".github/workflows/pages.yml",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    ".github/workflows/workflow-engine.yml",
+    ".github/workflows/wasi.yml",
+}
 
 
 def route(paths: list[str], event: str) -> str:
@@ -61,6 +79,8 @@ def route(paths: list[str], event: str) -> str:
     normalized = {path.replace("\\", "/") for path in paths}
     if len(normalized) != len(paths):
         return FULL
+    if normalized == XONE_SETUP_FILES:
+        return XONE
     if normalized == WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE:
         return "workflow-impact"
     if normalized == WORKFLOW_MIGRATION_FEATURE_FILES or normalized == WORKFLOW_MIGRATION_SETUP_FILES:
@@ -86,7 +106,13 @@ def changed_paths(event: str, base: str, head: str) -> list[str]:
 
 def self_test() -> None:
     impact_bundle = WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE
+    xone_bundle = XONE_SETUP_FILES
     cases = [
+        (sorted(xone_bundle), "pull_request", XONE),
+        (sorted(xone_bundle), "push", FULL),
+        (sorted(xone_bundle - {"native-ontology-interchange.h"}), "pull_request", FULL),
+        (sorted(xone_bundle | {"unexpected-change.txt"}), "pull_request", FULL),
+        (sorted(xone_bundle) + ["native-ontology-interchange.h"], "pull_request", FULL),
         (sorted(impact_bundle), "pull_request", "workflow-impact"),
         (sorted(impact_bundle), "push", FULL),
         (sorted(impact_bundle - {"workflow/native_impact.inc"}), "pull_request", FULL),
