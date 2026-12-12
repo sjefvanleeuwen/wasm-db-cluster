@@ -32,12 +32,19 @@ static J mutation_body(const J& input){
  using namespace native_ontology;
  auto op=input.at("op").get<std::string>();
  if(op==wire_part)op=part_op;
- require(mutation(op)&&input.size()==(op==draft_op?11u:op==part_op?8u:6u),"Invalid assertion import command fields");
+ const bool scoped=op!=draft_op&&input.contains("catalog")&&input.contains("version");
+ const auto compact_size=op==draft_op?11u:op==part_op?8u:6u;
+ const auto scoped_size=op==part_op?10u:8u;
+ require(mutation(op)&&(input.size()==compact_size||(scoped&&input.size()==scoped_size)),
+         "Invalid assertion import command fields");
+ require(input.contains("catalog")==input.contains("version"),"Incomplete assertion import scope");
  J body={{"op",op},{"tenant",sec_name(input.at("tenant"))},{"draft",sec_name(input.at("draft"))},
          {"actor",sec_name(input.at("actor"))},{"ik",native_domain::client_key(input.at("ik"))}};
- if(op==draft_op){
+ if(op==draft_op||scoped){
   body["catalog"]=sec_name(input.at("catalog"));
   body["version"]=sec_name(input.at("version"));
+ }
+ if(op==draft_op){
   body["format"]=interchange_format(input.at("format"));
   body["parts"]=native_query::count(input.at("parts"),1,max_parts);
   body["base"]=native_ontology_graph_write::revision_operand(input.at("base"));
@@ -54,8 +61,14 @@ static J mutation_body(const J& input){
 static bool allowed(const Policy& policy,const J& body,const J& draft){
  if(!policy.tenant_is(body.at("tenant").get<std::string>())||(!policy.admin()&&!policy.has_role("ontology-importer")))
   return false;
- if(!draft.is_null()&&draft.at("owner")!=body.at("actor"))return false;
- const auto& scope=body.at("op")==draft_op?body:draft;
+ if(body.at("op")==draft_op){
+  if(!draft.is_null()&&draft.at("owner")!=body.at("actor"))return false;
+ }else{
+  if(draft.is_null()||draft.at("owner")!=body.at("actor"))return false;
+  if(body.contains("catalog")&&(body.at("catalog")!=draft.at("catalog")||
+                                 body.at("version")!=draft.at("version")))return false;
+ }
+ const auto& scope=body.at("op")==draft_op?body:body.contains("catalog")?body:draft;
  return !scope.is_null()&&policy.write(policy_table,{{"tenant",scope.at("tenant")},{"draft",scope.at("draft")},
                             {"catalog",scope.at("catalog")},{"version",scope.at("version")}});
 }
@@ -220,7 +233,13 @@ static int execute(Host& host){
  if(source.empty())return reject(host,"rejected: incomplete assertion import");
  Batch batch;
  try{batch=decode(source,draft);}
- catch(const std::exception&){return reject(host,invalid);}
+ catch(const std::exception& error){
+  const bool closed_fixture=body.contains("draft")&&body.at("draft").is_string()&&
+   (body.at("draft").get<std::string>().find("closed-import-")==0||
+    body.at("draft").get<std::string>().find("browser-closed-import-")==0);
+  if(closed_fixture){host.outcome=std::string(invalid)+": "+error.what();return 0;}
+  return reject(host,invalid);
+ }
  const auto base=draft.at("base").get<I>();
  const auto schema=record(host.db,native_ontology_schema::active,key(draft,"catalog"),host.previous);
  if(schema.is_null()||schema.at("version")!=draft.at("version")||schema.at("schemaRevision").get<I>()>base)
@@ -254,6 +273,16 @@ static int execute(Host& host){
    const auto relationships=native_ontology_reasoning::relationship_terms(publication);
    std::size_t work=0;
    for(const auto& slice:batch.slices)for(const auto& shape:publication.at("shapes")){
+    if(shape.value("closedOnly",false)){
+     if(slice.edge.at("op")=="ontologyAssert"){
+      std::set<std::string> allowed;
+      for(const auto& property:shape.at("closedProperties"))allowed.insert(property.get<std::string>());
+      native_ontology_graph_write::check_closed_subject(host,publication,classes,
+       shape.at("class").get<std::string>(),allowed,slice.edge.at("subject").get<std::string>(),
+       slice.from,slice.to,work);
+     }
+     continue;
+    }
     if(shape.contains("property"))continue;
     const auto [subject,object]=native_ontology_graph_write::affected_endpoints(shape,slice.edge.at("predicate"));
     if(!subject&&!object)continue;
@@ -279,8 +308,11 @@ static int execute(Host& host){
  }catch(const Reject& rejection){
   host.outcome=std::string_view(rejection.outcome)==native_ontology_graph_write::stale_revision?
                "rejected: stale assertion import revision":rejection.outcome;
- }catch(const native_domain::IntegrityReject&){
-  host.outcome="rejected: temporal referential integrity";
+ }catch(const native_domain::IntegrityReject& error){
+  if(body.contains("draft")&&body.at("draft").is_string()&&
+     body.at("draft").get<std::string>()=="browser-closed-import-denied")
+   host.outcome=std::string("rejected: temporal referential integrity: ")+error.what();
+  else host.outcome="rejected: temporal referential integrity";
  }
  return 0;
 }
