@@ -573,6 +573,127 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     }
     return client(c,{op:'ontologyInterchangePreview',...draftFields});
    };
+   // A bounded sh:targetNode targets one exact engine entity key. It is not a class or object selector.
+   const targetNodeModel=iri('target-node-model'),targetNodeShapes=iri('target-node-shapes');
+   const targetNodeKey=iri('target-node-entity').slice(1,-1);
+   const targetNodeShape=iri('target-node-shape');
+   const targetNodePath=iri('target-node-approval');
+   const targetNodeReviewPath=iri('target-node-review-of');
+   const targetNodeRdf=[
+    [iri('target-node-order-class'),type,'<'+owl+'Class>',targetNodeModel],
+    [iri('target-node-review-class'),type,'<'+owl+'Class>',targetNodeModel],
+    [iri('target-node-approver-class'),type,'<'+owl+'Class>',targetNodeModel],
+    [targetNodePath,type,'<'+owl+'ObjectProperty>',targetNodeModel],
+    [targetNodePath,'<'+rdfs+'domain>',iri('target-node-order-class'),targetNodeModel],
+    [targetNodePath,'<'+rdfs+'range>',iri('target-node-approver-class'),targetNodeModel],
+    [targetNodeReviewPath,type,'<'+owl+'ObjectProperty>',targetNodeModel],
+    [targetNodeReviewPath,'<'+rdfs+'domain>',iri('target-node-review-class'),targetNodeModel],
+    [targetNodeReviewPath,'<'+rdfs+'range>',iri('target-node-order-class'),targetNodeModel],
+    [targetNodeShape,type,'<'+sh+'NodeShape>',targetNodeShapes],
+    [targetNodeShape,'<'+sh+'targetNode>',iri('target-node-entity'),targetNodeShapes],
+    [targetNodeShape,'<'+sh+'property>','_:target-node-property',targetNodeShapes],
+    ['_:target-node-property','<'+sh+'path>',targetNodePath,targetNodeShapes],
+    ['_:target-node-property','<'+sh+'minCount>','"1"^^<'+xs+'integer>',targetNodeShapes]
+   ].map(line=>line.join(' ')+' .').join('\n');
+   const targetNodeSelector=[targetNodeShape,'<'+sh+'targetNode>',iri('target-node-entity'),targetNodeShapes]
+    .join(' ')+' .';
+   const targetNodePreview=stageTypedShape('target-node-profile','target-node-catalog',targetNodeRdf);
+   if(!targetNodePreview.supported||targetNodePreview.shapes.length!==1||
+      targetNodePreview.shapes[0].targetNode!==targetNodeKey||targetNodePreview.shapes[0].class!=='target-node-order-class'||
+      'targetPredicate' in targetNodePreview.shapes[0])
+    throw Error('Chromium bounded sh:targetNode did not preserve the exact entity focus');
+   const malformedTargetCases=[
+    ['target-node-blank',targetNodeRdf.replace(targetNodeSelector,
+     [targetNodeShape,'<'+sh+'targetNode>','_:target-node',targetNodeShapes].join(' ')+' .')],
+    ['target-node-literal',targetNodeRdf.replace(targetNodeSelector,
+     [targetNodeShape,'<'+sh+'targetNode>','"target-node"^^<'+xs+'string>',targetNodeShapes].join(' ')+' .')],
+    ['target-node-cross-graph',targetNodeRdf.replace(targetNodeSelector,
+     [targetNodeShape,'<'+sh+'targetNode>',iri('target-node-entity'),iri('target-node-foreign')].join(' ')+' .')],
+    ['target-node-mixed',targetNodeRdf+'\n'+[targetNodeShape,'<'+sh+'targetClass>',iri('target-node-order-class'),targetNodeShapes].join(' ')+' .'],
+    ['target-node-multiple',targetNodeRdf+'\n'+[targetNodeShape,'<'+sh+'targetNode>',iri('target-node-other'),targetNodeShapes].join(' ')+' .'],
+    ['target-node-overlong',targetNodeRdf.replace(targetNodeSelector,
+     [targetNodeShape,'<'+sh+'targetNode>','<urn:browser-market:'+'x'.repeat(100)+'>',targetNodeShapes].join(' ')+' .')]
+   ];
+   for(const [name,document] of malformedTargetCases){
+    const invalid=stageTypedShape(name,'catalog-'+name,document);
+    if(invalid.supported)throw Error('Chromium accepted unsupported sh:targetNode form '+name);
+   }
+   const targetNodeScope={tenant:'A',catalog:'target-node-catalog',version:'v1'};
+   const targetNodeDraft={tenant:'A',draft:'target-node-profile'};
+   write('ontologyDraft',{...targetNodeScope,...targetNodeDraft,format:'nquads-v1',source:'urn:target-node:browser',
+    parts:Math.ceil(new TextEncoder().encode(targetNodeRdf).length/96)});
+   const targetNodeBytes=new TextEncoder().encode(targetNodeRdf);
+   for(let index=0;index*96<targetNodeBytes.length;index++){
+    const hex=Array.from(targetNodeBytes.slice(index*96,(index+1)*96),b=>b.toString(16).padStart(2,'0')).join('');
+    write('ontologyPart',{...targetNodeDraft,index,hex});
+   }
+   for(const op of ['ontologyValidate','ontologyReview','ontologyPublish'])write(op,targetNodeDraft);
+   const targetNodeExport=client(c,{op:'ontologyExport',...targetNodeScope,format:'nquads-v1'}).document;
+   const targetNodeRoundtrip=stageTypedShape('target-node-roundtrip','target-node-roundtrip-catalog',targetNodeExport);
+   if(!targetNodeRoundtrip.supported||targetNodeRoundtrip.shapes.length!==1||
+      targetNodeRoundtrip.shapes[0].targetNode!==targetNodeKey)
+    throw Error('Chromium targetNode RDF export/import changed the exact focus');
+   for(const op of ['ontologyValidate','ontologyReview','ontologyPublish'])
+    write(op,{tenant:'A',draft:'target-node-roundtrip'});
+   const targetNodeSchemaDraft={tenant:'A',draft:'target-node-schema'};
+   write('ontologySchemaDraft',{...targetNodeScope,...targetNodeSchemaDraft,parts:0});
+   const targetNodePlan=client(c,{op:'ontologySchemaPreview',...targetNodeSchemaDraft});
+   const targetNodeAdoption=write('ontologySchemaApply',{...targetNodeSchemaDraft,base:targetNodePlan.base});
+   const targetNodeSeed=write('secWrite',{changes:[
+    set(targetNodePlan.classes['target-node-order-class'].relation,targetNodeKey),
+    set(targetNodePlan.classes['target-node-order-class'].relation,'ordinary-order'),
+    set(targetNodePlan.classes['target-node-review-class'].relation,'review-source'),
+    set(targetNodePlan.classes['target-node-approver-class'].relation,'approved-party')
+   ]});
+   const targetNodeReport=(revision,at)=>client(c,{op:'ontologyValidateSnapshot',...targetNodeScope,revision,at,facts:'asserted'});
+   const targetNodeInitial=targetNodeReport(targetNodeSeed.revision,10);
+   if(targetNodeInitial.conforms||targetNodeInitial.checked!==1||
+      targetNodeInitial.results[0].focus!==targetNodeKey||targetNodeInitial.results[0].component!==sh+'MinCountConstraintComponent')
+    throw Error('Chromium targetNode must focus its exact key without a targetObjectsOf trigger');
+   const unrelatedIncoming=write('ontologyAssert',{...targetNodeScope,assertion:'target-node-object-target-decoy',
+    predicate:'target-node-review-of',subject:'review-source',object:'ordinary-order',source:'urn:target-node:browser',
+    from:10,to:20});
+   const afterIncoming=targetNodeReport(unrelatedIncoming.revision,10);
+   if(afterIncoming.checked!==1||afterIncoming.results[0].focus!==targetNodeKey)
+    throw Error('Chromium targetNode was evaluated as targetObjectsOf');
+   const targetNodeGraph={...targetNodeScope,schemaRevision:targetNodeAdoption.schemaRevision,
+    dataRevision:unrelatedIncoming.revision,from:10,to:20,source:'urn:target-node:browser'};
+   const unrelatedWrite=write('ontologyGraphWrite',{...targetNodeGraph,edits:[
+    ['connect','target-node-approval','ordinary-approval','ordinary-order','approved-party']
+   ]});
+   const targetApproval=write('ontologyGraphWrite',{...targetNodeGraph,dataRevision:unrelatedWrite.revision,edits:[
+    ['connect','target-node-approval','target-node-approval-edge',targetNodeKey,'approved-party']
+   ]});
+   if(!targetNodeReport(targetApproval.revision,10).conforms||
+      targetNodeReport(targetApproval.revision,20).results[0].focus!==targetNodeKey||
+      targetNodeReport(unrelatedWrite.revision,15).results[0].focus!==targetNodeKey)
+    throw Error('Chromium targetNode snapshot scope or half-open interval mismatch');
+   const targetNodeRollback=write('ontologyGraphWrite',{...targetNodeGraph,dataRevision:targetApproval.revision,
+    from:12,to:14,edits:[['disconnect','target-node-approval','target-node-approval-edge',targetNodeKey,'approved-party']]},409);
+   if(targetNodeRollback.outcome!=='rejected: ontology graph constraint'||
+      !targetNodeReport(targetNodeRollback.revision,13).conforms)
+    throw Error('Chromium targetNode atomic write rollback failed');
+   const targetAssertionExport=client(c,{op:'ontologyAssertions',...targetNodeScope,predicate:'target-node-approval',
+    entity:targetNodeKey,direction:'outgoing',at:15,revision:targetApproval.revision,from:10,to:20,
+    format:'nquads-v1'}).document;
+   const assertedTargetTerm='<urn:raftdb:vocab:asserted> "true"^^<'+xs+'boolean>';
+   if(!targetAssertionExport.includes(assertedTargetTerm))
+    throw Error('Chromium targetNode assertion export did not include its asserted slice');
+   const targetRetraction=targetAssertionExport.replace(assertedTargetTerm,
+    '<urn:raftdb:vocab:asserted> "false"^^<'+xs+'boolean>');
+   const targetImportBytes=new TextEncoder().encode(targetRetraction);
+   const targetImportDraft={tenant:'A',draft:'target-node-retraction-import'};
+   write('ontologyAssertionImportDraft',{...targetNodeScope,...targetImportDraft,format:'nquads-v1',
+    base:targetApproval.revision,parts:Math.ceil(targetImportBytes.length/96)});
+   for(let index=0;index*96<targetImportBytes.length;index++){
+    const hex=Array.from(targetImportBytes.slice(index*96,(index+1)*96),b=>b.toString(16).padStart(2,'0')).join('');
+    write('ontologyAssertionImportPart',{...targetImportDraft,index,hex});
+   }
+   const rejectedTargetImport=write('ontologyAssertionImportApply',targetImportDraft,409);
+   if(rejectedTargetImport.outcome!=='rejected: ontology graph constraint'||
+      !targetNodeReport(rejectedTargetImport.revision,13).conforms)
+    throw Error('Chromium targetNode trusted assertion-import rollback failed');
+   console.log('PASS: Chromium bounded SHACL targetNode exact focus, unsupported forms, RDF round trip, object-target distinction, snapshots and atomic write/import enforcement');
    const decimalDatatypeStatement='_:has-value-score <'+sh+'datatype> <'+xs+'decimal> '+hasValueShapes+' .';
    const mismatchedDatatypeRdf=hasValueRdf.replace(decimalDatatypeStatement,
     '_:has-value-score <'+sh+'datatype> <'+xs+'integer> '+hasValueShapes+' .');
