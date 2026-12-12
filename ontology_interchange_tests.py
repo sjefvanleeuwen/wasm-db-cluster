@@ -3414,6 +3414,13 @@ def verify_closed_shapes(request, write, draft, publish):
         schemaRevision=schema_revision, dataRevision=parent_only_edge["revision"], **{"from": 10}, source="urn:closed:test",
         to=20, edits=[["correct", "order", "closed-legacy", {"approved-note": "would partially update"}]])
     assert rejected["outcome"] == "rejected: ontology graph constraint"
+    owner_rejected = write("ontologyGraphWrite", 409, tenant="A", catalog=catalog, version="v1",
+        schemaRevision=schema_revision, dataRevision=baseline, **{"from": 10}, to=20, source="urn:closed:owner-edit",
+        edits=[["correct", "parent-order", "closed-good", {parent_private_field: "must roll back"}]])
+    assert owner_rejected["outcome"] == "rejected: ontology graph constraint"
+    owner_unchanged = request({"op": "query", "at": 15, "revision": owner_rejected["revision"],
+        "plan": {"op": "scan", "table": parent_table, "key": "closed-good"}})["rows"]
+    assert parent_private_field not in owner_unchanged[0]["values"]
     unchanged = request({"op": "query", "at": 15, "revision": rejected["revision"],
                          "plan": {"op": "scan", "table": order_table, "key": "closed-legacy"}})["rows"]
     assert unchanged[0]["values"][allowed_field] == "ok"
