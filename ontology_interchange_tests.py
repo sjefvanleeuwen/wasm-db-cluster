@@ -2108,7 +2108,7 @@ def verify_string_patterns(request, write, draft, publish):
     catalog = "string-pattern"
     scope = {"tenant": "A", "catalog": catalog, "version": "v1"}
 
-    def fixture(*, shapes=True, identifier_pattern="^[A-Z]+-[0-9]+$", symbol_pattern="^.$",
+    def fixture(*, shapes=True, identifier_pattern="[A-Z]+-?[0-9]*", symbol_pattern="^.$",
                 flags=None, language=False):
         model = {"@id": MODEL, "@graph": [
             {"@id": BASE + "order", "@type": [OWL + "Class"]},
@@ -2150,8 +2150,23 @@ def verify_string_patterns(request, write, draft, publish):
              SH + "pattern": [literal("^x$", XSD + "string")]},
         ]}]
 
+    compound_path = fixture()
+    compound_shape_graph = compound_path[1]["@graph"]
+    compound_shape_graph[1][SH + "path"] = [ref("_:compound-path-head")]
+    compound_shape_graph.extend([
+        {"@id": "_:compound-path-head", RDF + "first": [ref(BASE + "note")],
+         RDF + "rest": [ref("_:compound-path-tail")]},
+        {"@id": "_:compound-path-tail", RDF + "first": [ref(BASE + "symbol")],
+         RDF + "rest": [ref(RDF + "nil")]},
+    ])
+
     invalid_cases = [
         ("pattern-groups", fixture(identifier_pattern="(AB)"), "groups"),
+        ("pattern-alternation", fixture(identifier_pattern="^AB|CD$"), "alternation"),
+        ("pattern-counted-repeat", fixture(identifier_pattern="^[A-Z]{2}$"), "counted repetitions"),
+        ("pattern-class-escape", fixture(identifier_pattern=r"^[\d]+$"), "character classes"),
+        ("pattern-non-ascii-syntax", fixture(identifier_pattern="^[é]+$"), "printable ASCII"),
+        ("pattern-compound-path", compound_path, "SHACL path"),
         ("pattern-nested-class", fixture(identifier_pattern="^[a-z-[aeiou]]+$"), "Nested character classes"),
         ("pattern-relationship", relationship_pattern_fixture(), "adopted xsd:string properties"),
         ("pattern-flags", fixture(flags="i"), "sh:flags"),
@@ -2163,6 +2178,9 @@ def verify_string_patterns(request, write, draft, publish):
         assert not preview["supported"] and diagnostic in preview["diagnostic"], (name, preview)
         rejected = write("ontologyValidate", 409, tenant="A", draft=name)
         assert rejected["outcome"] == "rejected: invalid ontology definition"
+
+    boundary = draft("pattern-128-boundary", "unused", fixture(identifier_pattern="A" * 128), catalog=catalog)
+    assert boundary["supported"], boundary
 
     draft("pattern-v1", "v1", fixture(shapes=False), catalog=catalog)
     publish("pattern-v1")
@@ -2180,7 +2198,7 @@ def verify_string_patterns(request, write, draft, publish):
     preview = draft("pattern-v2", "v2", fixture(), catalog=catalog)
     assert preview["supported"] and len(preview["shapes"]) == 2, preview
     shapes = {shape["property"]: shape for shape in preview["shapes"]}
-    assert shapes["note"]["pattern"] == "^[A-Z]+-[0-9]+$"
+    assert shapes["note"]["pattern"] == "[A-Z]+-?[0-9]*"
     assert shapes["symbol"]["pattern"] == "^.$"
     publish("pattern-v2")
     exported = request({"op": "ontologyExport", "tenant": "A", "catalog": catalog,
@@ -2204,12 +2222,12 @@ def verify_string_patterns(request, write, draft, publish):
     assert not old["conforms"]
     pattern_issues = [issue for issue in old["results"] if issue["component"] == SH + "PatternConstraintComponent"]
     assert len(pattern_issues) == 1 and pattern_issues[0]["property"] == "note"
-    assert pattern_issues[0]["pattern"] == "^[A-Z]+-[0-9]+$"
+    assert pattern_issues[0]["pattern"] == "[A-Z]+-?[0-9]*"
     assert report(schema_revision, 5)["results"] == old["results"]
 
     valid = write("secWrite", changes=[{"op": "set", "table": table, "key": "pattern-order-1",
                                         "from": 10, "to": 20,
-                                        "value": {"tenant": "A", fields["note"]: "AB-12",
+                                        "value": {"tenant": "A", fields["note"]: "prefixAB-12suffix",
                                                   fields["symbol"]: "🙂"}}])["revision"]
     assert report(valid, 10)["conforms"] and report(valid, 5)["results"][0]["component"] == SH + "PatternConstraintComponent"
     assert report(valid, 20)["results"][0]["component"] == SH + "PatternConstraintComponent"
@@ -2218,18 +2236,58 @@ def verify_string_patterns(request, write, draft, publish):
              "dataRevision": valid, "from": 10, "to": 20}
     rejected = write("ontologyGraphWrite", 409, **graph,
                      edits=[["correct", "order", "pattern-order-1",
-                             {"note": "ab-12", "symbol": "🙂"}]])
+                             {"note": "prefixab-12suffix", "symbol": "🙂"}]])
     assert rejected["outcome"] == "rejected: ontology graph constraint"
     assert report(rejected["revision"], 15)["conforms"]
 
     corrected = write("ontologyGraphWrite", **graph,
                       edits=[["correct", "order", "pattern-order-1",
-                              {"note": "CD-34", "symbol": "🙂"}]])["revision"]
+                              {"note": "prefixCD34suffix", "symbol": "🙂"}]])["revision"]
     assert report(corrected, 15)["conforms"]
     assert report(corrected, 5)["results"][0]["component"] == SH + "PatternConstraintComponent"
     assert report(corrected, 20)["results"][0]["component"] == SH + "PatternConstraintComponent"
     assert report(valid, 15)["conforms"] and report(schema_revision, 15)["results"][0]["component"] == SH + "PatternConstraintComponent"
-    print("PASS: bounded SHACL string patterns, Unicode code points, RDF roundtrip, temporal snapshots and atomic graph writes")
+    quantifier_catalog = "string-pattern-quantifiers"
+    quantifier_scope = {"tenant": "A", "catalog": quantifier_catalog, "version": "v1"}
+    quantifier_pattern = "^[A-Z]+-?[0-9]*$"
+    quantifier_preview = draft("pattern-quantifiers", "v1",
+                               fixture(identifier_pattern=quantifier_pattern),
+                               catalog=quantifier_catalog)
+    assert quantifier_preview["supported"], quantifier_preview
+    publish("pattern-quantifiers")
+    quantifier_schema_key = {"tenant": "A", "draft": "pattern-quantifier-schema"}
+    write("ontologySchemaDraft", **{**quantifier_scope, **quantifier_schema_key}, parts=0)
+    quantifier_plan = request({"op": "ontologySchemaPreview", **quantifier_schema_key})
+    quantifier_schema = write("ontologySchemaApply", **quantifier_schema_key,
+                              base=quantifier_plan["base"])
+    quantifier_revision = quantifier_schema["schemaRevision"]
+
+    def quantifier_report(revision, at=5):
+        return request({"op": "ontologyValidateSnapshot", **quantifier_scope,
+                        "revision": revision, "at": at, "facts": "asserted"})
+
+    def quantifier_write(key, note, expected=200):
+        nonlocal quantifier_revision
+        receipt = write("ontologyGraphWrite", expected, tenant="A", catalog=quantifier_catalog,
+                        version="v1", schemaRevision=quantifier_schema["schemaRevision"],
+                        dataRevision=quantifier_revision, **{"from": 0, "to": 20},
+                        edits=[["create", "order", key, {"note": note, "symbol": "🙂"}]])
+        if expected == 200:
+            quantifier_revision = receipt["revision"]
+            assert quantifier_report(quantifier_revision)["conforms"], (key, note)
+        else:
+            assert receipt["outcome"] == "rejected: ontology graph constraint"
+            assert quantifier_report(receipt["revision"])["conforms"]
+
+    for key, value in [("zero-digits", "AB"), ("one-hyphen", "A-7"),
+                       ("many-repetitions", "ABC123"), ("optional-hyphen", "ABC-123")]:
+        quantifier_write(key, value)
+    for key, value in [("missing-plus", "7"), ("invalid-suffix", "ABCx123"),
+                       ("repeated-optional", "ABC--123")]:
+        quantifier_write(key, value, 409)
+
+    print("PASS: SHACL string pattern unanchored search, anchored ?, * and + semantics, syntax rejection, Unicode "
+          "roundtrip, temporal snapshots and atomic writes")
 
 
 def in_constraint_fixture(values=None, *, literal_value=False, blank_value=False, cycle=False, extra_graph=False):

@@ -307,7 +307,7 @@ jobs:
 
   core:
     needs: scope
-    if: needs.scope.outputs.scope != 'ontology-fixture' && needs.scope.outputs.scope != 'ontology-ci-setup' && needs.scope.outputs.scope != 'workflow-migration' && needs.scope.outputs.scope != 'workflow-impact' && needs.scope.outputs.scope != 'ontology-xone-runtime' && needs.scope.outputs.scope != 'workflow-action-acceptance'
+    if: needs.scope.outputs.scope != 'ontology-fixture' && needs.scope.outputs.scope != 'ontology-ci-setup' && needs.scope.outputs.scope != 'workflow-migration' && needs.scope.outputs.scope != 'workflow-impact' && needs.scope.outputs.scope != 'ontology-xone-runtime' && needs.scope.outputs.scope != 'workflow-action-acceptance' && needs.scope.outputs.scope != 'ontology-pattern-runtime'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -347,7 +347,7 @@ jobs:
 
   ontology-fixture:
     needs: scope
-    if: needs.scope.outputs.scope == 'ontology-fixture' || needs.scope.outputs.scope == 'ontology-ci-setup' || needs.scope.outputs.scope == 'ontology-xone-runtime'
+    if: needs.scope.outputs.scope == 'ontology-fixture' || needs.scope.outputs.scope == 'ontology-ci-setup' || needs.scope.outputs.scope == 'ontology-xone-runtime' || needs.scope.outputs.scope == 'ontology-pattern-runtime'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4

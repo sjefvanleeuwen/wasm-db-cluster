@@ -80,7 +80,7 @@ jobs:
           node-version: '22'
       - name: Consume verified core build (rebuild only on cache miss)
         id: core
-        if: needs.scope.outputs.scope != 'ontology-fixture' && needs.scope.outputs.scope != 'ontology-ci-setup' && needs.scope.outputs.scope != 'workflow-impact' && needs.scope.outputs.scope != 'ontology-xone-runtime'
+        if: needs.scope.outputs.scope != 'ontology-fixture' && needs.scope.outputs.scope != 'ontology-ci-setup' && needs.scope.outputs.scope != 'workflow-impact' && needs.scope.outputs.scope != 'ontology-xone-runtime' && needs.scope.outputs.scope != 'ontology-pattern-runtime'
         uses: ./.github/actions/core
       - name: Install frontend-only dependencies
         run: |
@@ -101,7 +101,7 @@ jobs:
           unzip -q sqlite.zip
           echo "SQLITE_SOURCE=$PWD/sqlite-src-3540100" >> "$GITHUB_ENV"
       - name: Build only core browser assets for focused ontology acceptance
-        if: needs.scope.outputs.scope == 'ontology-fixture' || needs.scope.outputs.scope == 'ontology-ci-setup' || needs.scope.outputs.scope == 'ontology-xone-runtime'
+        if: needs.scope.outputs.scope == 'ontology-fixture' || needs.scope.outputs.scope == 'ontology-ci-setup' || needs.scope.outputs.scope == 'ontology-xone-runtime' || needs.scope.outputs.scope == 'ontology-pattern-runtime'
         run: |
           mkdir -p core-dist/vendor/sqljs
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"

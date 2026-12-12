@@ -62,6 +62,13 @@ XONE_FEATURE_FILES = {
     "ontology_interchange_tests.py",
 }
 WORKFLOW_XONE_SETUP = WORKFLOW_IMPACT_SETUP
+PATTERN_FEATURE_FILES = {
+    "ONTOLOGY-CATALOG.md",
+    "ROADMAP.md",
+    "frontend/unified-browser-test.js",
+    "ontology_interchange_tests.py",
+}
+WORKFLOW_PATTERN_SETUP = WORKFLOW_IMPACT_SETUP
 def is_editor_file(path: str) -> bool:
     return path.startswith("workflow/editor/") or path in {
         "workflow/browser_smoke.cjs",
@@ -102,6 +109,11 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
     if event == "pull_request" and normalized == ACTION_ACCEPTANCE_FILES:
         return {"native": False, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": False, "workflow_impact": False}
+    pattern_bundle = WORKFLOW_PATTERN_SETUP | PATTERN_FEATURE_FILES
+    if event == "pull_request" and normalized == pattern_bundle:
+        return {"native": False, "browser": False, "wasi": False, "ode": False,
+                "migration_preview": False, "workflow_impact": False, "ontology_xone": False,
+                "ontology_pattern": True}
     xone_bundle = WORKFLOW_XONE_SETUP | XONE_FEATURE_FILES
     if event == "pull_request" and normalized == xone_bundle:
         return {"native": False, "browser": False, "wasi": False, "ode": False,
@@ -170,7 +182,18 @@ def changed_paths(event: str, base: str, head: str) -> list[str]:
 def self_test() -> None:
     impact_bundle = WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE
     xone_bundle = WORKFLOW_XONE_SETUP | XONE_FEATURE_FILES
+    pattern_bundle = WORKFLOW_PATTERN_SETUP | PATTERN_FEATURE_FILES
+    pattern_target = {"native": False, "browser": False, "wasi": False, "ode": False,
+                      "migration_preview": False, "workflow_impact": False, "ontology_xone": False,
+                      "ontology_pattern": True}
     cases = [
+        (sorted(pattern_bundle), "pull_request", pattern_target),
+        (sorted(pattern_bundle), "push", ALL),
+        (sorted(pattern_bundle), "workflow_run", ALL),
+        (sorted(pattern_bundle), "workflow_dispatch", ALL),
+        (sorted(pattern_bundle - {"ontology_interchange_tests.py"}), "pull_request", ALL),
+        (sorted(pattern_bundle | {"unknown-pattern-file"}), "pull_request", ALL),
+        (sorted(pattern_bundle) + ["ontology_interchange_tests.py"], "pull_request", ALL),
         (
             sorted(ACTION_ACCEPTANCE_FILES),
             "pull_request",
@@ -323,6 +346,7 @@ def main() -> int:
     selected = route(paths, event)
     selected.setdefault("workflow_impact", False)
     selected.setdefault("ontology_xone", False)
+    selected.setdefault("ontology_pattern", False)
     print(f"Changed paths: {paths}", file=sys.stderr)
     print(f"Selected jobs: {selected}", file=sys.stderr)
     output = os.environ.get("GITHUB_OUTPUT")
