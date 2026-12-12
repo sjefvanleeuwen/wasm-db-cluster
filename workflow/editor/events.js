@@ -1,7 +1,7 @@
 'use strict';
 
 const BpmnEditorEvents = (() => {
-  const { MODEL, XSI, attribute, child, children, create, resolve } = BpmnEditorDocument;
+  const { MODEL, XSI, attribute, child, children, create, resolve, resolveImported } = BpmnEditorDocument;
   const types = {
     messageStartEvent: ['Message start event', 'startEvent', 'message'],
     timerStartEvent: ['Timer start event', 'startEvent', 'timer'],
@@ -62,12 +62,15 @@ const BpmnEditorEvents = (() => {
       !['true', '1'].includes(attribute(model, 'parallelMultiple')) &&
       definitions.every(definition => multipleStartTypes.has(triggerFor(definition))) &&
       definitions.every(definition => triggerFor(definition) === triggerFor(definitions[0]));
+    const processMultiple = count > 1 && model.localName === 'intermediateCatchEvent' &&
+      model.parentElement.namespaceURI === MODEL && ['process', 'subProcess'].includes(model.parentElement.localName);
     const definition = definitions[0];
-    const trigger = multiple ? 'multiple' : triggerFor(definition);
+    const trigger = multiple || processMultiple ? 'multiple' : triggerFor(definition);
     return {
       trigger,
       definition,
-      known: multiple || count === 0 || count === 1 && trigger !== 'multiple' && triggers.has(trigger),
+      processMultiple,
+      known: multiple || processMultiple || count === 0 || count === 1 && trigger !== 'multiple' && triggers.has(trigger),
       multiple: multiple ? entries : null,
       throwing: ['endEvent', 'intermediateThrowEvent'].includes(model.localName),
       boundary: model.localName === 'boundaryEvent',
@@ -104,6 +107,7 @@ const BpmnEditorEvents = (() => {
 
   function editorProperties(document, model, documents = new Map()) {
     const event = descriptor(document, model, documents);
+    if (event?.processMultiple) return {};
     if (event?.multiple) {
       const type = triggerFor(event.definition);
       return { multiple: { type, rows: event.multiple.map(entry => {
@@ -208,17 +212,30 @@ const BpmnEditorEvents = (() => {
     for (const reference of references) if (!retainedReferences.has(reference)) reference.remove();
   }
 
-  function isEventGatewayTarget(document, target, siblingTargets) {
+  function eventGatewayTriggers(document, target, documents = new Map()) {
+    if (target?.localName !== 'intermediateCatchEvent') return [];
+    const inline = Array.from(target.children).filter(node => node.namespaceURI === MODEL &&
+      node.localName.endsWith('EventDefinition'));
+    const references = children(target, MODEL, 'eventDefinitionRef').map(reference =>
+      resolveImported(document, documents, reference, reference.textContent));
+    return [...inline, ...references].map(definition =>
+      definition?.localName.replace(/EventDefinition$/, '') ?? '');
+  }
+
+  function isEventGatewayTarget(document, target, siblingTargets, documents = new Map()) {
     const type = target.localName;
-    const trigger = descriptor(document, target)?.trigger;
-    if (type !== 'receiveTask' && (type !== 'intermediateCatchEvent' || !['message', 'signal', 'timer', 'conditional'].includes(trigger)))
-      return false;
+    const triggers = eventGatewayTriggers(document, target, documents);
+    const validTriggers = new Set(['message', 'signal', 'timer', 'conditional']);
+    if (type !== 'receiveTask' && (type !== 'intermediateCatchEvent' ||
+        !triggers.length || triggers.some(trigger => !validTriggers.has(trigger)))) return false;
     if (type === 'receiveTask' && Array.from(document.index.values()).some(node =>
       node?.localName === 'boundaryEvent' && resolve(document, node, attribute(node, 'attachedToRef')) === target)) return false;
-    const mix = type === 'receiveTask' ? 'receive' : trigger === 'message' ? 'message' : '';
+    // §10.6.6 treats Multiple as a distinct allowed trigger, even when its alternatives include Message.
+    const messageTarget = type === 'intermediateCatchEvent' && triggers.length === 1 && triggers[0] === 'message';
     return !siblingTargets.some(candidate => candidate !== target && (
-      mix === 'receive' && descriptor(document, candidate)?.trigger === 'message' ||
-      mix === 'message' && candidate?.localName === 'receiveTask'));
+      type === 'receiveTask' && eventGatewayTriggers(document, candidate, documents).length === 1 &&
+        eventGatewayTriggers(document, candidate, documents)[0] === 'message' ||
+      messageTarget && candidate?.localName === 'receiveTask'));
   }
 
   return { types, isEvent, descriptor, createDefinition, editorProperties, verifyProperties, setProperties, isEventGatewayTarget,

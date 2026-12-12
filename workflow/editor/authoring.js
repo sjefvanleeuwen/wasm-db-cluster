@@ -1144,7 +1144,7 @@ const BpmnEditorAuthoring = (() => {
       if (local(source.model, 'eventBasedGateway') && !choreography.isScope(source.model.parentElement)) {
         const siblings = Array.from(document.index.values()).filter(node => local(node, 'sequenceFlow') &&
           readRef(document, node, 'sourceRef') === source.model).map(node => readRef(document, node, 'targetRef'));
-        if (!BpmnEditorEvents.isEventGatewayTarget(document, target.model, siblings))
+        if (!BpmnEditorEvents.isEventGatewayTarget(document, target.model, siblings, target.documents))
           throw new Error('Connect the event-based gateway to a receive task or compatible intermediate catch event.');
       }
       if (local(target.model, 'eventBasedGateway') && ['true', '1'].includes(attribute(target.model, 'instantiate')))
