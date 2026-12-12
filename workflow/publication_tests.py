@@ -42,7 +42,7 @@ def package():
 
 def verify_publication(api, submit, token, leader, until, call, start, stop, editor_gateway=None, decision_mcp=None,
                        focus_actions=False, focus_feel_decimal=False, draft_validation_only=False,
-                       focus_decision_evidence=False):
+                       focus_decision_evidence=False, focus_candidate_dmn=False):
     alice = token('alice')
     submit('secIdentity', actor='root', subject='outside', value={'tenant': 'B', 'roles': ['writer']})
     outside = token('outside')
@@ -427,6 +427,60 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
                                             'definition': 'RiskReview', 'version': 'v4'})
     assert default_operation_definition['bindings']['tasks'][0]['operation']['id'] == 'decision-table-default-v1'
     assert default_operation_definition['bindings']['tasks'][0]['operation']['default'] == 'manual'
+    candidate_scope = {'tenant': 'A', 'definition': 'RiskReview', 'version': 'v4',
+                       'instance': 'risk-candidate-dmn-preview'}
+    request({'op': 'workflowStart', **candidate_scope, 'at': 210, 'ik': 'candidate-dmn-start'})
+    request({'op': 'workflowSignal', **candidate_scope, 'at': 211, 'event': 'enter',
+             'expected': 1, 'ik': 'candidate-dmn-enter'})
+    request({'op': 'secWrite', 'ik': 'candidate-dmn-source', 'changes': [{
+        'op': 'set', 'table': order_binding['relation'], 'key': 'order-candidate-dmn', 'from': 0,
+        'value': {'tenant': 'A', risk_field: 'medium', review_status_field: 'not-applicable'},
+    }]})
+    candidate_decision = request({'op': 'workflowDecision', **candidate_scope, 'at': 212, 'expected': 2,
+        'values': {'risk': {'entity': 'order-candidate-dmn'},
+                   'reviewStatus': {'entity': 'order-candidate-dmn'}}, 'ik': 'candidate-dmn-decision'})
+    assert candidate_decision['outcome'] == 'applied' and candidate_decision['decision']['event'] == 'manual'
+    candidate_state_read_before = request({'op': 'workflowState', 'tenant': 'A',
+                                           'instance': candidate_scope['instance']})
+    candidate_state_before = candidate_state_read_before['state']
+    candidate_preview_args = {'op': 'workflowDecisionCandidatePreview', 'tenant': 'A',
+        'instance': candidate_scope['instance'], 'caseRevision': candidate_state_before['instanceRevision'],
+        'revision': candidate_decision['revision'],
+        'selectedRevision': candidate_decision['decision']['inputEvidence']['risk']['selectedRevision']}
+    overlapping_candidates = [
+        {'when': {'risk': 'medium', 'reviewStatus': 'not-applicable'}, 'result': 'approve'},
+        {'when': {'risk': 'medium', 'reviewStatus': 'not-applicable'}, 'result': 'manual'},
+    ]
+    first_candidate = request({**candidate_preview_args, 'candidateRules': overlapping_candidates,
+                               'candidateHitPolicy': 'first'})
+    assert first_candidate['baseline']['event'] == 'manual'
+    assert first_candidate['candidate']['event'] == 'approve'
+    assert first_candidate['candidate']['outcome'] == 'matched'
+    assert first_candidate['baseline']['hitPolicy'] == 'unique'
+    assert first_candidate['candidate']['hitPolicy'] == 'first'
+    assert first_candidate['recorded']['inputs'] == candidate_decision['decision']['inputs']
+    assert first_candidate['candidate']['inputs'] == first_candidate['baseline']['inputs']
+    request({**candidate_preview_args, 'candidateRules': overlapping_candidates,
+             'candidateHitPolicy': 'unique'}, status=404)
+    request({**candidate_preview_args, 'candidateRules': overlapping_candidates,
+             'candidateHitPolicy': 'collect'}, status=400)
+    fallback_candidates = [{'when': {'risk': 'high', 'reviewStatus': 'manual'}, 'result': 'manual'}]
+    changed_default = request({**candidate_preview_args, 'candidateRules': fallback_candidates,
+                               'candidateDefault': 'approve'})
+    assert changed_default['candidate']['outcome'] == 'defaulted'
+    assert changed_default['candidate']['event'] == 'approve'
+    assert changed_default['candidate']['defaultTransition'] == 'approve'
+    assert changed_default['candidate']['candidateDefault'] == 'approve'
+    assert changed_default['baseline']['event'] == 'manual'
+    assert changed_default['recorded'] == first_candidate['recorded']
+    request({**candidate_preview_args, 'candidateRules': fallback_candidates,
+             'candidateDefault': 'unpublished-event'}, status=404)
+    candidate_state_read_after = request({'op': 'workflowState', 'tenant': 'A',
+                                           'instance': candidate_scope['instance']})
+    assert candidate_state_read_after == candidate_state_read_before
+    assert candidate_state_read_after['state'] == candidate_state_before
+    if focus_candidate_dmn:
+        return {'candidate_dmn': 'verified'}
     feel_package = json.loads(json.dumps(decision_package))
     feel_package['graph']['id'] = 'RiskReviewFeelDecimal'
     feel_package['graph']['version'] = 'v1'
