@@ -32,8 +32,15 @@ def exercise_cases(api, submit, token, leader, *, mcp=False, ca=None, first_gate
     external_property = ['property', 'v1', 'approval-status']
     external_ontology_revision = None
 
+    def finalize_external(sequence, checkpoint_time, completeness, engine='approval-engine', label='external'):
+        upload_id = f'{label}{sequence}'
+        scope = {'actor': 'engine-sync', 'tenant': 'A', 'engine': engine}
+        submit('workflowEngineCheckpointFinalize', **scope, uploadId=upload_id,
+               checkpointTime=checkpoint_time, sourceRevision=f'source-{sequence}',
+               completeness=completeness, ik=f'{label}-final-{sequence}')
+
     def publish_external(sequence, checkpoint_time, completeness, engine='approval-engine',
-                         case_definition='ExternalApproval', label='external'):
+                         case_definition='ExternalApproval', label='external', finalize=True):
         details = {
             'dependencies': [{
                 'source': external_property, 'path': [external_property],
@@ -60,9 +67,8 @@ def exercise_cases(api, submit, token, leader, *, mcp=False, ca=None, first_gate
         for index, part in enumerate(parts):
             submit('workflowEngineDetailPart', **scope, uploadId=upload_id, partIndex=index,
                    partData=part, ik=f'{label}-part-{sequence}-{index}')
-        submit('workflowEngineCheckpointFinalize', **scope, uploadId=upload_id,
-               checkpointTime=checkpoint_time, sourceRevision=f'source-{sequence}',
-               completeness=completeness, ik=f'{label}-final-{sequence}')
+        if finalize:
+            finalize_external(sequence, checkpoint_time, completeness, engine=engine, label=label)
 
     submit('secIdentity', actor='root', subject='reviewer', value={'tenant': 'A', 'roles': ['writer']})
     graph = {'id': 'OrderApproval', 'version': 'v1', 'initial': 'draft',
@@ -170,7 +176,21 @@ def exercise_cases(api, submit, token, leader, *, mcp=False, ca=None, first_gate
                         if item.get('engine') == 'approval-engine' and item['instance'] == 'external42')
     assert current_case['step'] == 'review' and current_case['checkpointStatus'] == 'current', current_case
 
-    publish_external(2, now - 600001, 7)
+    stale_time = now - 600001
+    publish_external(2, stale_time, 7, finalize=False)
+    pending_impact = request({'op': 'workflowImpact', 'tenant': 'A',
+                              'catalog': 'external-catalog', 'node': external_property}, alice)
+    pending_feed = next(item for item in pending_impact['coverage']['externalCheckpoints']
+                        if item['engine'] == 'approval-engine')
+    assert pending_feed['status'] == 'incomplete', pending_impact
+    assert 'external-engine-checkpoint-incomplete' in pending_impact['coverage']['issues'], pending_impact
+    assert not pending_impact['coverage']['complete'], pending_impact
+    assert not any(item.get('engine') == 'approval-engine' for item in pending_impact['paths']), pending_impact
+    assert not any(item.get('engine') == 'approval-engine' for item in pending_impact['cases']), pending_impact
+
+    # Finalize the exact staged sequence as stale; retries reuse the same upload
+    # and parts, and the old current checkpoint remains excluded.
+    finalize_external(2, stale_time, 7)
     verify_mcp_state(leader, 'external-stale')
     stale_impact = request({'op': 'workflowImpact', 'tenant': 'A',
                             'catalog': 'external-catalog', 'node': external_property}, alice)
