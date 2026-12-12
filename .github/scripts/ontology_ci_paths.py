@@ -250,6 +250,18 @@ NOT_SETUP_FILES = XONE_FEATURE_FILES | {
 }
 # The closed profile also changes assertion import dispatch, so include that source path explicitly.
 SHACL_CLOSED_FILES = NOT_SETUP_FILES | {"native-ontology-assertion-import.h"}
+SHACL_NODE_KIND_FILES = {
+    "ONTOLOGY-CATALOG.md",
+    "ROADMAP.md",
+    "frontend/unified-browser-test.js",
+    "native-ontology-graph-write.h",
+    "native-ontology-interchange.h",
+    "native-ontology-validation.h",
+    "ontology_interchange_tests.py",
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    ".github/workflows/wasi.yml",
+}
 PATTERN = "ontology-pattern-runtime"
 PATTERN_FEATURE_FILES = {
     "ONTOLOGY-CATALOG.md",
@@ -338,6 +350,8 @@ def route(paths: list[str], event: str) -> str:
         return XONE
     if normalized == SHACL_CLOSED_FILES:
         return XONE
+    if event == "pull_request" and normalized == SHACL_NODE_KIND_FILES:
+        return XONE
     if normalized == NOT_SETUP_FILES:
         return XONE
     if normalized == AND_SETUP_FILES:
@@ -403,6 +417,7 @@ def self_test() -> None:
     and_bundle = AND_SETUP_FILES
     not_bundle = NOT_SETUP_FILES
     closed_bundle = SHACL_CLOSED_FILES
+    node_kind_bundle = SHACL_NODE_KIND_FILES
     pattern_bundle = PATTERN_SETUP_FILES
     token_program_bundle = TOKEN_PROGRAM_MIGRATION_FILES
     token_migration_acceptance = WORKFLOW_MIGRATION_ACCEPTANCE_ONLY_FILES
@@ -516,6 +531,10 @@ def self_test() -> None:
         (sorted(closed_bundle - {"native-ontology-assertion-import.h"}), "pull_request", XONE),
         (sorted(closed_bundle - {"native-ontology-graph-write.h"}), "pull_request", FULL),
         (sorted(closed_bundle | {"unknown-closed-file"}), "pull_request", FULL),
+        (sorted(node_kind_bundle), "pull_request", XONE),
+        (sorted(node_kind_bundle), "push", FULL),
+        (sorted(node_kind_bundle - {"native-ontology-interchange.h"}), "pull_request", FULL),
+        (sorted(node_kind_bundle | {"unknown-node-kind-file"}), "pull_request", FULL),
         (sorted(not_bundle), "pull_request", XONE),
         (sorted(not_bundle), "push", FULL),
         (sorted(not_bundle - {"ontology_interchange_tests.py"}), "pull_request", FULL),

@@ -18,6 +18,20 @@ constexpr const char* assertion_export_profile="raftdb-assertion-rows-v1";
 constexpr std::size_t quad_limit=4096;
 
 static std::string iri(const char* vocabulary,const char* term){return std::string(vocabulary)+term;}
+static void require_node_kind_alignment(const J& shape,bool datatype_property){
+ if(!shape.contains("nodeKind"))return;
+ const auto expected=iri(shacl,datatype_property?"Literal":"IRI");
+ require(shape.at("nodeKind")==expected,
+         "Stored SHACL sh:nodeKind must match the adopted property kind");
+}
+static bool node_kind_only_shape(const J& shape){
+ if(!shape.contains("nodeKind"))return false;
+ for(const char* key:{"valueClass","orClasses","xoneClasses","andClasses","notClass","minCount","maxCount",
+      "qualifiedClass","hasValue","disjoint","equals","allowedValues","equalsProperty","lessThanProperty",
+      "lessThanOrEqualsProperty","minInclusive","maxInclusive","minLength","maxLength","datatype","pattern"})
+  if(shape.contains(key))return false;
+ return true;
+}
 static int hex_digit(char c){
  return raft_pipe::nibble(c>='A'&&c<='F'?static_cast<char>(c-'A'+'a'):c);
 }
@@ -878,6 +892,8 @@ static Model compile(const Dataset& data){
           "SHACL sh:and is supported only on a relationship PropertyShape");
   require(graph.values(term,iri(shacl,"not")).empty(),
           "SHACL sh:not is supported only on a relationship PropertyShape");
+  require(graph.values(term,iri(shacl,"nodeKind")).empty(),
+          "SHACL sh:nodeKind is supported only on a PropertyShape");
   auto fields=graph.values(term,iri(shacl,"property"));
   require(!fields.empty(),"SHACL node shape needs a property shape");
   std::vector<std::string> closed_properties;
@@ -911,6 +927,13 @@ static Model compile(const Dataset& data){
    if(closed)require(path->object.compare(0,2,"_:")!=0,
                      "SHACL closed path must be a named property IRI");
    const bool numeric_property=properties.count(path->object)!=0;
+   const auto* declared_node_kind=shape_parameter(graph,property_shape,iri(shacl,"nodeKind"),field->graph);
+   std::string expected_node_kind;
+   if(declared_node_kind){
+    expected_node_kind=numeric_property?iri(shacl,"Literal"):iri(shacl,"IRI");
+    require(!declared_node_kind->literal&&declared_node_kind->object==expected_node_kind,
+            "SHACL sh:nodeKind supports only sh:Literal for datatype properties and sh:IRI for relationship properties");
+   }
    if(closed){
     require(path->object.compare(0,2,"_:")!=0,
             "SHACL closed path must be a named property IRI");
@@ -953,11 +976,15 @@ static Model compile(const Dataset& data){
     require(!exclusive_disjunction,"SHACL sh:xone is supported only on a relationship PropertyShape");
     require(!conjunction,"SHACL sh:and is supported only on a relationship PropertyShape");
     require(!negated_shape,"SHACL sh:not is supported only on a relationship PropertyShape");
-    require(target_class&&property_classes.at(properties.at(path->object))==focus_class,
+    const auto& property_owner=property_classes.at(properties.at(path->object));
+    require(target_class&&(property_owner==focus_class||
+            (closed&&declared_node_kind&&class_is_a(focus_class,property_owner))),
             "SHACL datatype property requires a matching sh:targetClass");
    }else{
     require(relationships.count(path->object)!=0,"SHACL path must name a declared relationship or datatype property");
-    require(endpoint_types.at(relationships.at(path->object)).first==focus_class,
+    const auto& path_types=endpoint_types.at(relationships.at(path->object));
+    require(focus_class==path_types.first||
+            (closed&&declared_node_kind&&class_is_a(focus_class,path_types.first)),
             object_target?"SHACL object target range must match the path's declared source class":
                           "SHACL target and path must share the declared source class");
    }
@@ -966,6 +993,7 @@ static Model compile(const Dataset& data){
    J shape={{"id",id},{"shapeIri",term},{"propertyShape",property_shape},
             {"graph",target->graph.empty()?J(nullptr):J(target->graph)},
             {"class",focus_class}};
+   if(!expected_node_kind.empty())shape["nodeKind"]=expected_node_kind;
    if(numeric_property){
     const auto property_id=properties.at(path->object);
     const auto& property_type=property_types.at(property_id);
@@ -1057,11 +1085,17 @@ static Model compile(const Dataset& data){
      require(property_type=="string"&&!minimum&&!maximum,
              "SHACL string length bounds require an xsd:string property and no numeric bounds");
     else if(property_type=="string")
-     require(!minimum&&!maximum&&(required||declared_datatype||allowed_values||equals_property||pattern),
+     require(!minimum&&!maximum&&(required||declared_datatype||allowed_values||equals_property||pattern||declared_node_kind),
              "SHACL xsd:string property requires hasValue, datatype, sh:in, sh:equals, sh:pattern or string length facets");
-    else{
-     require(numeric_type,"SHACL datatype supports only xsd:string, xsd:decimal or xsd:integer properties");
-     require(minimum||maximum||required||declared_datatype||allowed_values||equals_property||less_than_property||less_than_or_equals_property,
+    else if(!numeric_type){
+     require(!minimum&&!maximum,
+             "SHACL inclusive numeric bounds support only adopted xsd:decimal or xsd:integer properties");
+     require(node_kind_only_shape(shape)&&!min_length&&!max_length&&!pattern&&!required&&
+             !declared_datatype&&!allowed_values&&!equals_property&&!less_than_property&&
+             !less_than_or_equals_property,
+             "Other adopted datatype ranges support only a standalone sh:nodeKind sh:Literal declaration");
+    }else{
+     require(minimum||maximum||required||declared_datatype||allowed_values||equals_property||less_than_property||less_than_or_equals_property||declared_node_kind,
              "SHACL numeric property requires datatype, hasValue, sh:in, sh:equals, sh:lessThan, sh:lessThanOrEquals or inclusive numeric bounds");
     }
     require(!disjunction,"SHACL sh:or is supported only on a relationship PropertyShape");
@@ -1290,7 +1324,7 @@ static Model compile(const Dataset& data){
             shape.contains("allowedValues")||shape.contains("equalsProperty")||shape.contains("lessThanProperty")||
             shape.contains("lessThanOrEqualsProperty")||
             shape.contains("minInclusive")||shape.contains("maxInclusive")||
-            shape.contains("minLength")||shape.contains("maxLength")||shape.contains("datatype")||shape.contains("pattern"))&&shape.value("minCount",0)<=shape.value("maxCount",64),
+            shape.contains("minLength")||shape.contains("maxLength")||shape.contains("datatype")||shape.contains("pattern")||shape.contains("nodeKind"))&&shape.value("minCount",0)<=shape.value("maxCount",64),
            "Invalid SHACL relationship constraints");
    metadata(graph,property_shape);
    (void)display_label(graph,property_shape,"");

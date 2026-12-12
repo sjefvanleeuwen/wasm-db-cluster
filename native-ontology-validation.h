@@ -149,6 +149,10 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
  std::size_t checks=0;
  for(const auto& shape:published.at("shapes")){
   const auto target=shape.at("class").get<std::string>();
+  if(shape.contains("nodeKind")){
+   native_ontology_interchange::require_node_kind_alignment(shape,shape.contains("property"));
+   if(native_ontology_interchange::node_kind_only_shape(shape))continue;
+  }
   if(shape.contains("closedProperties")){
    const auto& allowed=shape.at("closedProperties");
    for(const auto& subject:members(target)){

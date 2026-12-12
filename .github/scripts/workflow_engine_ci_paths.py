@@ -233,6 +233,7 @@ WORKFLOW_NOT_SETUP = XONE_FEATURE_FILES | {
 }
 # Closed validation also changes assertion import dispatch; keep it in the focused bundle.
 SHACL_CLOSED_ACCEPTANCE_FILES = WORKFLOW_NOT_SETUP | {"native-ontology-assertion-import.h"}
+SHACL_NODE_KIND_ACCEPTANCE_FILES = WORKFLOW_NOT_SETUP | {".github/workflows/wasi.yml"}
 PATTERN_FEATURE_FILES = {
     "ONTOLOGY-CATALOG.md",
     "ROADMAP.md",
@@ -472,6 +473,8 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
                 "migration_preview": False, "workflow_impact": False}
     if event == "pull_request" and normalized == SHACL_CLOSED_ACCEPTANCE_FILES:
         return OR_ONLY_ACCEPTANCE_TARGET.copy()
+    if event == "pull_request" and normalized == SHACL_NODE_KIND_ACCEPTANCE_FILES:
+        return OR_ONLY_ACCEPTANCE_TARGET.copy()
     if event == "pull_request" and normalized == WORKFLOW_DRAFT_VALIDATION_TEST_SETUP:
         return WORKFLOW_DRAFT_VALIDATION_TARGET.copy()
     if event == "pull_request" and normalized == WORKFLOW_DRAFT_VALIDATION_SETUP:
@@ -595,6 +598,7 @@ def self_test() -> None:
     and_bundle = WORKFLOW_AND_SETUP
     not_bundle = WORKFLOW_NOT_SETUP
     closed_bundle = SHACL_CLOSED_ACCEPTANCE_FILES
+    node_kind_bundle = SHACL_NODE_KIND_ACCEPTANCE_FILES
     pattern_bundle = WORKFLOW_PATTERN_SETUP | PATTERN_FEATURE_FILES
     token_program_bundle = TOKEN_PROGRAM_MIGRATION_FILES
     external_checkpoint_bundle = EXTERNAL_CHECKPOINT_ACCEPTANCE
@@ -753,6 +757,10 @@ def self_test() -> None:
           "migration_preview": False, "workflow_impact": False, "ontology_xone": True}),
         (sorted(closed_bundle - {"native-ontology-graph-write.h"}), "pull_request", ALL),
         (sorted(closed_bundle | {"unknown-closed-file"}), "pull_request", ALL),
+        (sorted(node_kind_bundle), "pull_request", OR_ONLY_ACCEPTANCE_TARGET),
+        (sorted(node_kind_bundle), "push", ALL),
+        (sorted(node_kind_bundle - {"native-ontology-interchange.h"}), "pull_request", ALL),
+        (sorted(node_kind_bundle | {"unknown-node-kind-file"}), "pull_request", ALL),
         (sorted(not_bundle), "pull_request",
          {"native": False, "browser": False, "wasi": False, "ode": False,
           "migration_preview": False, "workflow_impact": False, "ontology_xone": True}),
@@ -762,9 +770,7 @@ def self_test() -> None:
         (sorted(not_bundle | {"native-ontology-assertions.h"}), "pull_request", ALL),
         (sorted(not_bundle | {"workflow/native_impact.inc"}), "pull_request", ALL),
         (sorted(not_bundle) + ["ROADMAP.md"], "pull_request", ALL),
-        (sorted(and_bundle), "pull_request",
-         {"native": False, "browser": False, "wasi": False, "ode": False,
-          "migration_preview": False, "workflow_impact": False, "ontology_xone": True}),
+        (sorted(and_bundle), "pull_request", OR_ONLY_ACCEPTANCE_TARGET),
         (sorted(and_bundle), "push", ALL),
         (sorted(and_bundle), "workflow_run", ALL),
         (sorted(and_bundle), "workflow_dispatch", ALL),

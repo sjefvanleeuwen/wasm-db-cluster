@@ -3246,17 +3246,18 @@ def closed_fixture():
              SH + "property": [ref("_:private-supplier-shape")]},
             {"@id": "_:private-supplier-shape", "@type": [SH + "PropertyShape"],
              SH + "path": [ref(BASE + "has-private-supplier")],
+             SH + "nodeKind": [ref(SH + "IRI")],
              SH + "class": [ref(BASE + "supplier")]},
             {"@id": BASE + "closed-order-shape", "@type": [SH + "NodeShape"],
              SH + "targetClass": [ref(BASE + "order")], SH + "closed": [literal("true", XSD + "boolean")],
              SH + "property": [ref("_:approved-note-shape"), ref("_:active-shape"),
                               ref("_:approved-supplier-shape")]},
             {"@id": "_:approved-note-shape", "@type": [SH + "PropertyShape"],
-             SH + "path": [ref(BASE + "approved-note")]},
+             SH + "path": [ref(BASE + "approved-note")], SH + "nodeKind": [ref(SH + "Literal")]},
             {"@id": "_:active-shape", "@type": [SH + "PropertyShape"],
-             SH + "path": [ref(BASE + "active")]},
+             SH + "path": [ref(BASE + "active")], SH + "nodeKind": [ref(SH + "Literal")]},
             {"@id": "_:approved-supplier-shape", "@type": [SH + "PropertyShape"],
-             SH + "path": [ref(BASE + "has-approved-supplier")]},
+             SH + "path": [ref(BASE + "has-approved-supplier")], SH + "nodeKind": [ref(SH + "IRI")]},
         ]},
     ]
 
@@ -3269,6 +3270,72 @@ def verify_closed_shapes(request, write, draft, publish):
     assert preview["supported"] is True, preview
     closed_shape, = [shape for shape in preview["shapes"] if "closedProperties" in shape]
     assert closed_shape["closedProperties"] == ["active", "approved-note", "has-approved-supplier"]
+    property_shapes = {shape.get("property", shape.get("predicate")): shape for shape in preview["shapes"]
+                       if not shape.get("closedOnly")}
+    assert property_shapes["approved-note"]["nodeKind"] == SH + "Literal"
+    assert property_shapes["has-approved-supplier"]["nodeKind"] == SH + "IRI"
+    assert property_shapes["active"]["nodeKind"] == SH + "Literal"
+
+    wrong_datatype_kind = closed_fixture()
+    next(node for node in wrong_datatype_kind[1]["@graph"]
+         if node.get("@id") == "_:approved-note-shape")[SH + "nodeKind"] = [ref(SH + "IRI")]
+    unsupported = draft("closed-node-kind-datatype-mismatch", "node-kind-datatype-mismatch",
+                        wrong_datatype_kind, catalog=catalog)
+    assert unsupported["supported"] is False and "sh:Literal for datatype properties" in unsupported["diagnostic"]
+
+    wrong_relationship_kind = closed_fixture()
+    next(node for node in wrong_relationship_kind[1]["@graph"]
+         if node.get("@id") == "_:approved-supplier-shape")[SH + "nodeKind"] = [ref(SH + "Literal")]
+    unsupported = draft("closed-node-kind-relationship-mismatch", "node-kind-relationship-mismatch",
+                        wrong_relationship_kind, catalog=catalog)
+    assert unsupported["supported"] is False and "sh:IRI for relationship properties" in unsupported["diagnostic"]
+
+    unsupported_node_kind = closed_fixture()
+    next(node for node in unsupported_node_kind[1]["@graph"]
+         if node.get("@id") == "_:approved-note-shape")[SH + "nodeKind"] = [ref(SH + "BlankNodeOrIRI")]
+    unsupported = draft("closed-node-kind-unsupported", "node-kind-unsupported",
+                        unsupported_node_kind, catalog=catalog)
+    assert unsupported["supported"] is False and "sh:IRI for relationship properties" in unsupported["diagnostic"]
+
+    node_shape_kind = closed_fixture()
+    next(node for node in node_shape_kind[1]["@graph"]
+         if node.get("@id") == BASE + "closed-order-shape")[SH + "nodeKind"] = [ref(SH + "IRI")]
+    unsupported = draft("closed-node-kind-node-shape", "node-kind-node-shape",
+                        node_shape_kind, catalog=catalog)
+    assert unsupported["supported"] is False and "only on a PropertyShape" in unsupported["diagnostic"]
+
+    unsupported_boolean_bound = closed_fixture()
+    next(node for node in unsupported_boolean_bound[1]["@graph"]
+         if node.get("@id") == "_:active-shape")[SH + "minInclusive"] = [literal("0.0", XSD + "decimal")]
+    unsupported = draft("closed-node-kind-boolean-bound", "node-kind-boolean-bound",
+                        unsupported_boolean_bound, catalog=catalog)
+    assert unsupported["supported"] is False and "inclusive numeric bounds support only adopted" in unsupported["diagnostic"]
+
+    inherited_datatype_shape = closed_fixture()
+    inherited_datatype_shape[1]["@graph"].extend([
+        {"@id": BASE + "closed-inherited-note-shape", "@type": [SH + "NodeShape"],
+         SH + "targetClass": [ref(BASE + "order")], SH + "closed": [literal("true", XSD + "boolean")],
+         SH + "property": [ref("_:inherited-note-shape")]},
+        {"@id": "_:inherited-note-shape", "@type": [SH + "PropertyShape"],
+         SH + "path": [ref(BASE + "private-note")], SH + "nodeKind": [ref(SH + "Literal")]},
+    ])
+    inherited_preview = draft("closed-inherited-datatype-node-kind", "inherited-datatype-node-kind",
+                              inherited_datatype_shape, catalog=catalog)
+    assert inherited_preview["supported"] is True, inherited_preview
+    assert any(shape.get("property") == "private-note" and shape.get("nodeKind") == SH + "Literal"
+               for shape in inherited_preview["shapes"])
+
+    unrelated_inherited_shape = closed_fixture()
+    unrelated_inherited_shape[1]["@graph"].extend([
+        {"@id": BASE + "closed-inherited-note-shape", "@type": [SH + "NodeShape"],
+         SH + "targetClass": [ref(BASE + "independent-owner")],
+         SH + "property": [ref("_:inherited-note-shape")]},
+        {"@id": "_:inherited-note-shape", "@type": [SH + "PropertyShape"],
+         SH + "path": [ref(BASE + "private-note")], SH + "nodeKind": [ref(SH + "Literal")]},
+    ])
+    unrelated_preview = draft("closed-unrelated-inherited-datatype", "unrelated-inherited-datatype",
+                              unrelated_inherited_shape, catalog=catalog)
+    assert unrelated_preview["supported"] is False and "matching sh:targetClass" in unrelated_preview["diagnostic"]
 
     disabled_closed = closed_fixture()
     disabled_shape = next(node for node in disabled_closed[1]["@graph"]
@@ -3346,6 +3413,11 @@ def verify_closed_shapes(request, write, draft, publish):
     assert [shape["closedProperties"] for shape in roundtrip["shapes"] if "closedProperties" in shape] == [
         ["active", "approved-note", "has-approved-supplier"]
     ]
+    roundtrip_properties = {shape.get("property", shape.get("predicate")): shape for shape in roundtrip["shapes"]
+                            if not shape.get("closedOnly")}
+    assert roundtrip_properties["approved-note"]["nodeKind"] == SH + "Literal"
+    assert roundtrip_properties["has-approved-supplier"]["nodeKind"] == SH + "IRI"
+    assert roundtrip_properties["active"]["nodeKind"] == SH + "Literal"
 
     schema_draft = "closed-schema"
     write("ontologySchemaDraft", tenant="A", catalog=catalog, version="v1", draft=schema_draft, parts=0)
@@ -3446,6 +3518,16 @@ def verify_closed_shapes(request, write, draft, publish):
         source="urn:closed:parent-only",
         edits=[["connect", "has-private-supplier", "closed-parent-only-edge", "closed-parent-only", "closed-supplier"]])
     assert parent_only_edge["revision"] > baseline and report(22, parent_only_edge["revision"])["conforms"] is True
+
+    wrong_kind_write = write("ontologyGraphWrite", 409, tenant="A", catalog=catalog, version="v1",
+        schemaRevision=schema_revision, dataRevision=baseline, **{"from": 20}, to=25,
+        source="urn:closed:wrong-node-kind",
+        edits=[["connect", "has-approved-supplier", "closed-wrong-kind-edge", "closed-good", "not-an-entity"]])
+    assert wrong_kind_write["outcome"] == "rejected: temporal referential integrity"
+    wrong_kind_rows = request({"op": "ontologyAssertions", **scope, "predicate": "has-approved-supplier",
+        "entity": "closed-good", "direction": "outgoing", "at": 22,
+        "revision": wrong_kind_write["revision"]})["rows"]
+    assert not any(row["values"]["assertion"] == "closed-wrong-kind-edge" for row in wrong_kind_rows)
 
     private_edge = write("ontologyAssert", **scope, predicate="has-private-supplier", subject="closed-legacy",
                          assertion="closed-private-edge", object="closed-supplier", source="urn:closed:legacy",
