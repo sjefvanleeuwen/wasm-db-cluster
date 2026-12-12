@@ -78,7 +78,8 @@ try {
   const staleAfter = await call(proposer, 'read_workflow_state', {
     tenant: 'A', instance: staleArgs.instance,
   });
-  assert.equal(staleAfter.state.instanceRevision, staleBefore.state.instanceRevision);
+  assert.deepEqual(staleAfter.state, staleBefore.state,
+    'stale preview rejection leaves the complete stale case unchanged');
 
   const unchangedAfterRejectedPreviews = await call(proposer, 'read_workflow_state', {
     tenant: 'A', instance: args.instance,
