@@ -1101,6 +1101,13 @@ test('trace choreography event gateway roles and catches through gateway-only ch
   const editedModel = afterUnrelatedEdit.rootElement.rootElements.find(node => node.$type === 'bpmn:Choreography');
   assert.equal(editedModel.flowElements.find(node => node.id === 'choreographyTask_4').name,
     'Unrelated activity remains editable');
+  const preservedError = editedModel.flowElements.find(node => node.id === 'unsupportedErrorCatch');
+  assert.equal(preservedError.$type, 'bpmn:IntermediateCatchEvent');
+  assert.deepEqual(preservedError.eventDefinitions.map(definition => definition.$type),
+    ['bpmn:ErrorEventDefinition']);
+  const preservedFlow = editedModel.flowElements.find(node => node.id === 'importedUnsupportedCatch');
+  assert.equal(preservedFlow.sourceRef.id, 'exclusiveGateway_1');
+  assert.equal(preservedFlow.targetRef.id, 'unsupportedErrorCatch');
 });
 
 test('preserve choreography participation across parallel forks, joins and gateway chains', async t => {
