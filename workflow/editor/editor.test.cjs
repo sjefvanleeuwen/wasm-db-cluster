@@ -1369,9 +1369,9 @@ test('attach choreography boundary events to the activity frame or a receiving b
 });
 
 test('create reusable choreography tasks and exchange linked calls with chor-js', async t => {
-  assert.ok(definition.sequenceFlows.some(flow => flow.sourceRef.id === 'eventBasedGateway_1' &&
-    flow.targetRef.id === 'callChoreography_1'));
-  const exchangeTask = definition.flowElements.find(node => node.id === 'choreographyTask_1');
+  assert.ok(rootChoreography.flowElements.some(flow => flow.$type === 'bpmn:SequenceFlow' &&
+    flow.sourceRef.id === 'eventBasedGateway_1' && flow.targetRef.id === 'callChoreography_1'));
+  const exchangeTask = rootChoreography.flowElements.find(node => node.id === 'choreographyTask_1');
   assert.equal(exchangeTask.messageFlowRef[0].sourceRef.id, auditor.id);
   assert.equal(exchangeTask.messageFlowRef[0].targetRef.id, 'participant_2');
   const page = await openEditor(t);
