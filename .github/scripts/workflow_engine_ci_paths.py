@@ -21,6 +21,15 @@ ACTION_ACCEPTANCE_FILES = {
     "workflow/action_tests.py",
     "interfaces/mcp/workflow-action-raft-test.mjs",
 }
+TOKEN_PROGRAM_MIGRATION_FILES = {
+    "workflow/native_secured.inc",
+    "workflow/migration-preview/acceptance.py",
+    "workflow/MIGRATION-PROPOSAL.md",
+    "ROADMAP.md",
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    ".github/workflows/workflow-engine.yml",
+}
 MIGRATION_PREVIEW_SETUP = {
     ".github/scripts/workflow_engine_ci_paths.py",
     ".github/workflows/workflow-engine.yml",
@@ -142,6 +151,10 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
         return {"native": True, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": False, "workflow_impact": True}
 
+    if event == "pull_request" and normalized == TOKEN_PROGRAM_MIGRATION_FILES:
+        return {"native": False, "browser": False, "wasi": False, "ode": False,
+                "migration_preview": True}
+
     if event == "pull_request" and (normalized == MIGRATION_MAPPING_FEATURE or normalized == MIGRATION_MAPPING_SETUP):
         return {"native": False, "browser": False, "wasi": True, "ode": False,
                 "migration_preview": True, "workflow_migration_map": True}
@@ -203,10 +216,20 @@ def self_test() -> None:
     and_bundle = WORKFLOW_AND_SETUP
     not_bundle = WORKFLOW_NOT_SETUP
     pattern_bundle = WORKFLOW_PATTERN_SETUP | PATTERN_FEATURE_FILES
+    token_program_bundle = TOKEN_PROGRAM_MIGRATION_FILES
     pattern_target = {"native": False, "browser": False, "wasi": False, "ode": False,
                       "migration_preview": False, "workflow_impact": False, "ontology_xone": False,
                       "ontology_pattern": True}
     cases = [
+        (sorted(token_program_bundle), "pull_request",
+         {"native": False, "browser": False, "wasi": False, "ode": False,
+          "migration_preview": True}),
+        (sorted(token_program_bundle), "push", ALL),
+        (sorted(token_program_bundle), "workflow_run", ALL),
+        (sorted(token_program_bundle), "workflow_dispatch", ALL),
+        (sorted(token_program_bundle - {"workflow/native_secured.inc"}), "pull_request", ALL),
+        (sorted(token_program_bundle | {"workflow/unrelated.cpp"}), "pull_request", ALL),
+        (sorted(token_program_bundle) + ["workflow/native_secured.inc"], "pull_request", ALL),
         (sorted(pattern_bundle), "pull_request", pattern_target),
         (sorted(pattern_bundle), "push", ALL),
         (sorted(pattern_bundle), "workflow_run", ALL),

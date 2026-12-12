@@ -33,6 +33,16 @@ SETUP_FILES = {
     ".github/workflows/pages.yml",
 }
 WORKFLOW_MIGRATION = "workflow-migration"
+TOKEN_PROGRAM_MIGRATION = "workflow-migration"
+TOKEN_PROGRAM_MIGRATION_FILES = {
+    "workflow/native_secured.inc",
+    "workflow/migration-preview/acceptance.py",
+    "workflow/MIGRATION-PROPOSAL.md",
+    "ROADMAP.md",
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    ".github/workflows/workflow-engine.yml",
+}
 WORKFLOW_MIGRATION_FEATURE_FILES = {
     "workflow/native_secured.inc",
     "workflow/native_migration_relationships.inc",
@@ -128,6 +138,8 @@ def route(paths: list[str], event: str) -> str:
         return XONE
     if normalized == WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE:
         return "workflow-impact"
+    if normalized == TOKEN_PROGRAM_MIGRATION_FILES:
+        return TOKEN_PROGRAM_MIGRATION
     if normalized == WORKFLOW_MIGRATION_FEATURE_FILES or normalized == WORKFLOW_MIGRATION_SETUP_FILES:
         return WORKFLOW_MIGRATION
     if normalized == SETUP_FILES:
@@ -155,7 +167,15 @@ def self_test() -> None:
     and_bundle = AND_SETUP_FILES
     not_bundle = NOT_SETUP_FILES
     pattern_bundle = PATTERN_SETUP_FILES
+    token_program_bundle = TOKEN_PROGRAM_MIGRATION_FILES
     cases = [
+        (sorted(token_program_bundle), "pull_request", TOKEN_PROGRAM_MIGRATION),
+        (sorted(token_program_bundle), "push", FULL),
+        (sorted(token_program_bundle), "workflow_run", FULL),
+        (sorted(token_program_bundle), "workflow_dispatch", FULL),
+        (sorted(token_program_bundle - {"workflow/native_secured.inc"}), "pull_request", FULL),
+        (sorted(token_program_bundle | {"workflow/unrelated.cpp"}), "pull_request", FULL),
+        (sorted(token_program_bundle) + ["workflow/native_secured.inc"], "pull_request", FULL),
         (sorted(pattern_bundle), "pull_request", PATTERN),
         (sorted(pattern_bundle), "push", FULL),
         (sorted(pattern_bundle - {"ontology_interchange_tests.py"}), "pull_request", FULL),

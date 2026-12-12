@@ -1,4 +1,4 @@
-"""Focused native HTTPS acceptance for metadata-only relationship migration mapping."""
+"""Focused native HTTPS acceptance for relationship and identical-source token migration."""
 
 import base64
 import http.client
@@ -9,6 +9,7 @@ from pathlib import Path
 import select
 import signal
 import socket
+import sqlite3
 import ssl
 import subprocess
 import sys
@@ -16,9 +17,10 @@ import tempfile
 import time
 
 
-if len(sys.argv) != 2:
-    raise SystemExit("usage: acceptance.py NATIVE_RAFT_EXECUTABLE")
+if len(sys.argv) != 3:
+    raise SystemExit("usage: acceptance.py TOKEN_ENABLED_RAFT_EXECUTABLE BPMN_PACKAGE_EXECUTABLE")
 executable = str(Path(sys.argv[1]).resolve())
+bpmn_package_executable = str(Path(sys.argv[2]).resolve())
 
 
 def b64(value):
@@ -232,11 +234,11 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
                 return result
             return until(attempt)
 
-        def write(operation, bearer=alice, **details):
+        def write(operation, bearer=alice, expected_status=200, **details):
             global serial
             serial += 1
             return request({"op": operation, "ik": f"migration-preview-{serial:04}", **details},
-                           bearer=bearer)
+                           bearer=bearer, expected_status=expected_status)
 
         def publish_ontology(version, relationships, properties=None):
             definition = {
@@ -742,7 +744,183 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
         assert unbound["relationshipMapping"] == {}, unbound
         assert unbound["relationshipSourcePublicationRevision"] is None, unbound
         assert unbound["relationshipTargetPublicationRevision"] is None, unbound
-        print("PASS: reviewed one-to-one relationship maps preserve historical facts; parallel identity mappings work; introduced splits and incompatible contracts fail; proposal retry/conflict, 24-entry limit, publication pins and unbound behavior are verified")
+        def publish_token_program(version, ontology_version="v1", changed_source=False):
+            fixture = Path(__file__).parent.parent / "fixtures" / "execution" / "parallel.bpmn"
+            package = json.loads(subprocess.check_output(
+                [bpmn_package_executable, "--package", str(fixture), version], text=True))
+            assert package["format"] == "raftdb-bpmn-token-bundle-v1", package
+            package["bindings"] = {
+                "ontology": {"catalog": "supplier-model", "version": ontology_version},
+                "tasks": [],
+            }
+            if changed_source:
+                entry = package["source"]["entry"]
+                xml = base64.b64decode(package["source"]["files"][entry])
+                package["source"]["files"][entry] = base64.b64encode(
+                    xml + b"<!-- changed bytes, unchanged process shape -->").decode()
+            raw = json.dumps(package, separators=(",", ":")).encode()
+            parts = [raw[offset:offset + 96].hex() for offset in range(0, len(raw), 96)]
+            draft = f"token-migration-{version}"
+            write("workflowDraft", tenant="A", definition="parallel", version=version,
+                  draft=draft, parts=len(parts))
+            for index, chunk in enumerate(parts):
+                write("workflowPart", tenant="A", draft=draft, index=index, hex=chunk)
+            write("workflowDeploy", tenant="A", draft=draft)
+            return request({"op": "workflowDefinition", "tenant": "A",
+                            "definition": "parallel", "version": version})
+
+        token_v1 = publish_token_program("v1")
+        token_v2 = publish_token_program("v2")
+        token_v3 = publish_token_program("v3", changed_source=True)
+        token_v4 = publish_token_program("v4", ontology_version="v2")
+        token_instance = "token-identical-source-migration"
+        token_started = write("workflowTokenStart", tenant="A", definition="parallel",
+                              version="v1", instance=token_instance, at=200,
+                              values={"reference": "order-7"})
+        token_before = request({"op": "workflowState", "tenant": "A",
+                                "instance": token_instance})["state"]
+        assert token_before["version"] == "v1" and token_before["state"] == "waiting", token_before
+        assert token_before["programFingerprint"] == token_v1["program"]["fingerprint"], token_before
+        token_base = {
+            "tenant": "A", "instance": token_instance, "definition": "parallel",
+            "fromVersion": "v1", "expectedInstanceRevision": token_before["instanceRevision"],
+            "expectedDataRevision": token_before["dataRevision"], "steps": {},
+            "tokenProgramMapping": "identical-source-v1",
+        }
+        token_preview = request({"op": "workflowMigrationPreview", **token_base, "toVersion": "v2"})
+        assert token_preview["ready"] is True, token_preview
+        assert token_preview["sourceProgramFingerprint"] == token_v1["program"]["fingerprint"], token_preview
+        assert token_preview["targetProgramFingerprint"] == token_v2["program"]["fingerprint"], token_preview
+        pinned_ontology_revision = token_v1["bindings"]["ontology"]["publicationRevision"]
+        assert token_preview["relationshipBound"] is True, token_preview
+        assert token_preview["relationshipSourcePublicationRevision"] == pinned_ontology_revision, token_preview
+        assert token_preview["relationshipTargetPublicationRevision"] == pinned_ontology_revision, token_preview
+        assert token_preview["steps"] == {}, token_preview
+        changed_preview = request({"op": "workflowMigrationPreview", **token_base, "toVersion": "v3"})
+        assert changed_preview == {"kind": "workflow-migration-preview", "ready": False,
+                                   "code": "incompatible-token-program"}, changed_preview
+        binding_preview = request({"op": "workflowMigrationPreview", **token_base, "toVersion": "v4"})
+        assert binding_preview == {"kind": "workflow-migration-preview", "ready": False,
+                                   "code": "incompatible-workflow-binding"}, binding_preview
+
+        # A concurrent token completion advances the case while preserving its
+        # waiting status. The earlier preview must fail against both revision pins.
+        stale_instance = "token-stale-migration-revision"
+        write("workflowTokenStart", tenant="A", definition="parallel", version="v1",
+              instance=stale_instance, at=190, values={"reference": "order-stale"})
+        stale_before = request({"op": "workflowState", "tenant": "A",
+                                "instance": stale_instance})["state"]
+        stale_base = {"tenant": "A", "instance": stale_instance, "definition": "parallel",
+                      "fromVersion": "v1", "toVersion": "v2",
+                      "expectedInstanceRevision": stale_before["instanceRevision"],
+                      "expectedDataRevision": stale_before["dataRevision"], "steps": {},
+                      "tokenProgramMapping": "identical-source-v1"}
+        assert request({"op": "workflowMigrationPreview", **stale_base})["ready"] is True
+        stale_activation = stale_before["work"][0]["activation"]
+        write("workflowTokenComplete", tenant="A", definition="parallel", version="v1",
+              instance=stale_instance, at=191, expected=stale_before["instanceRevision"],
+              activation=stale_activation, values={})
+        stale_result = request({"op": "workflowMigrationPreview", **stale_base})
+        assert stale_result["ready"] is False and stale_result["code"] == "stale-case-checkpoint", stale_result
+
+        # A completed token case must not be re-opened as a nonterminal migration.
+        terminal_instance = "token-terminal-migration-rejection"
+        write("workflowTokenStart", tenant="A", definition="parallel", version="v1",
+              instance=terminal_instance, at=180, values={"reference": "order-terminal"})
+        terminal_state = request({"op": "workflowState", "tenant": "A",
+                                  "instance": terminal_instance})["state"]
+        for offset in range(32):
+            if terminal_state["terminal"]:
+                break
+            assert terminal_state["work"], terminal_state
+            activation = terminal_state["work"][0]["activation"]
+            write("workflowTokenComplete", tenant="A", definition="parallel", version="v1",
+                  instance=terminal_instance, at=181 + offset,
+                  expected=terminal_state["instanceRevision"], activation=activation, values={})
+            terminal_state = request({"op": "workflowState", "tenant": "A",
+                                      "instance": terminal_instance})["state"]
+        assert terminal_state["terminal"] is True, terminal_state
+        terminal_preview = request({"op": "workflowMigrationPreview", "tenant": "A",
+            "instance": terminal_instance, "definition": "parallel", "fromVersion": "v1",
+            "toVersion": "v2", "expectedInstanceRevision": terminal_state["instanceRevision"],
+            "expectedDataRevision": terminal_state["dataRevision"], "steps": {},
+            "tokenProgramMapping": "identical-source-v1"})
+        assert terminal_preview["ready"] is False and terminal_preview["code"] == "case-terminal", terminal_preview
+
+        assert request({"op": "workflowState", "tenant": "A",
+                        "instance": token_instance})["state"] == token_before
+
+        token_migration_id = "token-source-identity"
+        proposal = write("workflowMigrationPropose", tenant="A", migrationId=token_migration_id,
+                         instance=token_instance, definition="parallel", fromVersion="v1",
+                         toVersion="v2", expectedInstanceRevision=token_before["instanceRevision"],
+                         expectedDataRevision=token_before["dataRevision"], steps={},
+                         tokenProgramMapping="identical-source-v1")
+        assert proposal["outcome"] == "applied", proposal
+        write("workflowMigrationReview", bearer=bob, tenant="A", migrationId=token_migration_id,
+              decision="approve")
+        submit("secPolicy", actor="root", key="token-migration-review-target-deny", value={
+            "effect": "deny", "action": "write", "role": "writer", "table": "WorkflowCase",
+            "columns": "*", "where": {"field": "programFingerprint",
+                                      "equals": token_v2["program"]["fingerprint"]}})
+        denied_apply = write("workflowMigrationApply", bearer=bob, expected_status=403,
+                             tenant="A", migrationId=token_migration_id)
+        assert denied_apply.get("outcome") == "rejected: authorization denied", denied_apply
+        assert request({"op": "workflowState", "tenant": "A",
+                        "instance": token_instance})["state"] == token_before
+        submit("secPolicy", actor="root", key="token-migration-review-target-deny", value={
+            "effect": "allow", "action": "write", "role": "writer", "table": "WorkflowCase",
+            "columns": "*", "where": {"field": "programFingerprint",
+                                      "equals": token_v2["program"]["fingerprint"]}})
+        token_applied = write("workflowMigrationApply", bearer=bob, tenant="A",
+                              migrationId=token_migration_id)
+        assert token_applied["outcome"] == "applied", token_applied
+        token_audit = token_applied["migration"]
+        assert token_audit["tokenProgramMapping"] == "identical-source-v1", token_audit
+        assert token_audit["sourceProgramFingerprint"] == token_v1["program"]["fingerprint"], token_audit
+        assert token_audit["targetProgramFingerprint"] == token_v2["program"]["fingerprint"], token_audit
+        assert token_audit["relationshipBound"] is True, token_audit
+        assert token_audit["relationshipSourcePublicationRevision"] == pinned_ontology_revision, token_audit
+        assert token_audit["relationshipTargetPublicationRevision"] == pinned_ontology_revision, token_audit
+        token_after = request({"op": "workflowState", "tenant": "A",
+                               "instance": token_instance})["state"]
+        assert token_after["version"] == "v2" and token_after["state"] == token_before["state"], token_after
+        assert token_after["instanceRevision"] == token_before["instanceRevision"] + 1, token_after
+        assert token_after["programFingerprint"] == token_v2["program"]["fingerprint"], token_after
+        assert token_after["work"] == token_before["work"] and token_after["data"] == token_before["data"], token_after
+
+        # Inspect the temporal journal at the applied Raft revision: the v1
+        # checkpoint stays pinned and the migration appends a v2 checkpoint.
+        current_leader = until(leader)
+        database = root / f"node{current_leader}.sqlite"
+        with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as connection:
+            rows = connection.execute(
+                "SELECT entity_key,value_json FROM temporal_versions "
+                "WHERE relation=? AND tx_from<=? AND (tx_to IS NULL OR tx_to>?)",
+                ("@workflow/events", token_applied["revision"], token_applied["revision"]),
+            ).fetchall()
+        history = {}
+        for entity_key, encoded in rows:
+            event = json.loads(encoded)
+            if event.get("instance") == "A/" + token_instance:
+                history[event["revision"]] = event
+        old_event = history[token_before["instanceRevision"]]
+        migrated_event = history[token_after["instanceRevision"]]
+        assert old_event["version"] == "v1" and old_event["checkpoint"]["program"] == token_v1["program"]["fingerprint"], old_event
+        assert migrated_event["version"] == "v2" and migrated_event["checkpoint"]["program"] == token_v2["program"]["fingerprint"], migrated_event
+        assert old_event["projection"] == migrated_event["projection"], (old_event, migrated_event)
+
+        activation = token_after["work"][0]["activation"]
+        resumed = write("workflowTokenComplete", tenant="A", definition="parallel", version="v2",
+                        instance=token_instance, at=201, expected=token_after["instanceRevision"],
+                        activation=activation, values={})
+        assert resumed["outcome"] == "applied", resumed
+        resumed_state = request({"op": "workflowState", "tenant": "A",
+                                 "instance": token_instance})["state"]
+        assert resumed_state["version"] == "v2" and resumed_state["instanceRevision"] == token_after["instanceRevision"] + 1, resumed_state
+
+        print("PASS: relationship migration mapping and history remain verified")
+        print("PASS: identical-source token checkpoint migration survives review/apply and resumes on the target version")
     finally:
         for index in list(nodes):
             stop(index)
