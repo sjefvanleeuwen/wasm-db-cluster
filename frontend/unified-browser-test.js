@@ -1207,9 +1207,9 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
       xoneAfterReject.results.some(result=>result.focus==='xone-zero-write-order'))
     throw Error('Chromium standalone SHACL sh:xone atomic zero-match rollback failed: '+JSON.stringify(xoneOnlyRejected));
    console.log('PASS: Chromium standalone SHACL sh:xone zero-match snapshot and atomic rollback');
-   const andTerms=orTerms.filter(line=>line[1]!=='<'+sh+'or>'&&line[1]!=='<'+sh+'xone>');
-   andTerms.push(['_:or-customer-shape','<'+sh+'and>','_:or-list-1',orShapes]);
-   const andPreview=stageTypedShape('browser-and-profile','browser-shacl-and',andTerms.map(line=>line.join(' ')+' .').join('\n'));
+   const andTerms=orTerms.split('\n').filter(line=>!line.includes('<'+sh+'or>')&&!line.includes('<'+sh+'xone>')).join('\n')+
+    '\n_:or-customer-shape <'+sh+'and> _:or-list-1 .';
+   const andPreview=stageTypedShape('browser-and-profile','browser-shacl-and',andTerms);
    if(!andPreview.supported||andPreview.shapes.length!==1||
       JSON.stringify(andPreview.shapes[0].andClasses)!==JSON.stringify(['or-person','or-organization']))
     throw Error('Chromium bounded SHACL sh:and compile response: '+JSON.stringify(andPreview));
