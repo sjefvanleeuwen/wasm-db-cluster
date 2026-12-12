@@ -1909,6 +1909,8 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    }});
    const closedAssertionExport=client(c,{op:'ontologyAssertions',...closedScope,predicate:'closed-approved-link',
     entity:'closed-good',direction:'outgoing',at:15,revision:closedAllowedEdge.revision,format:'nquads-v1'}).document;
+   if((closedAssertionExport.match(/AssertionSlice/g)||[]).length!==1)
+    throw Error('Chromium assertion export must deduplicate identical rows: '+closedAssertionExport);
    const importClosedAssertions=(document,draftName,base,status=200)=>{
     const bytes=new TextEncoder().encode(document),parts=Math.ceil(bytes.length/96),draft={tenant:'A',draft:draftName};
     write('ontologyAssertionImportDraft',{...closedScope,...draft,format:'nquads-v1',base,parts});
@@ -1919,11 +1921,10 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     return write('ontologyAssertionImportApply',{...closedScope,...draft},status);
    };
    const closedAllowedImport=importClosedAssertions(
-    closedAssertionExport.replace('"closed-approved-edge"','"closed-approved-edge-import"'),
-    'browser-closed-import-allowed',closedAllowedEdge.revision);
+    closedAssertionExport,'browser-closed-import-allowed',closedAllowedEdge.revision);
    if(closedAllowedImport.outcome!=='applied')
     throw Error('Chromium closed-profile trusted import rejected an adopted relationship: '+JSON.stringify(closedAllowedImport));
-   const closedDeniedDocument=closedAssertionExport.replace('"closed-approved-edge"','"closed-private-edge-import"')
+   const closedDeniedDocument=closedAssertionExport
     .split('"closed-approved-link"').join('"closed-private-link"');
    const closedDeniedImport=importClosedAssertions(closedDeniedDocument,
     'browser-closed-import-denied',closedAllowedImport.revision,409);
@@ -1938,7 +1939,7 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
      baseline:closedReport(closedAllowedImport.revision,15).results,deniedEdges:closedDeniedEdges,
      document:closedDeniedDocument
     }));
-   const closedInvalidFocusDocument=closedAssertionExport.replace('"closed-approved-edge"','"closed-approved-legacy-edge"')
+   const closedInvalidFocusDocument=closedAssertionExport
     .split('"closed-good"').join('"closed-legacy"');
    const closedAllowedOnInvalidFocus=importClosedAssertions(closedInvalidFocusDocument,
     'browser-closed-import-on-invalid-focus',closedAllowedImport.revision,409);
