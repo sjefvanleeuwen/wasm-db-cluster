@@ -1433,6 +1433,8 @@ const BpmnEditorAuthoring = (() => {
     const previous = sequenceProperties(entry);
     if (previous.type === type && previous.expression === expression) return false;
     const kind = entry.source?.localName;
+    if (kind === 'eventBasedGateway' && type === 'conditional')
+      throw new Error('Event-based gateway outgoing sequence flows cannot have conditions.');
     if (type !== 'unconditional' && !['exclusiveGateway', 'inclusiveGateway', 'complexGateway'].includes(kind) && !activities.has(kind))
       throw new Error('Conditional and default flows must leave an activity or a gateway that supports them.');
     return true;
