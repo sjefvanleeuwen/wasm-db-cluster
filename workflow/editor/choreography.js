@@ -228,7 +228,7 @@ const BpmnEditorChoreography = (() => {
     }
   }
 
-  function verifyChoreographyDataVisibility(document) {
+  function verifyChoreographyDataVisibility(document, documents = new Map([[document.path, document]])) {
     const scopes = [...document.index.values()].filter(scope =>
       local(scope, 'choreography') || local(scope, 'subChoreography'));
     const graphs = new Map();
@@ -268,9 +268,15 @@ const BpmnEditorChoreography = (() => {
       return visited;
     }
     function upstreamVisibility(start, graph) {
-      const visible = new Set(), downstream = new Set();
-      for (const next of graph.successors.get(start) ?? [])
-        for (const node of reachable(next, graph.successors, start)) downstream.add(node);
+      const visible = new Set();
+      const nodes = new Set([...graph.predecessors.keys(), ...graph.successors.keys()]);
+      for (const neighbors of graph.predecessors.values()) for (const node of neighbors) nodes.add(node);
+      for (const neighbors of graph.successors.values()) for (const node of neighbors) nodes.add(node);
+      const before = new Set();
+      for (const node of nodes) {
+        if (node === start || (graph.predecessors.get(node)?.length ?? 0) > 0) continue;
+        for (const prior of reachable(node, graph.successors, start)) before.add(prior);
+      }
       const visited = new Set(), pending = [start];
       let unresolvedCall = false;
       while (pending.length) {
@@ -278,10 +284,10 @@ const BpmnEditorChoreography = (() => {
         if (!current || visited.has(current)) continue;
         visited.add(current);
         for (const source of graph.predecessors.get(current) ?? []) {
-          if (!source || source === start || downstream.has(source)) continue;
+          if (!source || source === start || !before.has(source)) continue;
           if (isActivity(source)) {
             if (containsCallChoreography(source)) unresolvedCall = true;
-            else for (const participant of messageParticipants(document, source)) visible.add(participant);
+            for (const participant of messageParticipants(document, source)) visible.add(participant);
           }
           pending.push(source);
         }
@@ -345,7 +351,7 @@ const BpmnEditorChoreography = (() => {
       for (const event of children(scope, MODEL, 'intermediateCatchEvent')) {
         const conditional = children(event, MODEL, 'conditionalEventDefinition').length ||
           children(event, MODEL, 'eventDefinitionRef').some(ref =>
-            local(resolve(document, ref, ref.textContent), 'conditionalEventDefinition'));
+            local(resolveImported(document, documents, ref, ref.textContent), 'conditionalEventDefinition'));
         if (!conditional || !(graph.predecessors.get(event)?.length) || isEventGatewayAlternative(event, graph)) continue;
         const prior = upstreamVisibility(event, graph);
         const visible = new Set([...inherited.visible, ...prior.visible]);

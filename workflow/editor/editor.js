@@ -1320,7 +1320,7 @@
     for (const file of documents.values()) {
       if (file.kind === 'bpmn') {
         authoring.verifyGatewayExport(file);
-        choreography.verifyChoreographyDataVisibility(file);
+        choreography.verifyChoreographyDataVisibility(file, documents);
       }
     }
   }
@@ -1328,7 +1328,7 @@
   function download() {
     try {
       authoring.verifyGatewayExport(current);
-      choreography.verifyChoreographyDataVisibility(current);
+      choreography.verifyChoreographyDataVisibility(current, documents);
       const link = document.createElement('a');
       link.href = URL.createObjectURL(documentModel.exportFile(current));
       link.download = current.path.split('/').at(-1);

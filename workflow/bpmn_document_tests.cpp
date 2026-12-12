@@ -430,6 +430,18 @@ int main(int argc,char** argv) {
   check(has_issue(hidden_conditional.inspect().diagnostics,"WaitForUpdate",
                   "invalid-choreography-conditional-event-data-visibility"),
         "A normal-flow conditional event rejects data that was not previously sent to every participant");
+  const std::string loop_conditional_file="choreography-conditional-event-loop.bpmn";
+  auto loop_conditional=BpmnBundle::read(choreography_path.parent_path()/loop_conditional_file,
+                                         "choreography-conditional-event-loop");
+  check(!has_issue(loop_conditional.inspect().diagnostics,"WaitForUpdate",
+                   "invalid-choreography-conditional-event-data-visibility"),
+        "A loopback after a conditional catch preserves messages visible before its first evaluation");
+  const std::string call_inheritance_file="choreography-conditional-event-call-inheritance.bpmn";
+  auto call_inheritance=BpmnBundle::read(choreography_path.parent_path()/call_inheritance_file,
+                                          "choreography-conditional-event-call-inheritance");
+  check(!has_issue(call_inheritance.inspect().diagnostics,"WaitForCondition",
+                   "invalid-choreography-conditional-event-data-visibility"),
+        "A call before a nested choreography preserves call visibility context for conditional events");
 
   const std::string complex_gateway_file="choreography-complex-gateway.bpmn";
   auto complex_gateway=BpmnBundle::read(choreography_path.parent_path()/complex_gateway_file,"choreography-complex-gateway");

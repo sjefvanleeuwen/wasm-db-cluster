@@ -1331,6 +1331,7 @@ test('check normal-flow conditional event data visibility against prior choreogr
   const fixtures = path.join(__dirname, 'fixtures');
   const visible = await fs.readFile(path.join(fixtures, 'choreography-conditional-event-visibility.bpmn'), 'utf8');
   const hidden = await fs.readFile(path.join(fixtures, 'choreography-conditional-event-hidden.bpmn'), 'utf8');
+  const loop = await fs.readFile(path.join(fixtures, 'choreography-conditional-event-loop.bpmn'), 'utf8');
 
   await page.locator('#open-file').setInputFiles({ name: 'conditional-visible.bpmn', mimeType: 'application/xml', buffer: Buffer.from(visible) });
   const exported = await download(page);
@@ -1344,6 +1345,27 @@ test('check normal-flow conditional event data visibility against prior choreogr
   const downloaded = page.waitForEvent('download', { timeout: 1000 }).then(() => true, () => false);
   await page.getByRole('button', { name: 'Save BPMN' }).click();
   assert.equal(await downloaded, false, 'A conditional event must not export when a participant has not received the condition data');
+  await page.getByRole('status').filter({ hasText: 'Every participant in a normal-flow conditional choreography event must receive an upstream choreography message' }).waitFor();
+
+  await page.locator('#open-file').setInputFiles({ name: 'conditional-loop.bpmn', mimeType: 'application/xml', buffer: Buffer.from(loop) });
+  const loopExport = await download(page);
+  assert.match(loopExport, /LoopBack/);
+  assert.match(loopExport, /WaitForUpdate/);
+
+  const temp = await fs.mkdtemp(path.join(require('node:os').tmpdir(), 'raftdb-conditional-import-'));
+  t.after(() => fs.rm(temp, { recursive: true, force: true }));
+  const imported = hidden
+    .replace(/<bpmn:definitions\b([^>]*)>/, '<bpmn:definitions$1><bpmn:import namespace="urn:raftdb:external-conditions" location="conditions.bpmn" importType="http://www.omg.org/spec/BPMN/20100524/MODEL"/>')
+    .replace(/<bpmn:conditionalEventDefinition>[\s\S]*?<\/bpmn:conditionalEventDefinition>/,
+      '<bpmn:eventDefinitionRef xmlns:cond="urn:raftdb:external-conditions">cond:ExternalConditional</bpmn:eventDefinitionRef>');
+  assert.notEqual(imported, hidden);
+  await fs.writeFile(path.join(temp, 'root.bpmn'), imported);
+  await fs.writeFile(path.join(temp, 'conditions.bpmn'),
+    '<?xml version="1.0"?><bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" targetNamespace="urn:raftdb:external-conditions"><bpmn:conditionalEventDefinition id="ExternalConditional"/></bpmn:definitions>');
+  await page.locator('#open-folder').setInputFiles(temp);
+  const importedDownload = page.waitForEvent('download', { timeout: 1000 }).then(() => true, () => false);
+  await page.getByRole('button', { name: 'Save BPMN' }).click();
+  assert.equal(await importedDownload, false, 'An imported Conditional EventDefinition must not bypass visibility validation');
   await page.getByRole('status').filter({ hasText: 'Every participant in a normal-flow conditional choreography event must receive an upstream choreography message' }).waitFor();
 });
 

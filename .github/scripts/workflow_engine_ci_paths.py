@@ -340,6 +340,8 @@ CHOREOGRAPHY_CONDITIONAL_EVENT_VISIBILITY_ACCEPTANCE_FILES = {
     "workflow/editor/editor.test.cjs",
     "workflow/editor/fixtures/choreography-conditional-event-visibility.bpmn",
     "workflow/editor/fixtures/choreography-conditional-event-hidden.bpmn",
+    "workflow/editor/fixtures/choreography-conditional-event-loop.bpmn",
+    "workflow/editor/fixtures/choreography-conditional-event-call-inheritance.bpmn",
 }
 CHOREOGRAPHY_CONDITIONAL_EVENT_VISIBILITY_ACCEPTANCE_SETUP = CHOREOGRAPHY_CONDITIONAL_EVENT_VISIBILITY_ACCEPTANCE_FILES | {
     ".github/scripts/workflow_engine_ci_paths.py",

@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  id="ConditionalLoopDefinitions" targetNamespace="urn:raftdb:choreography:conditional-loop">
+  <bpmn:choreography id="ConditionalLoop" name="Wait using previously shared data">
+    <bpmn:participant id="Sender" name="Sender"/>
+    <bpmn:participant id="Carrier" name="Carrier"/>
+    <bpmn:participant id="Broker" name="Broker"/>
+    <bpmn:messageFlow id="CarrierFacts" sourceRef="Sender" targetRef="Carrier"/>
+    <bpmn:messageFlow id="BrokerFacts" sourceRef="Sender" targetRef="Broker"/>
+    <bpmn:messageFlow id="BrokerRequest" sourceRef="Sender" targetRef="Broker"/>
+    <bpmn:startEvent id="Start"/>
+    <bpmn:choreographyTask id="ShareCarrier" initiatingParticipantRef="Sender">
+      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef>
+      <bpmn:messageFlowRef>CarrierFacts</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:choreographyTask id="ShareBroker" initiatingParticipantRef="Sender">
+      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef>
+      <bpmn:messageFlowRef>BrokerFacts</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:intermediateCatchEvent id="WaitForUpdate">
+      <bpmn:conditionalEventDefinition>
+        <bpmn:condition xsi:type="bpmn:tFormalExpression">booking.status = 'ready'</bpmn:condition>
+      </bpmn:conditionalEventDefinition>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:choreographyTask id="RequestBroker" initiatingParticipantRef="Sender">
+      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef>
+      <bpmn:messageFlowRef>BrokerRequest</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:exclusiveGateway id="LoopChoice" default="Finish" gatewayDirection="Diverging"/>
+    <bpmn:endEvent id="End"/>
+    <bpmn:sequenceFlow id="Begin" sourceRef="Start" targetRef="ShareCarrier"/>
+    <bpmn:sequenceFlow id="CarrierToBroker" sourceRef="ShareCarrier" targetRef="ShareBroker"/>
+    <bpmn:sequenceFlow id="BrokerToWait" sourceRef="ShareBroker" targetRef="WaitForUpdate"/>
+    <bpmn:sequenceFlow id="WaitToRequest" sourceRef="WaitForUpdate" targetRef="RequestBroker"/>
+    <bpmn:sequenceFlow id="RequestToChoice" sourceRef="RequestBroker" targetRef="LoopChoice"/>
+    <bpmn:sequenceFlow id="LoopBack" sourceRef="LoopChoice" targetRef="ShareCarrier">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">booking.retry = true</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Finish" sourceRef="LoopChoice" targetRef="End"/>
+  </bpmn:choreography>
+  <bpmndi:BPMNDiagram id="ConditionalLoopDiagram">
+    <bpmndi:BPMNPlane id="ConditionalLoopPlane" bpmnElement="ConditionalLoop">
+      <bpmndi:BPMNShape id="StartShape" bpmnElement="Start"><dc:Bounds x="30" y="150" width="30" height="30"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ShareCarrierShape" bpmnElement="ShareCarrier"><dc:Bounds x="90" y="110" width="150" height="90"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ShareBrokerShape" bpmnElement="ShareBroker"><dc:Bounds x="280" y="110" width="150" height="90"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="WaitForUpdateShape" bpmnElement="WaitForUpdate"><dc:Bounds x="470" y="135" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RequestBrokerShape" bpmnElement="RequestBroker"><dc:Bounds x="550" y="110" width="150" height="90"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="LoopChoiceShape" bpmnElement="LoopChoice"><dc:Bounds x="750" y="130" width="50" height="50"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="EndShape" bpmnElement="End"><dc:Bounds x="860" y="150" width="30" height="30"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="BeginEdge" bpmnElement="Begin"><di:waypoint x="60" y="165"/><di:waypoint x="90" y="155"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="CarrierToBrokerEdge" bpmnElement="CarrierToBroker"><di:waypoint x="240" y="155"/><di:waypoint x="280" y="155"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="BrokerToWaitEdge" bpmnElement="BrokerToWait"><di:waypoint x="430" y="155"/><di:waypoint x="470" y="153"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="WaitToRequestEdge" bpmnElement="WaitToRequest"><di:waypoint x="506" y="153"/><di:waypoint x="550" y="155"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="RequestToChoiceEdge" bpmnElement="RequestToChoice"><di:waypoint x="700" y="155"/><di:waypoint x="750" y="155"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="LoopBackEdge" bpmnElement="LoopBack"><di:waypoint x="775" y="130"/><di:waypoint x="165" y="110"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="FinishEdge" bpmnElement="Finish"><di:waypoint x="800" y="155"/><di:waypoint x="860" y="165"/></bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>
