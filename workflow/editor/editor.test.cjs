@@ -1469,14 +1469,20 @@ test('resolve called choreography exchanges when checking inclusive gateway visi
   assert.ok(booking.includes(mapping), 'The imported call fixture maps both message endpoints');
   const unresolved = booking.replace(mapping, '');
   assert.notEqual(unresolved, booking);
-  const visibleRelay = `<bpmn:choreographyTask id="VisibilityRelay" initiatingParticipantRef="Sender">
-      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef>
-      <bpmn:messageFlowRef>PlanMessage</bpmn:messageFlowRef>
-    </bpmn:choreographyTask>`;
-  const coveringRelay = `<bpmn:choreographyTask id="VisibilityRelay" initiatingParticipantRef="Carrier">
-      <bpmn:participantRef>Carrier</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef>
-      <bpmn:messageFlowRef>PrecedingMessage</bpmn:messageFlowRef>
-    </bpmn:choreographyTask>`;
+  const visibleRelay = `<bpmn:subChoreography id="VisibilityRelay" initiatingParticipantRef="Sender">
+      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef>
+      <bpmn:choreographyTask id="VisibilityRelayExchange" initiatingParticipantRef="Sender">
+        <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef>
+        <bpmn:messageFlowRef>PlanMessage</bpmn:messageFlowRef>
+      </bpmn:choreographyTask>
+    </bpmn:subChoreography>`;
+  const coveringRelay = `<bpmn:subChoreography id="VisibilityRelay" initiatingParticipantRef="Carrier">
+      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef>
+      <bpmn:choreographyTask id="VisibilityRelayExchange" initiatingParticipantRef="Carrier">
+        <bpmn:participantRef>Carrier</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef>
+        <bpmn:messageFlowRef>PrecedingMessage</bpmn:messageFlowRef>
+      </bpmn:choreographyTask>
+    </bpmn:subChoreography>`;
   assert.ok(unresolved.includes(visibleRelay), 'The fail-closed fixture keeps an activity between the call and gateway');
   const unresolvedWithVisibleRoles = unresolved.replace(visibleRelay, coveringRelay);
   const makeBundle = async xml => {
