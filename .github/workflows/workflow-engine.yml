@@ -191,8 +191,24 @@ jobs:
           name: workflow-native-build
           path: build/artifact
       - run: tar -xzf build/artifact/workflow-native-build.tar.gz -C build
-      - name: Verify the candidate-DMN workflow kernel and decimal comparison profile
-        run: ctest --test-dir build/workflow --output-on-failure -R '^workflow_kernel$'
+      - uses: actions/setup-node@v4
+        if: needs.changes.outputs.workflow_feel_decimal == 'true'
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: interfaces/mcp/package-lock.json
+      - name: Install MCP HTTPS integration-test dependencies
+        if: needs.changes.outputs.workflow_feel_decimal == 'true'
+        run: npm --prefix interfaces/mcp ci --ignore-scripts --no-audit --no-fund
+      - name: Verify candidate-DMN tests, including the full MCP-enabled CTest suite
+        env:
+          WORKFLOW_FEEL_DECIMAL: ${{ needs.changes.outputs.workflow_feel_decimal }}
+        run: |
+          if [[ "$WORKFLOW_FEEL_DECIMAL" == "true" ]]; then
+            ctest --test-dir build/workflow --output-on-failure
+          else
+            ctest --test-dir build/workflow --output-on-failure -R workflow_kernel
+          fi
   native-tests:
     needs: [changes, native-build]
     if: always() && needs.changes.outputs.native == 'true' && needs.changes.outputs.workflow_candidate_dmn != 'true' && needs.changes.outputs.reuse_native != 'true' && needs.native-build.result == 'success'
@@ -208,13 +224,13 @@ jobs:
           path: build/artifact
       - run: tar -xzf build/artifact/workflow-native-build.tar.gz -C build
       - uses: actions/setup-node@v4
-        if: needs.changes.outputs.workflow_impact == 'true'
+        if: needs.changes.outputs.workflow_impact == 'true' || needs.changes.outputs.workflow_candidate_dmn != 'true'
         with:
           node-version: '22'
           cache: npm
           cache-dependency-path: interfaces/mcp/package-lock.json
       - name: Install MCP HTTPS integration-test dependencies
-        if: needs.changes.outputs.workflow_impact == 'true'
+        if: needs.changes.outputs.workflow_impact == 'true' || needs.changes.outputs.workflow_candidate_dmn != 'true'
         run: npm --prefix interfaces/mcp ci --ignore-scripts --no-audit --no-fund
       - name: Run focused workflow impact acceptance or the full native suite
         env:
