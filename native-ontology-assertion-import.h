@@ -234,7 +234,10 @@ static int execute(Host& host){
  Batch batch;
  try{batch=decode(source,draft);}
  catch(const std::exception& error){
-  if(body.at("draft").get<std::string>().find("closed-import-")==0||body.at("draft").get<std::string>().find("browser-closed-import-")==0)host.outcome=std::string(invalid)+": "+error.what();
+  const bool closed_fixture=body.contains("draft")&&body.at("draft").is_string()&&
+   (body.at("draft").get<std::string>().find("closed-import-")==0||
+    body.at("draft").get<std::string>().find("browser-closed-import-")==0);
+  if(closed_fixture)host.outcome=std::string(invalid)+": "+error.what();
   else return reject(host,invalid);
  }
  const auto base=draft.at("base").get<I>();
