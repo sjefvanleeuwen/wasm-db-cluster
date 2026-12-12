@@ -81,7 +81,7 @@ jobs:
           node-version: '22'
       - name: Consume verified core build (rebuild only on cache miss)
         id: core
-        if: needs.scope.outputs.scope != 'ontology-fixture' && needs.scope.outputs.scope != 'ontology-ci-setup' && needs.scope.outputs.scope != 'workflow-impact' && needs.scope.outputs.scope != 'ontology-xone-runtime' && needs.scope.outputs.scope != 'ontology-pattern-runtime'
+        if: needs.scope.outputs.scope != 'ontology-fixture' && needs.scope.outputs.scope != 'ontology-ci-setup' && needs.scope.outputs.scope != 'workflow-impact' && needs.scope.outputs.scope != 'ontology-xone-runtime' && needs.scope.outputs.scope != 'ontology-pattern-runtime' && needs.scope.outputs.scope != 'ontology-rule-version'
         uses: ./.github/actions/core
       - name: Install frontend-only dependencies
         run: |
@@ -102,7 +102,7 @@ jobs:
           unzip -q sqlite.zip
           echo "SQLITE_SOURCE=$PWD/sqlite-src-3540100" >> "$GITHUB_ENV"
       - name: Build only core browser assets for focused ontology acceptance
-        if: needs.scope.outputs.scope == 'ontology-fixture' || needs.scope.outputs.scope == 'ontology-ci-setup' || needs.scope.outputs.scope == 'ontology-xone-runtime' || needs.scope.outputs.scope == 'ontology-pattern-runtime'
+        if: needs.scope.outputs.scope == 'ontology-fixture' || needs.scope.outputs.scope == 'ontology-ci-setup' || needs.scope.outputs.scope == 'ontology-xone-runtime' || needs.scope.outputs.scope == 'ontology-pattern-runtime' || needs.scope.outputs.scope == 'ontology-rule-version'
         run: |
           mkdir -p core-dist/vendor/sqljs
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
@@ -128,7 +128,7 @@ jobs:
         env:
           RAFTDB_PROFILE_ANALYTICS: '1'
           RAFTDB_BASE_URL: http://127.0.0.1:8080/wasm-db-cluster/
-          RAFTDB_FULL_BROWSER_TESTS: ${{ (github.event_name == 'workflow_run' || steps.core.outputs.cache-hit != 'true') && '1' || '0' }}
+          RAFTDB_FULL_BROWSER_TESTS: ${{ needs.scope.outputs.scope != 'ontology-rule-version' && (github.event_name == 'workflow_run' || steps.core.outputs.cache-hit != 'true') && '1' || '0' }}
         run: |
           mkdir -p .site
           ln -s "$PWD/dist" .site/wasm-db-cluster
