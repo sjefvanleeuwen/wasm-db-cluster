@@ -2007,7 +2007,8 @@ static int execute_migration(Host& host,const native_domain::Policy& policy){
   if(checkpoint.program!=source_program.fingerprint())return reject(host,"workflow-conflict");
   const auto source_execution=raftdb::workflow::bpmn::Execution::restore(source_program,checkpoint);
   const auto source_snapshot=source_execution.snapshot();
-  if(codec::status_name(source_snapshot.status)!=visible.at("state").get<std::string>())
+  const auto source_status=std::string(codec::status_name(source_snapshot.status));
+  if(source_status!=visible.at("state").get<std::string>())
    return reject(host,"workflow-conflict");
   checkpoint.program=target_program.fingerprint();
   const auto migrated=raftdb::workflow::bpmn::Execution::restore(target_program,checkpoint);
@@ -2019,10 +2020,14 @@ static int execute_migration(Host& host,const native_domain::Policy& policy){
   expected_target_checkpoint["program"]=target_program.fingerprint();
   if(codec::encode(migrated.checkpoint())!=expected_target_checkpoint)
    return reject(host,"workflow-conflict");
+  auto source_scope=migration_case_scope(proposal,"fromVersion");
+  source_scope["programFingerprint"]=source_program.fingerprint();
+  source_scope["state"]=source_status;
   auto target_scope=migration_case_scope(proposal,"toVersion");
   target_scope["programFingerprint"]=target_program.fingerprint();
   target_scope["state"]=status;
-  if(!author_policy.write("WorkflowCase",target_scope)||!policy.write("WorkflowCase",target_scope))
+  if(!author_policy.write("WorkflowCase",source_scope)||!policy.write("WorkflowCase",source_scope)||
+     !author_policy.write("WorkflowCase",target_scope)||!policy.write("WorkflowCase",target_scope))
    return reject(host,"rejected: authorization denied");
   const auto next_revision=expected+1;
   J row={{"instance",case_key(proposal)},{"definition",proposal.at("definition")},
