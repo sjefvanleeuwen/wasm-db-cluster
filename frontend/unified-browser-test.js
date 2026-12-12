@@ -812,7 +812,7 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     throw Error('Chromium typed-property sh:equals must compile same-range decimal and string properties');
    const typedEqualsSubtotalEqualsQuad=['_:typed-equals-property','<'+sh+'equals>',
     iri('typed-equals-total'),typedEqualsShapes].join(' ')+' .';
-   const typedEqualsCrossFocusTerms=typedEqualsTerms.split('\\n')
+   const typedEqualsCrossFocusTerms=typedEqualsTerms.split('\n')
     .filter(line=>line!==typedEqualsSubtotalEqualsQuad).concat([
     [iri('typed-equals-other'),type,'<'+owl+'Class>',typedEqualsModel],
     [iri('typed-equals-cross-total'),type,'<'+owl+'DatatypeProperty>',typedEqualsModel],
