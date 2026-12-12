@@ -205,7 +205,7 @@ jobs:
           WORKFLOW_FEEL_DECIMAL: ${{ needs.changes.outputs.workflow_feel_decimal }}
         run: |
           if [[ "$WORKFLOW_FEEL_DECIMAL" == "true" ]]; then
-            ctest --test-dir build/workflow --output-on-failure
+            ctest --test-dir build/workflow --output-on-failure --parallel 4
           else
             ctest --test-dir build/workflow --output-on-failure -R workflow_kernel
           fi
