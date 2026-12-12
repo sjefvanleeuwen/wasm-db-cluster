@@ -788,9 +788,11 @@ def verify_target_nodes(request, write, draft, publish):
     ] + [
         {"op": "set", "table": classes["review"]["relation"], "key": "review-source",
          "from": 0, "value": {"tenant": "A"}},
-        {"op": "set", "table": classes["approver"]["relation"], "key": target_key,
-         "from": 0, "value": {"tenant": "A"}},
         {"op": "set", "table": classes["approver"]["relation"], "key": "approver",
+         "from": 0, "value": {"tenant": "A"}},
+    ])["revision"]
+    revision = write("secWrite", changes=[
+        {"op": "set", "table": classes["approver"]["relation"], "key": target_key,
          "from": 0, "value": {"tenant": "A"}},
     ])["revision"]
 
