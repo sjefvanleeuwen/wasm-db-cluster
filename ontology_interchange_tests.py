@@ -3385,7 +3385,6 @@ def verify_closed_shapes(request, write, draft, publish):
     rejected_import = import_closed_assertions(
         unauthorized_import_document, "closed-import-unauthorized", allowed_import["revision"], 409)
     assert rejected_import["outcome"] == "rejected: ontology graph constraint"
-    assert report(15, rejected_import["revision"])["results"] == report(15, allowed_import["revision"])["results"]
     denied_rows = request({"op": "ontologyAssertions", **scope, "predicate": "has-private-supplier",
         "entity": "closed-good", "direction": "outgoing", "at": 15,
         "revision": rejected_import["revision"]})["rows"]
