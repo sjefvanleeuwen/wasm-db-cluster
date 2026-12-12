@@ -1472,13 +1472,15 @@ test('edit imported choreography call mappings and preserve QName and band geome
   assert.equal(exchangeTask.messageFlowRef[0].targetRef.id, 'Sender');
 
   await shape.locator('.shape').click();
-  await mappings.nth(0).selectOption('0');
-  await mappings.nth(1).selectOption('1');
+  await page.getByLabel('Choreography definition').selectOption('library:Tracking');
+  await page.getByLabel('Caller participant for Requester').selectOption('0');
+  await page.getByLabel('Caller participant for Tracker').selectOption('1');
   await page.getByRole('button', { name: 'Apply changes' }).click();
   await page.getByRole('status').filter({
     hasText: 'must share a sender or a receiver'
   }).waitFor();
   const afterRejectedCallEdit = await download(page);
+  assert.match(afterRejectedCallEdit, /calledChoreographyRef="library:Reservation"/);
   assert.match(afterRejectedCallEdit, /<bpmn:innerParticipantRef>library:Buyer<\/bpmn:innerParticipantRef>\s*<bpmn:outerParticipantRef>Courier<\/bpmn:outerParticipantRef>/);
   assert.match(afterRejectedCallEdit, /<bpmn:innerParticipantRef>library:Provider<\/bpmn:innerParticipantRef>\s*<bpmn:outerParticipantRef>Sender<\/bpmn:outerParticipantRef>/);
 
