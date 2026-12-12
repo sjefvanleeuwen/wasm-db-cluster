@@ -660,16 +660,9 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     targetNodeReport(targetNodeMembership.revision,20),
     targetNodeReport(targetNodeRangeSeed.revision,10)
    ];
-   const expressOrderTable=targetNodePlan.classes['target-node-express-order-class'].relation;
-   const targetNodeMembershipRows=[
-    query(targetNodeMembership.revision,9,scan(expressOrderTable)),
-    query(targetNodeMembership.revision,10,scan(expressOrderTable)),
-    query(targetNodeMembership.revision,20,scan(expressOrderTable))
-   ].map(rows=>rows.some(row=>row.tenant==='A'));
    if(targetNodeMembershipStates.some(result=>result.checked!==0))
     throw Error('Chromium targetNode subclass membership must follow valid-time and recording snapshots: '+
-     JSON.stringify({states:targetNodeMembershipStates.map(({checked,conforms,results})=>({checked,conforms,results})),
-                     membershipRowsAt9_10_20:targetNodeMembershipRows}));
+     JSON.stringify(targetNodeMembershipStates.map(({checked,conforms,results})=>({checked,conforms,results}))));
    const targetNodeInitial=targetNodeReport(targetNodeMembership.revision,10);
    const targetNodeEntailed=targetNodeReport(targetNodeMembership.revision,10,'entailed');
    if(targetNodeInitial.conforms||targetNodeInitial.checked!==1||
