@@ -3015,6 +3015,79 @@ test('require two event gateway branches before BPMN export while allowing incre
 });
 
 
+test('validate declared gateway directions at BPMN export while keeping unspecified direction flexible', async t => {
+  const page = await openEditor(t);
+  const cases = [
+    { direction: 'Unspecified', incoming: 0, outgoing: 0, accepted: false },
+    { direction: 'Unspecified', incoming: 1, outgoing: 0, accepted: false },
+    { direction: 'Unspecified', incoming: 0, outgoing: 1, accepted: false },
+    { direction: 'Unspecified', incoming: 1, outgoing: 1, accepted: false },
+    { direction: 'Unspecified', incoming: 2, outgoing: 1, accepted: true },
+    { direction: 'Unspecified', incoming: 1, outgoing: 2, accepted: true },
+    { direction: 'Unspecified', incoming: 2, outgoing: 2, accepted: true },
+    { direction: 'Converging', incoming: 2, outgoing: 0, accepted: true },
+    { direction: 'Converging', incoming: 2, outgoing: 1, accepted: true },
+    { direction: 'Converging', incoming: 1, outgoing: 2, accepted: false },
+    { direction: 'Converging', incoming: 2, outgoing: 2, accepted: false },
+    { direction: 'Diverging', incoming: 0, outgoing: 2, accepted: true },
+    { direction: 'Diverging', incoming: 1, outgoing: 2, accepted: true },
+    { direction: 'Diverging', incoming: 2, outgoing: 2, accepted: false },
+    { direction: 'Diverging', incoming: 1, outgoing: 1, accepted: false },
+    { direction: 'Mixed', incoming: 2, outgoing: 2, accepted: true },
+    { direction: 'Mixed', incoming: 3, outgoing: 2, accepted: true },
+    { direction: 'Mixed', incoming: 1, outgoing: 2, accepted: false },
+    { direction: 'Mixed', incoming: 2, outgoing: 1, accepted: false }
+  ];
+  const evidence = await page.evaluate(async rows => {
+    const build = ({ direction, incoming, outgoing }) => {
+      const directionAttribute = direction === 'Unspecified' ? '' : ` gatewayDirection="${direction}"`;
+      const sources = Array.from({ length: incoming }, (_, index) => `<bpmn:task id="source_${index}"/>`).join('');
+      const targets = Array.from({ length: outgoing }, (_, index) => `<bpmn:task id="target_${index}"/>`).join('');
+      const incomingFlows = Array.from({ length: incoming }, (_, index) =>
+        `<bpmn:sequenceFlow id="in_${index}" sourceRef="source_${index}" targetRef="gateway"/>`).join('');
+      const outgoingFlows = Array.from({ length: outgoing }, (_, index) =>
+        `<bpmn:sequenceFlow id="out_${index}" sourceRef="gateway" targetRef="target_${index}"/>`).join('');
+      return `<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" targetNamespace="urn:gateway-direction">
+        <bpmn:process id="Process">${sources}<bpmn:exclusiveGateway id="gateway"${directionAttribute}/>${targets}${incomingFlows}${outgoingFlows}</bpmn:process>
+      </bpmn:definitions>`;
+    };
+    const results = [];
+    let invalidXml = '';
+    for (let index = 0; index < rows.length; index += 1) {
+      const row = rows[index];
+      const xml = build(row);
+      if (row.direction === 'Converging' && row.incoming === 2 && row.outgoing === 2) invalidXml = xml;
+      const parsed = await BpmnEditorDocument.parse(`direction-${index}.bpmn`,
+        new File([xml], `direction-${index}.bpmn`, { type: 'application/xml' }));
+      try {
+        BpmnEditorAuthoring.verifyEventGatewayExport(parsed);
+        results.push({ accepted: true, message: '' });
+      } catch (error) {
+        results.push({ accepted: false, message: error.message });
+      }
+    }
+    return { results, invalidXml };
+  }, cases);
+  assert.deepEqual(evidence.results.map(result => result.accepted), cases.map(row => row.accepted));
+  assert.match(evidence.results[0].message, /Gateways need at least two incoming or two outgoing/);
+  assert.match(evidence.results[10].message, /Converging gateways need at least two incoming and no more than one outgoing/);
+  assert.match(evidence.results[13].message, /Diverging gateways need at least two outgoing and no more than one incoming/);
+  assert.match(evidence.results[17].message, /Mixed gateways need at least two incoming and two outgoing/);
+
+  let downloads = 0;
+  page.on('download', () => { downloads += 1; });
+  await page.locator('#open-file').setInputFiles({
+    name: 'invalid-converging-gateway.bpmn', mimeType: 'application/xml', buffer: Buffer.from(evidence.invalidXml)
+  });
+  await page.locator('#document option[value="invalid-converging-gateway.bpmn"]').waitFor({ state: 'attached' });
+  await page.getByRole('button', { name: 'Save BPMN' }).click();
+  await page.getByRole('status').filter({
+    hasText: 'Converging gateways need at least two incoming and no more than one outgoing sequence flow before BPMN export or publication.'
+  }).waitFor();
+  assert.equal(downloads, 0);
+});
+
+
 test('exchange analytic flow conditions, loop markers and event-based gateway settings', async t => {
   const page = await openEditor(t);
   const apply = () => page.getByRole('button', { name: 'Apply changes' }).click();
