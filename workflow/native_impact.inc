@@ -15,7 +15,8 @@ static J lookup_body(const J& input) {
  require(input.is_object() && input.contains("op") && input.contains("tenant") &&
          input.contains("catalog") && input.contains("node"), "Invalid workflow impact fields");
  const auto root = dependencies::node(input.at("node"));
- require(root.kind == "property" || root.kind == "rule", "Workflow impact requires a property or rule");
+ require(root.kind == "property" || root.kind == "rule" || root.kind == "class",
+         "Workflow impact requires a property, rule, or class");
  J body = {{"op", "workflowImpact"}, {"tenant", native_domain::sec_name(input.at("tenant"))},
            {"catalog", native_domain::sec_name(input.at("catalog"))}, {"node", root.json()},
            {"depth", native_query::count(input.value("depth", J(12)), 1, 16)},
