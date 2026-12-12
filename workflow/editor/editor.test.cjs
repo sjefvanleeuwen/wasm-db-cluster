@@ -1307,9 +1307,17 @@ test('check conditional inclusive gateway participants against upstream message 
   assert.ok(looped.includes(loopedGatewayDirection));
   const mixedLoopback = looped.replace(loopedGatewayDirection,
     '<bpmn:inclusiveGateway id="Choose" default="Standard" gatewayDirection="Mixed"/>');
+  const finishFlow = '<bpmn:sequenceFlow id="Finish" sourceRef="Join" targetRef="Confirm"/>';
+  assert.ok(mixedLoopback.includes(finishFlow));
+  const loopbackWithValidJoin = mixedLoopback.replace(finishFlow,
+    '<bpmn:sequenceFlow id="Finish" sourceRef="Confirm" targetRef="Join"/>');
+  const finishEdge = '<bpmndi:BPMNEdge id="FinishEdge" bpmnElement="Finish"><di:waypoint x="670" y="170"/><di:waypoint x="740" y="195"/></bpmndi:BPMNEdge>';
+  assert.ok(loopbackWithValidJoin.includes(finishEdge));
+  const loopbackWithDiagram = loopbackWithValidJoin.replace(finishEdge,
+    '<bpmndi:BPMNEdge id="FinishEdge" bpmnElement="Finish"><di:waypoint x="740" y="195"/><di:waypoint x="670" y="170"/></bpmndi:BPMNEdge>');
   assert.notEqual(looped, hidden);
-  assert.notEqual(mixedLoopback, hidden);
-  await page.locator('#open-file').setInputFiles({ name: 'inclusive-loopback.bpmn', mimeType: 'application/xml', buffer: Buffer.from(mixedLoopback) });
+  assert.notEqual(loopbackWithDiagram, hidden);
+  await page.locator('#open-file').setInputFiles({ name: 'inclusive-loopback.bpmn', mimeType: 'application/xml', buffer: Buffer.from(loopbackWithDiagram) });
   const loopbackDownload = page.waitForEvent('download', { timeout: 1000 }).then(() => true, () => false);
   await page.getByRole('button', { name: 'Save BPMN' }).click();
   assert.equal(await loopbackDownload, false, 'A branch message reached by looping back cannot make gateway data visible on its first evaluation');
