@@ -10,6 +10,8 @@ The authenticated RaftDB editor gateway already allowlists the `workflowOperatio
 
 The adapter pins the operation name/version, registry revision, evaluator, publication revision and adopted schema revision into the BPMN binding. Local draft diagnostics catch missing, inaccessible, stale and type/class-mismatched selections. They are advisory: the authenticated RaftDB publisher remains authoritative and rechecks authorization and immutable references when publishing. The registry snapshot's authorization and revision fence must not be cached across an identity or policy change.
 
+The same-origin gateway also exposes RaftDB's authenticated, read-only `workflowDraftValidate` command. `createWorkflowDesignerApi` binds the tenant at construction and forwards registry and staged-draft reads through the host's existing authenticated `execute` callback. The callback retains the user's current credentials and fixed gateway origin; the adapter never accepts a caller-selected tenant or server URL. Draft validation requires a draft that the host has already staged, returns the server's authorized diagnostics, and never publishes.
+
 ## Syntriq host usage
 
 ```tsx
@@ -21,6 +23,7 @@ import {
   createSyntriqDesignerProps,
   listRegisteredOperationChoices,
   diagnoseOperationBindings,
+  createWorkflowDesignerApi,
 } from './syntriq-adapter.mjs'
 
 const designerProps = createSyntriqDesignerProps({
@@ -30,6 +33,17 @@ const designerProps = createSyntriqDesignerProps({
   saveDraft: saveWorkflowDraft,
 })
 
+const workflowApi = createWorkflowDesignerApi({
+  tenant: currentTenant,
+  execute: command => executeInRaftDb(command),
+})
+const registry = await workflowApi.listOperations({
+  catalog: ontology.catalog,
+  ontologyVersion: ontology.version,
+})
+const choices = listRegisteredOperationChoices(registry.operations, ontology)
+const draftReport = await workflowApi.validateDraft({ draft: stagedDraft.id })
+
 // Render BpmnDesigner for authoring. Render OntologyViewer for browsing the
 // host-adapted, authorized catalog data. Keep selection and validation in the
 // host inspector; do not add another BPMN canvas to RaftDB.
@@ -37,5 +51,5 @@ const designerProps = createSyntriqDesignerProps({
 
 The ontology viewer accepts display records (`classes` and `relations`) from a host adapter and supports controlled selection. It is a read/display surface, not an OWL/SHACL parser or validator. Map only records returned by the authorized RaftDB catalog read; retain stable RaftDB IDs for inspector actions and provenance.
 
-Contract tests run with `node --test workflow/editor/syntriq-adapter.test.mjs` and do not require React or a local copy of the Syntriq package. This is the host adapter and operation-binding slice only; full Phase 6.7 acceptance still requires the Syntriq host to mount the component, wire draft persistence/reopen and publication, and verify those flows end to end.
+Contract tests run with `node --test workflow/editor/syntriq-adapter.test.mjs` and do not require React or a local copy of the Syntriq package. They cover operation pinning, tenant binding, registry revision forwarding, read-only staged-draft validation, diagnostic passthrough, and authorization-error propagation. This is the host adapter and operation-binding slice only; full Phase 6.7 acceptance still requires the Syntriq host to mount the component, wire draft persistence/reopen and publication, and verify those flows end to end.
 
