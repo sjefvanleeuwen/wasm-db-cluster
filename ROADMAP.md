@@ -2,7 +2,7 @@
 
 Security-first, provider-neutral, temporal-by-default architecture. Keep core and frontend CI independent. Every feature requires tests; do not promote a build with failing checks.
 
-Engine status below reflects main at `8edece3739b18dd42a0d1e1580e1a5ff10b307d3`. Recent bounded updates include SHACL `sh:xone`, string-pattern and relationship `sh:and` acceptance (PRs #236–#240), checkpoint-pinned workflow impact (PR #234), BPMN compensation event authoring (PRs #238–#239), choreography event-gateway chain validation in the existing editor (PR #241), and bounded relationship `sh:not` acceptance (PR #243). These changes do not close broader Phase 5, 6, 7 or W8 acceptance criteria. [Main revision](https://github.com/sjefvanleeuwen/wasm-db-cluster/commit/8edece3739b18dd42a0d1e1580e1a5ff10b307d3)
+Engine status below reflects main at `a6dfe5fe9a52c18337a5e81c0deece045e49f84f`. Recent bounded updates include SHACL `sh:xone`, string-pattern, relationship `sh:and` and `sh:not` acceptance (PRs #236–#243), checkpoint-pinned workflow impact (PR #234), BPMN compensation event authoring (PRs #238–#239), choreography event-gateway chain validation in the existing editor (PR #241), unchanged BPMN token-program migration (PR #244), bounded FEEL decimal tables (PR #204), and reviewed action-retry binding (PR #220). These changes do not close broader Phase 5, 6, 7 or W8 acceptance criteria. [Main revision](https://github.com/sjefvanleeuwen/wasm-db-cluster/commit/a6dfe5fe9a52c18337a5e81c0deece045e49f84f)
 
 | Phase | Deliverable | Status |
 |---|---|---|
