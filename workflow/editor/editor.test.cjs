@@ -1311,6 +1311,25 @@ test('check conditional inclusive gateway participants against upstream message 
   await page.getByRole('status').filter({ hasText: 'Every participant affected by a conditional inclusive gateway must send or receive an upstream choreography message' }).waitFor();
 });
 
+test('inherit parent choreography message visibility into nested inclusive gateways', async t => {
+  const page = await openEditor(t);
+  const fixture = path.join(__dirname, 'fixtures', 'choreography-inclusive-nested-visibility.bpmn');
+  const visible = await fs.readFile(fixture, 'utf8');
+  const hidden = visible.replace('<bpmn:messageFlowRef>StartBrokerMessage</bpmn:messageFlowRef>', '');
+  assert.notEqual(hidden, visible);
+
+  await page.locator('#open-file').setInputFiles({ name: 'nested-visible.bpmn', mimeType: 'application/xml', buffer: Buffer.from(visible) });
+  const exported = await download(page);
+  assert.match(exported, /InnerChoose/);
+  assert.match(exported, /StartBrokerMessage/);
+
+  await page.locator('#open-file').setInputFiles({ name: 'nested-hidden.bpmn', mimeType: 'application/xml', buffer: Buffer.from(hidden) });
+  const downloaded = page.waitForEvent('download', { timeout: 1000 }).then(() => true, () => false);
+  await page.getByRole('button', { name: 'Save BPMN' }).click();
+  assert.equal(await downloaded, false, 'A nested conditional gateway must reject a broker visible only in its enclosing choreography');
+  await page.getByRole('status').filter({ hasText: 'Every participant affected by a conditional inclusive gateway must send or receive an upstream choreography message' }).waitFor();
+});
+
 test('exchange a complex choreography gateway and its threshold and default flow', async t => {
   const page = await openEditor(t);
   await page.locator('#new-type').selectOption('choreography');
