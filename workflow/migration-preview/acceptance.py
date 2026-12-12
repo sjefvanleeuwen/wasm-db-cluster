@@ -872,6 +872,16 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
                          expectedDataRevision=token_before["dataRevision"], steps={},
                          tokenProgramMapping="identical-source-v1")
         assert proposal["outcome"] == "applied", proposal
+        conflicting_migration_id = write(
+            "workflowMigrationPropose", expected_status=409, tenant="A",
+            migrationId=token_migration_id, instance=token_instance, definition="parallel",
+            fromVersion="v1", toVersion="v3",
+            expectedInstanceRevision=token_before["instanceRevision"],
+            expectedDataRevision=token_before["dataRevision"], steps={},
+            tokenProgramMapping="identical-source-v1")
+        assert conflicting_migration_id.get("outcome") == "workflow-conflict", conflicting_migration_id
+        assert request({"op": "workflowState", "tenant": "A",
+                        "instance": token_instance})["state"] == token_before
         write("workflowMigrationReview", bearer=bob, tenant="A", migrationId=token_migration_id,
               decision="approve")
         submit("secPolicy", actor="root", key="token-migration-review-target-deny", value={
@@ -924,9 +934,14 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
             "effect": "allow", "action": "write", "role": "writer", "table": "WorkflowCase",
             "columns": "*", "where": {"field": "programFingerprint",
                                       "equals": token_v2["program"]["fingerprint"]}})
-        token_applied = write("workflowMigrationApply", bearer=bob, tenant="A",
-                              migrationId=token_migration_id)
+        token_apply_request = {
+            "op": "workflowMigrationApply", "ik": "token-migration-apply-exact-retry",
+            "tenant": "A", "migrationId": token_migration_id,
+        }
+        token_applied = request(token_apply_request, bearer=bob)
         assert token_applied["outcome"] == "applied", token_applied
+        token_apply_retry = request(token_apply_request, bearer=bob)
+        assert token_apply_retry == token_applied, (token_applied, token_apply_retry)
         token_audit = token_applied["migration"]
         assert token_audit["tokenProgramMapping"] == "identical-source-v1", token_audit
         assert token_audit["sourceProgramFingerprint"] == token_v1["program"]["fingerprint"], token_audit
@@ -940,6 +955,8 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
         assert token_after["instanceRevision"] == token_before["instanceRevision"] + 1, token_after
         assert token_after["programFingerprint"] == token_v2["program"]["fingerprint"], token_after
         assert token_after["work"] == token_before["work"] and token_after["data"] == token_before["data"], token_after
+        assert request({"op": "workflowState", "tenant": "A",
+                        "instance": token_instance})["state"] == token_after
 
         # Inspect the temporal journal at the applied Raft revision: the v1
         # checkpoint stays pinned and the migration appends a v2 checkpoint.
@@ -961,6 +978,31 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
         assert old_event["version"] == "v1" and old_event["checkpoint"]["program"] == token_v1["program"]["fingerprint"], old_event
         assert migrated_event["version"] == "v2" and migrated_event["checkpoint"]["program"] == token_v2["program"]["fingerprint"], migrated_event
         assert old_event["projection"] == migrated_event["projection"], (old_event, migrated_event)
+        with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as connection:
+            # Read every persisted journal row after the retry, including any
+            # later transaction revision; do not constrain this query to the
+            # original apply revision or deduplicate by workflow revision.
+            all_event_rows = connection.execute(
+                "SELECT value_json FROM temporal_versions "
+                "WHERE relation=? AND entity_key>=? AND entity_key<?",
+                ("@workflow/events", f"A/{token_instance}:", f"A/{token_instance};"),
+            ).fetchall()
+            audit_rows = connection.execute(
+                "SELECT value_json FROM temporal_versions WHERE relation=? AND entity_key=?",
+                ("@workflow/migration-audit", f"A/{token_migration_id}"),
+            ).fetchall()
+        persisted_events = [json.loads(row[0]) for row in all_event_rows]
+        migration_events = [event for event in persisted_events
+                            if event.get("event") == "migration"]
+        assert len(migration_events) == 1, migration_events
+        assert migration_events[0]["version"] == "v2", migration_events
+        assert migration_events[0]["revision"] == token_after["instanceRevision"], migration_events
+        assert len(audit_rows) == 1, audit_rows
+        stored_audit = json.loads(audit_rows[0][0])
+        assert stored_audit["migrationId"] == token_migration_id, stored_audit
+        assert stored_audit["instance"] == token_instance, stored_audit
+        assert stored_audit["caseRevision"] == token_after["instanceRevision"], stored_audit
+        assert stored_audit["applyActor"] == "bob" and stored_audit["reviewer"] == "bob", stored_audit
 
         activation = token_after["work"][0]["activation"]
         resumed = write("workflowTokenComplete", tenant="A", definition="parallel", version="v2",
