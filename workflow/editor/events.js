@@ -160,12 +160,18 @@ const BpmnEditorEvents = (() => {
       if (row.mode === 'reference') {
         const reference = row.sourceKind === 'reference' ? references[row.source] : null;
         const definition = BpmnEditorDocument.resolveImported(document, documents, reference ?? model, row.value.trim());
-        if (!definition || definition.localName !== expected)
+        if (!definition || definition.localName !== expected ||
+          definition.parentElement?.namespaceURI !== MODEL || definition.parentElement.localName !== 'definitions')
           throw new Error(`Enter a ${values.type} event definition ID or QName from the bundle.`);
       } else if (values.type === 'timer') {
         if (row.kind && !timerKinds.includes(row.kind)) throw new Error('Choose a timer kind for each alternative.');
-      } else if (row.value && BpmnEditorDocument.resolveImported(document, documents, model, row.value.trim())?.localName !== 'signal') {
-        throw new Error('Enter a signal ID or QName from the bundle.');
+      } else {
+        const inline = Array.from(model.children).filter(node => node.namespaceURI === MODEL &&
+          node.localName.endsWith('EventDefinition'));
+        const definition = row.sourceKind === 'inline' ? inline[row.source] : null;
+        const scope = definition ?? model;
+        if (row.value && BpmnEditorDocument.resolveImported(document, documents, scope, row.value.trim())?.localName !== 'signal')
+          throw new Error('Enter a signal ID or QName from the bundle.');
       }
     }
   }
