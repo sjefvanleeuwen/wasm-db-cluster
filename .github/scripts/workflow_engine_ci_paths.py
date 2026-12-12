@@ -314,6 +314,7 @@ CHOREOGRAPHY_INCLUSIVE_VISIBILITY_ACCEPTANCE_FILES = {
     "workflow/editor/editor.js",
     "workflow/editor/editor.test.cjs",
     "workflow/editor/fixtures/choreography-inclusive-visibility.bpmn",
+    "workflow/editor/fixtures/choreography-inclusive-nested-visibility.bpmn",
     "workflow/editor/fixtures/choreography-inclusive-gateways.bpmn",
 }
 CHOREOGRAPHY_INCLUSIVE_VISIBILITY_ACCEPTANCE_SETUP = CHOREOGRAPHY_INCLUSIVE_VISIBILITY_ACCEPTANCE_FILES | {
@@ -843,6 +844,7 @@ def self_test() -> None:
         (sorted(CHOREOGRAPHY_INCLUSIVE_VISIBILITY_ACCEPTANCE_SETUP), "pull_request", CHOREOGRAPHY_INCLUSIVE_VISIBILITY_ACCEPTANCE),
         (sorted(CHOREOGRAPHY_INCLUSIVE_VISIBILITY_ACCEPTANCE_SETUP), "push", ALL),
         (sorted(CHOREOGRAPHY_INCLUSIVE_VISIBILITY_ACCEPTANCE_SETUP - {"workflow/editor/editor.test.cjs"}), "pull_request", ALL),
+        (sorted(CHOREOGRAPHY_INCLUSIVE_VISIBILITY_ACCEPTANCE_SETUP - {"workflow/editor/fixtures/choreography-inclusive-nested-visibility.bpmn"}), "pull_request", ALL),
         (sorted(CHOREOGRAPHY_INCLUSIVE_VISIBILITY_ACCEPTANCE_SETUP | {"workflow/editor/unrelated.mjs"}), "pull_request", ALL),
         (sorted(CHOREOGRAPHY_BOUNDARY_TIMER_ACCEPTANCE_SETUP), "pull_request", CHOREOGRAPHY_BOUNDARY_TIMER_ACCEPTANCE),
         (sorted(CHOREOGRAPHY_BOUNDARY_TIMER_ACCEPTANCE_SETUP), "push", ALL),
