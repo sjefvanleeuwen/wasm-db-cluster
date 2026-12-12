@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+  xmlns:xs="http://www.w3.org/2001/XMLSchema"
+  id="Definitions_CallActivityLoop" targetNamespace="urn:raftdb:w8:call-activity-loop">
+  <bpmn:process id="Process_Caller" isExecutable="true">
+    <bpmn:startEvent id="callerStart" />
+    <bpmn:sequenceFlow id="startCall" sourceRef="callerStart" targetRef="invokeReview" />
+    <bpmn:callActivity id="invokeReview" calledElement="Process_Reviewer">
+      <bpmn:standardLoopCharacteristics testBefore="false" loopMaximum="3">
+        <bpmn:loopCondition xsi:type="bpmn:tFormalExpression" language="http://www.w3.org/TR/1999/REC-xpath-19991116">$loopCounter &lt; 2</bpmn:loopCondition>
+      </bpmn:standardLoopCharacteristics>
+    </bpmn:callActivity>
+    <bpmn:sequenceFlow id="callFinished" sourceRef="invokeReview" targetRef="callerEnd" />
+    <bpmn:endEvent id="callerEnd" />
+  </bpmn:process>
+  <bpmn:process id="Process_Reviewer" isExecutable="true">
+    <bpmn:startEvent id="reviewerStart" />
+    <bpmn:sequenceFlow id="startReview" sourceRef="reviewerStart" targetRef="review" />
+    <bpmn:userTask id="review" />
+    <bpmn:sequenceFlow id="reviewFinished" sourceRef="review" targetRef="reviewerEnd" />
+    <bpmn:endEvent id="reviewerEnd" />
+  </bpmn:process>
+</bpmn:definitions>

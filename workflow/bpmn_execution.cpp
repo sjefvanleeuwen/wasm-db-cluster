@@ -750,8 +750,9 @@ void node_details(xmlNode* element, const Process& process, Node& node, const st
    continue;
   }
   if (is(child,"standardLoopCharacteristics")) {
-   if (has_loop || has_multi_instance || node.kind != Kind::work)
-    reject(child,"the execution profile supports one standard loop on user, manual, or service tasks");
+   if (has_loop || has_multi_instance ||
+       (node.kind != Kind::work && node.kind != Kind::call))
+    reject(child,"the execution profile supports one standard loop on user, manual, service, or local Call Activities");
    has_loop = true;
    parse_standard_loop(child,node,language);
    continue;

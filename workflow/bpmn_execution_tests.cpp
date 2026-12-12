@@ -1404,6 +1404,73 @@ void call_activity(const std::filesystem::path& fixture) {
  throw std::runtime_error("Call Activity to a global task must be rejected by the process-call profile");
 }
 
+void call_activity_standard_loop(const std::filesystem::path& fixture) {
+ const auto program=Program::load(fixture,"call-loop-v1");
+ Execution execution(program);
+ const auto first=execution.start({},100);
+ const auto reviewer=pending(first,"review");
+ check(first.status==Status::waiting && first.scopes.size()==1 &&
+       first.scopes.at(reviewer.scope).element=="invokeReview" &&
+       execution.checkpoint().work.at(reviewer.scope).loop_counter==1 &&
+       event(first,"activity.start","invokeReview"),
+       "post-test Call Activity loop starts the called process at loopCounter one");
+
+ auto recovered=Execution::restore(program,execution.checkpoint());
+ const auto second=recovered.complete(reviewer.activation,{},200);
+ const auto second_review=pending(second,"review");
+ check(second.status==Status::waiting && second_review.activation!=reviewer.activation &&
+       second_review.scope!=reviewer.scope &&
+       second.scopes.size()==1 && second.scopes.at(second_review.scope).element=="invokeReview" &&
+       second.scopes.at(second_review.scope).parent==0 &&
+       recovered.checkpoint().work.at(second_review.scope).loop_counter==2 &&
+       event(second,"activity.end","invokeReview") && event(second,"activity.start","invokeReview") &&
+       !event(second,"flow.take","callFinished"),
+       "completed call iteration gets a fresh activation and child scope before the second call");
+ const auto done=Execution::restore(program,recovered.checkpoint()).complete(second_review.activation,{},300);
+ check(done.status==Status::completed && done.scopes.empty() && done.work.empty() &&
+       event(done,"activity.end","invokeReview") && event(done,"flow.take","callFinished"),
+       "the bounded loop exits after its condition is false and returns one caller token");
+
+ auto capped_source=program.source();
+ const auto cap=capped_source.find("loopMaximum=\"3\"");
+ check(cap!=std::string::npos,"fixture has a loop maximum for boundary coverage");
+ capped_source.replace(cap,std::string("loopMaximum=\"3\"").size(),"loopMaximum=\"1\"");
+ const auto capped_program=Program::compile(capped_source,"call-loop-cap-one");
+ Execution capped(capped_program);
+ const auto capped_start=capped.start({},400);
+ const auto capped_review=pending(capped_start,"review");
+ const auto capped_done=Execution::restore(capped_program,capped.checkpoint()).complete(capped_review.activation,{},500);
+ check(capped_done.status==Status::completed && event(capped_done,"flow.take","callFinished") &&
+       !event(capped_done,"activity.start","invokeReview"),
+       "loopMaximum one allows the first call and caps further iterations");
+
+ auto skipped_source=program.source();
+ const auto post_test=skipped_source.find("testBefore=\"false\"");
+ const auto condition=skipped_source.find("$loopCounter &lt; 2");
+ check(post_test!=std::string::npos && condition!=std::string::npos,
+       "fixture has post-test settings to derive a pre-test boundary case");
+ skipped_source.replace(post_test,std::string("testBefore=\"false\"").size(),"testBefore=\"true\"");
+ skipped_source.replace(condition,std::string("$loopCounter &lt; 2").size(),"$loopCounter &lt; 1");
+ const auto skipped_program=Program::compile(skipped_source,"call-loop-pretest-skip");
+ Execution skipped(skipped_program);
+ const auto skipped_step=skipped.start({},600);
+ check(skipped_step.status==Status::completed && skipped_step.work.empty() &&
+       skipped_step.scopes.empty() && event(skipped_step,"activity.loop.skip","invokeReview") &&
+       event(skipped_step,"flow.take","callFinished"),
+       "false pre-test condition skips the local Call Activity without creating a child scope");
+
+ auto unsupported=program.source();
+ const auto marker=unsupported.find("<bpmn:standardLoopCharacteristics");
+ check(marker!=std::string::npos,"fixture declares standard-loop characteristics");
+ unsupported.replace(marker,std::string("<bpmn:standardLoopCharacteristics").size(),
+                     "<bpmn:multiInstanceLoopCharacteristics");
+ const auto close=unsupported.find("</bpmn:standardLoopCharacteristics>");
+ check(close!=std::string::npos,"fixture closes standard-loop characteristics");
+ unsupported.replace(close,std::string("</bpmn:standardLoopCharacteristics>").size(),
+                     "</bpmn:multiInstanceLoopCharacteristics>");
+ rejects([&] { Program::compile(unsupported,"call-mi-unsupported"); });
+}
+
 void multiple_call_activities(const std::filesystem::path& fixture) {
  const auto program = Program::load(fixture,"v1");
  auto execution = Execution(program);
@@ -1814,6 +1881,7 @@ int main(int argc, char** argv) {
   subprocesses(fixtures/"subprocess.bpmn");
   concurrent_subprocesses(fixtures/"subprocess-concurrent.bpmn");
   call_activity(fixtures/"call-activity.bpmn");
+  call_activity_standard_loop(fixtures/"call-activity-standard-loop.bpmn");
   multiple_call_activities(fixtures/"call-activity-multiple.bpmn");
   scoped_data(fixtures/"subprocess-data.bpmn");
   typed_scalar_data(fixtures/"typed-scalar-data.bpmn");
