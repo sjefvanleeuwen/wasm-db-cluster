@@ -25,6 +25,16 @@ FEEL_DECIMAL_ACCEPTANCE_FILES = {
     ".github/workflows/core.yml",
     ".github/workflows/pages.yml",
 }
+FEEL_DECIMAL_MCP_ACCEPTANCE_FILES = {
+    "ROADMAP.md",
+    "interfaces/mcp/README.md",
+    "interfaces/mcp/workflow-decision-preview-raft-test.mjs",
+    "native-client-tests.py",
+    "workflow/CMakeLists.txt",
+    "workflow/publication_tests.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    ".github/workflows/workflow-engine.yml",
+}
 FEEL_DECIMAL_NEGATION_ACCEPTANCE_FILES = {
     "ROADMAP.md",
     "workflow/README.md",
@@ -525,6 +535,10 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
         return ERROR_BOUNDARY_ACCEPTANCE.copy()
     if event == "pull_request" and normalized == CALL_ACTIVITY_STANDARD_LOOP_ACCEPTANCE_SETUP:
         return CALL_ACTIVITY_STANDARD_LOOP_ACCEPTANCE.copy()
+    if event == "pull_request" and normalized == FEEL_DECIMAL_MCP_ACCEPTANCE_FILES:
+        return {"native": True, "browser": False, "wasi": False, "ode": False,
+                "migration_preview": False, "workflow_impact": False,
+                "workflow_candidate_dmn": True, "workflow_feel_decimal": True}
     if event == "pull_request" and normalized == CANDIDATE_DMN_ACCEPTANCE_FILES:
         return {"native": True, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": False, "workflow_impact": False, "workflow_candidate_dmn": True}
@@ -776,6 +790,16 @@ def self_test() -> None:
         (sorted(CANDIDATE_DMN_ACCEPTANCE_FILES - {"workflow/publication_tests.py"}), "pull_request", ALL),
         (sorted(CANDIDATE_DMN_ACCEPTANCE_FILES | {"workflow/unrelated.cpp"}), "pull_request", ALL),
         (sorted(CANDIDATE_DMN_ACCEPTANCE_FILES) + ["workflow/native_secured.inc"], "pull_request", ALL),
+        (
+            sorted(FEEL_DECIMAL_MCP_ACCEPTANCE_FILES),
+            "pull_request",
+            {"native": True, "browser": False, "wasi": False, "ode": False,
+             "migration_preview": False, "workflow_impact": False,
+             "workflow_candidate_dmn": True, "workflow_feel_decimal": True},
+        ),
+        (sorted(FEEL_DECIMAL_MCP_ACCEPTANCE_FILES), "push", ALL),
+        (sorted(FEEL_DECIMAL_MCP_ACCEPTANCE_FILES - {"workflow/publication_tests.py"}), "pull_request", ALL),
+        (sorted(FEEL_DECIMAL_MCP_ACCEPTANCE_FILES | {"workflow/unrelated.cpp"}), "pull_request", ALL),
         (
             sorted(FEEL_DECIMAL_ACCEPTANCE_FILES),
             "pull_request",
