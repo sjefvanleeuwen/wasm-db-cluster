@@ -202,6 +202,23 @@ def exercise_cases(api, submit, token, leader, *, mcp=False, ca=None, first_gate
     assert not any(item.get('engine') == 'approval-engine' for item in stale_impact['cases']), stale_impact
     publish_external(3, time.time_ns() // 1_000_000, 3)
     verify_mcp_state(leader, 'external-incomplete')
+
+    # A fresh, complete sequence 5 skips sequence 4 after sequence 3. The gap
+    # invalidates this source snapshot rather than projecting its newer details.
+    gap_time = time.time_ns() // 1_000_000
+    publish_external(5, gap_time, 7)
+    gap_impact = request({'op': 'workflowImpact', 'tenant': 'A',
+                          'catalog': 'external-catalog', 'node': external_property}, alice)
+    gap_feed = next(item for item in gap_impact['coverage']['externalCheckpoints']
+                    if item['engine'] == 'approval-engine')
+    assert gap_feed['status'] == 'incomplete', gap_impact
+    assert gap_feed['sequence'] == 5 and gap_feed['sourceRevision'] == 'source-5', gap_feed
+    assert gap_feed['checkpointTime'] == gap_time and gap_feed['maxCheckpointAge'] == 600000, gap_feed
+    assert 'external-engine-checkpoint-incomplete' in gap_impact['coverage']['issues'], gap_impact
+    assert not gap_impact['coverage']['complete'], gap_impact
+    assert not any(item.get('engine') == 'approval-engine' for item in gap_impact['paths']), gap_impact
+    assert not any(item.get('engine') == 'approval-engine' for item in gap_impact['cases']), gap_impact
+
     submit('secPolicy', actor='root', key='wf-engine-checkpoint-read', value=None)
     verify_mcp_state(leader, 'external-hidden')
 

@@ -166,6 +166,7 @@ WORKFLOW_EXTERNAL_CHECKPOINT_FEATURE = {
     "interfaces/mcp/workflow-state-raft-test.mjs",
     "native-client-tests.py",
 }
+# This exact acceptance bundle includes pending-upload, stale-feed, and forward-sequence-gap projection assertions.
 WORKFLOW_EXTERNAL_CHECKPOINT_TEST_SETUP = {
     "workflow/secured_tests.py",
     "workflow/IMPACT.md",
