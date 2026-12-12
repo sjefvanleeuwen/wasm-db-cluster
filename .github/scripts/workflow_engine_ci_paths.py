@@ -68,6 +68,10 @@ WORKFLOW_AND_SETUP = AND_FEATURE_FILES | {
     ".github/scripts/workflow_engine_ci_paths.py",
     ".github/workflows/wasi.yml",
 }
+WORKFLOW_NOT_SETUP = XONE_FEATURE_FILES | {
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+}
 PATTERN_FEATURE_FILES = {
     "ONTOLOGY-CATALOG.md",
     "ROADMAP.md",
@@ -121,6 +125,10 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
                 "migration_preview": False, "workflow_impact": False, "ontology_xone": False,
                 "ontology_pattern": True}
     and_bundle = WORKFLOW_AND_SETUP
+    not_bundle = WORKFLOW_NOT_SETUP
+    if event == "pull_request" and normalized == not_bundle:
+        return {"native": False, "browser": False, "wasi": False, "ode": False,
+                "migration_preview": False, "workflow_impact": False, "ontology_xone": True}
     if event == "pull_request" and normalized == and_bundle:
         return {"native": False, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": False, "workflow_impact": False, "ontology_xone": True}
@@ -193,6 +201,7 @@ def self_test() -> None:
     impact_bundle = WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE
     xone_bundle = WORKFLOW_XONE_SETUP | XONE_FEATURE_FILES
     and_bundle = WORKFLOW_AND_SETUP
+    not_bundle = WORKFLOW_NOT_SETUP
     pattern_bundle = WORKFLOW_PATTERN_SETUP | PATTERN_FEATURE_FILES
     pattern_target = {"native": False, "browser": False, "wasi": False, "ode": False,
                       "migration_preview": False, "workflow_impact": False, "ontology_xone": False,
@@ -227,6 +236,15 @@ def self_test() -> None:
         (sorted(xone_bundle - {"native-ontology-interchange.h"}), "pull_request", ALL),
         (sorted(xone_bundle | {"unexpected-change.txt"}), "pull_request", ALL),
         (sorted(xone_bundle) + ["native-ontology-interchange.h"], "pull_request", ALL),
+        (sorted(not_bundle), "pull_request",
+         {"native": False, "browser": False, "wasi": False, "ode": False,
+          "migration_preview": False, "workflow_impact": False, "ontology_xone": True}),
+        (sorted(not_bundle), "push", ALL),
+        (sorted(not_bundle), "workflow_run", ALL),
+        (sorted(not_bundle - {"ontology_interchange_tests.py"}), "pull_request", ALL),
+        (sorted(not_bundle | {"native-ontology-assertions.h"}), "pull_request", ALL),
+        (sorted(not_bundle | {"workflow/native_impact.inc"}), "pull_request", ALL),
+        (sorted(not_bundle) + ["ROADMAP.md"], "pull_request", ALL),
         (sorted(and_bundle), "pull_request",
          {"native": False, "browser": False, "wasi": False, "ode": False,
           "migration_preview": False, "workflow_impact": False, "ontology_xone": True}),
