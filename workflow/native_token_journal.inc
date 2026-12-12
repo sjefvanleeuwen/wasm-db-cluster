@@ -13,14 +13,14 @@ static bool token_output_value_matches(const J& value,const J& mapping){
  }
  return false;
 }
-static bool token_bound_outputs_valid(const J& definition,const bpmn::Execution& execution,
+static bool token_bound_outputs_valid(const J& definition,const raftdb::workflow::bpmn::Execution& execution,
                                       std::uint64_t activation,const J& supplied){
  if(!definition.contains("bindings"))return true;
  const auto& bindings=definition.at("bindings");
  if(!bindings.is_object()||!bindings.contains("tasks")||!bindings.at("tasks").is_array()||
     !supplied.is_object())return false;
  const auto snapshot=execution.snapshot();
- const bpmn::Work* active=nullptr;
+ const raftdb::workflow::bpmn::Work* active=nullptr;
  for(const auto& item:snapshot.work)if(item.activation==activation){active=&item;break;}
  if(!active)return false;
  for(const auto& task:bindings.at("tasks")){
