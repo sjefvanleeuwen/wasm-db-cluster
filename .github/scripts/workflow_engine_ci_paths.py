@@ -14,6 +14,19 @@ MIGRATION_PREVIEW_SETUP = {
     ".github/workflows/workflow-engine.yml",
     "workflow/migration-preview/acceptance.py",
 }
+MIGRATION_MAPPING_FEATURE = {
+    "workflow/native_secured.inc",
+    "workflow/native_migration_relationships.inc",
+    "workflow/migration-preview/acceptance.py",
+    "workflow/MIGRATION-PROPOSAL.md",
+    "ROADMAP.md",
+}
+MIGRATION_MAPPING_SETUP = MIGRATION_MAPPING_FEATURE | {
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/workflows/core.yml",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    ".github/workflows/workflow-engine.yml",
+}
 def is_editor_file(path: str) -> bool:
     return path.startswith("workflow/editor/") or path in {
         "workflow/browser_smoke.cjs",
@@ -48,7 +61,14 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
     if event not in {"pull_request", "push"} or not paths:
         return ALL.copy()
 
-    if set(paths) == MIGRATION_PREVIEW_SETUP and len(paths) == len(MIGRATION_PREVIEW_SETUP):
+    normalized = {path.replace("\\", "/") for path in paths}
+    if len(normalized) != len(paths):
+        return ALL.copy()
+    if normalized == MIGRATION_MAPPING_FEATURE or normalized == MIGRATION_MAPPING_SETUP:
+        return {"native": False, "browser": False, "wasi": False, "ode": False,
+                "migration_preview": True}
+
+    if normalized == MIGRATION_PREVIEW_SETUP:
         return {"native": False, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": True}
 
@@ -101,6 +121,23 @@ def changed_paths(event: str, base: str, head: str) -> list[str]:
 
 def self_test() -> None:
     cases = [
+        (
+            sorted(MIGRATION_MAPPING_FEATURE),
+            "pull_request",
+            {"native": False, "browser": False, "wasi": False, "ode": False,
+             "migration_preview": True},
+        ),
+        (
+            sorted(MIGRATION_MAPPING_SETUP),
+            "pull_request",
+            {"native": False, "browser": False, "wasi": False, "ode": False,
+             "migration_preview": True},
+        ),
+        (
+            sorted(MIGRATION_MAPPING_SETUP | {"workflow/other-change.cpp"}),
+            "pull_request",
+            ALL,
+        ),
         (
             ["workflow/editor/MODELING-COVERAGE.md", "workflow/editor/editor.test.cjs"],
             "pull_request",
