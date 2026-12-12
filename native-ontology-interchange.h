@@ -321,7 +321,11 @@ static J assertion_export(const J& scope,I revision,double from,double to,const 
  if(to!=INF)emit(export_node,"validToMillis",static_cast<I>(to));
  emit(export_node,"includeRetracted",scope.value("includeRetracted",false));
  std::size_t next=0;
+ std::set<std::string> emitted_rows;
  for(const auto& row:rows){
+  // Query plans can surface the same temporal assertion through duplicate joins.
+  // RDF assertion exports are sets, so serialize each identical row only once.
+  if(!emitted_rows.emplace(row.dump()).second)continue;
   const auto node="_:slice"+std::to_string(++next);
   resource(export_node,iri(vocab,"slice"),node);
   resource(node,iri(rdf,"type"),iri(vocab,"AssertionSlice"));
