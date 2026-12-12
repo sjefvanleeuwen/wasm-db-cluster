@@ -102,7 +102,6 @@ XONE_FEATURE_FILES = {
     "ROADMAP.md",
     "frontend/unified-browser-test.js",
     "native-ontology-graph-write.h",
-    "native-ontology-interchange.h",
     "native-ontology-validation.h",
     "ontology_interchange_tests.py",
 }
@@ -256,7 +255,7 @@ def self_test() -> None:
         (sorted(ACTION_ACCEPTANCE_FILES | {"ROADMAP.md"}), "pull_request", FULL),
         (sorted(OR_ACCEPTANCE_FILES), "pull_request", XONE),
         (sorted(OR_ACCEPTANCE_FILES), "push", FULL),
-        (sorted(OR_ACCEPTANCE_FILES - {"native-ontology-interchange.h"}), "pull_request", FULL),
+        (sorted(OR_ACCEPTANCE_FILES - {"ontology_interchange_tests.py"}), "pull_request", FULL),
         (sorted(OR_ACCEPTANCE_FILES | {"workflow/unrelated.cpp"}), "pull_request", FULL),
         (sorted(xone_bundle), "pull_request", XONE),
         (sorted(xone_bundle), "push", FULL),
