@@ -3373,8 +3373,8 @@ def verify_closed_shapes(request, write, draft, publish):
         write("ontologyAssertionImportDraft", **{**scope, **key}, format="nquads-v1",
               base=base, parts=len(chunks))
         for index, chunk in enumerate(chunks):
-            write("ontologyAssertionImportPart", **key, index=index, hex=chunk)
-        return write("ontologyAssertionImportApply", status, **key)
+            write("ontologyAssertionImportPart", **{**scope, **key}, index=index, hex=chunk)
+        return write("ontologyAssertionImportApply", status, **{**scope, **key})
 
     allowed_import_document = assertion_export.replace('"closed-approved-edge"', '"closed-approved-edge-import"')
     allowed_import = import_closed_assertions(allowed_import_document, "closed-import-allowed", baseline)
