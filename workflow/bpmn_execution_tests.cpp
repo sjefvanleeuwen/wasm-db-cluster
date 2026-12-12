@@ -688,6 +688,42 @@ void complex(const std::filesystem::path& fixture) {
  }
 }
 
+
+void complex_default_condition(const std::filesystem::path& fixture) {
+ std::ifstream input(fixture,std::ios::binary);
+ const std::string original((std::istreambuf_iterator<char>(input)),
+                            std::istreambuf_iterator<char>());
+ check(!input.bad(),"complex gateway fixture can be read");
+ auto source=original;
+ const std::string gateway="<bpmn:complexGateway id=\"quorum\">";
+ check(source.find(gateway)!=std::string::npos,"complex gateway fixture has target gateway");
+ source.replace(source.find(gateway),gateway.size(),
+                "<bpmn:complexGateway id=\"quorum\" default=\"reached\">");
+ const std::string condition=
+   "<bpmn:conditionExpression xsi:type=\"bpmn:tFormalExpression\">$waitingForStart</bpmn:conditionExpression>";
+ check(source.find(condition)!=std::string::npos,"default branch has its original condition");
+ source.replace(source.find(condition),condition.size(),
+                "<bpmn:conditionExpression language=\"urn:unsupported\">true()</bpmn:conditionExpression>");
+ const auto program=Program::compile(source,"complex-default-condition-v1");
+ for (const bool report_remaining : {false,true}) {
+  auto process=Execution(program);
+  const auto started=process.start({{"reportRemaining",report_remaining}});
+  check(started.work.size()==3,"all complex gateway inputs start");
+  const auto one=process.complete(started.work[0].activation);
+  check(one.work.size()==2 && !event(one,"gateway.activate","quorum"),
+        "complex gateway waits below its activation threshold");
+  const auto activated=process.complete(one.work[0].activation);
+  check(activated.work.size()==1 && event(activated,"gateway.activate","quorum") &&
+        event(activated,"flow.take","reached") && !event(activated,"flow.take","reviewed"),
+        "unsupported expression on the default flow is ignored at activation");
+  const auto reset=process.complete(activated.work[0].activation);
+  check(reset.status==Status::completed && event(reset,"gateway.reset","quorum") &&
+        event(reset,"flow.take","reviewed")==report_remaining &&
+        event(reset,"flow.take","reached")!=report_remaining,
+        "complex gateway reset uses non-default condition first and default only as fallback");
+ }
+}
+
 void complex_repeat(const std::filesystem::path& fixture) {
  auto process = Execution::load(fixture,"v1");
  const auto started = process.start();
@@ -1570,6 +1606,7 @@ int main(int argc, char** argv) {
   escalation_ambiguous_handler_refusal(fixtures/"escalation-ambiguous-handlers.bpmn");
   escalation_profile_refusals(fixtures);
   complex(fixtures/"complex.bpmn");
+  complex_default_condition(fixtures/"complex.bpmn");
   complex_repeat(fixtures/"complex-repeat.bpmn");
   checkpoints(fixtures);
   timer(fixtures/"timer.bpmn");
