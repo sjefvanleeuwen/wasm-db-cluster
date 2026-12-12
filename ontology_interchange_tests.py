@@ -3404,6 +3404,10 @@ def verify_closed_shapes(request, write, draft, publish):
             '"closed-approved-edge"', '"closed-invalid-focus-edge"'),
         "closed-import-allowed-on-invalid-focus", allowed_import["revision"], 409)
     assert allowed_import_on_invalid_focus["outcome"] == "rejected: ontology graph constraint"
+    invalid_focus_edges = request({"op": "ontologyAssertions", **scope, "predicate": "has-approved-supplier",
+        "entity": "closed-legacy", "direction": "outgoing", "at": 15,
+        "revision": allowed_import_on_invalid_focus["revision"]})["rows"]
+    assert not invalid_focus_edges, invalid_focus_edges
     baseline = allowed_import["revision"]
 
     def report(at, revision=baseline):
