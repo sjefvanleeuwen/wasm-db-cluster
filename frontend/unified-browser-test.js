@@ -1832,6 +1832,12 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    const [closedShape]=closedPreview.shapes.filter(shape=>shape.closedProperties);
    if(closedShape.closedProperties.join(',')!=='closed-active,closed-approved,closed-approved-link')
     throw Error('Chromium SHACL closed profile did not pin the adopted allow-list: '+JSON.stringify(closedPreview));
+   const disabledClosedRdf=closedRdf
+    .replace('"true"^^<'+xs+'boolean>','"false"^^<'+xs+'boolean>')+'\\n'+
+    [iri('closed-shape'),'<'+sh+'ignoredProperties>','_:closed-ignored-properties',closedShapes].join(' ')+' .';
+   const disabledClosedPreview=stageTypedShape('browser-closed-disabled','browser-shacl-closed-disabled',disabledClosedRdf);
+   if(!disabledClosedPreview.supported||disabledClosedPreview.shapes.some(shape=>shape.closedProperties))
+    throw Error('Chromium SHACL sh:closed false must behave as a non-closed shape: '+JSON.stringify(disabledClosedPreview));
    const closedIgnored=closedRdf.replace(
     [iri('closed-shape'),'<'+sh+'property>','_:closed-approved-shape',closedShapes].join(' ')+' .',
     [iri('closed-shape'),'<'+sh+'ignoredProperties>','_:closed-ignored-list',closedShapes].join(' ')+' .\n'+
@@ -2002,6 +2008,12 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    if(closedMiRejected.outcome!=='rejected: ontology graph constraint'||
       !closedMiUnchanged.rows.length||Object.hasOwn(closedMiUnchanged.rows[0].values,closedIndependentField))
     throw Error('Chromium SHACL closed multiple-inheritance owner edit must roll back atomically');
+   const closedMiSeed=write('secWrite',{changes:[{op:'set',table:closedIndependentClass.relation,key:'closed-mi',
+    from:30,to:40,value:{tenant:'A',[closedIndependentField]:'legacy'}}]});
+   const closedMiSnapshot=closedReport(closedMiSeed.revision,33);
+   if(!closedMiSnapshot.results.some(issue=>issue.focus==='closed-mi'&&
+      issue.property==='closed-independent-note'&&issue.value==='legacy'))
+    throw Error('Chromium SHACL closed snapshot omitted an inherited property-owner value: '+JSON.stringify(closedMiSnapshot));
    const closedExport=client(c,{op:'ontologyExport',...closedScope,format:'nquads-v1',revision:closedPublication.publicationRevision});
    if(!closedExport.document.includes('<'+sh+'closed>'))throw Error('Chromium SHACL closed RDF export omitted the declaration');
    const closedRoundtrip=stageTypedShape('browser-closed-roundtrip','browser-shacl-closed-roundtrip',closedExport.document);
