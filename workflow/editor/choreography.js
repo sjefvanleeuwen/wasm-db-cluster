@@ -423,8 +423,8 @@ const BpmnEditorChoreography = (() => {
     for (const gateway of gateways) {
       const right = firstEventGatewayNodes(successors.get(gateway) ?? [], successors);
       const left = firstEventGatewayNodes(predecessors.get(gateway) ?? [], predecessors);
-      if (right.invalid.length || right.catches.some(event => !['timer', 'signal', 'conditional'].includes(catchTrigger(event))))
-        throw new Error('A choreography event gateway branch must lead through gateway-only paths to an activity, another gateway, a timer, signal or conditional catch.');
+      if (right.invalid.length || right.catches.some(event => !['timer', 'signal'].includes(catchTrigger(event))))
+        throw new Error('A choreography event gateway branch must lead through gateway-only paths to an activity, another gateway, a timer catch or a signal catch.');
       const roleRows = right.activities.map(activity => {
         if (!isSub(activity) && !isCall(activity)) {
           const participants = activity === edit.activity ? edit.participants :
