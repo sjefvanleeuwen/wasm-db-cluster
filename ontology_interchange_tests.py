@@ -762,13 +762,17 @@ def verify_target_nodes(request, write, draft, publish):
         {"@id": BASE + "approval-shape", SH + "targetNode": target_value}]})
     unsupported("target-node-cross-graph", foreign, "share one graph")
     foreign_property_type = target_node_fixture()
+    foreign_property_type[1]["@graph"][0][SH + "property"] = [ref(BASE + "required-approver")]
+    foreign_property_type[1]["@graph"][1]["@id"] = BASE + "required-approver"
     foreign_property_type.append({"@id": BASE + "foreign-property-shapes", "@graph": [
-        {"@id": "_:required-approver", "@type": [SH + "PropertyShape"]}]})
+        {"@id": BASE + "required-approver", "@type": [SH + "PropertyShape"]}]})
     unsupported("target-node-property-type-cross-graph", foreign_property_type,
                 "PropertyShape declarations must share one graph")
     foreign_property_path = target_node_fixture()
+    foreign_property_path[1]["@graph"][0][SH + "property"] = [ref(BASE + "required-approver")]
+    foreign_property_path[1]["@graph"][1]["@id"] = BASE + "required-approver"
     foreign_property_path.append({"@id": BASE + "foreign-property-paths", "@graph": [
-        {"@id": "_:required-approver", SH + "path": [ref(BASE + "approved-by")]}]})
+        {"@id": BASE + "required-approver", SH + "path": [ref(BASE + "approved-by")]}]})
     unsupported("target-node-property-path-cross-graph", foreign_property_path,
                 "PropertyShape declarations must share one graph")
     datatype_path = target_node_fixture()
