@@ -243,6 +243,7 @@ def verify_interchange(api, token, leader, until, call, start, stop):
     verify_qualified_counts(request, write, draft, publish)
     verify_subject_targets(request, write, draft, publish)
     verify_object_targets(request, write, draft, publish)
+    verify_target_nodes(request, write, draft, publish)
     verify_has_value(request, write, draft, publish)
     verify_disjoint(request, write, draft, publish)
     verify_equals(request, write, draft, publish)
@@ -719,6 +720,158 @@ def has_value_fixture(required=BASE + "mandatory-approver"):
         ]},
     ]
 
+
+
+def target_node_fixture(target=BASE + "flagged"):
+    model = subject_target_fixture()
+    node = model[1]["@graph"][0]
+    del node[SH + "targetSubjectsOf"]
+    node[SH + "targetNode"] = [ref(target)]
+    return model
+
+
+def verify_target_nodes(request, write, draft, publish):
+    catalog = "approval-target-node"
+    scope = {"tenant": "A", "catalog": catalog, "version": "v1"}
+    target_key = BASE + "flagged"
+
+    def unsupported(name, document, expected=None):
+        result = draft(name, "invalid", document, catalog=catalog)
+        assert not result["supported"], (name, result)
+        if expected:
+            assert expected in result["diagnostic"], (name, result)
+
+    blank = target_node_fixture("_:focus")
+    unsupported("target-node-blank", blank, "Blank RDF identifiers")
+    literal_target = target_node_fixture()
+    literal_target[1]["@graph"][0][SH + "targetNode"] = [literal("flagged", XSD + "string")]
+    unsupported("target-node-literal", literal_target, "target")
+    repeated = target_node_fixture()
+    repeated[1]["@graph"][0][SH + "targetNode"].append(ref(BASE + "ordinary"))
+    unsupported("target-node-repeated", repeated, "one target selector")
+    mixed = target_node_fixture()
+    mixed[1]["@graph"][0][SH + "targetClass"] = [ref(BASE + "order")]
+    unsupported("target-node-mixed", mixed, "one target selector")
+    overlong = target_node_fixture("urn:" + ("x" * 101))
+    unsupported("target-node-overlong", overlong, "entity key limit")
+    foreign = target_node_fixture()
+    target_value = foreign[1]["@graph"][0].pop(SH + "targetNode")
+    foreign.append({"@id": BASE + "foreign-targets", "@graph": [
+        {"@id": BASE + "approval-shape", SH + "targetNode": target_value}]})
+    unsupported("target-node-cross-graph", foreign, "share one graph")
+    datatype_path = target_node_fixture()
+    datatype_path[0]["@graph"].append({
+        "@id": BASE + "order-label", "@type": [OWL + "DatatypeProperty"],
+        RDFS + "domain": [ref(BASE + "order")], RDFS + "range": [ref(XSD + "string")]})
+    datatype_path[1]["@graph"][1][SH + "path"] = [ref(BASE + "order-label")]
+    unsupported("target-node-datatype-path", datatype_path, "relationship PropertyShapes only")
+
+    preview = draft("approval-target-node", "v1", target_node_fixture(), catalog=catalog)
+    assert preview["supported"], preview
+    shape, = preview["shapes"]
+    assert shape["targetNode"] == target_key and shape["class"] == "order"
+    assert "targetPredicate" not in shape
+    published = publish("approval-target-node")
+    exported = request({"op": "ontologyExport", **scope, "format": "nquads-v1"})["document"]
+    roundtrip = draft("approval-target-node-roundtrip", "v2", exported, "nquads-v1", catalog=catalog)
+    assert roundtrip["shapes"] == preview["shapes"] and roundtrip["definition"] == preview["definition"]
+    publish("approval-target-node-roundtrip")
+
+    schema = {"tenant": "A", "draft": "approval-target-node-schema"}
+    write("ontologySchemaDraft", **{**scope, **schema}, parts=0)
+    plan = request({"op": "ontologySchemaPreview", **schema})
+    adoption = write("ontologySchemaApply", **schema, base=plan["base"])["schemaRevision"]
+    classes = plan["classes"]
+    revision = write("secWrite", changes=[
+        {"op": "set", "table": classes["order"]["relation"], "key": key, "from": 0, "value": {"tenant": "A"}}
+        for key in (target_key, "ordinary")
+    ] + [
+        {"op": "set", "table": classes["review"]["relation"], "key": "review-source",
+         "from": 0, "value": {"tenant": "A"}},
+        {"op": "set", "table": classes["approver"]["relation"], "key": "approver",
+         "from": 0, "value": {"tenant": "A"}},
+    ])["revision"]
+    revision = write("secWrite", changes=[
+        {"op": "set", "table": classes["approver"]["relation"], "key": target_key,
+         "from": 0, "value": {"tenant": "A"}},
+    ])["revision"]
+
+    def report(rev, at):
+        return request({"op": "ontologyValidateSnapshot", **scope, "revision": rev, "at": at, "facts": "asserted"})
+
+    def target_failure(result):
+        assert not result["conforms"] and result["checked"] == 1, result
+        issue, = result["results"]
+        assert issue["focus"] == target_key
+        assert issue["component"] == SH + "MinCountConstraintComponent"
+        assert issue["observed"] == 0 and issue["minCount"] == 1
+        assert "targetPredicate" not in issue
+
+    initial = report(revision, 10)
+    target_failure(initial)  # targetNode applies without a targetSubjectsOf trigger.
+    unrelated_trigger = write("ontologyAssert", **scope, assertion="target-node-unrelated-trigger",
+                              predicate="review-of", subject="review-source", object="ordinary",
+                              source="urn:target-node:test", **{"from": 10, "to": 20})["revision"]
+    target_failure(report(unrelated_trigger, 10))  # Not targetObjectsOf(review-of).
+
+    graph = {**scope, "schemaRevision": adoption, "dataRevision": unrelated_trigger,
+             "from": 10, "to": 20, "source": "urn:target-node:atomic"}
+    unrelated_write = write("ontologyGraphWrite", **graph, edits=[
+        ["connect", "approved-by", "ordinary-approval", "ordinary", "approver"]])
+    assert report(unrelated_write["revision"], 15)["results"][0]["focus"] == target_key
+    target_write = write("ontologyGraphWrite", **{**graph, "dataRevision": unrelated_write["revision"]},
+                         edits=[["connect", "approved-by", "target-approval", target_key, "approver"]])
+    assert report(target_write["revision"], 10)["conforms"]
+    assert report(target_write["revision"], 20)["results"][0]["focus"] == target_key
+    target_failure(report(unrelated_write["revision"], 15))
+    rejected = write("ontologyGraphWrite", 409,
+                     **{**graph, "dataRevision": target_write["revision"], "from": 12, "to": 14},
+                     edits=[["disconnect", "approved-by", "target-approval", target_key, "approver"]])
+    assert rejected["outcome"] == "rejected: ontology graph constraint"
+    assert report(rejected["revision"], 13)["conforms"]
+
+    export_request = {"op": "ontologyAssertions", **scope, "predicate": "approved-by", "entity": target_key,
+                      "direction": "outgoing", "at": 15, "revision": target_write["revision"],
+                      "includeRetracted": True, "format": "nquads-v1"}
+    document = request(export_request)["document"]
+    asserted_term = f"<urn:raftdb:vocab:asserted> \"true\"^^<{XSD}boolean>"
+    assert asserted_term in document
+    document = document.replace(asserted_term, asserted_term.replace('"true"', '"false"'), 1)
+    raw = document.encode("utf-8")
+    parts = [raw[offset:offset + 96].hex() for offset in range(0, len(raw), 96)]
+    import_draft = {"tenant": "A", "draft": "target-node-import-retraction"}
+    write("ontologyAssertionImportDraft", **{**scope, **import_draft}, format="nquads-v1",
+          base=target_write["revision"], parts=len(parts))
+    for index, chunk in enumerate(parts):
+        write("ontologyAssertionImportPart", **import_draft, index=index, hex=chunk)
+    imported = write("ontologyAssertionImportApply", 409, **import_draft)
+    assert imported["outcome"] == "rejected: ontology graph constraint", imported
+    assert report(imported["revision"], 15)["conforms"]
+
+    # An incoming assertion can mention the target as its object without changing
+    # the targetNode shape's forward PropertyShape path.
+    incoming = write("ontologyGraphWrite", **{**graph, "dataRevision": target_write["revision"],
+                                               "from": 25, "to": 30}, edits=[
+        ["connect", "approved-by", "target-node-incoming", "ordinary", target_key]])
+    target_failure(report(incoming["revision"], 26))
+    incoming_document = request({"op": "ontologyAssertions", **scope, "predicate": "approved-by",
+                                 "entity": "ordinary", "direction": "outgoing", "at": 26,
+                                 "revision": incoming["revision"],
+                                 "format": "nquads-v1"})["document"]
+    incoming_raw = incoming_document.encode("utf-8")
+    incoming_parts = [incoming_raw[offset:offset + 96].hex()
+                      for offset in range(0, len(incoming_raw), 96)]
+    incoming_import = {"tenant": "A", "draft": "target-node-import-incoming"}
+    write("ontologyAssertionImportDraft", **{**scope, **incoming_import}, format="nquads-v1",
+          base=incoming["revision"], parts=len(incoming_parts))
+    for index, chunk in enumerate(incoming_parts):
+        write("ontologyAssertionImportPart", **incoming_import, index=index, hex=chunk)
+    accepted_incoming = write("ontologyAssertionImportApply", **incoming_import)
+    assert accepted_incoming["outcome"] == "applied", accepted_incoming
+    target_failure(report(accepted_incoming["revision"], 26))
+
+    print("PASS: SHACL targetNode exact named-IRI focus, graph/term rejection, pinned snapshots, target-vs-object selection, "
+          "unrelated-write isolation, atomic edge rollback and trusted-import enforcement")
 
 def verify_has_value(request, write, draft, publish):
     scope = {"tenant": "A", "catalog": "required-approver", "version": "v1"}
