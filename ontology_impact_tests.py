@@ -142,8 +142,8 @@ def verify_impact(api, token, leader, until, call, start, stop, *, mcp=False, ca
                            for premise in proof["premises"])
 
     # Exercise the same explanation and draft preview through the public MCP tools.
-    # The reader can see both independent justifications, then loses access to one
-    # premise. Both MCP tools must preserve only the still-authorized proof.
+    # Exercise both tools with the author's full premise access, then with one
+    # premise masked for the reader. Each proof result must retain its own source path.
     write("secIdentity", subject="impact-reader", value={"tenant": "A", "roles": ["ontology-author", "impact-reader"]})
     for action in ("read", "history"):
         policy(f"impact-reader-{action}", "impact-reader", action)
@@ -168,12 +168,19 @@ def verify_impact(api, token, leader, until, call, start, stop, *, mcp=False, ca
     if mcp:
         node = leader()
         assert node is not None and ca is not None and first_gateway_port is not None
-        env = {**os.environ, "RAFTDB_HTTPS_ORIGIN": f"https://127.0.0.1:{first_gateway_port + node}",
-               "RAFTDB_HTTPS_CA": str(ca), "RAFTDB_ACCESS_TOKEN": impact_reader,
-               "RAFTDB_TEST_ONTOLOGY_TOOLS": json.dumps(mcp_args)}
         script = Path(__file__).parent / "interfaces/mcp/ontology-impact-test.mjs"
-        subprocess.run(["node", script], env=env, check=True, timeout=30)
-        print("PASS: MCP inference explanation and ontology impact preview label results and filter each proof by current access")
+
+        def verify_mcp_tools(access_token, expected_proofs):
+            env = {**os.environ, "RAFTDB_HTTPS_ORIGIN": f"https://127.0.0.1:{first_gateway_port + node}",
+                   "RAFTDB_HTTPS_CA": str(ca), "RAFTDB_ACCESS_TOKEN": access_token,
+                   "RAFTDB_TEST_ONTOLOGY_TOOLS": json.dumps({
+                       **mcp_args, "expectedProofPremises": expected_proofs,
+                   })}
+            subprocess.run(["node", script], env=env, check=True, timeout=30)
+
+        verify_mcp_tools(author, [["backup-agreement"], ["invoice"]])
+        verify_mcp_tools(impact_reader, [["backup-agreement"]])
+        print("PASS: MCP inference explanation and ontology impact preview preserve all authorized proofs and filter each proof by current access")
     write("secPolicy", key="impact-author-history", value=None)
     hidden = request(query, author)
     assert hidden["facts"] == hidden["inferences"] == []
