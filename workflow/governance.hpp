@@ -135,7 +135,9 @@ inline std::vector<Test> parse_positive_tests(const std::string& text){
  for(std::size_t i=0;i<=text.size();++i){
   if(i==text.size()||text[i]==','){
    if(tests.size()>=16)throw std::invalid_argument("too many FEEL unary-test alternatives");
-   tests.push_back(parse_one(text.substr(start,i-start),false));start=i+1;
+   auto test=parse_one(text.substr(start,i-start),false);
+   if(test.kind==Test::Kind::any)throw std::invalid_argument("wildcard is not a positive FEEL unary test");
+   tests.push_back(std::move(test));start=i+1;
   }
  }
  return tests;

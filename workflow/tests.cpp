@@ -54,6 +54,10 @@ int main() {
     catch(const std::invalid_argument&) { invalid_feel=true; }
     check(invalid_feel);
     invalid_feel=false;
+    try { (void)feel_decimal::matches("not(-)", "2"); }
+    catch(const std::invalid_argument&) { invalid_feel=true; }
+    check(invalid_feel);
+    invalid_feel=false;
     try { (void)feel_decimal::matches("not(not(> 1))", "2"); }
     catch(const std::invalid_argument&) { invalid_feel=true; }
     check(invalid_feel);
