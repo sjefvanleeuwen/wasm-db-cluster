@@ -818,6 +818,7 @@ static Model compile(const Dataset& data){
   const auto object_targets=graph.values(term,iri(shacl,"targetObjectsOf"));
   const auto node_targets=graph.values(term,iri(shacl,"targetNode"));
   const auto closed_values=graph.values(term,iri(shacl,"closed"));
+  const auto ignored_properties=graph.values(term,iri(shacl,"ignoredProperties"));
   require(closed_values.size()<=1,"SHACL sh:closed accepts one boolean value");
   const bool closed=!closed_values.empty()&&
                     (closed_values.front()->object=="true"||closed_values.front()->object=="1");
@@ -836,7 +837,7 @@ static Model compile(const Dataset& data){
     for(const auto& statement:data)if(statement.subject==term&&statement.predicate==iri(rdf,"type")&&
        statement.object==iri(shacl,"NodeShape"))
      require(statement.graph==target_class->graph,"SHACL NodeShape declaration must share the target's graph");
-    require(graph.values(term,iri(shacl,"ignoredProperties")).empty(),
+    require(ignored_properties.empty(),
             "SHACL sh:ignoredProperties is unsupported in the closed profile");
    }
   }
