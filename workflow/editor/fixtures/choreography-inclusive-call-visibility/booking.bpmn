@@ -48,6 +48,10 @@
         <bpmn:outerParticipantRef>Broker</bpmn:outerParticipantRef>
       </bpmn:participantAssociation>
     </bpmn:callChoreography>
+    <bpmn:choreographyTask id="VisibilityRelay" initiatingParticipantRef="Sender">
+      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef>
+      <bpmn:messageFlowRef>PlanMessage</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
     <bpmn:choreographyTask id="Reserve" initiatingParticipantRef="Broker">
       <bpmn:participantRef>Broker</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef>
       <bpmn:messageFlowRef>ReserveMessage</bpmn:messageFlowRef><bpmn:messageFlowRef>ReserveReply</bpmn:messageFlowRef>
@@ -80,7 +84,8 @@
     <bpmn:sequenceFlow id="OfferJoin" sourceRef="Offer" targetRef="BeforeSplit"/>
     <bpmn:sequenceFlow id="OpenChoice" sourceRef="BeforeSplit" targetRef="Choose"/>
     <bpmn:sequenceFlow id="OpenPrecedingActivity" sourceRef="BeforeSplit" targetRef="PrecedingActivity"/>
-    <bpmn:sequenceFlow id="PrecedingChoice" sourceRef="PrecedingActivity" targetRef="Choose"/>
+    <bpmn:sequenceFlow id="PrecedingChoice" sourceRef="PrecedingActivity" targetRef="VisibilityRelay"/>
+    <bpmn:sequenceFlow id="VisibilityRelayChoice" sourceRef="VisibilityRelay" targetRef="Choose"/>
     <bpmn:sequenceFlow id="DirectPath" sourceRef="Choose" targetRef="Relay">
       <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">$capacity &gt; 0</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
