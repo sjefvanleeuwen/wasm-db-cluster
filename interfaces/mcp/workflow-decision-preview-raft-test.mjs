@@ -108,6 +108,34 @@ try {
   });
   assert.deepEqual(candidateReplay.structuredContent, candidateResult.structuredContent);
 
+  const overlappingCandidates = [
+    { when: { risk: 'high' }, result: 'approve' },
+    { when: { risk: 'high' }, result: 'manual' },
+  ];
+  const firstHit = await client.callTool({
+    name: 'preview_candidate_rule',
+    arguments: { ...arguments_, candidateRules: overlappingCandidates, candidateHitPolicy: 'first' },
+  });
+  assert.notEqual(firstHit.isError, true, JSON.stringify(firstHit.content));
+  assert.equal(firstHit.structuredContent.baseline.hitPolicy, 'unique');
+  assert.equal(firstHit.structuredContent.candidate.hitPolicy, 'first');
+  assert.equal(firstHit.structuredContent.candidate.event, 'approve');
+  const uniqueHit = await client.callTool({
+    name: 'preview_candidate_rule',
+    arguments: { ...arguments_, candidateRules: overlappingCandidates, candidateHitPolicy: 'unique' },
+  });
+  assert.equal(uniqueHit.isError, true, JSON.stringify(uniqueHit.content));
+  const invalidHitPolicy = await client.callTool({
+    name: 'preview_candidate_rule',
+    arguments: { ...arguments_, candidateRules, candidateHitPolicy: 'collect' },
+  });
+  assert.equal(invalidHitPolicy.isError, true, JSON.stringify(invalidHitPolicy.content));
+  const unsupportedCandidateDefault = await client.callTool({
+    name: 'preview_candidate_rule',
+    arguments: { ...arguments_, candidateRules, candidateDefault: 'approve' },
+  });
+  assert.equal(unsupportedCandidateDefault.isError, true, JSON.stringify(unsupportedCandidateDefault.content));
+
   const rejectedCandidates = [
     ['unknown input field', [{ when: { 'not-an-input': 'high' }, result: 'approve' }]],
     ['invalid result event', [{ when: { risk: 'high' }, result: 'unpublished-event' }]],
@@ -134,7 +162,7 @@ try {
     before.structuredContent.state.instanceRevision);
   assert.equal(after.structuredContent.state.dataRevision,
     before.structuredContent.state.dataRevision);
-  assert.ok(after.structuredContent.asOfRevision >= before.structuredContent.asOfRevision);
+  assert.equal(after.structuredContent.asOfRevision, before.structuredContent.asOfRevision);
   console.log('PASS: authenticated deterministic read-only workflow decision preview and candidate-rule rejection cases');
   }
 } finally {
