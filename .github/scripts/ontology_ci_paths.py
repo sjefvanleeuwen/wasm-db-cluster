@@ -161,6 +161,7 @@ WORKFLOW_OPERATION_IMPACT_ACCEPTANCE = {
     "workflow/native_impact.inc",
     "workflow/native_secured.inc",
     "workflow/token_journal_tests.py",
+    "workflow/fixtures/execution/impact-parallel.bpmn",
     "workflow/IMPACT.md",
 }
 WORKFLOW_EXTERNAL_CHECKPOINT_ACCEPTANCE = "workflow-external-checkpoint-acceptance"
