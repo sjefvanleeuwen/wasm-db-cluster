@@ -178,8 +178,8 @@ def verify_impact(api, token, leader, until, call, start, stop, *, mcp=False, ca
                    })}
             subprocess.run(["node", script], env=env, check=True, timeout=30)
 
-        verify_mcp_tools(author, ["backup-agreement", "invoice"])
-        verify_mcp_tools(impact_reader, ["backup-agreement"])
+        verify_mcp_tools(author, [["backup-agreement"], ["invoice"]])
+        verify_mcp_tools(impact_reader, [["backup-agreement"]])
         print("PASS: MCP inference explanation and ontology impact preview preserve all authorized proofs and filter each proof by current access")
     write("secPolicy", key="impact-author-history", value=None)
     hidden = request(query, author)
