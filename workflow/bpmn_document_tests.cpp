@@ -3,6 +3,7 @@
 #include <chrono>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 
 namespace {
 using namespace raftdb::workflow;
@@ -494,6 +495,37 @@ int main(int argc,char** argv) {
   auto nested_hidden=BpmnBundle::read(nested_hidden_path,"choreography-inclusive-nested-hidden");
   check(has_issue(nested_hidden.inspect().diagnostics,"InnerChoose","invalid-choreography-inclusive-gateway-data-visibility"),
         "A nested conditional gateway rejects a broker who received no upstream message in its enclosing choreography");
+
+  const auto call_visibility_dir=choreography_path.parent_path()/"choreography-inclusive-call-visibility";
+  const auto call_visibility_path=call_visibility_dir/"booking.bpmn";
+  auto call_visible=BpmnBundle::read(call_visibility_path,"choreography-inclusive-call-visibility");
+  const auto call_visibility_diagnostics=call_visible.inspect().diagnostics;
+  std::string call_visibility_report;
+  for (const auto& issue:call_visibility_diagnostics)
+   call_visibility_report+=issue.element.id+":"+issue.code+":"+issue.reason+"; ";
+  const auto call_visibility_message="A mapped imported call exposes its message endpoints to a conditional inclusive split; diagnostics: "+call_visibility_report;
+  check(call_visibility_diagnostics.empty(),call_visibility_message.c_str());
+  const auto call_visibility_source=call_visible.source_documents().at("booking.bpmn");
+  const std::string carrier_call_mapping="<bpmn:participantAssociation id=\"VisibilityMapCarrier\">\n        <bpmn:innerParticipantRef>library:InnerCarrier</bpmn:innerParticipantRef>\n        <bpmn:outerParticipantRef>Broker</bpmn:outerParticipantRef>\n      </bpmn:participantAssociation>";
+  const auto carrier_call_mapping_at=call_visibility_source.find(carrier_call_mapping);
+  check(carrier_call_mapping_at!=std::string::npos,"Expected the imported call's receiver participant mapping");
+  auto unresolved_call_source=call_visibility_source;
+  if (carrier_call_mapping_at!=std::string::npos)
+   unresolved_call_source.erase(carrier_call_mapping_at,carrier_call_mapping.size());
+  const std::string visible_relay="<bpmn:subChoreography id=\"VisibilityRelay\" initiatingParticipantRef=\"Sender\">\n      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef>\n      <bpmn:choreographyTask id=\"VisibilityRelayExchange\" initiatingParticipantRef=\"Sender\">\n        <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef>\n        <bpmn:messageFlowRef>PlanMessage</bpmn:messageFlowRef>\n      </bpmn:choreographyTask>\n    </bpmn:subChoreography>";
+  const std::string relay_covering_participants="<bpmn:subChoreography id=\"VisibilityRelay\" initiatingParticipantRef=\"Carrier\">\n      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef>\n      <bpmn:choreographyTask id=\"VisibilityRelayExchange\" initiatingParticipantRef=\"Carrier\">\n        <bpmn:participantRef>Carrier</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef>\n        <bpmn:messageFlowRef>PrecedingMessage</bpmn:messageFlowRef>\n      </bpmn:choreographyTask>\n    </bpmn:subChoreography>";
+  const auto visible_relay_at=unresolved_call_source.find(visible_relay);
+  check(visible_relay_at!=std::string::npos,"Expected the role-resolvable activity between the call and inclusive split");
+  if (visible_relay_at!=std::string::npos)
+   unresolved_call_source.replace(visible_relay_at,visible_relay.size(),relay_covering_participants);
+  const auto unresolved_call_dir=scratch.directory/"inclusive-call-visibility-unresolved";
+  fs::create_directory(unresolved_call_dir);
+  std::ofstream(unresolved_call_dir/"booking.bpmn",std::ios::binary)<<unresolved_call_source;
+  fs::copy_file(call_visibility_dir/"library.bpmn",unresolved_call_dir/"library.bpmn");
+  auto unresolved_visibility=BpmnBundle::read(unresolved_call_dir/"booking.bpmn","inclusive-call-visibility-unresolved");
+  check(has_issue_reason(unresolved_visibility.inspect().diagnostics,"Choose",
+                         "invalid-choreography-inclusive-gateway-data-visibility","participant mapping is unresolved"),
+        "An unmapped imported call must fail closed instead of being treated as proof of data visibility");
 
   auto descriptive_xml=hidden_gateway.xml_documents().at(hidden_data_path.filename().string());
   const std::string condition="<bpmn:conditionExpression xsi:type=\"bpmn:tFormalExpression\">$capacity &gt; 0</bpmn:conditionExpression>";

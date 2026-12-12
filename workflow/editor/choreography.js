@@ -462,8 +462,9 @@ const BpmnEditorChoreography = (() => {
         for (const source of graph.predecessors.get(current) ?? []) {
           if (!source || source === start || !before.has(source)) continue;
           if (isActivity(source)) {
-            if (containsCallChoreography(source)) unresolvedCall = true;
-            for (const participant of messageParticipants(document, source)) visible.add(participant);
+            const roles = activityMessageRoles(document, source, documents);
+            if (!roles.resolvable) unresolvedCall = true;
+            for (const participant of [...roles.senders, ...roles.receivers]) visible.add(participant);
           }
           pending.push(source);
         }
@@ -512,14 +513,19 @@ const BpmnEditorChoreography = (() => {
           children(flow, MODEL, 'conditionExpression').length);
         if (!conditional) continue;
         const outgoing = branchActivities(gateway, graph);
-        let unresolvedCall = inherited.unresolvedCall || [...outgoing].some(containsCallChoreography);
+        let unresolvedCall = inherited.unresolvedCall;
+        for (const activity of outgoing)
+          if (containsCallChoreography(activity) && !activityMessageRoles(document, activity, documents).resolvable)
+            unresolvedCall = true;
         const prior = upstreamVisibility(gateway, graph);
         unresolvedCall ||= prior.unresolvedCall;
         const visible = new Set([...inherited.visible, ...prior.visible]);
         const affected = new Set();
         for (const activity of outgoing)
           for (const participant of refs(document, activity, 'participantRef').map(id)) affected.add(participant);
-        if (!unresolvedCall && affected.size && [...affected].some(participant => !visible.has(participant)))
+        if (unresolvedCall)
+          throw new Error('Cannot prove inclusive gateway data visibility because a called choreography target or participant mapping is unresolved.');
+        if (affected.size && [...affected].some(participant => !visible.has(participant)))
           throw new Error('Every participant affected by a conditional inclusive gateway must send or receive an upstream choreography message.');
       }
       const participants = isSub(scope) ? refs(document, scope, 'participantRef').map(id) :

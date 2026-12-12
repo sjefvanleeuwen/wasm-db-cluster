@@ -946,9 +946,10 @@ BpmnInspection BpmnBundle::inspect() const {
       for (auto* source:incoming->second) {
        if (!source || source==start_node || !before.count(source)) continue;
        if (choreography_activity(source)) {
-        if (activity_contains_call(source) && unresolved_call) *unresolved_call=true;
-        const auto endpoints=activity_message_participants(source);
-        visible.insert(endpoints.begin(),endpoints.end());
+        const auto roles=activity_message_roles(source);
+        if (!roles.resolvable && unresolved_call) *unresolved_call=true;
+        visible.insert(roles.senders.begin(),roles.senders.end());
+        visible.insert(roles.receivers.begin(),roles.receivers.end());
        }
        pending.push_back(source);
       }
@@ -1149,10 +1150,9 @@ BpmnInspection BpmnBundle::inspect() const {
         if (semantic(child,"conditionExpression")) has_condition=true;
       }
       const auto outgoing_activities=branch_activities_to_reconvergence(gateway);
-      bool unresolved_call=choreography_inherited_visibility[node].unresolved_call ||
-       std::any_of(outgoing_activities.begin(),outgoing_activities.end(),[&](xmlNode* activity) {
-       return activity_contains_call(activity);
-      });
+      bool unresolved_call=choreography_inherited_visibility[node].unresolved_call;
+      for (auto* activity:outgoing_activities)
+       if (activity_contains_call(activity) && !activity_message_roles(activity).resolvable) unresolved_call=true;
       if (has_condition) {
        std::set<xmlNode*> visible=choreography_inherited_visibility[node].participants, affected;
        const auto first_entry_nodes=first_entry_reachable(gateway);
@@ -1167,9 +1167,10 @@ BpmnInspection BpmnBundle::inspect() const {
         for (auto* source:incoming_edges->second) {
          if (!source || source==gateway || !first_entry_nodes.count(source)) continue;
          if (choreography_activity(source)) {
-          if (activity_contains_call(source)) unresolved_call=true;
-          const auto endpoints=activity_message_participants(source);
-          visible.insert(endpoints.begin(),endpoints.end());
+          const auto roles=activity_message_roles(source);
+          if (!roles.resolvable) unresolved_call=true;
+          visible.insert(roles.senders.begin(),roles.senders.end());
+          visible.insert(roles.receivers.begin(),roles.receivers.end());
          }
          pending.push_back(source);
         }
@@ -1178,8 +1179,11 @@ BpmnInspection BpmnBundle::inspect() const {
         const auto participants=activity_participants(activity);
         affected.insert(participants.begin(),participants.end());
        }
-       if (!unresolved_call && !affected.empty() &&
-           !std::includes(visible.begin(),visible.end(),affected.begin(),affected.end(),std::less<xmlNode*>{}))
+       if (unresolved_call)
+        result.diagnostics.push_back({address(file,gateway),"invalid-choreography-inclusive-gateway-data-visibility",
+         "Cannot prove inclusive gateway data visibility because a called choreography target or participant mapping is unresolved"});
+       else if (!affected.empty() &&
+                !std::includes(visible.begin(),visible.end(),affected.begin(),affected.end(),std::less<xmlNode*>{}))
         result.diagnostics.push_back({address(file,gateway),"invalid-choreography-inclusive-gateway-data-visibility",
          "Every participant affected by a conditional inclusive gateway must send or receive an upstream choreography message"});
       }
