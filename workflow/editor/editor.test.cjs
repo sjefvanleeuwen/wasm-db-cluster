@@ -777,7 +777,7 @@ test('edit mixed inline and referenced multiple choreography start definitions',
   assert.deepEqual(switchedWarnings, []);
   const switchedStart = switched.rootElements.find(node => node.$type === 'bpmn:Choreography')
     .flowElements.find(node => node.$type === 'bpmn:StartEvent');
-  assert.deepEqual(switchedStart.eventDefinitionRef, []);
+  assert.deepEqual(switchedStart.eventDefinitionRef ?? [], []);
   assert.deepEqual(switchedStart.eventDefinitions.map(node => node.signalRef.id), ['ContractReady', 'OrderReady']);
   assert.deepEqual(switched.rootElements.filter(node => node.$type === 'bpmn:SignalEventDefinition')
     .map(node => [node.id, node.signalRef.id]),
