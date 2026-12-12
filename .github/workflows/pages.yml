@@ -52,6 +52,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
         run: |
+          ruby .github/scripts/validate_workflow_yaml.rb .github/workflows/pages.yml
           python3 .github/scripts/ontology_ci_paths.py --self-test
           python3 .github/scripts/ontology_ci_paths.py
 
