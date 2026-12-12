@@ -113,13 +113,14 @@ static std::map<std::string, Definition> impact_definitions(Db& db, const J& bod
    }
    if (matches.empty()) continue;
    if (paths.size() >= limit) { issues.insert("path-limit"); continue; }
-   const auto& match = matches.front();
-   auto path = reachable.at(match.key());
-   auto nodes = dependencies::path_json(path);
-   nodes.push_back(J::array({"definition", visible.at("version"), visible.at("definition")}));
-   paths.push_back({{"nodes", std::move(nodes)}, {"status", "resolved"}, {"step", step},
-                    {"definitionRevision", visible.at("revision")}});
-   definition.impacted_steps.emplace(step, dependencies::path_json(path));
+   for (const auto& match : matches) {
+    auto path = reachable.at(match.key());
+    auto nodes = dependencies::path_json(path);
+    nodes.push_back(J::array({"definition", visible.at("version"), visible.at("definition")}));
+    paths.push_back({{"nodes", std::move(nodes)}, {"status", "resolved"}, {"step", step},
+                     {"definitionRevision", visible.at("revision")}});
+    definition.impacted_steps.emplace(step, dependencies::path_json(path));
+   }
   }
   if (!definition.impacted_steps.empty()) result.emplace(rows.str(0), std::move(definition));
  }
@@ -357,7 +358,8 @@ static bool project_external_details(const J& details,const std::string& engine,
   nodes.push_back(J::array({"external-definition",dependency.at("version"),dependency.at("definition")}));
   paths.push_back({{"nodes",std::move(nodes)},{"status","resolved"},{"step",step},
                    {"definitionRevision",found->second.at("revision")},{"engine",engine},
-                   {"checkpointSequence",checkpoint.at("sequence")},{"checkpointStatus",status}});
+                   {"checkpointSequence",checkpoint.at("sequence")},
+                   {"checkpointTime",checkpoint.at("checkpointTime")},{"checkpointStatus",status}});
  }
  if(affected.empty()){
   if(filtered)issues.insert("external-details-policy-filtered");
