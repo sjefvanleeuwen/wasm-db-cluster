@@ -48,6 +48,7 @@ jobs:
       reuse_browser: ${{ steps.reuse.outputs.browser }}
       reuse_wasi: ${{ steps.reuse.outputs.wasi }}
       reuse_ode: ${{ steps.reuse.outputs.ode }}
+      migration_preview: ${{ steps.route.outputs.migration_preview }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -103,6 +104,25 @@ jobs:
           path: build/workflow-native-build.tar.gz
           if-no-files-found: error
           retention-days: 1
+
+  migration-preview-tests:
+    needs: changes
+    if: always() && needs.changes.outputs.migration_preview == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Install native Raft test dependencies
+        run: sudo apt-get update && sudo apt-get install -y g++ libsqlite3-dev libssl-dev nlohmann-json3-dev openssl
+      - name: Compile the native HTTPS host for migration acceptance
+        run: |
+          mkdir -p build/migration-preview
+          g++ -O1 -g -std=c++17 -DRAFTDB_LINKED_HOST \
+            native-raft-runtime.cpp raft-node.cpp query-kernel.cpp \
+            -pthread -lsqlite3 -lssl -lcrypto -o build/migration-preview/raftdb-native
+      - name: Reject unmapped relationship split without advancing the case
+        run: python3 workflow/migration-preview/acceptance.py build/migration-preview/raftdb-native
 
   native-tests:
     needs: [changes, native-build]
@@ -337,6 +357,20 @@ jobs:
             [[ "$TEST_RESULT" == success ]]
           fi
 
+  migration-preview:
+    needs: [changes, migration-preview-tests]
+    if: always() && needs.changes.outputs.migration_preview == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Preserve migration preview acceptance status
+        env:
+          TEST_RESULT: ${{ needs.migration-preview-tests.result }}
+        run: |
+          if [[ "$TEST_RESULT" != success ]]; then
+            echo "Selected migration preview acceptance did not pass (result: $TEST_RESULT)" >&2
+            exit 1
+          fi
+
   mainline-smoke:
     runs-on: ubuntu-24.04
     steps:
@@ -353,7 +387,7 @@ jobs:
   verify-selected-targets:
     name: Verify selected workflow targets
     if: always()
-    needs: [changes, native, browser-wasm, wasi-wasmer, mainline-smoke]
+    needs: [changes, native, browser-wasm, wasi-wasmer, migration-preview, mainline-smoke]
     runs-on: ubuntu-24.04
     steps:
       - name: Require each selected target to pass
@@ -369,6 +403,8 @@ jobs:
           WASI_RESULT: ${{ needs.wasi-wasmer.result }}
           ODE_EXPECTED: ${{ needs.changes.outputs.ode }}
           ODE_COMPLETED: ${{ needs.native.outputs.ode_completed }}
+          MIGRATION_PREVIEW_EXPECTED: ${{ needs.changes.outputs.migration_preview }}
+          MIGRATION_PREVIEW_RESULT: ${{ needs.migration-preview.result }}
         run: |
           set -euo pipefail
           test "$CHANGES_RESULT" = success
@@ -394,3 +430,8 @@ jobs:
             echo "Selected Apache ODE comparison did not complete" >&2
             exit 1
           fi
+          if [[ "$MIGRATION_PREVIEW_EXPECTED" == "true" && "$MIGRATION_PREVIEW_RESULT" != "success" ]]; then
+            echo "Selected migration preview acceptance did not pass (result: $MIGRATION_PREVIEW_RESULT)" >&2
+            exit 1
+          fi
+

@@ -7,7 +7,13 @@ import subprocess
 import sys
 
 
-ALL = {"native": True, "browser": True, "wasi": True, "ode": True}
+ALL = {"native": True, "browser": True, "wasi": True, "ode": True,
+       "migration_preview": True}
+MIGRATION_PREVIEW_SETUP = {
+    ".github/scripts/workflow_engine_ci_paths.py",
+    ".github/workflows/workflow-engine.yml",
+    "workflow/migration-preview/acceptance.py",
+}
 def is_editor_file(path: str) -> bool:
     return path.startswith("workflow/editor/") or path in {
         "workflow/browser_smoke.cjs",
@@ -42,11 +48,21 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
     if event not in {"pull_request", "push"} or not paths:
         return ALL.copy()
 
+    if set(paths) == MIGRATION_PREVIEW_SETUP and len(paths) == len(MIGRATION_PREVIEW_SETUP):
+        return {"native": False, "browser": False, "wasi": False, "ode": False,
+                "migration_preview": True}
+
+    if all(path == "workflow/migration-preview/acceptance.py" for path in paths):
+        return {"native": False, "browser": False, "wasi": False, "ode": False,
+                "migration_preview": True}
+
     if all(is_editor_file(path) for path in paths):
-        return {"native": False, "browser": True, "wasi": False, "ode": False}
+        return {"native": False, "browser": True, "wasi": False, "ode": False,
+                "migration_preview": False}
 
     if all(is_execution_fixture(path) for path in paths):
-        return {"native": True, "browser": True, "wasi": False, "ode": False}
+        return {"native": True, "browser": True, "wasi": False, "ode": False,
+                "migration_preview": False}
 
     if all(is_extension_test(path) for path in paths):
         return {
@@ -54,6 +70,7 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
             "browser": "workflow/extension_tests.cpp" in paths,
             "wasi": True,
             "ode": False,
+            "migration_preview": False,
         }
 
     if all(is_bpmn_file(path) for path in paths):
@@ -62,6 +79,7 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
             "browser": False,
             "wasi": "workflow/bpmn_message.hpp" in paths,
             "ode": True,
+            "migration_preview": False,
         }
 
     return ALL.copy()
@@ -86,32 +104,60 @@ def self_test() -> None:
         (
             ["workflow/editor/MODELING-COVERAGE.md", "workflow/editor/editor.test.cjs"],
             "pull_request",
-            {"native": False, "browser": True, "wasi": False, "ode": False},
+            {"native": False, "browser": True, "wasi": False, "ode": False,
+             "migration_preview": False},
+        ),
+        (
+            ["workflow/migration-preview/acceptance.py"],
+            "pull_request",
+            {"native": False, "browser": False, "wasi": False, "ode": False,
+             "migration_preview": True},
+        ),
+        (
+            sorted(MIGRATION_PREVIEW_SETUP),
+            "pull_request",
+            {"native": False, "browser": False, "wasi": False, "ode": False,
+             "migration_preview": True},
+        ),
+        (
+            ["workflow/migration-preview/acceptance.py", "workflow/editor/editor.test.cjs"],
+            "pull_request",
+            ALL,
+        ),
+        (
+            sorted(MIGRATION_PREVIEW_SETUP | {"workflow/other-change.cpp"}),
+            "pull_request",
+            ALL,
         ),
         (
             ["workflow/bpmn_bpel.cpp", "workflow/bpel-check/verify.py"],
             "pull_request",
-            {"native": True, "browser": False, "wasi": False, "ode": True},
+            {"native": True, "browser": False, "wasi": False, "ode": True,
+             "migration_preview": False},
         ),
         (
             ["workflow/fixtures/execution/call-activity.json"],
             "pull_request",
-            {"native": True, "browser": True, "wasi": False, "ode": False},
+            {"native": True, "browser": True, "wasi": False, "ode": False,
+             "migration_preview": False},
         ),
         (
             ["workflow/extension_tests.cpp"],
             "pull_request",
-            {"native": True, "browser": True, "wasi": True, "ode": False},
+            {"native": True, "browser": True, "wasi": True, "ode": False,
+             "migration_preview": False},
         ),
         (
             ["workflow/choreography_message_tests.cpp"],
             "pull_request",
-            {"native": True, "browser": False, "wasi": True, "ode": False},
+            {"native": True, "browser": False, "wasi": True, "ode": False,
+             "migration_preview": False},
         ),
         (
             ["workflow/bpmn_message.hpp"],
             "pull_request",
-            {"native": True, "browser": False, "wasi": True, "ode": True},
+            {"native": True, "browser": False, "wasi": True, "ode": True,
+             "migration_preview": False},
         ),
         (
             ["workflow/bpmn_execution.cpp", "workflow/editor/editor.test.cjs"],
@@ -168,3 +214,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
