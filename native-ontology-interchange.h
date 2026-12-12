@@ -827,16 +827,18 @@ static Model compile(const Dataset& data){
             "SHACL closed targetClass declarations must share one graph");
   if(!closed_values.empty()){
    const auto& value=*closed_values.front();
-   require(target_class,"SHACL sh:closed supports targetClass NodeShapes only");
-   require(value.graph==target_class->graph,"SHACL sh:closed declaration must share the target's graph");
-   for(const auto& statement:data)if(statement.subject==term&&statement.predicate==iri(rdf,"type")&&
-      statement.object==iri(shacl,"NodeShape"))
-    require(statement.graph==target_class->graph,"SHACL NodeShape declaration must share the target's graph");
    require(value.literal&&value.datatype==iri(xsd,"boolean")&&
            (value.object=="true"||value.object=="false"||value.object=="1"||value.object=="0"),
            "SHACL sh:closed requires one xsd:boolean literal");
-   require(graph.values(term,iri(shacl,"ignoredProperties")).empty(),
-           "SHACL sh:ignoredProperties is unsupported in the closed profile");
+   if(closed){
+    require(target_class,"SHACL sh:closed supports targetClass NodeShapes only");
+    require(value.graph==target_class->graph,"SHACL sh:closed declaration must share the target's graph");
+    for(const auto& statement:data)if(statement.subject==term&&statement.predicate==iri(rdf,"type")&&
+       statement.object==iri(shacl,"NodeShape"))
+     require(statement.graph==target_class->graph,"SHACL NodeShape declaration must share the target's graph");
+    require(graph.values(term,iri(shacl,"ignoredProperties")).empty(),
+            "SHACL sh:ignoredProperties is unsupported in the closed profile");
+   }
   }
   require(subject_targets.size()+object_targets.size()+std::size_t(target_class!=nullptr)+node_targets.size()<=1,
            "SHACL profile requires one target selector per node shape");
