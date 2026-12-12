@@ -33,7 +33,7 @@ def exercise_cases(api, submit, token, leader, *, mcp=False, ca=None, first_gate
     external_ontology_revision = None
 
     def publish_external(sequence, checkpoint_time, completeness, engine='approval-engine',
-                         case_definition='ExternalApproval', label='external'):
+                         case_definition='ExternalApproval', label='external', finalize=True):
         details = {
             'dependencies': [{
                 'source': external_property, 'path': [external_property],
