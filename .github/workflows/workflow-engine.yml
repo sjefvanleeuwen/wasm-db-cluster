@@ -227,7 +227,7 @@ jobs:
           if [[ "$WORKFLOW_FEEL_DECIMAL_FOCUS" == "true" ]]; then
             ctest --test-dir build/workflow --output-on-failure -R '^workflow_kernel$'
           elif [[ "$WORKFLOW_IMPACT_FOCUS" == "true" ]]; then
-            ctest --test-dir build/workflow --output-on-failure -R '^workflow_bpmn_token_journal$'
+            ctest --test-dir build/workflow --output-on-failure --verbose -R '^workflow_bpmn_token_journal$'
           elif [[ "$WORKFLOW_DOCUMENT_FOCUS" == "true" ]]; then
             ctest --test-dir build/workflow --output-on-failure -R '^workflow_bpmn_documents$'
           elif [[ "$WORKFLOW_EXECUTION_FOCUS" == "true" ]]; then
