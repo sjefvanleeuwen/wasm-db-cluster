@@ -34,7 +34,7 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     submit('secIdentity', actor='root', subject='alice', value={
         'tenant': 'A', 'roles': ['writer', 'ontology-author', 'ontology-reviewer', 'ontology-publisher']})
     ontology = {'classes': [{'id': 'order', 'name': 'Purchase Order'}, {'id': 'organization', 'name': 'Organization'}],
-                'properties': [{'id': 'order-total', 'name': 'Order total', 'class': 'order', 'type': 'decimal'}],
+                'properties': [{'id': 'order-total', 'name': 'Order total', 'class': 'order', 'type': 'number'}],
                 'relationships': [], 'rules': [{'id': 'supplier-rule', 'kind': 'subclass', 'child': 'order', 'parent': 'organization'}]}
     ontology_data = json.dumps(ontology, separators=(',', ':')).encode()
     ontology_parts = [ontology_data[i:i+96].hex() for i in range(0, len(ontology_data), 96)]
@@ -72,28 +72,28 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     definition, publication = deploy('parallel.bpmn', 'parallel', 'parallel-package', {
         'ontology': {'catalog': 'impact-procurement', 'version': 'v1'},
         'tasks': [{'element': 'approve', 'rule': 'supplier-rule',
-                   'inputs': {'orderTotal': {'property': 'order-total', 'type': 'decimal'}},
+                   'inputs': {'approveTotal': {'property': 'order-total', 'type': 'number'}},
                    'outputs': {}},
                   {'element': 'check', 'rule': 'supplier-rule',
-                   'inputs': {'orderTotal': {'property': 'order-total', 'type': 'decimal'}},
+                   'inputs': {'checkTotal': {'property': 'order-total', 'type': 'number'}},
                    'outputs': {}}]})
     reach_definition, _ = deploy('impact-reachability.bpmn', 'impactReachability',
                                 'impact-reach-package', {
         'ontology': {'catalog': 'impact-procurement', 'version': 'v1'},
         'tasks': [{'element': 'approve', 'rule': 'supplier-rule',
-                   'inputs': {'orderTotal': {'property': 'order-total', 'type': 'decimal'}},
+                   'inputs': {'orderTotalInput': {'property': 'order-total', 'type': 'number'}},
                    'outputs': {}}]})
     cycle_definition, _ = deploy('impact-cycle.bpmn', 'impactCycle', 'impact-cycle-package', {
         'ontology': {'catalog': 'impact-procurement', 'version': 'v1'},
         'tasks': [{'element': 'approve', 'rule': 'supplier-rule',
-                   'inputs': {'orderTotal': {'property': 'order-total', 'type': 'decimal'}},
+                   'inputs': {'orderTotalInput': {'property': 'order-total', 'type': 'number'}},
                    'outputs': {}}]})
     subprocess_definition, _ = deploy('impact-subprocess.bpmn', 'impactSubprocess',
                                        'impact-subprocess-package', {
         'ontology': {'catalog': 'impact-procurement', 'version': 'v1'},
         'tasks': [{'element': 'innerReview', 'rule': 'supplier-rule', 'inputs': {}, 'outputs': {}},
                   {'element': 'approve', 'rule': 'supplier-rule',
-                   'inputs': {'orderTotal': {'property': 'order-total', 'type': 'decimal'}},
+                   'inputs': {'orderTotalInput': {'property': 'order-total', 'type': 'number'}},
                    'outputs': {}}]})
     race_definition, _ = deploy('event-based.bpmn', 'eventRace', 'event-package')
     timer_definition, _ = deploy('timer.bpmn', 'timerRace', 'timer-package')
@@ -111,7 +111,7 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
 
     pin = {**definition, 'instance': 'parallel-case'}
     query = {'op': 'workflowState', 'tenant': 'A', 'instance': pin['instance']}
-    original_data = {'quantity': 125.5, 'verified': True, 'reference': 'order-42'}
+    original_data = {'quantity': 125.5, 'verified': True, 'reference': 'order-42', 'orderTotal': 125.5}
     begun = {'op': 'workflowTokenStart', **pin, 'at': 100, 'ik': 'token-start', 'values': original_data}
     request(begun, 403, outside)
     started = request(begun)
@@ -170,7 +170,7 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
              'node': ['property', 'v1', 'order-total']}, 403, outside)
 
     reach_pin = {**reach_definition, 'instance': 'impact-reach-case'}
-    request({'op': 'workflowTokenStart', **reach_pin, 'at': 100, 'ik': 'impact-reach-start', 'values': {}})
+    request({'op': 'workflowTokenStart', **reach_pin, 'at': 100, 'ik': 'impact-reach-start', 'values': {'orderTotal': 125.5}})
     reach_impact = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
                             'node': ['property', 'v1', 'order-total']})
     reach_case = next(item for item in reach_impact['cases'] if item['instance'] == reach_pin['instance'])
@@ -179,7 +179,7 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
                             'archive': 'cannot-reach-affected-step'}, reach_case
     assert reach_case['position'] == 'can-reach-affected-step', reach_case
     cycle_pin = {**cycle_definition, 'instance': 'impact-cycle-case'}
-    request({'op': 'workflowTokenStart', **cycle_pin, 'at': 100, 'ik': 'impact-cycle-start', 'values': {}})
+    request({'op': 'workflowTokenStart', **cycle_pin, 'at': 100, 'ik': 'impact-cycle-start', 'values': {'orderTotal': 125.5}})
     conditional = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
                             'node': ['property', 'v1', 'order-total'], 'caseDepth': 8})
     conditional_case = next(item for item in conditional['cases'] if item['instance'] == cycle_pin['instance'])
@@ -193,7 +193,7 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
 
     subprocess_pin = {**subprocess_definition, 'instance': 'impact-subprocess-case'}
     subprocess_started = request({'op': 'workflowTokenStart', **subprocess_pin,
-                                  'at': 100, 'ik': 'impact-subprocess-start', 'values': {}})
+                                  'at': 100, 'ik': 'impact-subprocess-start', 'values': {'orderTotal': 125.5}})
     subprocess_query = {'op': 'workflowState', 'tenant': 'A', 'instance': subprocess_pin['instance']}
     parent_wait = request(subprocess_query)['state']
     assert [task['element'] for task in parent_wait['work']] == ['screen'], parent_wait
@@ -992,7 +992,8 @@ def verify_token_binding_outputs(executor, api, submit, token, leader, until):
             {'id': 'approval-flag', 'name': 'Approved', 'class': 'order', 'type': 'boolean'},
             {'id': 'approval-score', 'name': 'Approval score', 'class': 'order', 'type': 'number'},
             {'id': 'approval-count', 'name': 'Approval count', 'class': 'order', 'type': 'integer'},
-            {'id': 'order-total', 'name': 'Order total', 'class': 'order', 'type': 'decimal'},
+            {'id': 'order-total', 'name': 'Order total', 'class': 'order', 'type': 'number'},
+            {'id': 'decimal-total', 'name': 'Decimal total', 'class': 'order', 'type': 'decimal'},
         ],
         'relationships': [],
         'rules': [
@@ -1066,7 +1067,7 @@ def verify_token_binding_outputs(executor, api, submit, token, leader, until):
             'element': 'approve',
             'rule': 'supplier-rule',
             'inputs': {},
-            'outputs': {'decimalAmount': {'property': 'order-total', 'type': 'decimal'}},
+            'outputs': {'decimalAmount': {'property': 'decimal-total', 'type': 'decimal'}},
         }],
     }
     decimal_encoded = json.dumps(decimal_package, separators=(',', ':')).encode()
@@ -1087,6 +1088,120 @@ def verify_token_binding_outputs(executor, api, submit, token, leader, until):
     assert rejected_decimal['outcome'] == 'workflow-invalid', rejected_decimal
     request({'op': 'workflowDefinition', **decimal_scope}, 404)
 
+    input_definition = 'token-input'
+    input_version = 'input-v1'
+    input_raw = subprocess.check_output([
+        executor, '--package', str(Path(__file__).parent / 'fixtures' / 'execution' / 'token-input.bpmn'),
+        input_version,
+    ]).strip()
+    input_package = json.loads(input_raw)
+    input_package['bindings'] = {
+        'ontology': {'catalog': catalog, 'version': 'v1'},
+        'tasks': [{
+            'element': 'approve',
+            'rule': 'supplier-rule',
+            'inputs': {
+                'statusInput': {'property': 'approval-status', 'type': 'string'},
+                'flagInput': {'property': 'approval-flag', 'type': 'boolean'},
+                'scoreInput': {'property': 'approval-score', 'type': 'number'},
+                'initialCountInput': {'property': 'approval-count', 'type': 'integer'},
+            },
+            'outputs': {'statusUpdate': {'property': 'approval-status', 'type': 'string'}},
+        }, {
+            'element': 'verify',
+            'rule': 'supplier-rule',
+            'inputs': {'countInput': {'property': 'approval-count', 'type': 'integer'}},
+            'outputs': {},
+        }],
+    }
+    input_encoded = json.dumps(input_package, separators=(',', ':')).encode()
+    input_chunks = [input_encoded[i:i + 96].hex() for i in range(0, len(input_encoded), 96)]
+    input_draft = 'token-input-package'
+    input_scope = {'tenant': 'A', 'definition': input_definition, 'version': input_version}
+    request({'op': 'workflowDraft', **input_scope, 'draft': input_draft,
+             'parts': len(input_chunks), 'ik': f'{input_draft}-draft'})
+    for index, chunk in enumerate(input_chunks):
+        request({'op': 'workflowPart', 'tenant': 'A', 'draft': input_draft, 'index': index,
+                 'hex': chunk, 'ik': f'{input_draft}-part-{index}'})
+    input_deployed = request({'op': 'workflowDeploy', 'tenant': 'A', 'draft': input_draft,
+                              'ik': f'{input_draft}-deploy'})
+    input_pinned = request({'op': 'workflowDefinition', **input_scope})
+    assert input_pinned['bindings']['ontology'] == expected_pin, input_pinned['bindings']
+
+    decimal_input_version = 'decimal-input'
+    decimal_input_raw = subprocess.check_output([
+        executor, '--package', str(Path(__file__).parent / 'fixtures' / 'execution' / 'token-input.bpmn'),
+        decimal_input_version,
+    ]).strip()
+    decimal_input_package = json.loads(decimal_input_raw)
+    decimal_input_package['bindings'] = {
+        'ontology': {'catalog': catalog, 'version': 'v1'},
+        'tasks': [{
+            'element': 'approve',
+            'rule': 'supplier-rule',
+            'inputs': {
+                'statusInput': {'property': 'approval-status', 'type': 'string'},
+                'flagInput': {'property': 'approval-flag', 'type': 'boolean'},
+                'scoreInput': {'property': 'approval-score', 'type': 'number'},
+                'initialCountInput': {'property': 'decimal-total', 'type': 'decimal'},
+            },
+            'outputs': {},
+        }],
+    }
+    decimal_input_encoded = json.dumps(decimal_input_package, separators=(',', ':')).encode()
+    decimal_input_chunks = [decimal_input_encoded[i:i + 96].hex()
+                            for i in range(0, len(decimal_input_encoded), 96)]
+    decimal_input_draft = 'token-decimal-input-package'
+    decimal_input_scope = {'tenant': 'A', 'definition': input_definition, 'version': decimal_input_version}
+    request({'op': 'workflowDraft', **decimal_input_scope, 'draft': decimal_input_draft,
+             'parts': len(decimal_input_chunks), 'ik': f'{decimal_input_draft}-draft'})
+    for index, chunk in enumerate(decimal_input_chunks):
+        request({'op': 'workflowPart', 'tenant': 'A', 'draft': decimal_input_draft, 'index': index,
+                 'hex': chunk, 'ik': f'{decimal_input_draft}-part-{index}'})
+    decimal_input_validation = request({'op': 'workflowDraftValidate', 'tenant': 'A',
+                                        'draft': decimal_input_draft})
+    assert not decimal_input_validation['ready'], decimal_input_validation
+    assert any(item['code'] == 'token-input-type-unsupported'
+               for item in decimal_input_validation['diagnostics']), decimal_input_validation
+    rejected_decimal_input = request({'op': 'workflowDeploy', 'tenant': 'A',
+                                       'draft': decimal_input_draft,
+                                       'ik': f'{decimal_input_draft}-deploy'}, 409)
+    assert rejected_decimal_input['outcome'] == 'workflow-invalid', rejected_decimal_input
+    request({'op': 'workflowDefinition', **decimal_input_scope}, 404)
+
+    legacy_raw = subprocess.check_output([
+        executor, '--package', str(Path(__file__).parent / 'fixtures' / 'execution' / 'parallel.bpmn'),
+        'legacy-v1',
+    ]).strip()
+    legacy_package = json.loads(legacy_raw)
+    legacy_package['bindings'] = {'ontology': {'catalog': catalog, 'version': 'v1'}, 'tasks': [
+        {'element': 'approve', 'rule': 'supplier-rule',
+         'inputs': {'approveTotal': {'property': 'order-total', 'type': 'number'}}, 'outputs': {}},
+        {'element': 'check', 'rule': 'supplier-rule',
+         'inputs': {'checkTotal': {'property': 'order-total', 'type': 'number'}}, 'outputs': {}},
+    ]}
+    legacy_encoded = json.dumps(legacy_package, separators=(',', ':')).encode()
+    legacy_chunks = [legacy_encoded[i:i + 96].hex() for i in range(0, len(legacy_encoded), 96)]
+    legacy_scope = {'tenant': 'A', 'definition': 'parallel', 'version': 'legacy-v1'}
+    legacy_draft = 'legacy-token-input-package'
+    request({'op': 'workflowDraft', **legacy_scope, 'draft': legacy_draft,
+             'parts': len(legacy_chunks), 'ik': f'{legacy_draft}-draft'})
+    for index, chunk in enumerate(legacy_chunks):
+        request({'op': 'workflowPart', 'tenant': 'A', 'draft': legacy_draft, 'index': index,
+                 'hex': chunk, 'ik': f'{legacy_draft}-part-{index}'})
+    legacy_deployed = request({'op': 'workflowDeploy', 'tenant': 'A', 'draft': legacy_draft,
+                               'ik': f'{legacy_draft}-deploy'})
+    legacy_case = {**legacy_scope, 'instance': 'legacy-typed-token-input'}
+    legacy_query = {'op': 'workflowState', 'tenant': 'A', 'instance': legacy_case['instance']}
+    legacy_receipt = request({'op': 'workflowTokenStart', **legacy_case, 'at': 100,
+                              'ik': 'legacy-token-input-start', 'values': {'orderTotal': 125.5}})
+    legacy_state = request(legacy_query)['state']
+    assert legacy_state['instanceRevision'] == 1
+    assert legacy_state['dataRevision'] == legacy_receipt['revision']
+    assert {work['element']: work['inputs'] for work in legacy_state['work']} == {
+        'approve': {'approveTotal': 125.5}, 'check': {'checkTotal': 125.5}
+    }, legacy_state['work']
+
     ontology_v2 = json.loads(json.dumps(ontology_v1))
     ontology_v2['classes'][0]['name'] = 'Purchase order, revised label'
     ontology_v2['properties'][0]['name'] = 'Review status'
@@ -1095,6 +1210,9 @@ def verify_token_binding_outputs(executor, api, submit, token, leader, until):
     pinned_after_publication = request({'op': 'workflowDefinition', **scope})
     assert pinned_after_publication['bindings']['ontology'] == expected_pin
     assert pinned_after_publication['revision'] == deployed['publicationRevision']
+    input_pinned_after_publication = request({'op': 'workflowDefinition', **input_scope})
+    assert input_pinned_after_publication['bindings']['ontology'] == expected_pin
+    assert input_pinned_after_publication['revision'] == input_deployed['publicationRevision']
 
     instance = 'typed-token-completion'
     case = {**scope, 'instance': instance}
@@ -1142,4 +1260,60 @@ def verify_token_binding_outputs(executor, api, submit, token, leader, until):
     assert current['data']['approvalScoreObject'] == 0.1, current['data']
     assert current['data']['approvalCountObject'] == 9007199254740991, current['data']
     assert 'approve' not in {work['element'] for work in current['work']}, current['work']
+
+    input_instance = 'typed-token-input'
+    input_case = {**input_scope, 'instance': input_instance}
+    input_query = {'op': 'workflowState', 'tenant': 'A', 'instance': input_instance}
+    input_start = {'op': 'workflowTokenStart', **input_case, 'at': 100, 'values': {}}
+    valid_inputs = {
+        'statusObject': 'approved',
+        'flagObject': True,
+        'scoreObject': 0.1,
+        'countObject': 9007199254740991,
+    }
+    missing_input = request({**input_start, 'ik': 'token-input-missing', 'values': {
+        key: value for key, value in valid_inputs.items() if key != 'countObject'
+    }}, 409)
+    assert missing_input['outcome'] == 'workflow-invalid', missing_input
+    request(input_query, 404)
+    invalid_inputs = [
+        {'statusObject': 17, **{k: v for k, v in valid_inputs.items() if k != 'statusObject'}},
+        {'flagObject': 'true', **{k: v for k, v in valid_inputs.items() if k != 'flagObject'}},
+        {'scoreObject': '0.1', **{k: v for k, v in valid_inputs.items() if k != 'scoreObject'}},
+        {'countObject': 2.5, **{k: v for k, v in valid_inputs.items() if k != 'countObject'}},
+        {'countObject': 9007199254740992, **{k: v for k, v in valid_inputs.items() if k != 'countObject'}},
+        {'countObject': 9007199254740993, **{k: v for k, v in valid_inputs.items() if k != 'countObject'}},
+    ]
+    for index, values in enumerate(invalid_inputs):
+        rejected = request({**input_start, 'ik': f'token-input-invalid-{index}', 'values': values}, 409)
+        assert rejected['outcome'] == 'workflow-invalid', rejected
+        request(input_query, 404)
+    accepted_input = request({**input_start, 'ik': 'token-input-valid', 'values': valid_inputs})
+    assert request({**input_start, 'ik': 'token-input-valid', 'values': valid_inputs}) == accepted_input
+    input_state = request(input_query)['state']
+    input_work, = [work for work in input_state['work'] if work['element'] == 'approve']
+    assert input_state['instanceRevision'] == 1
+    assert input_state['dataRevision'] == accepted_input['revision']
+    assert input_work['inputs'] == {
+        'statusInput': 'approved', 'flagInput': True, 'scoreInput': 0.1,
+        'initialCountInput': 9007199254740991,
+    }, input_work
+    assert input_state['data'] == valid_inputs, input_state['data']
+    approval, = [work for work in input_state['work'] if work['element'] == 'approve']
+    transition = {'op': 'workflowTokenComplete', **input_case, 'at': 200,
+                  'expected': input_state['instanceRevision'], 'activation': approval['activation']}
+    rejected_transition = request({**transition, 'ik': 'token-input-transition-invalid',
+                                   'values': {'statusUpdate': 'approved', 'unboundUpdate': 'not-an-integer'}}, 409)
+    assert rejected_transition['outcome'] == 'workflow-invalid', rejected_transition
+    assert request(input_query)['state'] == input_state
+    accepted_transition = request({**transition, 'ik': 'token-input-transition-valid',
+                                   'values': {'statusUpdate': 'approved', 'unboundUpdate': 7}})
+    assert request({**transition, 'ik': 'token-input-transition-valid',
+                    'values': {'statusUpdate': 'approved', 'unboundUpdate': 7}}) == accepted_transition
+    transitioned = request(input_query)['state']
+    assert transitioned['instanceRevision'] == 2
+    assert transitioned['dataRevision'] == accepted_transition['revision']
+    assert transitioned['data']['countObject'] == 7
+    verify, = [work for work in transitioned['work'] if work['element'] == 'verify']
+    assert verify['inputs'] == {'countInput': 7}, verify
 

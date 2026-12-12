@@ -3,10 +3,11 @@
                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
                   id="impactCycleDefinitions" targetNamespace="urn:raftdb:impact-cycle">
   <bpmn:process id="impactCycle" isExecutable="true">
+    <bpmn:dataObject id="orderTotal"/>
     <bpmn:startEvent id="start"/>
     <bpmn:userTask id="review"/>
     <bpmn:exclusiveGateway id="route" default="toApprove"/>
-    <bpmn:userTask id="approve"/>
+    <bpmn:userTask id="approve"><bpmn:ioSpecification><bpmn:dataInput id="orderTotalInput"/><bpmn:inputSet><bpmn:dataInputRefs>orderTotalInput</bpmn:dataInputRefs></bpmn:inputSet><bpmn:outputSet/></bpmn:ioSpecification><bpmn:dataInputAssociation id="mapOrderTotal"><bpmn:sourceRef>orderTotal</bpmn:sourceRef><bpmn:targetRef>orderTotalInput</bpmn:targetRef></bpmn:dataInputAssociation></bpmn:userTask>
     <bpmn:endEvent id="end"/>
     <bpmn:sequenceFlow id="entry" sourceRef="start" targetRef="review"/>
     <bpmn:sequenceFlow id="reviewToRoute" sourceRef="review" targetRef="route"/>

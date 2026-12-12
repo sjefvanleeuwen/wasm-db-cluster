@@ -13,6 +13,38 @@ static bool token_output_value_matches(const J& value,const J& mapping){
  }
  return false;
 }
+static bool token_input_value_matches(const raftdb::workflow::bpmn::Scalar& value,const J& mapping){
+ if(!mapping.is_object()||!mapping.contains("type")||!mapping.at("type").is_string())return false;
+ const auto type=mapping.at("type").get<std::string>();
+ if(type=="string")return std::holds_alternative<std::string>(value);
+ if(type=="boolean")return std::holds_alternative<bool>(value);
+ const auto* number=std::get_if<double>(&value);
+ if(!number||!std::isfinite(*number))return false;
+ if(type=="number")return true;
+ if(type=="integer"){
+  constexpr double exact_integer_limit=9007199254740991.0;
+  return std::trunc(*number)==*number&&*number>=-exact_integer_limit&&*number<=exact_integer_limit;
+ }
+ return false;
+}
+static bool token_bound_inputs_valid(const J& definition,const raftdb::workflow::bpmn::ExecutionStep& step){
+ if(!definition.contains("bindings"))return true;
+ const auto& bindings=definition.at("bindings");
+ if(!bindings.is_object()||!bindings.contains("tasks")||!bindings.at("tasks").is_array())return false;
+ for(const auto& work:step.work){
+  for(const auto& task:bindings.at("tasks")){
+   if(!task.is_object()||!task.contains("element")||!task.at("element").is_string())return false;
+   if(task.at("element").get<std::string>()!=work.element)continue;
+   if(!task.contains("inputs")||!task.at("inputs").is_object())return false;
+   for(auto input=task.at("inputs").begin();input!=task.at("inputs").end();++input){
+    const auto value=work.inputs.find(input.key());
+    if(value==work.inputs.end()||!token_input_value_matches(value->second,input.value()))return false;
+   }
+   break;
+  }
+ }
+ return true;
+}
 static bool token_bound_outputs_valid(const J& definition,const raftdb::workflow::bpmn::Execution& execution,
                                       std::uint64_t activation,const J& supplied){
  if(!definition.contains("bindings"))return true;
@@ -97,6 +129,7 @@ static int execute_token(Host& host,const J& definition,const native_domain::Pol
    else step=execution.fire_timer(activation,effective,host.at);
   }
  }catch(const std::invalid_argument&){return reject(host,"workflow-invalid");}
+ if(!token_bound_inputs_valid(definition,step))return reject(host,"workflow-invalid");
  for(const auto& work:step.work)
   if(work.due&&(*work.due<-TIME||*work.due>TIME))return reject(host,"workflow-invalid");
 

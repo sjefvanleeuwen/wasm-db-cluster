@@ -5,10 +5,11 @@
                   xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
                   id="parallelDefinitions" targetNamespace="urn:example:plain-bpmn">
   <bpmn:process id="parallel" isExecutable="true">
+    <bpmn:dataObject id="orderTotal"/>
     <bpmn:startEvent id="start"/>
     <bpmn:parallelGateway id="fork"/>
-    <bpmn:userTask id="approve"/>
-    <bpmn:userTask id="check"/>
+    <bpmn:userTask id="approve"><bpmn:ioSpecification><bpmn:dataInput id="approveTotal"/><bpmn:inputSet><bpmn:dataInputRefs>approveTotal</bpmn:dataInputRefs></bpmn:inputSet><bpmn:outputSet/></bpmn:ioSpecification><bpmn:dataInputAssociation id="mapApproveTotal"><bpmn:sourceRef>orderTotal</bpmn:sourceRef><bpmn:targetRef>approveTotal</bpmn:targetRef></bpmn:dataInputAssociation></bpmn:userTask>
+    <bpmn:userTask id="check"><bpmn:ioSpecification><bpmn:dataInput id="checkTotal"/><bpmn:inputSet><bpmn:dataInputRefs>checkTotal</bpmn:dataInputRefs></bpmn:inputSet><bpmn:outputSet/></bpmn:ioSpecification><bpmn:dataInputAssociation id="mapCheckTotal"><bpmn:sourceRef>orderTotal</bpmn:sourceRef><bpmn:targetRef>checkTotal</bpmn:targetRef></bpmn:dataInputAssociation></bpmn:userTask>
     <bpmn:parallelGateway id="join"/>
     <bpmn:endEvent id="end"/>
     <bpmn:sequenceFlow id="entry" sourceRef="start" targetRef="fork"/>

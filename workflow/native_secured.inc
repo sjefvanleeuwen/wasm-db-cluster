@@ -900,19 +900,23 @@ static J ontology_bindings(Db& db,const J& raw,const J& graph,const J& draft,I r
  return canonical;
 }
 
-static void validate_token_output_bindings(const J& bindings){
+static void validate_token_io_bindings(const J& bindings){
  require(bindings.is_object()&&bindings.contains("tasks")&&bindings.at("tasks").is_array(),
          "Invalid workflow token bindings");
  for(const auto& task:bindings.at("tasks")){
-  require(task.is_object()&&task.contains("outputs")&&task.at("outputs").is_object(),
-          "Invalid workflow token output bindings");
-  for(auto output=task.at("outputs").begin();output!=task.at("outputs").end();++output){
-   const auto& mapping=output.value();
-   require(mapping.is_object()&&mapping.contains("type")&&mapping.at("type").is_string(),
-           "Invalid workflow token output type");
-   const auto type=mapping.at("type").get<std::string>();
-   binding_require(type=="string"||type=="boolean"||type=="number"||type=="integer",
-                   "token-output-type-unsupported");
+  require(task.is_object(),"Invalid workflow token task bindings");
+  for(const auto* direction:{"inputs","outputs"}){
+   require(task.contains(direction)&&task.at(direction).is_object(),
+           "Invalid workflow token I/O bindings");
+   for(auto mapping_it=task.at(direction).begin();mapping_it!=task.at(direction).end();++mapping_it){
+    const auto& mapping=mapping_it.value();
+    require(mapping.is_object()&&mapping.contains("type")&&mapping.at("type").is_string(),
+            "Invalid workflow token I/O type");
+    const auto type=mapping.at("type").get<std::string>();
+    const bool supported=type=="string"||type=="boolean"||type=="number"||type=="integer";
+    binding_require(supported,direction==std::string("inputs")?
+                    "token-input-type-unsupported":"token-output-type-unsupported");
+   }
   }
  }
 }
@@ -989,7 +993,7 @@ static J assembled(Db& db,const J& draft,I revision,J* bindingLookup=nullptr,
     graph["steps"][element]=J::object();
    }
    package["bindings"]=ontology_bindings(db,package.at("bindings"),graph,draft,revision,operationPolicy,historical);
-   validate_token_output_bindings(package["bindings"]);
+   validate_token_io_bindings(package["bindings"]);
   }
   package["program"]={{"fingerprint",program.fingerprint()},{"sourceXml",program.source()}};
  }
