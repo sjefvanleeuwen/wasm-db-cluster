@@ -25,6 +25,21 @@ FEEL_DECIMAL_ACCEPTANCE_FILES = {
     ".github/workflows/core.yml",
     ".github/workflows/pages.yml",
 }
+CANDIDATE_DMN_ACCEPTANCE = "workflow-candidate-dmn-acceptance"
+CANDIDATE_DMN_ACCEPTANCE_FILES = {
+    "workflow/README.md",
+    "workflow/native_secured.inc",
+    "workflow/publication_tests.py",
+    "native-client-tests.py",
+    "interfaces/mcp/server.mjs",
+    "interfaces/mcp/workflow-decision-preview-raft-test.mjs",
+    "interfaces/mcp/README.md",
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    ".github/workflows/core.yml",
+    ".github/workflows/pages.yml",
+    ".github/workflows/workflow-engine.yml",
+}
 ACTION_ACCEPTANCE = "workflow-action-acceptance"
 ACTION_RETRY_ACCEPTANCE_FILES = {
     ".github/scripts/ontology_ci_paths.py",
@@ -294,6 +309,9 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
         return WORKFLOW_EXECUTION_FOCUS_TARGET.copy()
     if event == "pull_request" and normalized == WORKFLOW_EXECUTION_FOCUS_CODE_SETUP:
         return WORKFLOW_EXECUTION_FOCUS_TARGET.copy()
+    if event == "pull_request" and normalized == CANDIDATE_DMN_ACCEPTANCE_FILES:
+        return {"native": True, "browser": False, "wasi": False, "ode": False,
+                "migration_preview": False, "workflow_impact": False, "workflow_candidate_dmn": True}
     if event == "pull_request" and normalized == FEEL_DECIMAL_ACCEPTANCE_FILES:
         return {"native": True, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": False, "workflow_impact": False, "workflow_feel_decimal": True}
@@ -476,6 +494,16 @@ def self_test() -> None:
         (sorted(pattern_bundle - {"ontology_interchange_tests.py"}), "pull_request", ALL),
         (sorted(pattern_bundle | {"unknown-pattern-file"}), "pull_request", ALL),
         (sorted(pattern_bundle) + ["ontology_interchange_tests.py"], "pull_request", ALL),
+        (
+            sorted(CANDIDATE_DMN_ACCEPTANCE_FILES),
+            "pull_request",
+            {"native": True, "browser": False, "wasi": False, "ode": False,
+             "migration_preview": False, "workflow_impact": False, "workflow_candidate_dmn": True},
+        ),
+        (sorted(CANDIDATE_DMN_ACCEPTANCE_FILES), "push", ALL),
+        (sorted(CANDIDATE_DMN_ACCEPTANCE_FILES - {"workflow/publication_tests.py"}), "pull_request", ALL),
+        (sorted(CANDIDATE_DMN_ACCEPTANCE_FILES | {"workflow/unrelated.cpp"}), "pull_request", ALL),
+        (sorted(CANDIDATE_DMN_ACCEPTANCE_FILES) + ["workflow/native_secured.inc"], "pull_request", ALL),
         (
             sorted(FEEL_DECIMAL_ACCEPTANCE_FILES),
             "pull_request",
@@ -738,6 +766,7 @@ def main() -> int:
     selected.setdefault("workflow_token_binding", False)
     selected.setdefault("syntriq_publish_acceptance", False)
     selected.setdefault("workflow_execution_focus", False)
+    selected.setdefault("workflow_candidate_dmn", False)
     print(f"Changed paths: {paths}", file=sys.stderr)
     print(f"Selected jobs: {selected}", file=sys.stderr)
     output = os.environ.get("GITHUB_OUTPUT")

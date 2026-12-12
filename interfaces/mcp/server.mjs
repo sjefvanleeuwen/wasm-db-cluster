@@ -103,6 +103,8 @@ const argsDecisionCandidatePreview = z.strictObject({
   tenant: stableId, instance: stableId, caseRevision: revisionType.positive(),
   revision: revisionType.optional(), selectedRevision: revisionType,
   candidateRules: z.array(candidateDecisionRule).min(1).max(64),
+  candidateHitPolicy: z.enum(['first', 'unique']).optional(),
+  candidateDefault: stableId.optional(),
 }).superRefine((args, context) => {
   if (Buffer.byteLength(JSON.stringify(args.candidateRules)) > 4096) {
     context.addIssue({ code: 'custom', message: 'Candidate rule table is too large' });
@@ -228,7 +230,7 @@ export function createMcpServer(createExecutor) {
     argsDecisionPreview, (args, run) => run({ op: 'workflowDecisionPreview', ...args }),
     { unavailable: 'Decision preview or its authorized source evidence is unavailable' });
   readTool('preview_candidate_rule',
-    'Compare a pinned exact-match decision profile with a caller-supplied bounded candidate rule table using the same authorized case event and ontology evidence. A default-profile no-match uses its pinned default event. This read-only preview never publishes rules or advances the workflow.',
+    'Compare a pinned decision profile with a bounded candidate rule table using the same authorized case event and ontology evidence. Optionally compare first or unique hit policy; on the default profile, test an outgoing candidate default event. This read-only preview never publishes rules or advances the workflow.',
     argsDecisionCandidatePreview, (args, run) => run({ op: 'workflowDecisionCandidatePreview', ...args }),
     { unavailable: 'Candidate decision preview or its authorized source evidence is unavailable' });
   readTool('read_task', 'Read the active task, direct signals and governed signal or registered decision actions available to this caller. Historical reads never offer actions.',
