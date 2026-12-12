@@ -254,6 +254,16 @@ static int execute(Host& host){
    const auto relationships=native_ontology_reasoning::relationship_terms(publication);
    std::size_t work=0;
    for(const auto& slice:batch.slices)for(const auto& shape:publication.at("shapes")){
+    if(shape.value("closedOnly",false)){
+     if(slice.edge.at("op")!="ontologyAssert"||
+        std::find(shape.at("closedProperties").begin(),shape.at("closedProperties").end(),
+                  slice.edge.at("predicate"))!=shape.at("closedProperties").end())continue;
+     const auto spans=native_ontology_graph_write::membership_spans(host,classes,types,
+       shape.at("class").get<std::string>(),slice.edge.at("subject").get<std::string>(),
+       slice.from,slice.to,work);
+     if(!spans.empty())throw Reject{native_ontology_graph_write::invalid_graph};
+     continue;
+    }
     if(shape.contains("property"))continue;
     const auto [subject,object]=native_ontology_graph_write::affected_endpoints(shape,slice.edge.at("predicate"));
     if(!subject&&!object)continue;
