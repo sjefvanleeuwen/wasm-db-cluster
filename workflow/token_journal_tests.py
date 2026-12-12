@@ -73,6 +73,9 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
         'ontology': {'catalog': 'impact-procurement', 'version': 'v1'},
         'tasks': [{'element': 'approve', 'rule': 'supplier-rule',
                    'inputs': {'orderTotal': {'property': 'order-total', 'type': 'decimal'}},
+                   'outputs': {}},
+                  {'element': 'check', 'rule': 'supplier-rule',
+                   'inputs': {'orderTotal': {'property': 'order-total', 'type': 'decimal'}},
                    'outputs': {}}]})
     reach_definition, _ = deploy('impact-reachability.bpmn', 'impactReachability',
                                 'impact-reach-package', {
@@ -122,6 +125,27 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
                       'node': ['property', 'v1', 'order-total']})
     assert any(path.get('step') == 'approve' and path['nodes'][-1] ==
                ['definition', 'v1', 'parallel'] for path in impact['paths']), impact
+    class_impact = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
+                            'node': ['class', 'v1', 'order']})
+    parallel_approval_paths = [
+        path for path in class_impact['paths']
+        if path.get('step') == 'approve' and path['nodes'][-1] == ['definition', 'v1', 'parallel']
+    ]
+    assert len(parallel_approval_paths) == 2, parallel_approval_paths
+    assert {tuple(path['nodes'][-2]) for path in parallel_approval_paths} == {
+        ('property', 'v1', 'order-total'), ('rule', 'v1', 'supplier-rule')
+    }, parallel_approval_paths
+    bounded_impact = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
+                              'node': ['class', 'v1', 'order'], 'limit': 1})
+    assert len(bounded_impact['paths']) == 1, bounded_impact['paths']
+    assert 'path-limit' in bounded_impact['coverage']['issues'], bounded_impact['coverage']
+    bounded_case = next(item for item in bounded_impact['cases'] if item['instance'] == pin['instance'])
+    bounded_reachability = {
+        item['element']: item['status'] for item in bounded_case['activeStepReachability']
+    }
+    assert bounded_reachability == {
+        'approve': 'at-affected-step', 'check': 'at-affected-step'
+    }, bounded_case
     rule_impact = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
                            'node': ['rule', 'v1', 'supplier-rule']})
     assert any(path.get('step') == 'approve' for path in rule_impact['paths']), rule_impact
@@ -367,10 +391,16 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
                    for item in current_feed['coverage']['externalCheckpoints']), current_feed
     external_path = next(item for item in current_feed['paths'] if item.get('engine') == 'impact-fresh')
     assert external_path['status'] == 'resolved' and external_path['step'] == 'checkSupplier', external_path
+    assert external_path['checkpointSequence'] == fresh_feed['sequence'] == 1, external_path
+    assert external_path['checkpointTime'] == fresh_feed['checkpointTime'] == 200, external_path
+    assert external_path['checkpointStatus'] == fresh_feed['status'] == 'current', external_path
     external_case = next(item for item in current_feed['cases'] if item.get('instance') == 'external-case-1')
     assert external_case['position'] == 'can-reach-affected-step', external_case
     assert external_case['migrationStatus'] == 'may-reach-affected-step', external_case
     assert external_case['engineSourceRevision'] == 'impact-fresh-revision-1', external_case
+    assert external_case['checkpointSequence'] == fresh_feed['sequence'] == 1, external_case
+    assert external_case['engineCheckpointTime'] == fresh_feed['checkpointTime'] == 200, external_case
+    assert external_case['checkpointStatus'] == fresh_feed['status'] == 'current', external_case
     assert external_case['sourceDataRevision'] == 9, external_case
     assert external_case['activeStepReachability'] == [
         {'element': 'start', 'status': 'can-reach-affected-step'}], external_case
@@ -481,7 +511,7 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     assert engine_checkpoint('impact-fresh', 1, 200,
                              key='regress-1',
                              expected_status=409)['outcome'] == 'workflow-conflict'
-    assert engine_checkpoint('impact-fresh', 6, 280,
+    assert engine_checkpoint('impact-fresh', 6, 280, details=external_details,
                              key='gap-0001')['outcome'] == 'applied'
     gap_report = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
                           'node': ['property', 'v1', 'order-total'], 'at': 280})
@@ -489,6 +519,8 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
                     if item['engine'] == 'impact-fresh')
     assert gap_feed['status'] == 'incomplete', gap_feed
     assert 'external-engine-checkpoint-incomplete' in gap_report['coverage']['issues'], gap_report
+    assert not any(item.get('engine') == 'impact-fresh' for item in gap_report['paths']), gap_report
+    assert not any(item.get('engine') == 'impact-fresh' for item in gap_report['cases']), gap_report
 
     register_engine('impact-partial')
     engine_checkpoint('impact-partial', 1, 200, cases_complete=False, source_revision='partial-rev-1')

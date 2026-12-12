@@ -27,6 +27,19 @@ MIGRATION_MAPPING_SETUP = MIGRATION_MAPPING_FEATURE | {
     ".github/scripts/workflow_engine_ci_paths.py",
     ".github/workflows/workflow-engine.yml",
 }
+WORKFLOW_IMPACT_SETUP = {
+    ".github/scripts/workflow_engine_ci_paths.py",
+    ".github/workflows/workflow-engine.yml",
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/workflows/core.yml",
+    ".github/workflows/pages.yml",
+    ".github/workflows/wasi.yml",
+}
+WORKFLOW_IMPACT_FEATURE = {
+    "workflow/native_impact.inc",
+    "workflow/token_journal_tests.py",
+    "workflow/IMPACT.md",
+}
 def is_editor_file(path: str) -> bool:
     return path.startswith("workflow/editor/") or path in {
         "workflow/browser_smoke.cjs",
@@ -64,6 +77,11 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
     normalized = {path.replace("\\", "/") for path in paths}
     if len(normalized) != len(paths):
         return ALL.copy()
+    impact_bundle = WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE
+    if event == "pull_request" and normalized == impact_bundle:
+        return {"native": True, "browser": False, "wasi": False, "ode": False,
+                "migration_preview": False, "workflow_impact": True}
+
     if normalized == MIGRATION_MAPPING_FEATURE or normalized == MIGRATION_MAPPING_SETUP:
         return {"native": False, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": True}
@@ -120,7 +138,20 @@ def changed_paths(event: str, base: str, head: str) -> list[str]:
 
 
 def self_test() -> None:
+    impact_bundle = WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE
     cases = [
+        (
+            sorted(impact_bundle),
+            "pull_request",
+            {"native": True, "browser": False, "wasi": False, "ode": False,
+             "migration_preview": False, "workflow_impact": True},
+        ),
+        (sorted(impact_bundle), "push", ALL),
+        (sorted(impact_bundle), "workflow_run", ALL),
+        (sorted(impact_bundle), "workflow_dispatch", ALL),
+        (sorted(impact_bundle - {"workflow/native_impact.inc"}), "pull_request", ALL),
+        (sorted(impact_bundle | {"workflow/unrelated.cpp"}), "pull_request", ALL),
+        (sorted(impact_bundle) + ["workflow/native_impact.inc"], "pull_request", ALL),
         (
             sorted(MIGRATION_MAPPING_FEATURE),
             "pull_request",
@@ -237,6 +268,7 @@ def main() -> int:
         paths = []
 
     selected = route(paths, event)
+    selected.setdefault("workflow_impact", False)
     print(f"Changed paths: {paths}", file=sys.stderr)
     print(f"Selected jobs: {selected}", file=sys.stderr)
     output = os.environ.get("GITHUB_OUTPUT")

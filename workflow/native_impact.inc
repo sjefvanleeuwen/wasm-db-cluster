@@ -15,7 +15,8 @@ static J lookup_body(const J& input) {
  require(input.is_object() && input.contains("op") && input.contains("tenant") &&
          input.contains("catalog") && input.contains("node"), "Invalid workflow impact fields");
  const auto root = dependencies::node(input.at("node"));
- require(root.kind == "property" || root.kind == "rule", "Workflow impact requires a property or rule");
+ require(root.kind == "property" || root.kind == "rule" || root.kind == "class",
+         "Workflow impact requires a property, rule, or class");
  J body = {{"op", "workflowImpact"}, {"tenant", native_domain::sec_name(input.at("tenant"))},
            {"catalog", native_domain::sec_name(input.at("catalog"))}, {"node", root.json()},
            {"depth", native_query::count(input.value("depth", J(12)), 1, 16)},
@@ -112,14 +113,16 @@ static std::map<std::string, Definition> impact_definitions(Db& db, const J& bod
     if (rule || property_match(task, "inputs", node) || property_match(task, "outputs", node)) matches.push_back(node);
    }
    if (matches.empty()) continue;
-   if (paths.size() >= limit) { issues.insert("path-limit"); continue; }
-   const auto& match = matches.front();
-   auto path = reachable.at(match.key());
-   auto nodes = dependencies::path_json(path);
-   nodes.push_back(J::array({"definition", visible.at("version"), visible.at("definition")}));
-   paths.push_back({{"nodes", std::move(nodes)}, {"status", "resolved"}, {"step", step},
-                    {"definitionRevision", visible.at("revision")}});
-   definition.impacted_steps.emplace(step, dependencies::path_json(path));
+   // Case position is based on every matched task, even when path details hit the output cap.
+   definition.impacted_steps.emplace(step, dependencies::path_json(reachable.at(matches.front().key())));
+   for (const auto& match : matches) {
+    if (paths.size() >= limit) { issues.insert("path-limit"); break; }
+    auto path = reachable.at(match.key());
+    auto nodes = dependencies::path_json(path);
+    nodes.push_back(J::array({"definition", visible.at("version"), visible.at("definition")}));
+    paths.push_back({{"nodes", std::move(nodes)}, {"status", "resolved"}, {"step", step},
+                     {"definitionRevision", visible.at("revision")}});
+   }
   }
   if (!definition.impacted_steps.empty()) result.emplace(rows.str(0), std::move(definition));
  }
@@ -357,7 +360,8 @@ static bool project_external_details(const J& details,const std::string& engine,
   nodes.push_back(J::array({"external-definition",dependency.at("version"),dependency.at("definition")}));
   paths.push_back({{"nodes",std::move(nodes)},{"status","resolved"},{"step",step},
                    {"definitionRevision",found->second.at("revision")},{"engine",engine},
-                   {"checkpointSequence",checkpoint.at("sequence")},{"checkpointStatus",status}});
+                   {"checkpointSequence",checkpoint.at("sequence")},
+                   {"checkpointTime",checkpoint.at("checkpointTime")},{"checkpointStatus",status}});
  }
  if(affected.empty()){
   if(filtered)issues.insert("external-details-policy-filtered");
