@@ -29,13 +29,19 @@ def exercise_cases(api, submit, token, leader, *, mcp=False, ca=None, first_gate
         test = Path(__file__).parent.parent / 'interfaces/mcp/workflow-state-raft-test.mjs'
         subprocess.run(['node', test, mode], env=env, check=True, timeout=30)
 
+    external_property = ['property', 'v1', 'approval-status']
+    external_ontology_revision = None
+
     def publish_external(sequence, checkpoint_time, completeness, engine='approval-engine',
                          case_definition='ExternalApproval', label='external'):
         details = {
-            'dependencies': [],
+            'dependencies': [{
+                'source': external_property, 'path': [external_property],
+                'definition': case_definition, 'version': 'v1', 'step': 'review',
+            }],
             'definitions': [{
                 'definition': case_definition, 'version': 'v1', 'catalog': 'external-catalog',
-                'ontologyVersion': 'v1', 'revision': 1, 'publicationRevision': 1,
+                'ontologyVersion': 'v1', 'revision': 1, 'publicationRevision': external_ontology_revision,
                 'schemaRevision': 1, 'steps': {'review': []},
             }],
             'cases': [{
@@ -107,6 +113,36 @@ def exercise_cases(api, submit, token, leader, *, mcp=False, ca=None, first_gate
     assert current['dataRevision'] == submitted['revision']
     verify_mcp_state(leader, 'readable', started['revision'])
 
+    submit('secIdentity', actor='root', subject='alice', value={
+        'tenant': 'A', 'roles': ['writer', 'ontology-author', 'ontology-reviewer',
+                                  'ontology-publisher', 'ontology-reader']})
+    ontology = {
+        'classes': [{'id': 'approval-record', 'name': 'Approval record'}],
+        'properties': [{'id': 'approval-status', 'name': 'Approval status',
+                        'class': 'approval-record', 'type': 'string'}],
+        'relationships': [], 'rules': [],
+    }
+    ontology_bytes = json.dumps(ontology, separators=(',', ':')).encode()
+    ontology_parts = [ontology_bytes[i:i + 96].hex() for i in range(0, len(ontology_bytes), 96)]
+    ontology_sequence = 0
+
+    def catalog_request(body):
+        nonlocal ontology_sequence
+        ontology_sequence += 1
+        return request({**body, 'ik': f'external-impact-ontology-{ontology_sequence}'}, alice)
+
+    catalog_request({'op': 'ontologyDraft', 'tenant': 'A', 'catalog': 'external-catalog',
+                     'version': 'v1', 'draft': 'external-impact-v1',
+                     'parts': len(ontology_parts), 'source': 'urn:test:external-impact-v1'})
+    for index, chunk in enumerate(ontology_parts):
+        catalog_request({'op': 'ontologyPart', 'tenant': 'A', 'draft': 'external-impact-v1',
+                         'index': index, 'hex': chunk})
+    catalog_request({'op': 'ontologyValidate', 'tenant': 'A', 'draft': 'external-impact-v1'})
+    catalog_request({'op': 'ontologyReview', 'tenant': 'A', 'draft': 'external-impact-v1'})
+    ontology_publication = catalog_request({'op': 'ontologyPublish', 'tenant': 'A',
+                                            'draft': 'external-impact-v1'})
+    external_ontology_revision = ontology_publication['publicationRevision']
+
     submit('secIdentity', actor='root', subject='engine-sync', value={'tenant': 'A', 'roles': ['writer']})
     grant('wf-engine-registration-read', 'WorkflowEngineRegistration', 'read')
     grant('wf-engine-checkpoint-read', 'WorkflowEngineCheckpoint', 'read')
@@ -122,9 +158,28 @@ def exercise_cases(api, submit, token, leader, *, mcp=False, ca=None, first_gate
     assert external['checkpoint']['sourceRevision'] == 'source-1'
     assert external['actions'] == [] and external['proposalActions'] == []
     verify_mcp_state(leader, 'external-current')
+    current_impact = request({'op': 'workflowImpact', 'tenant': 'A',
+                              'catalog': 'external-catalog', 'node': external_property}, alice)
+    current_feed = next(item for item in current_impact['coverage']['externalCheckpoints']
+                        if item['engine'] == 'approval-engine')
+    assert current_feed['status'] == 'current', current_impact
+    current_path = next(item for item in current_impact['paths']
+                        if item.get('engine') == 'approval-engine')
+    assert current_path['step'] == 'review' and current_path['checkpointStatus'] == 'current', current_path
+    current_case = next(item for item in current_impact['cases']
+                        if item.get('engine') == 'approval-engine' and item['instance'] == 'external42')
+    assert current_case['step'] == 'review' and current_case['checkpointStatus'] == 'current', current_case
 
     publish_external(2, now - 600001, 7)
     verify_mcp_state(leader, 'external-stale')
+    stale_impact = request({'op': 'workflowImpact', 'tenant': 'A',
+                            'catalog': 'external-catalog', 'node': external_property}, alice)
+    stale_feed = next(item for item in stale_impact['coverage']['externalCheckpoints']
+                      if item['engine'] == 'approval-engine')
+    assert stale_feed['status'] == 'stale', stale_impact
+    assert 'external-engine-checkpoint-stale' in stale_impact['coverage']['issues'], stale_impact
+    assert not any(item.get('engine') == 'approval-engine' for item in stale_impact['paths']), stale_impact
+    assert not any(item.get('engine') == 'approval-engine' for item in stale_impact['cases']), stale_impact
     publish_external(3, time.time_ns() // 1_000_000, 3)
     verify_mcp_state(leader, 'external-incomplete')
     submit('secPolicy', actor='root', key='wf-engine-checkpoint-read', value=None)
