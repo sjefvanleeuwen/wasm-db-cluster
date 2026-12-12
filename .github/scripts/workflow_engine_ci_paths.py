@@ -216,13 +216,6 @@ def self_test() -> None:
     and_bundle = WORKFLOW_AND_SETUP
     not_bundle = WORKFLOW_NOT_SETUP
     pattern_bundle = WORKFLOW_PATTERN_SETUP | PATTERN_FEATURE_FILES
-    cases.extend([
-        (sorted(RULE_VERSION_SETUP), "pull_request", RULE_VERSION_TARGET),
-        (sorted(RULE_VERSION_SETUP), "push", ALL),
-        (sorted(RULE_VERSION_SETUP), "workflow_run", ALL),
-        (sorted(RULE_VERSION_SETUP - {"ontology_reasoning_tests.py"}), "pull_request", ALL),
-        (sorted(RULE_VERSION_SETUP | {"unknown-rule-file"}), "pull_request", ALL),
-    ])
     pattern_target = {"native": False, "browser": False, "wasi": False, "ode": False,
                       "migration_preview": False, "workflow_impact": False, "ontology_xone": False,
                       "ontology_pattern": True}
@@ -393,6 +386,13 @@ def self_test() -> None:
         (["workflow/editor/editor.test.cjs"], "workflow_dispatch", ALL),
         ([], "pull_request", ALL),
     ]
+    cases.extend([
+        (sorted(RULE_VERSION_SETUP), "pull_request", RULE_VERSION_TARGET),
+        (sorted(RULE_VERSION_SETUP), "push", ALL),
+        (sorted(RULE_VERSION_SETUP), "workflow_run", ALL),
+        (sorted(RULE_VERSION_SETUP - {"ontology_reasoning_tests.py"}), "pull_request", ALL),
+        (sorted(RULE_VERSION_SETUP | {"unknown-rule-file"}), "pull_request", ALL),
+    ])
     for paths, event, expected in cases:
         actual = route(paths, event)
         if actual != expected:
