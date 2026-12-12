@@ -34,6 +34,19 @@ WORKFLOW_MIGRATION_SETUP_FILES = WORKFLOW_MIGRATION_FEATURE_FILES | {
     ".github/scripts/workflow_engine_ci_paths.py",
     ".github/workflows/workflow-engine.yml",
 }
+WORKFLOW_IMPACT_SETUP = {
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/workflows/core.yml",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    ".github/workflows/workflow-engine.yml",
+    ".github/workflows/pages.yml",
+    ".github/workflows/wasi.yml",
+}
+WORKFLOW_IMPACT_FEATURE = {
+    "workflow/native_impact.inc",
+    "workflow/token_journal_tests.py",
+    "workflow/IMPACT.md",
+}
 ALLOWED = {
     "ONTOLOGY-CATALOG.md",
     "ontology_interchange_tests.py",
@@ -48,6 +61,8 @@ def route(paths: list[str], event: str) -> str:
     normalized = {path.replace("\\", "/") for path in paths}
     if len(normalized) != len(paths):
         return FULL
+    if normalized == WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE:
+        return "workflow-impact"
     if normalized == WORKFLOW_MIGRATION_FEATURE_FILES or normalized == WORKFLOW_MIGRATION_SETUP_FILES:
         return WORKFLOW_MIGRATION
     if normalized == SETUP_FILES:
@@ -70,7 +85,12 @@ def changed_paths(event: str, base: str, head: str) -> list[str]:
 
 
 def self_test() -> None:
+    impact_bundle = WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE
     cases = [
+        (sorted(impact_bundle), "pull_request", "workflow-impact"),
+        (sorted(impact_bundle), "push", FULL),
+        (sorted(impact_bundle - {"workflow/native_impact.inc"}), "pull_request", FULL),
+        (sorted(impact_bundle | {"workflow/unrelated.cpp"}), "pull_request", FULL),
         (sorted(WORKFLOW_MIGRATION_FEATURE_FILES), "pull_request", WORKFLOW_MIGRATION),
         (sorted(WORKFLOW_MIGRATION_SETUP_FILES), "pull_request", WORKFLOW_MIGRATION),
         (sorted(WORKFLOW_MIGRATION_SETUP_FILES | {"native-ontology-impact.h"}),
