@@ -267,6 +267,11 @@ WORKFLOW_DRAFT_VALIDATION_SETUP = WORKFLOW_DRAFT_VALIDATION_FILES | {
     ".github/workflows/core.yml",
     ".github/workflows/pages.yml",
 }
+WORKFLOW_DRAFT_VALIDATION_TEST_SETUP = {
+    "workflow/publication_tests.py",
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+}
 WORKFLOW_DRAFT_VALIDATION_TARGET = {
     "native": False, "browser": False, "wasi": False, "ode": False,
     "migration_preview": False, "workflow_impact": False,
@@ -463,6 +468,8 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
                 "migration_preview": False, "workflow_impact": False}
     if event == "pull_request" and normalized == SHACL_CLOSED_ACCEPTANCE_FILES:
         return OR_ONLY_ACCEPTANCE_TARGET.copy()
+    if event == "pull_request" and normalized == WORKFLOW_DRAFT_VALIDATION_TEST_SETUP:
+        return WORKFLOW_DRAFT_VALIDATION_TARGET.copy()
     if event == "pull_request" and normalized == WORKFLOW_DRAFT_VALIDATION_SETUP:
         return WORKFLOW_DRAFT_VALIDATION_TARGET.copy()
     if event == "pull_request" and normalized == SYNTRIQ_PUBLISH_ACCEPTANCE_SETUP:
@@ -940,6 +947,9 @@ def self_test() -> None:
         (sorted(TOKEN_INPUT_ACCEPTANCE_FILES), "push", ALL),
         (sorted(TOKEN_INPUT_ACCEPTANCE_FILES - {"workflow/token_journal_tests.py"}), "pull_request", ALL),
         (sorted(TOKEN_INPUT_ACCEPTANCE_FILES | {"workflow/unrelated.cpp"}), "pull_request", ALL),
+        (sorted(WORKFLOW_DRAFT_VALIDATION_TEST_SETUP), "pull_request", WORKFLOW_DRAFT_VALIDATION_TARGET),
+        (sorted(WORKFLOW_DRAFT_VALIDATION_TEST_SETUP), "push", ALL),
+        (sorted(WORKFLOW_DRAFT_VALIDATION_TEST_SETUP | {"workflow/unrelated.cpp"}), "pull_request", ALL),
         (sorted(WORKFLOW_DRAFT_VALIDATION_SETUP), "pull_request", WORKFLOW_DRAFT_VALIDATION_TARGET),
         (sorted(WORKFLOW_DRAFT_VALIDATION_SETUP), "push", ALL),
         (sorted(WORKFLOW_DRAFT_VALIDATION_SETUP), "workflow_run", ALL),
