@@ -28,6 +28,7 @@ on:
       - 'workflow/replicated_*.hpp'
       - 'workflow/replicated_*.inc'
       - 'workflow/native_*.inc'
+      - 'workflow/migration-preview/acceptance.py'
       - 'workflow/publication_bundle.hpp'
       - 'workflow/publication_tests.py'
       - 'workflow/action_tests.py'
@@ -166,6 +167,7 @@ on:
       - 'workflow/replicated_*.hpp'
       - 'workflow/replicated_*.inc'
       - 'workflow/native_*.inc'
+      - 'workflow/migration-preview/acceptance.py'
       - 'workflow/publication_bundle.hpp'
       - 'workflow/publication_tests.py'
       - 'workflow/action_tests.py'
@@ -305,7 +307,7 @@ jobs:
 
   core:
     needs: scope
-    if: needs.scope.outputs.scope != 'ontology-fixture' && needs.scope.outputs.scope != 'ontology-ci-setup'
+    if: needs.scope.outputs.scope != 'ontology-fixture' && needs.scope.outputs.scope != 'ontology-ci-setup' && needs.scope.outputs.scope != 'workflow-migration'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
