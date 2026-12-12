@@ -268,7 +268,9 @@ const BpmnEditorChoreography = (() => {
       return visited;
     }
     function upstreamVisibility(start, graph) {
-      const visible = new Set(), downstream = reachable(start, graph.successors, start);
+      const visible = new Set(), downstream = new Set();
+      for (const next of graph.successors.get(start) ?? [])
+        for (const node of reachable(next, graph.successors, start)) downstream.add(node);
       const visited = new Set(), pending = [start];
       let unresolvedCall = false;
       while (pending.length) {
