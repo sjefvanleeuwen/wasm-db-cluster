@@ -38,7 +38,7 @@ def changed_paths(event: str, base: str, head: str) -> list[str]:
     if event != "pull_request" or not base or not head or set(base) == {"0"}:
         return []
     result = subprocess.run(
-        ["git", "diff", "--name-only", "--no-renames", "-z", base, head],
+        ["git", "diff", "--name-only", "--no-renames", "-z", f"{base}...{head}"],
         check=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
