@@ -1542,12 +1542,12 @@ const BpmnEditorAuthoring = (() => {
 
   function verifyGatewayExport(document) {
     const flows = semanticElements(document, 'sequenceFlow');
-    verifyGatewayDirectionsExport(document, flows);
     for (const model of semanticElements(document, 'eventBasedGateway')) {
       const outgoing = flows.filter(flow => resolve(document, flow, attribute(flow, 'sourceRef')) === model);
       if (outgoing.length < 2)
         throw new Error('Event-based gateways need at least two outgoing sequence flows before BPMN export or publication.');
     }
+    verifyGatewayDirectionsExport(document, flows);
   }
 
   function setEventGateway(model, type, instantiate) {
