@@ -1569,7 +1569,7 @@ struct Execution::Impl {
       !saved.tokens.empty() || !saved.work.empty() || !saved.resetting.empty() || !saved.races.empty() ||
       !saved.scopes.empty() || !saved.compensation_runs.empty() || !saved.compensation_work.empty() ||
       std::none_of(model.nodes.begin(),model.nodes.end(),[&](const Node& node) {
-       return node.container == process_scope && node.error_end && node.error_code == saved.error_code;
+       return node.error_end && node.error_code == saved.error_code;
       })))
    throw std::invalid_argument("invalid failed BPMN checkpoint");
   if (!saved.failed && !saved.error_code.empty())
@@ -2459,8 +2459,8 @@ ExecutionStep Execution::trigger(std::uint64_t activation, const std::string& re
   return PendingTrigger{node.id,expected_message(node.trigger,node.reply,active.awaiting_reply)};
  });
  const auto& node = impl_->model.nodes[work->second.node];
- if (node.trigger_type == Trigger::escalation)
-  throw std::invalid_argument("Escalation Boundary Events are raised only by a matching BPMN Throw Event");
+ if (node.trigger_type == Trigger::escalation || node.trigger_type == Trigger::error)
+  throw std::invalid_argument("Escalation and Error Boundary Events are raised only by their BPMN events");
  if (impl_->model.message_keys.count(reference))
   throw std::invalid_argument("use a correlated message delivery for " + node.id);
  if (node.kind == Kind::choreography_task && !work->second.awaiting_reply) {
@@ -2487,7 +2487,8 @@ ExecutionStep Execution::deliver(const std::string& message, const Values& paylo
  }
  std::uint64_t activation = 0;
  for (const auto& [id,work] : impl_->state.work) {
-  if (impl_->model.nodes[work.node].trigger != message) continue;
+  const auto& node=impl_->model.nodes[work.node];
+  if (node.trigger_type!=Trigger::message || node.trigger!=message) continue;
   if (activation) throw std::invalid_argument("BPMN message delivery matches more than one activation");
   activation = id;
  }
