@@ -254,3 +254,29 @@ test('same-origin host transport rejects missing credentials and propagates stal
   await assert.rejects(() => api.publishWorkflow(project), /Selected ontology publication is stale/);
   assert.equal(dispatches, 1, 'stale authenticated publications are never retried');
 });
+
+
+test('successful workflow publication propagates malformed JSON and body-read failures without retry', async () => {
+  const project = {
+    ontology: { tenant: 'tenant-a', catalog: 'procurement', version: 'v1' },
+    definition: 'approval', version: 'v2', draft: 'approval-v2', entry: 'approval.bpmn',
+    files: { 'approval.bpmn': 'PGRlZmluaXRpb25zLz4=' },
+    bindings: { ontology: { catalog: 'procurement', version: 'v1' }, tasks: [] },
+  };
+  for (const [label, bodyError] of [
+    ['truncated JSON', new SyntaxError('Unexpected end of JSON input')],
+    ['body read rejection', new TypeError('response stream failed')],
+  ]) {
+    let dispatches = 0;
+    const api = createSameOriginWorkflowDesignerApi({
+      tenant: 'tenant-a',
+      getCredential: () => 'valid.credential',
+      fetchImpl: async () => {
+        dispatches += 1;
+        return { ok: true, status: 200, json: async () => { throw bodyError; } };
+      },
+    });
+    await assert.rejects(() => api.publishWorkflow(project), error => error === bodyError, label);
+    assert.equal(dispatches, 1, `${label} is propagated without retrying publication`);
+  }
+});
