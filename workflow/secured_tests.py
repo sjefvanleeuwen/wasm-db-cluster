@@ -32,6 +32,13 @@ def exercise_cases(api, submit, token, leader, *, mcp=False, ca=None, first_gate
     external_property = ['property', 'v1', 'approval-status']
     external_ontology_revision = None
 
+    def finalize_external(sequence, checkpoint_time, completeness, engine='approval-engine', label='external'):
+        upload_id = f'{label}{sequence}'
+        scope = {'actor': 'engine-sync', 'tenant': 'A', 'engine': engine}
+        submit('workflowEngineCheckpointFinalize', **scope, uploadId=upload_id,
+               checkpointTime=checkpoint_time, sourceRevision=f'source-{sequence}',
+               completeness=completeness, ik=f'{label}-final-{sequence}')
+
     def publish_external(sequence, checkpoint_time, completeness, engine='approval-engine',
                          case_definition='ExternalApproval', label='external', finalize=True):
         details = {
@@ -61,9 +68,7 @@ def exercise_cases(api, submit, token, leader, *, mcp=False, ca=None, first_gate
             submit('workflowEngineDetailPart', **scope, uploadId=upload_id, partIndex=index,
                    partData=part, ik=f'{label}-part-{sequence}-{index}')
         if finalize:
-            submit('workflowEngineCheckpointFinalize', **scope, uploadId=upload_id,
-                   checkpointTime=checkpoint_time, sourceRevision=f'source-{sequence}',
-                   completeness=completeness, ik=f'{label}-final-{sequence}')
+            finalize_external(sequence, checkpoint_time, completeness, engine=engine, label=label)
 
     submit('secIdentity', actor='root', subject='reviewer', value={'tenant': 'A', 'roles': ['writer']})
     graph = {'id': 'OrderApproval', 'version': 'v1', 'initial': 'draft',
@@ -185,7 +190,7 @@ def exercise_cases(api, submit, token, leader, *, mcp=False, ca=None, first_gate
 
     # Finalize the exact staged sequence as stale; retries reuse the same upload
     # and parts, and the old current checkpoint remains excluded.
-    publish_external(2, stale_time, 7)
+    finalize_external(2, stale_time, 7)
     verify_mcp_state(leader, 'external-stale')
     stale_impact = request({'op': 'workflowImpact', 'tenant': 'A',
                             'catalog': 'external-catalog', 'node': external_property}, alice)
