@@ -275,24 +275,34 @@ const BpmnEditorChoreography = (() => {
 
   function verifyEventGateways(document, scope, edit) {
     const connections = sequenceConnections(document, scope, edit.connection);
-    const affected = new Set(edit.connection ?? []);
-    if (edit.activity) for (const [source, target] of connections) {
-      if (source === edit.activity) affected.add(target);
-      if (target === edit.activity) affected.add(source);
+    const successors = new Map();
+    for (const [source, target] of connections) {
+      if (!source || !target) continue;
+      if (!successors.has(source)) successors.set(source, []);
+      successors.get(source).push(target);
     }
+    const affected = children(scope, MODEL, 'eventBasedGateway');
     const parties = activity => activity === edit.activity ? edit.participants : refs(document, activity, 'participantRef').map(id);
     const initiator = activity => activity === edit.activity ? edit.initiator : id(member(document, activity, 'initiatingParticipantRef'));
     const catchTrigger = node => local(node, 'intermediateCatchEvent') ? BpmnEditorEvents.descriptor(document, node)?.trigger : '';
+    const firstDownstream = (node, visited = new Set()) => {
+      if (isActivity(node) || catchTrigger(node)) return [node];
+      if (!isGateway(node) || visited.has(node)) return [];
+      const nextVisited = new Set(visited);
+      nextVisited.add(node);
+      return (successors.get(node) ?? []).flatMap(target => firstDownstream(target, nextVisited));
+    };
     for (const gateway of affected) {
-      if (!local(gateway, 'eventBasedGateway')) continue;
       const branches = connections.filter(([source]) => source === gateway).map(([, target]) => target).filter(Boolean);
       if (branches.some(target => !isActivity(target) && !target.localName.endsWith('Gateway') &&
           !['timer', 'signal'].includes(catchTrigger(target))))
         throw new Error('A choreography event gateway leads to an activity, another gateway, a timer catch or a signal catch.');
+      const firstByBranch = branches.map(branch => firstDownstream(branch));
+      const firstActivities = firstByBranch.flat().filter(isActivity);
       const senders = new Set(), receivers = new Set();
-      for (const branch of branches.filter(isTask)) {
-        const sender = initiator(branch);
-        const receiver = parties(branch).find(party => party !== sender);
+      for (const activity of firstActivities) {
+        const sender = initiator(activity);
+        const receiver = parties(activity).find(party => party !== sender);
         if (sender && receiver) {
           senders.add(sender);
           receivers.add(receiver);
@@ -307,7 +317,6 @@ const BpmnEditorChoreography = (() => {
         throw new Error('When a choreography event gateway has a timer, its branch participants must take part in the preceding activity.');
     }
   }
-
   function verifyRelativeTimers(document, scope, edit) {
     const connections = sequenceConnections(document, scope, edit.connection);
     const outgoingBySource = new Map();
