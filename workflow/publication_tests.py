@@ -545,7 +545,7 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
                                               'risk-review-feel-negated-alternatives-v6', deploy_status=200)
     assert sixteen_negated_alternatives['outcome'] == 'applied', sixteen_negated_alternatives
     too_many_negated_alternatives = candidate(feel_profile_with_rule('v7', 'not(' + ','.join(['0'] * 17) + ')'),
-                                                'risk-review-feel-too-many-negated-alternatives-v7')
+                                                'risk-feel-too-many-negated-v7')
     assert too_many_negated_alternatives.get('outcome') == 'workflow-invalid', too_many_negated_alternatives
     too_long_unary = candidate(feel_profile_with_rule('v5', max_length_unary + ' '),
                                'risk-review-feel-too-long-v5')
