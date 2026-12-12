@@ -896,8 +896,6 @@ test('model choreography event-based gateway branches with shared roles', async 
   await connect(page, 'sequenceFlow', 'choreographyTask_1', 'eventBasedGateway_1');
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'choreographyTask_2');
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'choreographyTask_3');
-  console.log('direct event gateway status', await page.locator('[role="status"]').allTextContents(),
-    'flow3 count', await page.locator('[data-bpmn-id="sequenceFlow_3"]').count());
   await page.getByRole('status').filter({ hasText: 'must share a sender or a receiver' }).waitFor();
   await participants({ top: 'participant_1' });
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'choreographyTask_3');
@@ -954,8 +952,6 @@ test('trace choreography event gateway roles and catches through gateway-only ch
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'exclusiveGateway_1');
   await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'choreographyTask_2');
   await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'choreographyTask_3');
-  console.log('chained event gateway status', await page.locator('[role="status"]').allTextContents(),
-    'flow4 count', await page.locator('[data-bpmn-id="sequenceFlow_4"]').count());
   await page.getByRole('status').filter({ hasText: 'must share a sender or a receiver' }).waitFor();
   assert.equal(await page.locator('[data-bpmn-id="sequenceFlow_4"]').count(), 0);
 

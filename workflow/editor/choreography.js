@@ -289,7 +289,7 @@ const BpmnEditorChoreography = (() => {
       }
       invalid.add(node);
     }
-    return { activities: [...activities], catches: [...catches], invalid: [...invalid] };
+    return { activities: [...activities], catches: [...catches], gateways: [...gateways], invalid: [...invalid] };
   }
 
   function verifyEventGateways(document, scope, edit) {
