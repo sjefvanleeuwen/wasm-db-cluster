@@ -1694,7 +1694,7 @@
       const choreographyTask = choreographyValues && choreography.verify(entry, choreographyValues);
       const callChoreography = choreography.isCall(entry.model) ? readCallChoreography() : null;
       const subChoreography = callChoreography || choreography.isSub(entry.model) ? readSubChoreography() : null;
-      if (subChoreography) choreography.verifySub(entry, subChoreography);
+      if (choreography.isSub(entry.model)) choreography.verifySub(entry, subChoreography);
       const choreographyTarget = callChoreography && choreography.verifyCall(entry, subChoreography, callChoreography);
       if (callChoreography) authoring.verifyCallExpansion(entry, choreographyTarget, callChoreography.expanded);
       const [gatewayType, instantiate] = [field('event-gateway-type').value, field('gateway-instantiation').checked];

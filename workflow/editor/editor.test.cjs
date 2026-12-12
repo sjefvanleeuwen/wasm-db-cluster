@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const http = require('node:http');
+const os = require('node:os');
 const path = require('node:path');
 const { before, after, test } = require('node:test');
 const { chromium } = require('playwright');
@@ -1259,6 +1260,137 @@ test('exchange choreography inclusive gateways with common initiators and condit
   await page.locator('[name="choreography-initiator"]').selectOption('bottom');
   await apply();
   await page.getByRole('status').filter({ hasText: 'inclusive split must have the same initiating participant' }).waitFor();
+});
+
+test('enforce inclusive split roles and all branch senders across gateway chains', async t => {
+  const page = await openEditor(t);
+  const fixture = path.join(__dirname, 'fixtures', 'choreography-inclusive-split-roles.bpmn');
+  const valid = await fs.readFile(fixture, 'utf8');
+  await page.locator('#open-file').setInputFiles({ name: 'inclusive-split-roles.bpmn', mimeType: 'application/xml', buffer: Buffer.from(valid) });
+  const exported = await download(page).catch(async error => {
+    throw new Error(`The valid inclusive split fixture could not export: ${error.message}; ${JSON.stringify(await page.getByRole('status').allTextContents())}`);
+  });
+  assert.match(exported, /calledChoreographyRef="Reusable"/);
+  assert.match(exported, /id="FollowUp"/);
+
+  const roleMismatch = valid
+    .replace('id="Reserve" initiatingParticipantRef="Broker"', 'id="Reserve" initiatingParticipantRef="Carrier"')
+    .replace('id="CallReserve" calledChoreographyRef="Reusable" initiatingParticipantRef="Broker"',
+      'id="CallReserve" calledChoreographyRef="Reusable" initiatingParticipantRef="Carrier"')
+    .replace('id="ReserveMessage" sourceRef="Broker" targetRef="Carrier"',
+      'id="ReserveMessage" sourceRef="Carrier" targetRef="Broker"')
+    .replace('id="ReserveReply" sourceRef="Carrier" targetRef="Broker"',
+      'id="ReserveReply" sourceRef="Broker" targetRef="Carrier"')
+    .replace('id="ReserveAlternate" initiatingParticipantRef="Broker"',
+      'id="ReserveAlternate" initiatingParticipantRef="Carrier"')
+    .replace('id="AlternateMessage" sourceRef="Broker" targetRef="Carrier"',
+      'id="AlternateMessage" sourceRef="Carrier" targetRef="Broker"')
+    .replace('id="AlternateReply" sourceRef="Carrier" targetRef="Broker"',
+      'id="AlternateReply" sourceRef="Broker" targetRef="Carrier"')
+    .replace('<bpmn:innerParticipantRef>InnerBroker</bpmn:innerParticipantRef>\n        <bpmn:outerParticipantRef>Broker</bpmn:outerParticipantRef>',
+      '<bpmn:innerParticipantRef>InnerBroker</bpmn:innerParticipantRef>\n        <bpmn:outerParticipantRef>Carrier</bpmn:outerParticipantRef>')
+    .replace('<bpmn:innerParticipantRef>InnerCarrier</bpmn:innerParticipantRef>\n        <bpmn:outerParticipantRef>Carrier</bpmn:outerParticipantRef>',
+      '<bpmn:innerParticipantRef>InnerCarrier</bpmn:innerParticipantRef>\n        <bpmn:outerParticipantRef>Broker</bpmn:outerParticipantRef>');
+  assert.notEqual(roleMismatch, valid);
+  await page.locator('#open-file').setInputFiles({ name: 'role-mismatch.bpmn', mimeType: 'application/xml', buffer: Buffer.from(roleMismatch) });
+  const rejectedRole = page.waitForEvent('download', { timeout: 1000 }).then(() => false, () => true);
+  await page.getByRole('button', { name: 'Save BPMN' }).click();
+  assert.equal(await rejectedRole, true, 'An inclusive split cannot be enforced by an initiator outside the common prior sender/receiver roles');
+  await page.getByRole('status').filter({ hasText: 'Every initiator after an inclusive split must be the common sender or receiver of the preceding activities' }).waitFor();
+
+  const offerStart = valid.indexOf('<bpmn:subChoreography id="Offer"');
+  const offerEnd = valid.indexOf('</bpmn:subChoreography>', offerStart);
+  const carrierRef = '<bpmn:participantRef>Carrier</bpmn:participantRef>';
+  const carrierInOffer = valid.indexOf(carrierRef, offerStart);
+  assert.ok(offerStart >= 0 && carrierInOffer >= 0 && carrierInOffer < offerEnd);
+  const missingSender = valid.slice(0, carrierInOffer) + valid.slice(carrierInOffer + carrierRef.length);
+  await page.locator('#open-file').setInputFiles({ name: 'missing-prior-sender.bpmn', mimeType: 'application/xml', buffer: Buffer.from(missingSender) });
+  const rejectedSender = page.waitForEvent('download', { timeout: 1000 }).then(() => false, () => true);
+  await page.getByRole('button', { name: 'Save BPMN' }).click();
+  assert.equal(await rejectedSender, true, 'Every later branch sender must be a participant in each prior activity');
+  await page.getByRole('status').filter({ hasText: 'Every sender after an inclusive split must participate in each preceding choreography activity' }).waitFor();
+
+  const loopbackMissingSender = valid
+    .replace(/<bpmn:choreographyTask id="FollowUp" initiatingParticipantRef="Carrier">([\s\S]*?)<\/bpmn:choreographyTask>/,
+      (_, body) => `<bpmn:choreographyTask id="FollowUp" initiatingParticipantRef="Broker">${body
+        .replace('<bpmn:participantRef>Carrier</bpmn:participantRef>', '<bpmn:participantRef>Broker</bpmn:participantRef>')
+        .replace('<bpmn:participantRef>Broker</bpmn:participantRef>', '<bpmn:participantRef>Seller</bpmn:participantRef>')}</bpmn:choreographyTask>`)
+    .replace('id="FollowMessage" sourceRef="Carrier" targetRef="Broker"', 'id="FollowMessage" sourceRef="Broker" targetRef="Seller"')
+    .replace('id="FollowReply" sourceRef="Broker" targetRef="Carrier"', 'id="FollowReply" sourceRef="Seller" targetRef="Broker"')
+    .replace('id="Finish" sourceRef="Join" targetRef="Confirm"', 'id="Finish" sourceRef="Join" targetRef="Reserve"');
+  assert.notEqual(loopbackMissingSender, valid);
+  await page.locator('#open-file').setInputFiles({ name: 'loopback-missing-sender.bpmn', mimeType: 'application/xml', buffer: Buffer.from(loopbackMissingSender) });
+  const rejectedLoopbackSender = page.waitForEvent('download', { timeout: 1000 }).then(() => false, () => true);
+  await page.getByRole('button', { name: 'Save BPMN' }).click();
+  assert.equal(await rejectedLoopbackSender, true, 'A post-join loopback cannot hide a sender that occurs before reconvergence');
+  await page.getByRole('status').filter({ hasText: 'Every sender after an inclusive split must participate in each preceding choreography activity' }).waitFor();
+
+  const responseRemoval = valid
+    .replace(/<bpmn:choreographyTask id="FollowUp" initiatingParticipantRef="Carrier">([\s\S]*?)<\/bpmn:choreographyTask>/,
+      (_, body) => `<bpmn:choreographyTask id="FollowUp" initiatingParticipantRef="Broker">${body
+        .replace('<bpmn:participantRef>Carrier</bpmn:participantRef>', '<bpmn:participantRef>Broker</bpmn:participantRef>')
+        .replace('<bpmn:participantRef>Broker</bpmn:participantRef>', '<bpmn:participantRef>Seller</bpmn:participantRef>')}</bpmn:choreographyTask>`)
+    .replace('id="FollowMessage" sourceRef="Carrier" targetRef="Broker"', 'id="FollowMessage" sourceRef="Broker" targetRef="Seller"')
+    .replace('id="FollowReply" sourceRef="Broker" targetRef="Carrier"', 'id="FollowReply" sourceRef="Seller" targetRef="Broker"');
+  await page.locator('#open-file').setInputFiles({ name: 'response-removal.bpmn', mimeType: 'application/xml', buffer: Buffer.from(responseRemoval) });
+  const followUp = page.locator('[data-bpmn-id="FollowUp"]');
+  await followUp.locator('.shape').click();
+  await page.locator('[name="choreography-reply-present"]').uncheck();
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('status').filter({ hasText: 'Edited response-removal.bpmn.' }).waitFor();
+  const responseRemovedXml = await download(page);
+  const followUpXml = responseRemovedXml.match(/<bpmn:choreographyTask\b[^>]*id="FollowUp"[\s\S]*?<\/bpmn:choreographyTask>/)?.[0] ?? '';
+  assert.match(followUpXml, /FollowMessage/);
+  assert.doesNotMatch(followUpXml, /FollowReply/);
+
+  const unresolvedCall = valid.replace(/\s*<bpmn:participantAssociation>\s*<bpmn:innerParticipantRef>InnerCarrier<\/bpmn:innerParticipantRef>\s*<bpmn:outerParticipantRef>Carrier<\/bpmn:outerParticipantRef>\s*<\/bpmn:participantAssociation>/, '');
+  assert.notEqual(unresolvedCall, valid);
+  await page.locator('#open-file').setInputFiles({ name: 'unresolved-call-sender.bpmn', mimeType: 'application/xml', buffer: Buffer.from(unresolvedCall) });
+  const rejectedCall = page.waitForEvent('download', { timeout: 1000 }).then(() => false, () => true);
+  await page.getByRole('button', { name: 'Save BPMN' }).click();
+  assert.equal(await rejectedCall, true, 'A call branch with an unmapped sender cannot prove inclusive split enforcement');
+  await page.getByRole('status').filter({ hasText: 'The senders after an inclusive split must resolve to participants of every preceding choreography activity' }).waitFor();
+});
+
+test('preserve imported call roles in inclusive split connection and mapping edits', async t => {
+  const fixture = path.join(__dirname, 'fixtures', 'choreography-inclusive-split-import');
+  const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'inclusive-split-import-'));
+  t.after(() => fs.rm(temporary, { recursive: true, force: true }));
+  const booking = (await fs.readFile(path.join(fixture, 'booking.bpmn'), 'utf8'))
+    .replace(/(<bpmn:participantAssociation id="MapBroker">[\s\S]*?<bpmn:outerParticipantRef>)Broker/, '$1Carrier')
+    .replace(/(<bpmn:participantAssociation id="MapCarrier">[\s\S]*?<bpmn:outerParticipantRef>)Carrier/, '$1Broker');
+  await fs.writeFile(path.join(temporary, 'booking.bpmn'), booking);
+  await fs.copyFile(path.join(fixture, 'library.bpmn'), path.join(temporary, 'library.bpmn'));
+
+  const page = await openEditor(t);
+  await page.locator('#open-folder').setInputFiles(temporary);
+  await page.locator('#document').selectOption('booking.bpmn');
+  const call = page.locator('[data-bpmn-id="CallReserve"]');
+  assert.equal(await call.count(), 1, JSON.stringify(await page.getByRole('status').allTextContents()));
+  await call.locator('.shape').click();
+  const brokerMapping = page.getByLabel('Caller participant for Broker');
+  const carrierMapping = page.getByLabel('Caller participant for Carrier');
+  assert.equal(await brokerMapping.inputValue(), '1');
+  assert.equal(await carrierMapping.inputValue(), '0');
+  await brokerMapping.selectOption('0');
+  await carrierMapping.selectOption('1');
+  assert.equal((await carrierMapping.locator('option:checked').textContent()).trim(), 'Carrier');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  const mappingStatus = await page.getByRole('status').allTextContents();
+  assert.ok(mappingStatus.some(message => message.includes('Edited booking.bpmn.')), JSON.stringify(mappingStatus));
+  assert.match(await download(page), /<bpmn:outerParticipantRef>Carrier<\/bpmn:outerParticipantRef>/);
+
+  await addElement(page, 'choreographyTask');
+  const direct = page.locator('[data-bpmn-id="choreographyTask_1"]');
+  await direct.locator('.shape').click();
+  await page.locator('[name="choreography-top"]').selectOption('Broker');
+  await page.locator('[name="choreography-bottom"]').selectOption('Carrier');
+  await page.locator('[name="choreography-initiator"]').selectOption('top');
+  await page.locator('[name="choreography-request"]').fill('Direct reservation confirmation');
+  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await connect(page, 'sequenceFlow', 'Choose', 'choreographyTask_1');
+  const exported = await download(page);
+  assert.match(exported, /sourceRef="Choose" targetRef="choreographyTask_1"/);
 });
 
 test('check conditional inclusive gateway participants against upstream message visibility', async t => {

@@ -352,6 +352,95 @@ int main(int argc,char** argv) {
   check(has_issue(inclusive_gateway.inspect().diagnostics,"Join","invalid-choreography-inclusive-gateway-participation"),
         "After an inclusive merge the initiator must have participated in every preceding branch activity");
 
+  const std::string inclusive_split_roles_file="choreography-inclusive-split-roles.bpmn";
+  auto inclusive_split_roles=BpmnBundle::read(choreography_path.parent_path()/inclusive_split_roles_file,
+                                               "choreography-inclusive-split-roles");
+  check(inclusive_split_roles.inspect().diagnostics.empty(),
+        "An inclusive split accepts a common prior receiver and all downstream task and call senders in prior participants");
+  auto inclusive_split_import=BpmnBundle::read(choreography_path.parent_path()/"choreography-inclusive-split-import"/"booking.bpmn",
+                                                "choreography-inclusive-split-import");
+  const auto inclusive_split_import_model=inclusive_split_import.inspect();
+  check(inclusive_split_import_model.diagnostics.empty() &&
+        resolves(inclusive_split_import_model,"booking.bpmn","CallReserve","calledChoreographyRef","library.bpmn","Reusable") &&
+        resolves(inclusive_split_import_model,"booking.bpmn","MapCarrier","innerParticipantRef","library.bpmn","InnerCarrier"),
+        "An inclusive split must resolve sender roles through an imported called choreography");
+  auto role_mismatch_xml=inclusive_split_roles.xml_documents().at(inclusive_split_roles_file);
+  const auto replace_once=[&](const std::string& before,const std::string& after) {
+   const auto at=role_mismatch_xml.find(before);
+   const auto message="Expected inclusive split role fixture text: "+before;
+   check(at!=std::string::npos,message.c_str());
+   if (at!=std::string::npos) role_mismatch_xml.replace(at,before.size(),after);
+  };
+  replace_once("id=\"Reserve\" initiatingParticipantRef=\"Broker\"",
+               "id=\"Reserve\" initiatingParticipantRef=\"Carrier\"");
+  replace_once("id=\"CallReserve\" calledChoreographyRef=\"Reusable\" initiatingParticipantRef=\"Broker\"",
+               "id=\"CallReserve\" calledChoreographyRef=\"Reusable\" initiatingParticipantRef=\"Carrier\"");
+  replace_once("id=\"ReserveMessage\" sourceRef=\"Broker\" targetRef=\"Carrier\"",
+               "id=\"ReserveMessage\" sourceRef=\"Carrier\" targetRef=\"Broker\"");
+  replace_once("id=\"ReserveReply\" sourceRef=\"Carrier\" targetRef=\"Broker\"",
+               "id=\"ReserveReply\" sourceRef=\"Broker\" targetRef=\"Carrier\"");
+  replace_once("id=\"ReserveAlternate\" initiatingParticipantRef=\"Broker\"",
+               "id=\"ReserveAlternate\" initiatingParticipantRef=\"Carrier\"");
+  replace_once("id=\"AlternateMessage\" sourceRef=\"Broker\" targetRef=\"Carrier\"",
+               "id=\"AlternateMessage\" sourceRef=\"Carrier\" targetRef=\"Broker\"");
+  replace_once("id=\"AlternateReply\" sourceRef=\"Carrier\" targetRef=\"Broker\"",
+               "id=\"AlternateReply\" sourceRef=\"Broker\" targetRef=\"Carrier\"");
+  replace_once("<bpmn:innerParticipantRef>InnerBroker</bpmn:innerParticipantRef>\n        <bpmn:outerParticipantRef>Broker</bpmn:outerParticipantRef>",
+               "<bpmn:innerParticipantRef>InnerBroker</bpmn:innerParticipantRef>\n        <bpmn:outerParticipantRef>Carrier</bpmn:outerParticipantRef>");
+  replace_once("<bpmn:innerParticipantRef>InnerCarrier</bpmn:innerParticipantRef>\n        <bpmn:outerParticipantRef>Carrier</bpmn:outerParticipantRef>",
+               "<bpmn:innerParticipantRef>InnerCarrier</bpmn:innerParticipantRef>\n        <bpmn:outerParticipantRef>Broker</bpmn:outerParticipantRef>");
+  const auto role_mismatch_path=scratch.directory/"choreography-inclusive-split-role-mismatch.bpmn";
+  std::ofstream(role_mismatch_path,std::ios::binary)<<role_mismatch_xml;
+  const auto role_mismatch=BpmnBundle::read(role_mismatch_path,"choreography-inclusive-split-role-mismatch").inspect();
+  check(has_issue(role_mismatch.diagnostics,"Choose","invalid-choreography-inclusive-split-role"),
+        "An inclusive split rejects a shared initiator who is neither the preceding activities' common sender nor receiver");
+
+  auto sender_mismatch_xml=inclusive_split_roles.xml_documents().at(inclusive_split_roles_file);
+  const auto offer_start=sender_mismatch_xml.find("<bpmn:subChoreography id=\"Offer\"");
+  const auto offer_end=offer_start==std::string::npos ? std::string::npos :
+   sender_mismatch_xml.find("</bpmn:subChoreography>",offer_start);
+  const std::string carrier_participant="<bpmn:participantRef>Carrier</bpmn:participantRef>";
+  const auto carrier_in_offer=offer_start==std::string::npos ? std::string::npos :
+   sender_mismatch_xml.find(carrier_participant,offer_start);
+  check(offer_end!=std::string::npos && carrier_in_offer<offer_end,
+        "Expected the downstream sender participant inside the second preceding sub-choreography");
+  if (offer_end!=std::string::npos && carrier_in_offer<offer_end)
+   sender_mismatch_xml.erase(carrier_in_offer,carrier_participant.size());
+  const auto sender_mismatch_path=scratch.directory/"choreography-inclusive-split-sender-mismatch.bpmn";
+  std::ofstream(sender_mismatch_path,std::ios::binary)<<sender_mismatch_xml;
+  const auto sender_mismatch=BpmnBundle::read(sender_mismatch_path,"choreography-inclusive-split-sender-mismatch").inspect();
+  check(has_issue(sender_mismatch.diagnostics,"Choose","invalid-choreography-inclusive-split-senders"),
+        "An inclusive split rejects every downstream sender who is missing from any preceding activity");
+  auto loopback_sender_xml=inclusive_split_roles.xml_documents().at(inclusive_split_roles_file);
+  const auto replace_loopback_once=[&](const std::string& before,const std::string& after) {
+   const auto at=loopback_sender_xml.find(before);
+   check(at!=std::string::npos,"Expected inclusive split loopback fixture text");
+   if (at!=std::string::npos) loopback_sender_xml.replace(at,before.size(),after);
+  };
+  replace_loopback_once("<bpmn:choreographyTask id=\"FollowUp\" initiatingParticipantRef=\"Carrier\">\n      <bpmn:participantRef>Carrier</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef>",
+                        "<bpmn:choreographyTask id=\"FollowUp\" initiatingParticipantRef=\"Broker\">\n      <bpmn:participantRef>Broker</bpmn:participantRef><bpmn:participantRef>Seller</bpmn:participantRef>");
+  replace_loopback_once("<bpmn:messageFlow id=\"FollowMessage\" sourceRef=\"Carrier\" targetRef=\"Broker\"/>",
+                        "<bpmn:messageFlow id=\"FollowMessage\" sourceRef=\"Broker\" targetRef=\"Seller\"/>");
+  replace_loopback_once("<bpmn:messageFlow id=\"FollowReply\" sourceRef=\"Broker\" targetRef=\"Carrier\"/>",
+                        "<bpmn:messageFlow id=\"FollowReply\" sourceRef=\"Seller\" targetRef=\"Broker\"/>");
+  replace_loopback_once("<bpmn:sequenceFlow id=\"Finish\" sourceRef=\"Join\" targetRef=\"Confirm\"/>",
+                        "<bpmn:sequenceFlow id=\"Finish\" sourceRef=\"Join\" targetRef=\"Reserve\"/>");
+  const auto loopback_sender_path=scratch.directory/"choreography-inclusive-split-loopback-sender.bpmn";
+  std::ofstream(loopback_sender_path,std::ios::binary)<<loopback_sender_xml;
+  const auto loopback_sender=BpmnBundle::read(loopback_sender_path,"choreography-inclusive-split-loopback-sender").inspect();
+  check(has_issue(loopback_sender.diagnostics,"Choose","invalid-choreography-inclusive-split-senders"),
+        "A loopback from the inclusive merge must not hide a branch-only downstream sender before that merge");
+  auto unmapped_call_xml=inclusive_split_roles.xml_documents().at(inclusive_split_roles_file);
+  const std::string carrier_mapping="<bpmn:participantAssociation>\n        <bpmn:innerParticipantRef>InnerCarrier</bpmn:innerParticipantRef>\n        <bpmn:outerParticipantRef>Carrier</bpmn:outerParticipantRef>\n      </bpmn:participantAssociation>";
+  const auto carrier_mapping_at=unmapped_call_xml.find(carrier_mapping);
+  check(carrier_mapping_at!=std::string::npos,"Expected the call's mapping for the reusable sender participant");
+  if (carrier_mapping_at!=std::string::npos) unmapped_call_xml.erase(carrier_mapping_at,carrier_mapping.size());
+  const auto unmapped_call_path=scratch.directory/"choreography-inclusive-split-unmapped-call.bpmn";
+  std::ofstream(unmapped_call_path,std::ios::binary)<<unmapped_call_xml;
+  const auto unmapped_call=BpmnBundle::read(unmapped_call_path,"choreography-inclusive-split-unmapped-call").inspect();
+  check(has_issue(unmapped_call.diagnostics,"Choose","invalid-choreography-inclusive-split-senders"),
+        "A call branch with an unresolved participant association cannot prove its downstream senders participated upstream");
+
   const std::string visibility_file="choreography-inclusive-visibility.bpmn";
   auto visible_gateway=BpmnBundle::read(choreography_path.parent_path()/visibility_file,"choreography-inclusive-visibility");
   check(visible_gateway.inspect().diagnostics.empty(),

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" id="InclusiveSplitLibraryDefinitions" targetNamespace="urn:raftdb:choreography:inclusive-split-library">
+  <bpmn:globalChoreographyTask id="Reusable" name="Reusable reservation" initiatingParticipantRef="InnerBroker">
+    <bpmn:participant id="InnerBroker" name="Broker"/>
+    <bpmn:participant id="InnerCarrier" name="Carrier"/>
+    <bpmn:messageFlow id="ReusableRequest" sourceRef="InnerBroker" targetRef="InnerCarrier"/>
+    <bpmn:messageFlow id="ReusableReply" sourceRef="InnerCarrier" targetRef="InnerBroker"/>
+  </bpmn:globalChoreographyTask>
+</bpmn:definitions>
