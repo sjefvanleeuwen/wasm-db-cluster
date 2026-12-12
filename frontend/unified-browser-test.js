@@ -1165,7 +1165,71 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    if(!orPreview.supported||orPreview.shapes.length!==1||
       JSON.stringify(orPreview.shapes[0].orClasses)!==JSON.stringify(['or-person','or-organization'])||
       JSON.stringify(orPreview.shapes[0].xoneClasses)!==JSON.stringify(['or-person','or-organization']))
-    throw Error('Chromium bounded SHACL sh:or compile response: '+JSON.stringify(orPreview));
+    throw Error('Chromium composed SHACL sh:or/sh:xone compile response: '+JSON.stringify(orPreview));
+   const orOnlyTerms=orTerms.split('\n').filter(line=>!line.includes('<'+sh+'xone>')).join('\n');
+   const orOnlyPreview=stageTypedShape('browser-or-only-profile','browser-shacl-or-only',orOnlyTerms);
+   if(!orOnlyPreview.supported||orOnlyPreview.shapes.length!==1||
+      JSON.stringify(orOnlyPreview.shapes[0].orClasses)!==JSON.stringify(['or-person','or-organization'])||
+      'xoneClasses' in orOnlyPreview.shapes[0])
+    throw Error('Chromium standalone SHACL sh:or compile response: '+JSON.stringify(orOnlyPreview));
+   const orScope={tenant:'A',catalog:'browser-shacl-or-only',version:'v1'};
+   const orDraft={tenant:'A',draft:'browser-or-only-profile'};
+   const orSchemaDraft={tenant:'A',draft:'browser-or-schema'};
+   write('ontologySchemaDraft',{...orScope,...orSchemaDraft,parts:0});
+   const orPlan=client(c,{op:'ontologySchemaPreview',...orSchemaDraft});
+   const orSchema=write('ontologySchemaApply',{...orSchemaDraft,base:orPlan.base});
+   let orRevision=orSchema.revision;
+   const orGraph={...orScope,schemaRevision:orSchema.schemaRevision,dataRevision:orRevision,
+    from:0,to:30,source:'urn:or:browser'};
+   for(const [classId,key] of [
+    ...['zero','person','organization','overlap','edge-rollback','temporal'].map(name=>['or-order','or-'+name+'-order']),
+    ...['zero','person','organization','overlap','edge-rollback','class-rollback','temporal'].map(name=>['or-party','or-'+name+'-party']),
+    ['or-person','or-person-party'],['or-organization','or-organization-party'],['or-hybrid','or-overlap-party']
+   ]){
+    const receipt=write('ontologyGraphWrite',{...orGraph,dataRevision:orRevision,edits:[['create',classId,key,{}]]});
+    orRevision=receipt.revision;
+   }
+   for(const [assertion,subject,object] of [
+    ['or-zero-edge','or-zero-order','or-zero-party'],
+    ['or-person-edge','or-person-order','or-person-party'],
+    ['or-organization-edge','or-organization-order','or-organization-party'],
+    ['or-overlap-edge','or-overlap-order','or-overlap-party'],
+    ['or-temporal-edge','or-temporal-order','or-temporal-party']
+   ]){
+    const receipt=write('ontologyAssert',{...orScope,assertion,predicate:'or-customer',subject,object,
+     source:'urn:or:browser',from:0,to:30});
+    orRevision=receipt.revision;
+   }
+   const orReport=(revision,at=5)=>client(c,{op:'ontologyValidateSnapshot',...orScope,revision,at,facts:'asserted'});
+   const orInitial=orReport(orRevision);
+   const orZeroIssue=orInitial.results.find(result=>result.focus==='or-zero-order');
+   if(orInitial.conforms||!orZeroIssue||orZeroIssue.component!==sh+'OrConstraintComponent'||
+      orZeroIssue.value!=='or-zero-party'||
+      orInitial.results.some(result=>['or-person-order','or-organization-order','or-overlap-order'].includes(result.focus)))
+    throw Error('Chromium standalone sh:or zero/one/overlapping matches failed: '+JSON.stringify(orInitial));
+   const orTemporalChange=write('ontologyGraphWrite',{...orGraph,dataRevision:orRevision,from:10,to:20,
+    edits:[['create','or-hybrid','or-temporal-party',{}]]});
+   orRevision=orTemporalChange.revision;
+   const orBefore=orReport(orRevision,5),orMiddle=orReport(orRevision,15),orEnd=orReport(orRevision,20);
+   const orTemporalIssue=result=>result.results.find(item=>item.focus==='or-temporal-order');
+   if(!orTemporalIssue(orBefore)||orTemporalIssue(orMiddle)||!orTemporalIssue(orEnd))
+    throw Error('Chromium sh:or subclass membership must follow pinned half-open intervals: '+JSON.stringify({orBefore,orMiddle,orEnd}));
+   const orEdgeRejected=write('ontologyGraphWrite',{...orGraph,dataRevision:orRevision,from:10,to:20,
+    edits:[['connect','or-customer','or-invalid-edge','or-edge-rollback-order','or-zero-party']]},409);
+   if(orEdgeRejected.outcome!=='rejected: ontology graph constraint'||
+      orReport(orEdgeRejected.revision,15).results.some(result=>result.focus==='or-edge-rollback-order'))
+    throw Error('Chromium sh:or invalid edge write did not roll back: '+JSON.stringify(orEdgeRejected));
+   const orClassRejected=write('ontologyGraphWrite',{...orGraph,dataRevision:orRevision,
+    edits:[['create','or-order','or-class-rollback-order',{}],
+     ['connect','or-customer','or-invalid-class-edge','or-class-rollback-order','or-zero-party']]},409);
+   const orClassRows=client(c,{op:'query',at:15,plan:{op:'scan',table:orPlan.classes['or-order'].relation,key:'or-class-rollback-order'}});
+   if(orClassRejected.outcome!=='rejected: ontology graph constraint'||orClassRows.rows.length)
+    throw Error('Chromium sh:or class-and-edge transaction did not roll back atomically: '+JSON.stringify({orClassRejected,orClassRows}));
+   const orExport=client(c,{op:'ontologyExport',...orScope,format:'nquads-v1'}).document;
+   const orRoundtrip=stageTypedShape('browser-or-roundtrip','browser-shacl-or-roundtrip',orExport);
+   if(!orRoundtrip.supported||JSON.stringify(orRoundtrip.shapes)!==JSON.stringify(orPreview.shapes))
+    throw Error('Chromium sh:or RDF round-trip changed its alternatives: '+JSON.stringify(orRoundtrip));
+   console.log('PASS: Chromium standalone SHACL sh:or zero/one/overlapping matches, snapshots, rollback and RDF round trip');
    const xoneOnlyTerms=orTerms.split('\n').filter(line=>!line.includes('<'+sh+'or>')).join('\n');
    const xoneOnlyPreview=stageTypedShape('browser-xone-only-profile','browser-shacl-xone-only',xoneOnlyTerms);
    if(!xoneOnlyPreview.supported||xoneOnlyPreview.shapes.length!==1||
