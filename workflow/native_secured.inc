@@ -583,9 +583,30 @@ static J mutation_body(Db& db,J input){
      const auto& rationale=input.at("rationale");
      require(rationale.is_string(),"Invalid workflow decision rationale");
      const auto& text=rationale.get_ref<const std::string&>();
-     require(text.size()<=128&&text.find_first_not_of(" \\t\\r\\n")!=std::string::npos,
-             "Invalid workflow decision rationale");
-     for(unsigned char c:text)require(c>=0x20&&c!=0x7f,"Invalid workflow decision rationale");
+     require(text.size()<=128,"Invalid workflow decision rationale");
+     bool nonblank=false;
+     for(std::size_t offset=0;offset<text.size();){
+      const auto lead=static_cast<unsigned char>(text[offset++]);
+      std::uint32_t point=0;
+      if(lead<0x80)point=lead;
+      else if((lead&0xe0)==0xc0){
+       point=lead&0x1f;point=(point<<6)|(static_cast<unsigned char>(text[offset++])&0x3f);
+      }else if((lead&0xf0)==0xe0){
+       point=lead&0x0f;point=(point<<6)|(static_cast<unsigned char>(text[offset++])&0x3f);
+       point=(point<<6)|(static_cast<unsigned char>(text[offset++])&0x3f);
+      }else{
+       point=lead&0x07;point=(point<<6)|(static_cast<unsigned char>(text[offset++])&0x3f);
+       point=(point<<6)|(static_cast<unsigned char>(text[offset++])&0x3f);
+       point=(point<<6)|(static_cast<unsigned char>(text[offset++])&0x3f);
+      }
+      require(!(point<=0x1f||(point>=0x7f&&point<=0x9f)||point==0x2028||point==0x2029),
+              "Invalid workflow decision rationale");
+      const bool whitespace=point==0x20||point==0x00a0||point==0x1680||
+       (point>=0x2000&&point<=0x200a)||point==0x2028||point==0x2029||
+       point==0x202f||point==0x205f||point==0x3000;
+      if(!whitespace)nonblank=true;
+     }
+     require(nonblank,"Invalid workflow decision rationale");
     }
     const auto& values=input.at("values");
     require(values.is_object()&&!values.empty()&&values.size()<=32,"Invalid workflow operation inputs");
