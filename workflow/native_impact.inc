@@ -9,14 +9,21 @@ constexpr int max_scan = 1024;
 constexpr const char* definition_policy = "WorkflowDefinition";
 constexpr const char* case_policy = "WorkflowCase";
 
+static dependencies::Node impact_node(const J& value) {
+ require(value.is_array() && value.size() == 3, "Invalid workflow impact reference");
+ if (value.at(0) == "operation")
+  return {"operation", native_domain::sec_name(value.at(1)), native_domain::sec_name(value.at(2))};
+ return dependencies::node(value);
+}
+
 static bool lookup(const std::string& op) { return op == "workflowImpact"; }
 
 static J lookup_body(const J& input) {
  require(input.is_object() && input.contains("op") && input.contains("tenant") &&
          input.contains("catalog") && input.contains("node"), "Invalid workflow impact fields");
- const auto root = dependencies::node(input.at("node"));
- require(root.kind == "property" || root.kind == "rule" || root.kind == "class",
-         "Workflow impact requires a property, rule, or class");
+ const auto root = impact_node(input.at("node"));
+ require(root.kind == "property" || root.kind == "rule" || root.kind == "class" || root.kind == "operation",
+         "Workflow impact requires a property, rule, class, or registered operation");
  J body = {{"op", "workflowImpact"}, {"tenant", native_domain::sec_name(input.at("tenant"))},
            {"catalog", native_domain::sec_name(input.at("catalog"))}, {"node", root.json()},
            {"depth", native_query::count(input.value("depth", J(12)), 1, 16)},
@@ -55,7 +62,7 @@ static bool property_match(const J& task, const std::string& direction, const de
 
 static std::map<std::string, Definition> impact_definitions(Db& db, const J& body, const Policy& policy,
  I revision, bool historical, const std::map<std::string, std::vector<dependencies::Node>>& reachable,
- J& paths, std::set<std::string>& issues) {
+ const dependencies::Node& root, J& paths, std::set<std::string>& issues) {
  const auto tenant = body.at("tenant").get<std::string>();
  Statement rows(db.db, "SELECT entity_key,value_json FROM temporal_versions WHERE relation=? AND entity_key>=? AND entity_key<? "
                        "AND tx_from<=? AND (tx_to IS NULL OR tx_to>?) ORDER BY entity_key LIMIT ?");
@@ -106,7 +113,33 @@ static std::map<std::string, Definition> impact_definitions(Db& db, const J& bod
   for (const auto& task : bindings.at("tasks")) {
    const auto step = task.at("element").get<std::string>();
    std::vector<dependencies::Node> matches;
+   if (root.kind == "operation") {
+    auto consider_source = [&](const J& mappings) {
+     if (!mappings.is_object()) { issues.insert("unregistered-binding"); return; }
+     for (auto item = mappings.begin(); item != mappings.end(); ++item) {
+      if (!item.value().is_object() || !item.value().contains("sourceOperation")) continue;
+      const auto& source = item.value().at("sourceOperation");
+      if (!source.is_object() || !source.contains("operation") || !source.contains("version")) {
+       issues.insert("unregistered-binding"); continue;
+      }
+      J scope = {{"tenant", tenant}, {"catalog", pin.at("catalog")}, {"version", pin.at("version")}};
+      J resolved;
+      try {
+       resolved = secured_workflow::workflow_operation_registry::resolve(
+           db, source, scope, revision, &policy, historical);
+      } catch (const std::exception&) {
+       issues.insert("unregistered-binding"); continue;
+      }
+      if (resolved.is_null()) { issues.insert("unregistered-binding"); continue; }
+      if (source.at("operation") == root.id && source.at("version") == root.version)
+       matches.push_back(root);
+     }
+    };
+    if (task.contains("inputs")) consider_source(task.at("inputs"));
+    else issues.insert("unregistered-binding");
+   }
    for (const auto& [key, path] : reachable) {
+    if (root.kind == "operation") break;
     const auto& node = path.back();
     if (node.version != ontology_version) continue;
     const bool rule = node.kind == "rule" && task.value("rule", std::string()) == node.id;
@@ -569,22 +602,46 @@ static J read(Db& db, const J& body, const std::string& actor, const Policy& pol
  const auto at = body.value("at", now);
  require(revision <= fence, "Unavailable workflow impact coordinate");
  const bool historical = revision_pinned || body.contains("at");
- const auto root = dependencies::node(body.at("node"));
+ const auto root = impact_node(body.at("node"));
+ const bool operation_root = root.kind == "operation";
  dependencies::Graph graph(db, revision, body, actor, policy.admin());
- const auto& first = graph.get(root);
- if (!first.visible || first.value.is_null()) return nullptr;
- const auto walk = dependencies::walk(graph, root, true, body.at("depth").get<int>(), body.at("limit").get<int>());
+ if (operation_root) {
+  J reference = {{"operation", root.id}, {"version", root.version}};
+  J registry_scope = {{"tenant", body.at("tenant")}, {"operation", root.id}, {"version", root.version}};
+  const auto registered = secured_workflow::workflow_operation_registry::record(db, registry_scope, revision);
+  if (registered.is_null() || registered.value("catalog", std::string()) != body.at("catalog").get<std::string>())
+   return nullptr;
+  const auto visible = policy.read("WorkflowOperation", registered, historical);
+  if (!visible.is_object() || visible.value("operation", std::string()) != root.id ||
+      visible.value("version", std::string()) != root.version) return nullptr;
+  const J ontology_query = {{"op", "ontologyGet"}, {"tenant", body.at("tenant")},
+                            {"catalog", registered.at("catalog")},
+                            {"version", registered.at("ontologyVersion")}};
+  if (!native_ontology::allowed(policy, ontology_query)) return nullptr;
+  J scope = {{"tenant", body.at("tenant")}, {"catalog", registered.at("catalog")},
+             {"version", registered.at("ontologyVersion")}};
+  if (secured_workflow::workflow_operation_registry::resolve(db, reference, scope, revision,
+                                                               &policy, historical).is_null()) return nullptr;
+ } else {
+  const auto& first = graph.get(root);
+  if (!first.visible || first.value.is_null()) return nullptr;
+ }
  std::map<std::string, std::vector<dependencies::Node>> reachable{{root.key(), {root}}};
  J paths = J::array();
  std::set<std::string> issues;
- if (!walk.complete) issues.insert("dependency-incomplete");
- for (const auto& path : walk.paths) {
-  if (std::string_view(path.status) == "resolved") reachable.emplace(path.nodes.back().key(), path.nodes);
-  paths.push_back({{"nodes", dependencies::path_json(path.nodes)}, {"status", path.status}});
+ if (!operation_root) {
+  const auto walk = dependencies::walk(graph, root, true, body.at("depth").get<int>(), body.at("limit").get<int>());
+  if (!walk.complete) issues.insert("dependency-incomplete");
+  for (const auto& path : walk.paths) {
+   if (std::string_view(path.status) == "resolved") reachable.emplace(path.nodes.back().key(), path.nodes);
+   paths.push_back({{"nodes", dependencies::path_json(path.nodes)}, {"status", path.status}});
+  }
  }
- const auto definitions = impact_definitions(db, body, policy, revision, historical, reachable, paths, issues);
+ const auto definitions = impact_definitions(db, body, policy, revision, historical, reachable, root, paths, issues);
  auto cases = impact_cases(db, body, policy, revision, at, definitions, historical, issues);
- auto external_feeds = external_checkpoints(db,body,policy,revision,at,historical,graph,reachable,paths,cases,issues);
+ J external_feeds = J::array();
+ if (!operation_root)
+  external_feeds = external_checkpoints(db,body,policy,revision,at,historical,graph,reachable,paths,cases,issues);
  return {{"tenant", body.at("tenant")}, {"catalog", body.at("catalog")}, {"root", root.json()},
          {"dataRevision", revision}, {"at", at},
          {"checkpoint", {{"kind", "raft-journal"}, {"revision", fence}}},
@@ -592,7 +649,8 @@ static J read(Db& db, const J& body, const std::string& actor, const Policy& pol
                          {"checkpointRevision", fence}, {"dataRevision", revision}}},
          {"coverage", {{"complete", issues.empty()}, {"scope", "authorized-registered-bindings"},
                        {"subprocesses", "single-start-embedded-scopes"},
-                       {"externalEngines", external_feeds.empty() ? "none-visible" : "visible-registered"},
+                        {"externalEngines", operation_root ? "not-applicable" :
+                            (external_feeds.empty() ? "none-visible" : "visible-registered")},
                        {"externalCheckpoints", std::move(external_feeds)}, {"issues", issues}}},
          {"paths", std::move(paths)}, {"cases", std::move(cases)}};
 }

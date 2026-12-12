@@ -165,7 +165,19 @@ WORKFLOW_IMPACT_SETUP = {
 }
 WORKFLOW_IMPACT_FEATURE = {
     "workflow/native_impact.inc",
+    "workflow/native_secured.inc",
     "workflow/token_journal_tests.py",
+    "workflow/fixtures/execution/impact-parallel.bpmn",
+    "workflow/IMPACT.md",
+}
+WORKFLOW_OPERATION_IMPACT_ACCEPTANCE = {
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    "ROADMAP.md",
+    "workflow/native_impact.inc",
+    "workflow/native_secured.inc",
+    "workflow/token_journal_tests.py",
+    "workflow/fixtures/execution/impact-parallel.bpmn",
     "workflow/IMPACT.md",
 }
 XONE_FEATURE_FILES = {
@@ -462,6 +474,9 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
                 "migration_preview": False, "workflow_impact": False, "ontology_xone": True}
 
     impact_bundle = WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE
+    if event == "pull_request" and normalized == WORKFLOW_OPERATION_IMPACT_ACCEPTANCE:
+        return {"native": True, "browser": False, "wasi": False, "ode": False,
+                "migration_preview": False, "workflow_impact": True}
     if event == "pull_request" and normalized == impact_bundle:
         return {"native": True, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": False, "workflow_impact": True}
@@ -748,6 +763,14 @@ def self_test() -> None:
             {"native": True, "browser": False, "wasi": False, "ode": False,
              "migration_preview": False, "workflow_impact": True},
         ),
+        (
+            sorted(WORKFLOW_OPERATION_IMPACT_ACCEPTANCE),
+            "pull_request",
+            {"native": True, "browser": False, "wasi": False, "ode": False,
+             "migration_preview": False, "workflow_impact": True},
+        ),
+        (sorted(WORKFLOW_OPERATION_IMPACT_ACCEPTANCE | {"workflow/unrelated.cpp"}), "pull_request", ALL),
+        (sorted(WORKFLOW_OPERATION_IMPACT_ACCEPTANCE - {"workflow/native_impact.inc"}), "pull_request", ALL),
         (sorted(impact_bundle), "push", ALL),
         (sorted(impact_bundle), "workflow_run", ALL),
         (sorted(impact_bundle), "workflow_dispatch", ALL),

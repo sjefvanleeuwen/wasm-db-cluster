@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  id="parallelDefinitions" targetNamespace="urn:example:plain-bpmn">
+  <bpmn:process id="parallel" isExecutable="true">
+    <bpmn:dataObject id="orderTotal"/>
+    <bpmn:dataObject id="supplierId"/>
+    <bpmn:startEvent id="start"/>
+    <bpmn:parallelGateway id="fork"/>
+    <bpmn:userTask id="approve"><bpmn:ioSpecification><bpmn:dataInput id="approveTotal"/><bpmn:dataInput id="approveSupplierIdInput"/><bpmn:inputSet><bpmn:dataInputRefs>approveTotal</bpmn:dataInputRefs><bpmn:dataInputRefs>approveSupplierIdInput</bpmn:dataInputRefs></bpmn:inputSet><bpmn:outputSet/></bpmn:ioSpecification><bpmn:dataInputAssociation id="mapApproveTotal"><bpmn:sourceRef>orderTotal</bpmn:sourceRef><bpmn:targetRef>approveTotal</bpmn:targetRef></bpmn:dataInputAssociation><bpmn:dataInputAssociation id="mapApproveSupplier"><bpmn:sourceRef>supplierId</bpmn:sourceRef><bpmn:targetRef>approveSupplierIdInput</bpmn:targetRef></bpmn:dataInputAssociation></bpmn:userTask>
+    <bpmn:userTask id="check"><bpmn:ioSpecification><bpmn:dataInput id="checkTotal"/><bpmn:dataInput id="checkSupplierIdInput"/><bpmn:inputSet><bpmn:dataInputRefs>checkTotal</bpmn:dataInputRefs><bpmn:dataInputRefs>checkSupplierIdInput</bpmn:dataInputRefs></bpmn:inputSet><bpmn:outputSet/></bpmn:ioSpecification><bpmn:dataInputAssociation id="mapCheckTotal"><bpmn:sourceRef>orderTotal</bpmn:sourceRef><bpmn:targetRef>checkTotal</bpmn:targetRef></bpmn:dataInputAssociation><bpmn:dataInputAssociation id="mapCheckSupplier"><bpmn:sourceRef>supplierId</bpmn:sourceRef><bpmn:targetRef>checkSupplierIdInput</bpmn:targetRef></bpmn:dataInputAssociation></bpmn:userTask>
+    <bpmn:parallelGateway id="join"/>
+    <bpmn:endEvent id="end"/>
+    <bpmn:sequenceFlow id="entry" sourceRef="start" targetRef="fork"/>
+    <bpmn:sequenceFlow id="approval" sourceRef="fork" targetRef="approve"/>
+    <bpmn:sequenceFlow id="checking" sourceRef="fork" targetRef="check"/>
+    <bpmn:sequenceFlow id="approved" sourceRef="approve" targetRef="join"/>
+    <bpmn:sequenceFlow id="checked" sourceRef="check" targetRef="join"/>
+    <bpmn:sequenceFlow id="finished" sourceRef="join" targetRef="end"/>
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="parallelDiagram">
+    <bpmndi:BPMNPlane id="parallelPlane" bpmnElement="parallel">
+      <bpmndi:BPMNShape id="start_di" bpmnElement="start">
+        <dc:Bounds x="100" y="200" width="36" height="36"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="fork_di" bpmnElement="fork">
+        <dc:Bounds x="200" y="188" width="50" height="50"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="approve_di" bpmnElement="approve">
+        <dc:Bounds x="300" y="100" width="100" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="check_di" bpmnElement="check">
+        <dc:Bounds x="300" y="240" width="100" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="join_di" bpmnElement="join">
+        <dc:Bounds x="450" y="188" width="50" height="50"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="end_di" bpmnElement="end">
+        <dc:Bounds x="550" y="195" width="36" height="36"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="entry_di" bpmnElement="entry">
+        <di:waypoint x="136" y="218"/><di:waypoint x="200" y="213"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="approval_di" bpmnElement="approval">
+        <di:waypoint x="250" y="213"/><di:waypoint x="270" y="213"/>
+        <di:waypoint x="270" y="140"/><di:waypoint x="300" y="140"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="checking_di" bpmnElement="checking">
+        <di:waypoint x="250" y="213"/><di:waypoint x="270" y="213"/>
+        <di:waypoint x="270" y="280"/><di:waypoint x="300" y="280"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="approved_di" bpmnElement="approved">
+        <di:waypoint x="400" y="140"/><di:waypoint x="425" y="140"/>
+        <di:waypoint x="425" y="213"/><di:waypoint x="450" y="213"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="checked_di" bpmnElement="checked">
+        <di:waypoint x="400" y="280"/><di:waypoint x="425" y="280"/>
+        <di:waypoint x="425" y="213"/><di:waypoint x="450" y="213"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="finished_di" bpmnElement="finished">
+        <di:waypoint x="500" y="213"/><di:waypoint x="550" y="213"/>
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>
