@@ -61,9 +61,13 @@ static J mutation_body(const J& input){
 static bool allowed(const Policy& policy,const J& body,const J& draft){
  if(!policy.tenant_is(body.at("tenant").get<std::string>())||(!policy.admin()&&!policy.has_role("ontology-importer")))
   return false;
- if(draft.is_null()||draft.at("owner")!=body.at("actor"))return false;
- if(body.contains("catalog")&&(body.at("catalog")!=draft.at("catalog")||
-                                body.at("version")!=draft.at("version")))return false;
+ if(body.at("op")==draft_op){
+  if(!draft.is_null()&&draft.at("owner")!=body.at("actor"))return false;
+ }else{
+  if(draft.is_null()||draft.at("owner")!=body.at("actor"))return false;
+  if(body.contains("catalog")&&(body.at("catalog")!=draft.at("catalog")||
+                                 body.at("version")!=draft.at("version")))return false;
+ }
  const auto& scope=body.at("op")==draft_op?body:body.contains("catalog")?body:draft;
  return !scope.is_null()&&policy.write(policy_table,{{"tenant",scope.at("tenant")},{"draft",scope.at("draft")},
                             {"catalog",scope.at("catalog")},{"version",scope.at("version")}});
