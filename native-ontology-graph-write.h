@@ -214,6 +214,10 @@ static void check_shape(Host& host,const J& scope_body,const J& shape,const J& c
  std::set<std::string> membership_checks;
  for(const auto& type:{value_class,qualified_class})
   if(!type.empty()&&!types.count({range,type}))membership_checks.insert(type);
+ if(shape.contains("qualifiedDisjointClasses"))for(const auto& sibling:shape.at("qualifiedDisjointClasses")){
+  const auto type=sibling.get<std::string>();
+  if(!types.count({range,type}))membership_checks.insert(type);
+ }
  if(shape.contains("orClasses"))for(const auto& alternative:shape.at("orClasses")){
   const auto type=alternative.get<std::string>();
   if(!types.count({range,type}))membership_checks.insert(type);
@@ -337,9 +341,16 @@ static void check_shape(Host& host,const J& scope_body,const J& shape,const J& c
   }
   if(!qualified_class.empty()){
    std::size_t qualified_count=values.size();
-   if(membership_checks.count(qualified_class))
+   if(membership_checks.count(qualified_class)||shape.contains("qualifiedValueShapesDisjoint"))
     qualified_count=std::count_if(values.begin(),values.end(),[&](const std::string& key){
-     return active(object_types.at(key).at(qualified_class),at,work);
+     const auto matches=[&](const std::string& type){
+      return types.count({range,type})||active(object_types.at(key).at(type),at,work);
+     };
+     if(!matches(qualified_class))return false;
+     if(shape.contains("qualifiedValueShapesDisjoint"))
+      for(const auto& sibling:shape.at("qualifiedDisjointClasses"))
+       if(matches(sibling.get<std::string>()))return false;
+     return true;
     });
    if(qualified_count<qualified_min||qualified_count>qualified_max)throw Reject{invalid_graph};
   }
@@ -511,6 +522,8 @@ static void check_imported_shapes(Host& host,const J& publication,const J& class
   const auto range=relationships.at(predicate).at("target").get<std::string>();
   std::set<std::string> membership_classes;
   if(shape.contains("qualifiedClass"))membership_classes.insert(shape.at("qualifiedClass").get<std::string>());
+  if(shape.contains("qualifiedDisjointClasses"))for(const auto& sibling:shape.at("qualifiedDisjointClasses"))
+   membership_classes.insert(sibling.get<std::string>());
   if(shape.contains("valueClass"))membership_classes.insert(shape.at("valueClass").get<std::string>());
   if(shape.contains("orClasses"))for(const auto& alternative:shape.at("orClasses"))
    membership_classes.insert(alternative.get<std::string>());

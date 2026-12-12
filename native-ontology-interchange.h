@@ -701,6 +701,15 @@ static const Quad* shape_parameter(ModelGraph& graph,const std::string& node,con
  return values.empty()?nullptr:values.front();
 }
 
+static bool boolean_parameter(const Quad& value,const std::string& message){
+ require(value.literal&&value.language.empty()&&value.datatype==iri(xsd,"boolean"),message.c_str());
+ const auto first=value.object.find_first_not_of(" \t\r\n");
+ const auto lexical=first==std::string::npos?std::string{}:
+  value.object.substr(first,value.object.find_last_not_of(" \t\r\n")-first+1);
+ require(lexical=="true"||lexical=="false"||lexical=="1"||lexical=="0",message.c_str());
+ return lexical=="true"||lexical=="1";
+}
+
 struct Model {
  J definition={{"classes",J::array()},{"properties",J::array()},{"relationships",J::array()},{"rules",J::array()}};
  J shapes=J::array();
@@ -824,6 +833,58 @@ static Model compile(const Dataset& data){
    logical_operands.insert(term_id(term.object,true));
   }
  }
+ const auto qualified_class_for=[&](const std::string& qualifier,const std::string& shape_graph){
+  const auto* type=shape_parameter(graph,qualifier,iri(rdf,"type"),shape_graph);
+  require(!type||(!type->literal&&type->object==iri(shacl,"NodeShape")),
+          "SHACL qualifier must be a node shape");
+  const auto* constraint=shape_parameter(graph,qualifier,iri(shacl,"class"),shape_graph);
+  require(constraint&&!constraint->literal&&classes.count(constraint->object),
+          "SHACL qualified value shape requires one named class");
+  return classes.at(constraint->object);
+ };
+ const auto qualified_siblings=[&](const std::string& property_shape,const std::string& shape_graph,
+                                   const std::string& own_qualifier){
+  std::set<std::string> sibling_shapes;
+  for(const auto& parent:subjects){
+   // Leave nested operands untouched so their unsupported declarations fail verify_complete().
+   if(qualifiers.count(parent)||logical_operands.count(parent))continue;
+   const auto properties=graph.values(parent,iri(shacl,"property"));
+   const bool contains_current=std::any_of(properties.begin(),properties.end(),[&](const Quad* value){
+    return value->graph==shape_graph&&!value->literal&&value->object==property_shape;
+   });
+   if(!contains_current)continue;
+   std::vector<std::string> parent_siblings;
+   for(const auto* sibling:properties){
+    if(sibling->graph!=shape_graph||sibling->literal||sibling->object==property_shape)continue;
+    const auto* operand=shape_parameter(graph,sibling->object,iri(shacl,"qualifiedValueShape"),shape_graph);
+    if(!operand)continue;
+    require(!operand->literal,"SHACL qualified value shape must be a node shape");
+    if(operand->object!=own_qualifier)parent_siblings.push_back(operand->object);
+   }
+   if(parent_siblings.empty())continue;
+   bool supported_target=false;
+   for(const auto& predicate:{iri(shacl,"targetClass"),iri(shacl,"targetSubjectsOf"),
+                              iri(shacl,"targetObjectsOf"),iri(shacl,"targetNode")})
+    for(const auto* selector:graph.values(parent,predicate))
+     if(selector->graph==shape_graph)supported_target=true;
+   require(supported_target,
+           "SHACL qualified sibling parent must use a supported same-graph target");
+   sibling_shapes.insert(parent_siblings.begin(),parent_siblings.end());
+  }
+  require(sibling_shapes.size()<=16,"SHACL qualified sibling shape limit exceeded");
+  J sibling_classes=J::array();
+  std::set<std::string> distinct_classes;
+  for(const auto& sibling:sibling_shapes){
+   for(const auto& statement:data)
+    if(statement.subject==sibling&&statement.graph==shape_graph&&
+       statement.predicate.rfind(iri(shacl,""),0)==0)
+     require(statement.predicate==iri(shacl,"class")||statement.predicate==iri(rdf,"type"),
+             "SHACL qualified sibling value shape supports only one named class");
+   const auto type=qualified_class_for(sibling,shape_graph);
+   if(distinct_classes.emplace(type).second)sibling_classes.push_back(type);
+  }
+  return sibling_classes;
+ };
  for(const auto& term:subjects){
   if(qualifiers.count(term)||logical_operands.count(term))continue;
   const bool declared=graph.declaration(term,iri(shacl,"NodeShape"));
@@ -1302,21 +1363,25 @@ static Model compile(const Dataset& data){
    const auto* qualification=shape_parameter(graph,property_shape,iri(shacl,"qualifiedValueShape"),field->graph);
    const auto* qualified_min=shape_parameter(graph,property_shape,iri(shacl,"qualifiedMinCount"),field->graph);
    const auto* qualified_max=shape_parameter(graph,property_shape,iri(shacl,"qualifiedMaxCount"),field->graph);
-   if(qualification||qualified_min||qualified_max){
+   const auto* qualified_disjoint=shape_parameter(graph,property_shape,iri(shacl,"qualifiedValueShapesDisjoint"),field->graph);
+   if(qualified_disjoint)
+    require(qualification&&(qualified_min||qualified_max),
+            "SHACL qualifiedValueShapesDisjoint needs a qualified value shape and a bound");
+   if(qualification||qualified_min||qualified_max||qualified_disjoint){
     require(qualification&&!qualification->literal&&(qualified_min||qualified_max),
             "SHACL qualified counts need one value shape and a bound");
     const auto& qualifier=qualification->object;
-    const auto* type=shape_parameter(graph,qualifier,iri(rdf,"type"),field->graph);
-    require(!type||(!type->literal&&type->object==iri(shacl,"NodeShape")),"SHACL qualifier must be a node shape");
-    const auto* constraint=shape_parameter(graph,qualifier,iri(shacl,"class"),field->graph);
-    require(constraint&&!constraint->literal&&classes.count(constraint->object),
-            "SHACL qualified value shape requires one named class");
+    shape["qualifiedClass"]=qualified_class_for(qualifier,field->graph);
     shape["qualifiedValueShape"]=qualifier;
-    shape["qualifiedClass"]=classes.at(constraint->object);
     if(qualified_min)shape["qualifiedMinCount"]=count_literal(*qualified_min);
     if(qualified_max)shape["qualifiedMaxCount"]=count_literal(*qualified_max);
     require(shape.value("qualifiedMinCount",0)<=shape.value("qualifiedMaxCount",64),
             "Invalid SHACL qualified count bounds");
+    if(qualified_disjoint&&boolean_parameter(*qualified_disjoint,
+       "SHACL qualifiedValueShapesDisjoint must be one xsd:boolean literal")){
+     shape["qualifiedValueShapesDisjoint"]=true;
+     shape["qualifiedDisjointClasses"]=qualified_siblings(property_shape,field->graph,qualifier);
+    }
    }
    require((shape.contains("valueClass")||shape.contains("orClasses")||shape.contains("xoneClasses")||shape.contains("andClasses")||shape.contains("notClass")||shape.contains("minCount")||shape.contains("maxCount")||
             shape.contains("qualifiedClass")||shape.contains("hasValue")||shape.contains("disjoint")||
