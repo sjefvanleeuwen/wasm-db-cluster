@@ -195,6 +195,89 @@ const BpmnEditorChoreography = (() => {
     return false;
   }
 
+  function activityMessageRoles(document, activity, documents, edit) {
+    const roles = { senders: new Set(), receivers: new Set(), resolvable: true };
+    const activeCalls = new Set();
+    const endpoint = (participant, mapping) => {
+      if (!local(participant, 'participant')) { roles.resolvable = false; return null; }
+      if (!mapping) return id(participant) || null;
+      const mapped = mapping.get(id(participant));
+      if (!mapped) roles.resolvable = false;
+      return mapped || null;
+    };
+    const addFlow = (ownerDocument, flow, mapping) => {
+      if (!local(flow, 'messageFlow')) { roles.resolvable = false; return; }
+      const sender = endpoint(member(ownerDocument, flow, 'sourceRef'), mapping);
+      const receiver = endpoint(member(ownerDocument, flow, 'targetRef'), mapping);
+      if (sender) roles.senders.add(sender);
+      if (receiver) roles.receivers.add(receiver);
+    };
+    let collectNode, collectCall;
+    collectCall = (call, ownerDocument, mapping) => {
+      if (activeCalls.has(call)) { roles.resolvable = false; return; }
+      activeCalls.add(call);
+      let target, targetDocument, callMapping = new Map();
+      if (edit?.call?.activity === call) {
+        target = edit.call.target;
+        targetDocument = target && targetDefinition({ document: ownerDocument, documents }, target);
+        for (const [innerId, callerIndex] of edit.call.mappings) {
+          const caller = edit.call.callers[callerIndex];
+          const outer = mapping ? mapping.get(caller) : caller;
+          if (outer) callMapping.set(innerId, outer);
+          else roles.resolvable = false;
+        }
+      } else {
+        const entry = { document: ownerDocument, documents, model: call };
+        target = targetFor(entry);
+        targetDocument = target && targetDefinition(entry, target);
+        if (targetDocument) {
+          for (const association of children(call, MODEL, 'participantAssociation')) {
+            const inner = participantLink(entry, association, 'innerParticipantRef');
+            const outer = participantLink(entry, association, 'outerParticipantRef');
+            const mapped = endpoint(outer, mapping);
+            if (inner && mapped) callMapping.set(id(inner), mapped);
+            else roles.resolvable = false;
+          }
+        }
+      }
+      if (!target || !targetDocument || (!isGlobal(target) && !local(target, 'choreography')))
+        roles.resolvable = false;
+      else if (isGlobal(target)) {
+        for (const flow of children(target, MODEL, 'messageFlow')) addFlow(targetDocument, flow, callMapping);
+      } else collectNode(targetDocument, target, callMapping);
+      activeCalls.delete(call);
+    };
+    collectNode = (ownerDocument, node, mapping) => {
+      if (isCall(node)) { collectCall(node, ownerDocument, mapping); return; }
+      if (isGlobal(node)) {
+        for (const flow of children(node, MODEL, 'messageFlow')) addFlow(ownerDocument, flow, mapping);
+        return;
+      }
+      for (const item of node.children) {
+        if (local(item, 'messageFlowRef')) {
+          addFlow(ownerDocument, resolve(ownerDocument, item, item.textContent), mapping);
+        } else if (local(item, 'callChoreography')) {
+          collectCall(item, ownerDocument, mapping);
+        } else collectNode(ownerDocument, item, mapping);
+      }
+    };
+
+    if (activity === edit?.activity && isTask(activity)) {
+      const sender = edit.initiator;
+      const participants = edit.participants ?? refs(document, activity, 'participantRef').map(id);
+      if (!sender || !participants.includes(sender)) roles.resolvable = false;
+      else {
+        roles.senders.add(sender);
+        for (const participant of participants) if (participant !== sender) roles.receivers.add(participant);
+        if (refs(document, activity, 'messageFlowRef').length > 1) {
+          for (const participant of participants) if (participant !== sender) roles.senders.add(participant);
+          roles.receivers.add(sender);
+        }
+      }
+    } else collectNode(document, activity, null);
+    return roles;
+  }
+
   function verifySynchronizingGateways(document, scope, edit) {
     if (!child(scope, MODEL, 'parallelGateway') && !child(scope, MODEL, 'inclusiveGateway')) return;
     const predecessors = new Map(), successors = new Map();
@@ -205,9 +288,26 @@ const BpmnEditorChoreography = (() => {
       predecessors.get(target).push(source);
       successors.get(source).push(target);
     }
+    const branchActivitiesToReconvergence = gateway => {
+      const branches = (successors.get(gateway) ?? []).map(first => {
+        const reachable = new Set(), pending = [first];
+        while (pending.length) {
+          const current = pending.pop();
+          if (!current || reachable.has(current) || current === gateway) continue;
+          reachable.add(current);
+          pending.push(...(successors.get(current) ?? []));
+        }
+        return reachable;
+      });
+      const arrivals = new Map();
+      for (const branch of branches) for (const node of branch) arrivals.set(node, (arrivals.get(node) ?? 0) + 1);
+      return new Set(branches.flatMap(branch => [...branch].filter(node => isActivity(node) && arrivals.get(node) === 1)));
+    };
     const before = edit.connection ? [edit.connection[0]] : predecessors.get(edit.activity) ?? [];
     const after = edit.connection ? [edit.connection[1]] : successors.get(edit.activity) ?? [];
-    const affected = new Set([...throughGateways(before, predecessors).gateways, ...throughGateways(after, successors).gateways]);
+    const affected = edit.allInclusive
+      ? new Set(children(scope, MODEL, 'inclusiveGateway'))
+      : new Set([...throughGateways(before, predecessors).gateways, ...throughGateways(after, successors).gateways]);
     for (const gateway of affected) {
       const inclusive = local(gateway, 'inclusiveGateway');
       if (!inclusive && !local(gateway, 'parallelGateway')) continue;
@@ -215,8 +315,34 @@ const BpmnEditorChoreography = (() => {
       const outgoing = throughGateways([gateway], successors).activities;
       const initiators = new Set([...outgoing].map(activity => activity === edit.activity ? edit.initiator :
         id(member(document, activity, 'initiatingParticipantRef'))).filter(Boolean));
-      if (inclusive && (successors.get(gateway)?.length ?? 0) > 1 && initiators.size > 1)
+      const inclusiveSplit = inclusive && (successors.get(gateway)?.length ?? 0) > 1;
+      if (inclusiveSplit && initiators.size > 1)
         throw new Error('Branches of a choreography inclusive split must have the same initiating participant.');
+      if (inclusiveSplit && incoming.size) {
+        let commonSenders = null, commonReceivers = null;
+        for (const activity of incoming) {
+          const roles = activityMessageRoles(document, activity, edit.documents, edit);
+          if (!roles.resolvable || !roles.senders.size || !roles.receivers.size)
+            throw new Error('The activities preceding an inclusive split must have resolvable message senders and receivers.');
+          commonSenders = commonSenders === null ? roles.senders : new Set([...commonSenders].filter(party => roles.senders.has(party)));
+          commonReceivers = commonReceivers === null ? roles.receivers : new Set([...commonReceivers].filter(party => roles.receivers.has(party)));
+        }
+        const commonRoles = new Set([...(commonSenders ?? []), ...(commonReceivers ?? [])]);
+        if (!commonRoles.size || [...initiators].some(initiator => !commonRoles.has(initiator)))
+          throw new Error('Every initiator after an inclusive split must be the common sender or receiver of the preceding activities.');
+        let sendersResolvable = true;
+        for (const activity of branchActivitiesToReconvergence(gateway)) {
+          const roles = activityMessageRoles(document, activity, edit.documents, edit);
+          if (!roles.resolvable || !roles.senders.size) { sendersResolvable = false; break; }
+          for (const preceding of incoming) {
+            const participants = preceding === edit.activity ? edit.participants : refs(document, preceding, 'participantRef').map(id);
+            if ([...roles.senders].some(sender => !participants.includes(sender)))
+              throw new Error('Every sender after an inclusive split must participate in each preceding choreography activity.');
+          }
+        }
+        if (!sendersResolvable)
+          throw new Error('The senders after an inclusive split must resolve to participants of every preceding choreography activity.');
+      }
       for (const activity of incoming) {
         const participants = activity === edit.activity ? edit.participants : refs(document, activity, 'participantRef').map(id);
         for (const initiator of initiators) {
@@ -233,6 +359,7 @@ const BpmnEditorChoreography = (() => {
       local(scope, 'choreography') || local(scope, 'subChoreography'));
     const graphs = new Map();
     for (const scope of scopes) {
+      verifySynchronizingGateways(document, scope, { documents, allInclusive: true });
       const predecessors = new Map(), successors = new Map();
       for (const [source, target] of sequenceConnections(document, scope)) {
         if (source?.parentElement !== scope || target?.parentElement !== scope) continue;

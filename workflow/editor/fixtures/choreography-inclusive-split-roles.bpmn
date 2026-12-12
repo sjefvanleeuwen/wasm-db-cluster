@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  id="InclusiveSplitRolesDefinitions" targetNamespace="urn:raftdb:choreography:inclusive-split-roles">
+  <bpmn:choreography id="Booking" name="Inclusive split role checks">
+    <bpmn:participant id="Sender" name="Sender"/>
+    <bpmn:participant id="Broker" name="Broker"/>
+    <bpmn:participant id="Carrier" name="Carrier"/>
+    <bpmn:participant id="Seller" name="Seller"/>
+    <bpmn:messageFlow id="PlanMessage" sourceRef="Sender" targetRef="Broker"/>
+    <bpmn:messageFlow id="OfferMessage" sourceRef="Seller" targetRef="Broker"/>
+    <bpmn:messageFlow id="PrecedingMessage" sourceRef="Carrier" targetRef="Broker"/>
+    <bpmn:messageFlow id="ReserveMessage" sourceRef="Broker" targetRef="Carrier"/>
+    <bpmn:messageFlow id="ReserveReply" sourceRef="Carrier" targetRef="Broker"/>
+    <bpmn:messageFlow id="FollowMessage" sourceRef="Carrier" targetRef="Broker"/>
+    <bpmn:messageFlow id="FollowReply" sourceRef="Broker" targetRef="Carrier"/>
+    <bpmn:messageFlow id="AlternateMessage" sourceRef="Broker" targetRef="Carrier"/>
+    <bpmn:messageFlow id="AlternateReply" sourceRef="Carrier" targetRef="Broker"/>
+    <bpmn:subChoreography id="Plan" initiatingParticipantRef="Sender">
+      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef>
+      <bpmn:participantRef>Carrier</bpmn:participantRef><bpmn:participantRef>Seller</bpmn:participantRef>
+      <bpmn:choreographyTask id="PlanExchange" initiatingParticipantRef="Sender">
+        <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef>
+        <bpmn:messageFlowRef>PlanMessage</bpmn:messageFlowRef>
+      </bpmn:choreographyTask>
+    </bpmn:subChoreography>
+    <bpmn:subChoreography id="Offer" initiatingParticipantRef="Seller">
+      <bpmn:participantRef>Sender</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef>
+      <bpmn:participantRef>Carrier</bpmn:participantRef><bpmn:participantRef>Seller</bpmn:participantRef>
+      <bpmn:choreographyTask id="OfferExchange" initiatingParticipantRef="Seller">
+        <bpmn:participantRef>Seller</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef>
+        <bpmn:messageFlowRef>OfferMessage</bpmn:messageFlowRef>
+      </bpmn:choreographyTask>
+    </bpmn:subChoreography>
+    <bpmn:exclusiveGateway id="BeforeSplit" gatewayDirection="Mixed"/>
+    <bpmn:inclusiveGateway id="Choose" default="CallPath" gatewayDirection="Mixed"/>
+    <bpmn:exclusiveGateway id="Relay"/>
+    <bpmn:choreographyTask id="PrecedingActivity" initiatingParticipantRef="Carrier">
+      <bpmn:participantRef>Carrier</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef>
+      <bpmn:messageFlowRef>PrecedingMessage</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:choreographyTask id="Reserve" initiatingParticipantRef="Broker">
+      <bpmn:participantRef>Broker</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef>
+      <bpmn:messageFlowRef>ReserveMessage</bpmn:messageFlowRef><bpmn:messageFlowRef>ReserveReply</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:choreographyTask id="FollowUp" initiatingParticipantRef="Carrier">
+      <bpmn:participantRef>Carrier</bpmn:participantRef><bpmn:participantRef>Broker</bpmn:participantRef>
+      <bpmn:messageFlowRef>FollowMessage</bpmn:messageFlowRef><bpmn:messageFlowRef>FollowReply</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:choreographyTask id="ReserveAlternate" initiatingParticipantRef="Broker">
+      <bpmn:participantRef>Broker</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef>
+      <bpmn:messageFlowRef>AlternateMessage</bpmn:messageFlowRef><bpmn:messageFlowRef>AlternateReply</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:callChoreography id="CallReserve" calledChoreographyRef="Reusable" initiatingParticipantRef="Broker">
+      <bpmn:participantRef>Broker</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef>
+      <bpmn:participantAssociation>
+        <bpmn:innerParticipantRef>InnerBroker</bpmn:innerParticipantRef>
+        <bpmn:outerParticipantRef>Broker</bpmn:outerParticipantRef>
+      </bpmn:participantAssociation>
+      <bpmn:participantAssociation>
+        <bpmn:innerParticipantRef>InnerCarrier</bpmn:innerParticipantRef>
+        <bpmn:outerParticipantRef>Carrier</bpmn:outerParticipantRef>
+      </bpmn:participantAssociation>
+    </bpmn:callChoreography>
+    <bpmn:inclusiveGateway id="Join" gatewayDirection="Converging"/>
+    <bpmn:choreographyTask id="Confirm" initiatingParticipantRef="Broker">
+      <bpmn:participantRef>Broker</bpmn:participantRef><bpmn:participantRef>Carrier</bpmn:participantRef>
+      <bpmn:messageFlowRef>ReserveMessage</bpmn:messageFlowRef>
+    </bpmn:choreographyTask>
+    <bpmn:sequenceFlow id="PlanJoin" sourceRef="Plan" targetRef="BeforeSplit"/>
+    <bpmn:sequenceFlow id="OfferJoin" sourceRef="Offer" targetRef="BeforeSplit"/>
+    <bpmn:sequenceFlow id="OpenChoice" sourceRef="BeforeSplit" targetRef="Choose"/>
+    <bpmn:sequenceFlow id="OpenPrecedingActivity" sourceRef="BeforeSplit" targetRef="PrecedingActivity"/>
+    <bpmn:sequenceFlow id="PrecedingChoice" sourceRef="PrecedingActivity" targetRef="Choose"/>
+    <bpmn:sequenceFlow id="DirectPath" sourceRef="Choose" targetRef="Relay"/>
+    <bpmn:sequenceFlow id="RelayReserve" sourceRef="Relay" targetRef="Reserve"/>
+    <bpmn:sequenceFlow id="RelayAlternate" sourceRef="Relay" targetRef="ReserveAlternate"/>
+    <bpmn:sequenceFlow id="CallPath" sourceRef="Choose" targetRef="CallReserve"/>
+    <bpmn:sequenceFlow id="ReserveFollow" sourceRef="Reserve" targetRef="FollowUp"/>
+    <bpmn:sequenceFlow id="ReserveJoin" sourceRef="FollowUp" targetRef="Join"/>
+    <bpmn:sequenceFlow id="AlternateJoin" sourceRef="ReserveAlternate" targetRef="Join"/>
+    <bpmn:sequenceFlow id="CallJoin" sourceRef="CallReserve" targetRef="Join"/>
+    <bpmn:sequenceFlow id="Finish" sourceRef="Join" targetRef="Confirm"/>
+  </bpmn:choreography>
+  <bpmn:globalChoreographyTask id="Reusable" name="Reusable reservation" initiatingParticipantRef="InnerBroker">
+    <bpmn:participant id="InnerBroker" name="Inner broker"/>
+    <bpmn:participant id="InnerCarrier" name="Inner carrier"/>
+    <bpmn:messageFlow id="ReusableRequest" sourceRef="InnerBroker" targetRef="InnerCarrier"/>
+    <bpmn:messageFlow id="ReusableReply" sourceRef="InnerCarrier" targetRef="InnerBroker"/>
+  </bpmn:globalChoreographyTask>
+</bpmn:definitions>

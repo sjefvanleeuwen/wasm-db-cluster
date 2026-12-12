@@ -51,7 +51,7 @@ Use an **Event-based gateway** for alternative exchanges. Its directly connected
 
 For a **Parallel gateway**, the initiator of each following activity must have taken part in every preceding choreography activity. This also applies when other gateways connect those activities to the parallel gateway.
 
-Use an **Inclusive gateway** to choose one or more exchanges. Edit a sequence flow to set its condition or mark it as the default. Tasks on the outgoing branches of a split share an initiator. Each initiator after a split or merge must have taken part in every preceding choreography activity, including through gateway chains.
+Use an **Inclusive gateway** to choose one or more exchanges. Edit a sequence flow to set its condition or mark it as the default. At a split, first activities reached through gateway-only paths use the common sender or receiver from the preceding choreography activities as their initiator. Every sender in the downstream branch activities through reconvergence must participate in each preceding activity. The editor checks these role rules before export or publication while allowing draft edits to continue.
 
 Use a **Complex gateway** for an activation rule such as waiting for two of three quote responses. Enter an XPath expression in **XPath gateway activation** using the incoming sequence flow IDs. Edit the outgoing flows to add a condition or choose a default. [BPMN 2.0.2 Complex Gateway](https://www.omg.org/spec/BPMN/2.0.2/PDF#page=390)
 

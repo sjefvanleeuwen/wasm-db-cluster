@@ -3,6 +3,7 @@
 #include <charconv>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <libxml/uri.h>
 
 namespace raftdb::workflow::xml {
@@ -483,6 +484,115 @@ BpmnInspection BpmnBundle::inspect() const {
     collect(activity);
     return participants;
    };
+   struct ChoreographyMessageRoles {
+    std::set<xmlNode*> senders;
+    std::set<xmlNode*> receivers;
+    bool resolvable=true;
+   };
+   using ParticipantMapping=std::map<xmlNode*,xmlNode*>;
+   auto element_for=[&](const std::string& context,xmlNode* scope,const std::string& value) {
+    const auto target=resolve(context,scope,value,true);
+    return target ? element(target->file,target->id) : nullptr;
+   };
+   auto reference_value=[&](xmlNode* owner,const char* key) {
+    for (auto* ref=owner ? owner->children : nullptr; ref; ref=ref->next)
+     if (semantic(ref,key)) return trim_space(content(ref));
+    return property(owner,key);
+   };
+   std::function<void(xmlNode*,const std::string&,const ParticipantMapping&,bool,
+                      ChoreographyMessageRoles&,std::set<xmlNode*>&)> collect_activity_roles;
+   std::function<void(xmlNode*,const std::string&,const ParticipantMapping&,bool,
+                      ChoreographyMessageRoles&,std::set<xmlNode*>&)> collect_called_roles;
+   auto map_endpoint=[&](xmlNode* participant,const ParticipantMapping& mapping,bool mapped,
+                         ChoreographyMessageRoles& roles) {
+    if (!semantic(participant,"participant")) {
+     roles.resolvable=false;
+     return static_cast<xmlNode*>(nullptr);
+    }
+    if (!mapped) return participant;
+    const auto target=mapping.find(participant);
+    if (target==mapping.end()) {
+     roles.resolvable=false;
+     return static_cast<xmlNode*>(nullptr);
+    }
+    return target->second;
+   };
+   auto collect_flow_roles=[&](xmlNode* flow,const std::string& context,const ParticipantMapping& mapping,
+                               bool mapped,ChoreographyMessageRoles& roles) {
+    if (!semantic(flow,"messageFlow")) {
+     roles.resolvable=false;
+     return;
+    }
+    auto* sender=map_endpoint(element_for(context,flow,property(flow,"sourceRef")),mapping,mapped,roles);
+    auto* receiver=map_endpoint(element_for(context,flow,property(flow,"targetRef")),mapping,mapped,roles);
+    if (sender) roles.senders.insert(sender);
+    if (receiver) roles.receivers.insert(receiver);
+   };
+   collect_called_roles=[&](xmlNode* call,const std::string& context,const ParticipantMapping& outer_mapping,
+                            bool outer_mapped,ChoreographyMessageRoles& roles,std::set<xmlNode*>& active_calls) {
+    if (!active_calls.insert(call).second) {
+     roles.resolvable=false;
+     return;
+    }
+    const auto called_address=resolve(context,call,property(call,"calledChoreographyRef"),true);
+    auto* called=called_address ? element(called_address->file,called_address->id) : nullptr;
+    if (!called || (!semantic(called,"globalChoreographyTask") && !semantic(called,"choreography"))) {
+     roles.resolvable=false;
+     active_calls.erase(call);
+     return;
+    }
+    ParticipantMapping called_mapping;
+    for (auto* association=call->children; association; association=association->next) {
+     if (!semantic(association,"participantAssociation")) continue;
+     auto* inner=element_for(context,association,reference_value(association,"innerParticipantRef"));
+     auto* outer=element_for(context,association,reference_value(association,"outerParticipantRef"));
+     if (!semantic(inner,"participant") || !semantic(outer,"participant")) continue;
+     auto* mapped_outer=map_endpoint(outer,outer_mapping,outer_mapped,roles);
+     if (mapped_outer) called_mapping[inner]=mapped_outer;
+    }
+    const auto called_file=called_address->file;
+    if (semantic(called,"globalChoreographyTask")) {
+     for (auto* flow=called->children; flow; flow=flow->next)
+      if (semantic(flow,"messageFlow")) collect_flow_roles(flow,called_file,called_mapping,true,roles);
+    } else {
+     std::function<void(xmlNode*)> walk=[&](xmlNode* parent) {
+      for (auto* child=parent ? parent->children : nullptr; child; child=child->next) {
+       if (semantic(child,"callChoreography"))
+        collect_called_roles(child,called_file,called_mapping,true,roles,active_calls);
+       else if (semantic(child,"messageFlowRef")) {
+        auto* flow=element_for(called_file,child,trim_space(content(child)));
+        collect_flow_roles(flow,called_file,called_mapping,true,roles);
+       } else if (child->type==XML_ELEMENT_NODE) walk(child);
+      }
+     };
+     walk(called);
+    }
+    active_calls.erase(call);
+   };
+   collect_activity_roles=[&](xmlNode* activity,const std::string& context,const ParticipantMapping& mapping,
+                              bool mapped,ChoreographyMessageRoles& roles,std::set<xmlNode*>& active_calls) {
+    if (semantic(activity,"callChoreography")) {
+     collect_called_roles(activity,context,mapping,mapped,roles,active_calls);
+     return;
+    }
+    std::function<void(xmlNode*)> walk=[&](xmlNode* parent) {
+     for (auto* child=parent ? parent->children : nullptr; child; child=child->next) {
+      if (semantic(child,"callChoreography"))
+       collect_called_roles(child,context,mapping,mapped,roles,active_calls);
+      else if (semantic(child,"messageFlowRef")) {
+       auto* flow=element_for(context,child,trim_space(content(child)));
+       collect_flow_roles(flow,context,mapping,mapped,roles);
+      } else if (child->type==XML_ELEMENT_NODE) walk(child);
+     }
+    };
+    walk(activity);
+   };
+   auto activity_message_roles=[&](xmlNode* activity) {
+    ChoreographyMessageRoles roles;
+    std::set<xmlNode*> active_calls;
+    collect_activity_roles(activity,file,ParticipantMapping{},false,roles,active_calls);
+    return roles;
+   };
    auto activity_contains_call=[&](xmlNode* activity) {
     bool found=false;
     std::function<void(xmlNode*)> collect=[&](xmlNode* parent) {
@@ -890,12 +1000,73 @@ BpmnInspection BpmnBundle::inspect() const {
       auto* initiator=target_of(activity,property(activity,"initiatingParticipantRef"));
       if (initiator) initiators.insert(initiator);
      }
-     if (initiators.empty()) continue;
      const auto branches=successors.find(gateway);
-     if (inclusive && branches!=successors.end() && branches->second.size()>1 && initiators.size()>1)
+     const bool inclusive_split=inclusive && branches!=successors.end() && branches->second.size()>1;
+     const auto incoming_activities=through_gateways(gateway,predecessors);
+     if (inclusive_split && !incoming_activities.empty()) {
+      std::set<xmlNode*> common_senders,common_receivers;
+      bool first=true,roles_resolvable=true;
+      for (auto* activity:incoming_activities) {
+       const auto roles=activity_message_roles(activity);
+       if (!roles.resolvable || roles.senders.empty() || roles.receivers.empty()) {
+        roles_resolvable=false;
+        break;
+       }
+       if (first) {
+        common_senders=roles.senders;
+        common_receivers=roles.receivers;
+        first=false;
+       } else {
+        std::set<xmlNode*> shared_senders,shared_receivers;
+        std::set_intersection(common_senders.begin(),common_senders.end(),roles.senders.begin(),roles.senders.end(),
+                              std::inserter(shared_senders,shared_senders.end()),std::less<xmlNode*>{});
+        std::set_intersection(common_receivers.begin(),common_receivers.end(),roles.receivers.begin(),roles.receivers.end(),
+                              std::inserter(shared_receivers,shared_receivers.end()),std::less<xmlNode*>{});
+        common_senders=std::move(shared_senders);
+        common_receivers=std::move(shared_receivers);
+       }
+      }
+      if (!roles_resolvable || first || (common_senders.empty() && common_receivers.empty())) {
+       result.diagnostics.push_back({address(file,gateway),"invalid-choreography-inclusive-split-role",
+        "The activities preceding an inclusive split must have a resolvable common sender or receiver"});
+      } else if (std::any_of(initiators.begin(),initiators.end(),[&](xmlNode* initiator) {
+       return !common_senders.count(initiator) && !common_receivers.count(initiator);
+      })) {
+       result.diagnostics.push_back({address(file,gateway),"invalid-choreography-inclusive-split-role",
+        "Every initiator after an inclusive split must be the common sender or receiver of the preceding activities"});
+      }
+      const auto downstream_activities=branch_activities_to_reconvergence(gateway);
+      bool sender_roles_valid=true;
+      for (auto* downstream:downstream_activities) {
+       const auto roles=activity_message_roles(downstream);
+       if (!roles.resolvable || roles.senders.empty()) {
+        sender_roles_valid=false;
+        break;
+       }
+       for (auto* preceding:incoming_activities) {
+        const auto participants=activity_participants(preceding);
+        if (std::any_of(roles.senders.begin(),roles.senders.end(),[&](xmlNode* sender) {
+         return !participants.count(sender);
+        })) {
+         result.diagnostics.push_back({address(file,gateway),"invalid-choreography-inclusive-split-senders",
+          "Every sender after an inclusive split must participate in each preceding choreography activity"});
+         sender_roles_valid=false;
+         break;
+        }
+       }
+       if (!sender_roles_valid) break;
+      }
+      if (!sender_roles_valid && std::none_of(result.diagnostics.begin(),result.diagnostics.end(),[&](const BpmnDiagnostic& issue) {
+       return issue.element.file==file && issue.element.id==property(gateway,"id") &&
+              issue.code=="invalid-choreography-inclusive-split-senders";
+      }))
+       result.diagnostics.push_back({address(file,gateway),"invalid-choreography-inclusive-split-senders",
+        "The senders after an inclusive split must resolve to participants of every preceding choreography activity"});
+     }
+     if (initiators.empty()) continue;
+     if (inclusive_split && initiators.size()>1)
       result.diagnostics.push_back({address(file,gateway),"invalid-choreography-inclusive-split-initiators",
        "Branches of a choreography inclusive split must have the same initiating participant"});
-     const auto incoming_activities=through_gateways(gateway,predecessors);
      for (auto* activity:incoming_activities) {
       const auto participants=activity_participants(activity);
       if (!std::includes(participants.begin(),participants.end(),initiators.begin(),initiators.end(),std::less<xmlNode*>{})) {

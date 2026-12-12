@@ -1261,6 +1261,63 @@ test('exchange choreography inclusive gateways with common initiators and condit
   await page.getByRole('status').filter({ hasText: 'inclusive split must have the same initiating participant' }).waitFor();
 });
 
+test('enforce inclusive split roles and all branch senders across gateway chains', async t => {
+  const page = await openEditor(t);
+  const fixture = path.join(__dirname, 'fixtures', 'choreography-inclusive-split-roles.bpmn');
+  const valid = await fs.readFile(fixture, 'utf8');
+  await page.locator('#open-file').setInputFiles({ name: 'inclusive-split-roles.bpmn', mimeType: 'application/xml', buffer: Buffer.from(valid) });
+  const exported = await download(page).catch(async error => {
+    throw new Error(`The valid inclusive split fixture could not export: ${error.message}; ${JSON.stringify(await page.getByRole('status').allTextContents())}`);
+  });
+  assert.match(exported, /calledChoreographyRef="Reusable"/);
+  assert.match(exported, /id="FollowUp"/);
+
+  const roleMismatch = valid
+    .replace('id="Reserve" initiatingParticipantRef="Broker"', 'id="Reserve" initiatingParticipantRef="Carrier"')
+    .replace('id="CallReserve" calledChoreographyRef="Reusable" initiatingParticipantRef="Broker"',
+      'id="CallReserve" calledChoreographyRef="Reusable" initiatingParticipantRef="Carrier"')
+    .replace('id="ReserveMessage" sourceRef="Broker" targetRef="Carrier"',
+      'id="ReserveMessage" sourceRef="Carrier" targetRef="Broker"')
+    .replace('id="ReserveReply" sourceRef="Carrier" targetRef="Broker"',
+      'id="ReserveReply" sourceRef="Broker" targetRef="Carrier"')
+    .replace('id="ReserveAlternate" initiatingParticipantRef="Broker"',
+      'id="ReserveAlternate" initiatingParticipantRef="Carrier"')
+    .replace('id="AlternateMessage" sourceRef="Broker" targetRef="Carrier"',
+      'id="AlternateMessage" sourceRef="Carrier" targetRef="Broker"')
+    .replace('id="AlternateReply" sourceRef="Carrier" targetRef="Broker"',
+      'id="AlternateReply" sourceRef="Broker" targetRef="Carrier"')
+    .replace('<bpmn:innerParticipantRef>InnerBroker</bpmn:innerParticipantRef>\n        <bpmn:outerParticipantRef>Broker</bpmn:outerParticipantRef>',
+      '<bpmn:innerParticipantRef>InnerBroker</bpmn:innerParticipantRef>\n        <bpmn:outerParticipantRef>Carrier</bpmn:outerParticipantRef>')
+    .replace('<bpmn:innerParticipantRef>InnerCarrier</bpmn:innerParticipantRef>\n        <bpmn:outerParticipantRef>Carrier</bpmn:outerParticipantRef>',
+      '<bpmn:innerParticipantRef>InnerCarrier</bpmn:innerParticipantRef>\n        <bpmn:outerParticipantRef>Broker</bpmn:outerParticipantRef>');
+  assert.notEqual(roleMismatch, valid);
+  await page.locator('#open-file').setInputFiles({ name: 'role-mismatch.bpmn', mimeType: 'application/xml', buffer: Buffer.from(roleMismatch) });
+  const rejectedRole = page.waitForEvent('download', { timeout: 1000 }).then(() => false, () => true);
+  await page.getByRole('button', { name: 'Save BPMN' }).click();
+  assert.equal(await rejectedRole, true, 'An inclusive split cannot be enforced by an initiator outside the common prior sender/receiver roles');
+  await page.getByRole('status').filter({ hasText: 'Every initiator after an inclusive split must be the common sender or receiver of the preceding activities' }).waitFor();
+
+  const offerStart = valid.indexOf('<bpmn:subChoreography id="Offer"');
+  const offerEnd = valid.indexOf('</bpmn:subChoreography>', offerStart);
+  const carrierRef = '<bpmn:participantRef>Carrier</bpmn:participantRef>';
+  const carrierInOffer = valid.indexOf(carrierRef, offerStart);
+  assert.ok(offerStart >= 0 && carrierInOffer >= 0 && carrierInOffer < offerEnd);
+  const missingSender = valid.slice(0, carrierInOffer) + valid.slice(carrierInOffer + carrierRef.length);
+  await page.locator('#open-file').setInputFiles({ name: 'missing-prior-sender.bpmn', mimeType: 'application/xml', buffer: Buffer.from(missingSender) });
+  const rejectedSender = page.waitForEvent('download', { timeout: 1000 }).then(() => false, () => true);
+  await page.getByRole('button', { name: 'Save BPMN' }).click();
+  assert.equal(await rejectedSender, true, 'Every later branch sender must be a participant in each prior activity');
+  await page.getByRole('status').filter({ hasText: 'Every sender after an inclusive split must participate in each preceding choreography activity' }).waitFor();
+
+  const unresolvedCall = valid.replace(/\s*<bpmn:participantAssociation>\s*<bpmn:innerParticipantRef>InnerCarrier<\/bpmn:innerParticipantRef>\s*<bpmn:outerParticipantRef>Carrier<\/bpmn:outerParticipantRef>\s*<\/bpmn:participantAssociation>/, '');
+  assert.notEqual(unresolvedCall, valid);
+  await page.locator('#open-file').setInputFiles({ name: 'unresolved-call-sender.bpmn', mimeType: 'application/xml', buffer: Buffer.from(unresolvedCall) });
+  const rejectedCall = page.waitForEvent('download', { timeout: 1000 }).then(() => false, () => true);
+  await page.getByRole('button', { name: 'Save BPMN' }).click();
+  assert.equal(await rejectedCall, true, 'A call branch with an unmapped sender cannot prove inclusive split enforcement');
+  await page.getByRole('status').filter({ hasText: 'The senders after an inclusive split must resolve to participants of every preceding choreography activity' }).waitFor();
+});
+
 test('check conditional inclusive gateway participants against upstream message visibility', async t => {
   const page = await openEditor(t);
   const fixture = path.join(__dirname, 'fixtures', 'choreography-inclusive-visibility.bpmn');
