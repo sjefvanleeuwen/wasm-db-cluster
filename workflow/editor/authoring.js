@@ -1522,13 +1522,34 @@ const BpmnEditorAuthoring = (() => {
     return found;
   }
 
-  function verifyEventGatewayExport(document) {
+  function verifyGatewayDirectionsExport(document, flows) {
+    const gatewayNames = ['eventBasedGateway', 'exclusiveGateway', 'inclusiveGateway', 'parallelGateway', 'complexGateway'];
+    const gateways = gatewayNames.flatMap(name => semanticElements(document, name));
+    for (const gateway of gateways) {
+      const incoming = flows.filter(flow => resolve(document, flow, attribute(flow, 'targetRef')) === gateway).length;
+      const outgoing = flows.filter(flow => resolve(document, flow, attribute(flow, 'sourceRef')) === gateway).length;
+      const direction = attribute(gateway, 'gatewayDirection') || 'Unspecified';
+      if (incoming < 2 && outgoing < 2) {
+        const name = attribute(gateway, 'id') || 'anonymous gateway';
+        throw new Error(`Gateways need at least two incoming or two outgoing sequence flows before BPMN export or publication. (${name}: ${incoming} incoming, ${outgoing} outgoing.)`);
+      }
+      if (direction === 'Converging' && (incoming < 2 || outgoing > 1))
+        throw new Error('Converging gateways need at least two incoming and no more than one outgoing sequence flow before BPMN export or publication.');
+      if (direction === 'Diverging' && (outgoing < 2 || incoming > 1))
+        throw new Error('Diverging gateways need at least two outgoing and no more than one incoming sequence flow before BPMN export or publication.');
+      if (direction === 'Mixed' && (incoming < 2 || outgoing < 2))
+        throw new Error('Mixed gateways need at least two incoming and two outgoing sequence flows before BPMN export or publication.');
+    }
+  }
+
+  function verifyGatewayExport(document) {
     const flows = semanticElements(document, 'sequenceFlow');
     for (const model of semanticElements(document, 'eventBasedGateway')) {
       const outgoing = flows.filter(flow => resolve(document, flow, attribute(flow, 'sourceRef')) === model);
       if (outgoing.length < 2)
         throw new Error('Event-based gateways need at least two outgoing sequence flows before BPMN export or publication.');
     }
+    verifyGatewayDirectionsExport(document, flows);
   }
 
   function setEventGateway(model, type, instantiate) {
@@ -1541,7 +1562,7 @@ const BpmnEditorAuthoring = (() => {
     isCompensationActivity, verifyCompensationChange,
     choreographyCollaboration, choreographyChoices, attachChoreography, choreographyMappingOptions, setChoreographyMapping,
     verifyPoolChange, setPool, deletion, verifyCalledElement, dataStores, setDataStore, sequenceProperties, verifySequenceProperties,
-    setSequenceProperties, verifyEventGateway, setEventGateway, verifyEventGatewayExport, verifyGatewayDirection, messages, setMessage, isActivity: model => activities.has(model?.localName),
+    setSequenceProperties, verifyEventGateway, setEventGateway, verifyGatewayExport, verifyGatewayDirection, messages, setMessage, isActivity: model => activities.has(model?.localName),
     loopType, setLoop, setDocumentation, isConversation, incompleteConversations, verifyCalledCollaboration,
     availableConversationMessages, selectedConversationMessages: (document, node) => conversationMembers(document, node, 'messageFlowRef'),
     setConversationMessages, addActivityPort: (document, activity, output) => dataPort(document, activity, output).port,

@@ -1318,13 +1318,13 @@
 
   function verifyBpmnBundleExport() {
     for (const file of documents.values()) {
-      if (file.kind === 'bpmn') authoring.verifyEventGatewayExport(file);
+      if (file.kind === 'bpmn') authoring.verifyGatewayExport(file);
     }
   }
 
   function download() {
     try {
-      authoring.verifyEventGatewayExport(current);
+      authoring.verifyGatewayExport(current);
       const link = document.createElement('a');
       link.href = URL.createObjectURL(documentModel.exportFile(current));
       link.download = current.path.split('/').at(-1);

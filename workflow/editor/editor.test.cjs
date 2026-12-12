@@ -955,6 +955,9 @@ test('retain timer branch participants across a choreography gateway chain', asy
   await page.getByText('Connect elements', { exact: true }).click();
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'intermediateCatchEvent_2');
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'intermediateCatchEvent_3');
+  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'choreographyTask_2');
+  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'choreographyTask_3');
+  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'intermediateCatchEvent_1');
 
   const { BpmnModdle } = await import('bpmn-moddle');
   const moddle = new BpmnModdle();
@@ -995,17 +998,14 @@ test('retain timer branch participants across a choreography gateway chain', asy
 
   await connect(page, 'sequenceFlow', 'subChoreography_1', 'eventBasedGateway_1');
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'exclusiveGateway_1');
-  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'choreographyTask_2');
-  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'choreographyTask_3');
-  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'intermediateCatchEvent_1');
 
   const wiredModel = await readModel();
   assert.deepEqual(wiredModel.flowElements.filter(node => node.$type === 'bpmn:SequenceFlow')
     .map(flow => [flow.sourceRef.id, flow.targetRef.id]),
   [['eventBasedGateway_1', 'intermediateCatchEvent_2'], ['eventBasedGateway_1', 'intermediateCatchEvent_3'],
-    ['subChoreography_1', 'eventBasedGateway_1'], ['eventBasedGateway_1', 'exclusiveGateway_1'],
     ['exclusiveGateway_1', 'choreographyTask_2'], ['exclusiveGateway_1', 'choreographyTask_3'],
-    ['exclusiveGateway_1', 'intermediateCatchEvent_1']],
+    ['exclusiveGateway_1', 'intermediateCatchEvent_1'], ['subChoreography_1', 'eventBasedGateway_1'],
+    ['eventBasedGateway_1', 'exclusiveGateway_1']],
     `Timer branch status: ${await page.getByRole('status').textContent()}`);
   assert.deepEqual(wiredModel.flowElements.find(node => node.id === 'choreographyTask_2')
     .participantRef.map(participant => participant.id), taskTwoActors);
@@ -1125,6 +1125,7 @@ test('preserve choreography participation across parallel forks, joins and gatew
   await flow('parallelGateway_1', 'choreographyTask_2');
   await flow('parallelGateway_1', 'exclusiveGateway_2');
   await flow('exclusiveGateway_2', 'choreographyTask_3');
+  await flow('exclusiveGateway_2', 'choreographyTask_4');
   await reject();
   await participants(3, { initiator: 'bottom' });
   await flow('exclusiveGateway_2', 'choreographyTask_3');
@@ -1132,6 +1133,9 @@ test('preserve choreography participation across parallel forks, joins and gatew
   await flow('choreographyTask_3', 'parallelGateway_2');
   await flow('parallelGateway_2', 'choreographyTask_4');
   assert.equal(await page.locator('[data-bpmn-id="sequenceFlow_8"]').count(), 1);
+  await addElement(page, 'endEvent');
+  await flow('exclusiveGateway_1', 'endEvent_1');
+  await flow('exclusiveGateway_2', 'endEvent_1');
   await participants(4, { initiator: 'bottom' });
   await reject();
   await participants(1, { bottom: '@new', bottomName: 'Auditor' });
@@ -1139,7 +1143,9 @@ test('preserve choreography participation across parallel forks, joins and gatew
 
   const independent = await page.context().newPage();
   await independent.goto(`${origin}/independent-choreography`);
-  const xml = await download(page);
+  const xml = await download(page).catch(async error => {
+    throw new Error(`${error.message}; export status: ${await page.getByRole('status').textContent()}`);
+  });
   const exchanged = await independent.evaluate(async xml => {
     const modeler = new window.ChorJS({ container: '#viewer' });
     try {
@@ -1200,6 +1206,7 @@ test('exchange choreography inclusive gateways with common initiators and condit
   await page.locator('[name="choreography-initiator"]').selectOption('bottom');
   await apply();
   await page.getByRole('status').filter({ hasText: 'initiator after an inclusive gateway must participate in every preceding' }).waitFor();
+  await flow('choreographyTask_2', 'exclusiveGateway_1');
 
   const independent = await page.context().newPage();
   await independent.goto(`${origin}/independent-choreography`);
@@ -2214,6 +2221,10 @@ test('author a collaboration, enforce flow constraints and exchange it with an i
   await page.locator('[data-bpmn-id="task_1"] .shape').click();
   await page.getByRole('button', { name: 'Delete element' }).click();
   assert.equal(await page.locator('[data-bpmn-id="task_1"],[data-bpmn-id="sequenceFlow_3"]').count(), 0);
+  await addElement(page, 'serviceTask', 'Process_2');
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'parallelGateway_1', 'serviceTask_1');
+  await connect(page, 'sequenceFlow', 'parallelGateway_1', 'serviceTask_2');
 
   const xml = await download(page);
   const independent = await page.context().newPage();
@@ -2258,7 +2269,10 @@ test('author a collaboration, enforce flow constraints and exchange it with an i
   assert.equal(verified.endEvent.strokeWidth, authoredEndOutline.strokeWidth);
   assert.equal(verified.endEvent.fill, authoredEndOutline.fill);
   assert.deepEqual(verified.pools, [['Buyer', 'Process_1'], ['Supplier', 'Process_2'], ['Carrier', null]]);
-  assert.deepEqual(verified.sequenceFlows, [[['startEvent_1', 'userTask_1'], ['userTask_1', 'endEvent_1']], []]);
+  assert.deepEqual(verified.sequenceFlows, [
+    [['startEvent_1', 'userTask_1'], ['userTask_1', 'endEvent_1']],
+    [['parallelGateway_1', 'serviceTask_1'], ['parallelGateway_1', 'serviceTask_2']]
+  ]);
   assert.deepEqual(verified.messageFlows, [['userTask_1', 'serviceTask_1', 'Purchase order'], ['participant_2', 'participant_3', null]]);
   assert.match(verified.marker, /stroke-dasharray/);
   assert.ok(verified.gatewayRendered);
@@ -2307,6 +2321,10 @@ test('exchange nested subprocess diagrams, call targets and text associations', 
   await page.locator('[name="association-direction"]').selectOption('Both');
   await page.getByRole('button', { name: 'Apply changes' }).click();
   assert.equal(await page.locator('.association.two-way').count(), 1);
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', 'subProcess_2', 'exclusiveGateway_1');
+  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'callActivity_1');
+  await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'subProcess_1');
   await page.locator('#diagram').selectOption({ label: 'Collapsed subprocess' });
   await addElement(page, 'startEvent', 'subProcess_2');
   await addElement(page, 'task', 'subProcess_2');
@@ -2392,7 +2410,7 @@ test('exchange nested subprocess diagrams, call targets and text associations', 
   assert.equal(evidence.gatewayMarker, true);
   assert.deepEqual(evidence.children, [
     ['startEvent_1', 'serviceTask_1', 'endEvent_1', 'sequenceFlow_1', 'sequenceFlow_2'],
-    ['startEvent_2', 'task_1', 'endEvent_2', 'sequenceFlow_3', 'sequenceFlow_4']
+    ['startEvent_2', 'task_1', 'endEvent_2', 'sequenceFlow_6', 'sequenceFlow_7']
   ]);
   assert.equal(evidence.calledElement, 'Process_1');
   assert.equal(evidence.annotation, 'Verify the order\nKeep the review record');
@@ -2828,6 +2846,8 @@ test('validate process event gateway catch-definition combinations per BPMN 2.0.
   await page.getByText('Connect elements', { exact: true }).click();
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'intermediateCatchEvent_1');
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'intermediateCatchEvent_2');
+  await connect(page, 'sequenceFlow', 'intermediateCatchEvent_1', 'exclusiveGateway_1');
+  await connect(page, 'sequenceFlow', 'intermediateCatchEvent_2', 'exclusiveGateway_1');
   const base = await stripGatewayFlows(await download(page));
   const validMultiple = await addDefinition(base, 'intermediateCatchEvent_1', 'SignalEventDefinition');
   await openXml(validMultiple, 'valid-multiple-catch.bpmn');
@@ -2877,6 +2897,8 @@ test('resolve imported event gateway catch definitions from the loaded BPMN bund
   await page.getByText('Connect elements', { exact: true }).click();
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'intermediateCatchEvent_1');
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'intermediateCatchEvent_2');
+  await connect(page, 'sequenceFlow', 'intermediateCatchEvent_1', 'exclusiveGateway_1');
+  await connect(page, 'sequenceFlow', 'intermediateCatchEvent_2', 'exclusiveGateway_1');
   const source = await page.evaluate(sourceXml => {
     const modelNs = 'http://www.omg.org/spec/BPMN/20100524/MODEL';
     const diNs = 'http://www.omg.org/spec/BPMN/20100524/DI';
@@ -2992,7 +3014,7 @@ test('require two event gateway branches before BPMN export while allowing incre
       new File([new XMLSerializer().serializeToString(noIdXml)], 'anonymous-gateway.bpmn', { type: 'application/xml' }));
     let noIdRejected = false;
     try {
-      BpmnEditorAuthoring.verifyEventGatewayExport(noIdDocument);
+      BpmnEditorAuthoring.verifyGatewayExport(noIdDocument);
     } catch (error) {
       noIdRejected = /at least two outgoing sequence flows/.test(error.message);
     }
@@ -3008,10 +3030,83 @@ test('require two event gateway branches before BPMN export while allowing incre
     }
     const qualifiedDocument = await BpmnEditorDocument.parse('qualified-gateway.bpmn',
       new File([new XMLSerializer().serializeToString(qualifiedXml)], 'qualified-gateway.bpmn', { type: 'application/xml' }));
-    BpmnEditorAuthoring.verifyEventGatewayExport(qualifiedDocument);
+    BpmnEditorAuthoring.verifyGatewayExport(qualifiedDocument);
     return { noIdRejected, qualifiedAccepted: true };
   }, xml);
   assert.deepEqual(references, { noIdRejected: true, qualifiedAccepted: true });
+});
+
+
+test('validate declared gateway directions at BPMN export while keeping unspecified direction flexible', async t => {
+  const page = await openEditor(t);
+  const cases = [
+    { direction: 'Unspecified', incoming: 0, outgoing: 0, accepted: false },
+    { direction: 'Unspecified', incoming: 1, outgoing: 0, accepted: false },
+    { direction: 'Unspecified', incoming: 0, outgoing: 1, accepted: false },
+    { direction: 'Unspecified', incoming: 1, outgoing: 1, accepted: false },
+    { direction: 'Unspecified', incoming: 2, outgoing: 1, accepted: true },
+    { direction: 'Unspecified', incoming: 1, outgoing: 2, accepted: true },
+    { direction: 'Unspecified', incoming: 2, outgoing: 2, accepted: true },
+    { direction: 'Converging', incoming: 2, outgoing: 0, accepted: true },
+    { direction: 'Converging', incoming: 2, outgoing: 1, accepted: true },
+    { direction: 'Converging', incoming: 1, outgoing: 2, accepted: false },
+    { direction: 'Converging', incoming: 2, outgoing: 2, accepted: false },
+    { direction: 'Diverging', incoming: 0, outgoing: 2, accepted: true },
+    { direction: 'Diverging', incoming: 1, outgoing: 2, accepted: true },
+    { direction: 'Diverging', incoming: 2, outgoing: 2, accepted: false },
+    { direction: 'Diverging', incoming: 1, outgoing: 1, accepted: false },
+    { direction: 'Mixed', incoming: 2, outgoing: 2, accepted: true },
+    { direction: 'Mixed', incoming: 3, outgoing: 2, accepted: true },
+    { direction: 'Mixed', incoming: 1, outgoing: 2, accepted: false },
+    { direction: 'Mixed', incoming: 2, outgoing: 1, accepted: false }
+  ];
+  const evidence = await page.evaluate(async rows => {
+    const build = ({ direction, incoming, outgoing }) => {
+      const directionAttribute = direction === 'Unspecified' ? '' : ` gatewayDirection="${direction}"`;
+      const sources = Array.from({ length: incoming }, (_, index) => `<bpmn:task id="source_${index}"/>`).join('');
+      const targets = Array.from({ length: outgoing }, (_, index) => `<bpmn:task id="target_${index}"/>`).join('');
+      const incomingFlows = Array.from({ length: incoming }, (_, index) =>
+        `<bpmn:sequenceFlow id="in_${index}" sourceRef="source_${index}" targetRef="gateway"/>`).join('');
+      const outgoingFlows = Array.from({ length: outgoing }, (_, index) =>
+        `<bpmn:sequenceFlow id="out_${index}" sourceRef="gateway" targetRef="target_${index}"/>`).join('');
+      return `<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" targetNamespace="urn:gateway-direction">
+        <bpmn:process id="Process">${sources}<bpmn:exclusiveGateway id="gateway"${directionAttribute}/>${targets}${incomingFlows}${outgoingFlows}</bpmn:process>
+      </bpmn:definitions>`;
+    };
+    const results = [];
+    let invalidXml = '';
+    for (let index = 0; index < rows.length; index += 1) {
+      const row = rows[index];
+      const xml = build(row);
+      if (row.direction === 'Converging' && row.incoming === 2 && row.outgoing === 2) invalidXml = xml;
+      const parsed = await BpmnEditorDocument.parse(`direction-${index}.bpmn`,
+        new File([xml], `direction-${index}.bpmn`, { type: 'application/xml' }));
+      try {
+        BpmnEditorAuthoring.verifyGatewayExport(parsed);
+        results.push({ accepted: true, message: '' });
+      } catch (error) {
+        results.push({ accepted: false, message: error.message });
+      }
+    }
+    return { results, invalidXml };
+  }, cases);
+  assert.deepEqual(evidence.results.map(result => result.accepted), cases.map(row => row.accepted));
+  assert.match(evidence.results[0].message, /Gateways need at least two incoming or two outgoing/);
+  assert.match(evidence.results[10].message, /Converging gateways need at least two incoming and no more than one outgoing/);
+  assert.match(evidence.results[13].message, /Diverging gateways need at least two outgoing and no more than one incoming/);
+  assert.match(evidence.results[17].message, /Mixed gateways need at least two incoming and two outgoing/);
+
+  let downloads = 0;
+  page.on('download', () => { downloads += 1; });
+  await page.locator('#open-file').setInputFiles({
+    name: 'invalid-converging-gateway.bpmn', mimeType: 'application/xml', buffer: Buffer.from(evidence.invalidXml)
+  });
+  await page.locator('#document option[value="invalid-converging-gateway.bpmn"]').waitFor({ state: 'attached' });
+  await page.getByRole('button', { name: 'Save BPMN' }).click();
+  await page.getByRole('status').filter({
+    hasText: 'Converging gateways need at least two incoming and no more than one outgoing sequence flow before BPMN export or publication.'
+  }).waitFor();
+  assert.equal(downloads, 0);
 });
 
 
@@ -3069,13 +3164,17 @@ test('exchange analytic flow conditions, loop markers and event-based gateway se
     hasText: 'Event-based gateway outgoing sequence flows cannot have conditions.'
   }).waitFor();
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'receiveTask_3');
+  await connect(page, 'sequenceFlow', 'inclusiveGateway_1', 'exclusiveGateway_1');
+  await connect(page, 'sequenceFlow', 'inclusiveGateway_1', 'sendTask_1');
   const rejectedGatewayCondition = await page.evaluate(xml => {
     const modelNs = 'http://www.omg.org/spec/BPMN/20100524/MODEL';
     const document = new DOMParser().parseFromString(xml, 'application/xml');
     const gatewayFlows = [...document.getElementsByTagNameNS(modelNs, 'sequenceFlow')]
       .filter(flow => flow.getAttribute('sourceRef') === 'eventBasedGateway_1');
     return gatewayFlows.map(flow => flow.getElementsByTagNameNS(modelNs, 'conditionExpression').length > 0);
-  }, await download(page));
+  }, await download(page).catch(async error => {
+    throw new Error(`${error.message}; export status: ${await page.getByRole('status').textContent()}`);
+  }));
   assert.deepEqual(rejectedGatewayCondition, [false, false]);
   await addElement(page, 'boundaryTimer', 'receiveTask_2');
   await page.getByRole('status').filter({ hasText: 'cannot have an attached boundary event' }).waitFor();
@@ -3088,8 +3187,11 @@ test('exchange analytic flow conditions, loop markers and event-based gateway se
   assert.equal(await page.locator('.loop-marker.sequential').count(), 1);
   assert.equal(await page.locator('.flow-marker.default').count(), 1);
   assert.equal(await page.locator('[data-bpmn-id="inclusiveGateway_1"] .symbol').count(), 1);
+  assert.equal(await page.locator('[data-bpmn-id^="sequenceFlow_"]').count(), 6);
 
-  const xml = await download(page);
+  const xml = await download(page).catch(async error => {
+    throw new Error(`${error.message}; export status: ${await page.getByRole('status').textContent()}`);
+  });
   const independent = await page.context().newPage();
   await independent.goto(`${origin}/independent`);
   const evidence = await independent.evaluate(async xml => {
@@ -3306,6 +3408,9 @@ test('edit and exchange the MIWG A.3.0 boundary exception-flow reference', async
   await page.getByRole('button', { name: 'Apply changes' }).click();
   await addElement(page, 'parallelGateway', 'WFP-6-');
   assert.equal(await page.locator('[data-bpmn-id="parallelGateway_1"] .symbol').count(), 1);
+  await page.getByText('Connect elements', { exact: true }).click();
+  await connect(page, 'sequenceFlow', '_65f5459f-44ae-436d-a089-a91d6d78075b', 'parallelGateway_1');
+  await connect(page, 'sequenceFlow', '_2d2d0d29-896f-49f9-8109-77a7304309c5', 'parallelGateway_1');
   const xml = await download(page);
   const independent = await page.context().newPage();
   await independent.goto(`${origin}/independent`);
@@ -3833,6 +3938,8 @@ test('exchange additional process tasks, complex branching and specialized subpr
   await page.locator('[name="sequence-kind"]').selectOption('conditional');
   await page.locator('[name="condition"]').fill('$hasCapacity = true()');
   await apply();
+  await connect(page, 'sequenceFlow', 'manualTask_1', 'complexGateway_1');
+  await connect(page, 'sequenceFlow', 'adHocSubProcess_1', 'complexGateway_1');
   assert.equal(await page.locator('.event-subprocess').count(), 1);
   assert.equal(await page.locator('.transaction-outline').count(), 1);
   assert.equal(await page.locator('.ad-hoc-marker').count(), 1);
@@ -4120,9 +4227,12 @@ test('enforce event gateway roles through gateway-only chains and exchange with 
   const { BpmnModdle } = await import('bpmn-moddle');
   const moddle = new BpmnModdle();
   const participant = async name => {
-    const { rootElement } = await moddle.fromXML(await download(page));
-    const choreography = rootElement.rootElements.find(node => node.$type === 'bpmn:Choreography');
-    return choreography.participants.find(node => node.name === name);
+    await page.locator('[data-bpmn-id="choreographyTask_2"] .shape').click();
+    const id = await page.locator('[name="choreography-top"] option').evaluateAll((options, expected) =>
+      options.find(option => option.textContent.trim() === expected)?.value, name);
+    await page.getByRole('button', { name: 'Apply changes' }).click();
+    assert.ok(id, `Could not find choreography participant ${name}`);
+    return { id };
   };
   const seller = await participant('Seller');
   const buyer = await participant('Buyer');
@@ -4159,7 +4269,9 @@ test('enforce event gateway roles through gateway-only chains and exchange with 
   await connect(page, 'sequenceFlow', 'exclusiveGateway_1', 'choreographyTask_4');
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'subChoreography_1');
 
-  const validXml = await download(page);
+  const validXml = await download(page).catch(async error => {
+    throw new Error(`${error.message}; export status: ${await page.getByRole('status').textContent()}`);
+  });
   const { rootElement: valid, warnings: validWarnings } = await moddle.fromXML(validXml);
   assert.deepEqual(validWarnings, []);
   const choreography = valid.rootElements.find(node => node.$type === 'bpmn:Choreography');
