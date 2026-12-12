@@ -3347,6 +3347,37 @@ def verify_closed_shapes(request, write, draft, publish):
                      assertion="closed-approved-edge", object="closed-supplier", source="urn:closed:allowed",
                      **{"from": 0, "to": 30})["revision"]
 
+    write("secPolicy", key="closed-assertion-export", value={
+        "effect": "allow", "action": "export", "role": "security-admin", "table": "*", "columns": "*",
+    })
+    assertion_export = request({"op": "ontologyAssertions", **scope, "predicate": "has-approved-supplier",
+        "entity": "closed-good", "direction": "outgoing", "at": 15, "revision": baseline,
+        "format": "nquads-v1"})["document"]
+
+    def import_closed_assertions(document, draft_name, base, status=200):
+        raw = document.encode("utf-8")
+        chunks = [raw[offset:offset+96].hex() for offset in range(0, len(raw), 96)]
+        key = {"tenant": "A", "draft": draft_name}
+        write("ontologyAssertionImportDraft", **{**scope, **key}, format="nquads-v1",
+              base=base, parts=len(chunks))
+        for index, chunk in enumerate(chunks):
+            write("ontologyAssertionImportPart", **key, index=index, hex=chunk)
+        return write("ontologyAssertionImportApply", status, **key)
+
+    allowed_import_document = assertion_export.replace('"closed-approved-edge"', '"closed-approved-edge-import"')
+    allowed_import = import_closed_assertions(allowed_import_document, "closed-import-allowed", baseline)
+    assert allowed_import["outcome"] == "applied"
+    unauthorized_import_document = assertion_export.replace(
+        '"closed-approved-edge"', '"closed-private-edge-import"').replace(
+        '"has-approved-supplier"', '"has-private-supplier"')
+    rejected_import = import_closed_assertions(
+        unauthorized_import_document, "closed-import-unauthorized", allowed_import["revision"], 409)
+    assert rejected_import["outcome"] == "rejected: ontology graph constraint"
+    assert request({"op": "query", "at": 15, "revision": rejected_import["revision"],
+                    "plan": {"op": "scan", "table": order_table, "key": "closed-good"}})["rows"]
+
+    baseline = allowed_import["revision"]
+
     def report(at, revision=baseline):
         return request({"op": "ontologyValidateSnapshot", **scope, "at": at,
                        "revision": revision, "facts": "asserted"})
