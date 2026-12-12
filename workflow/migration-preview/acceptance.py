@@ -1080,6 +1080,7 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
         assert mcp_audit["migrationId"] == mcp_migration_id, mcp_audit
         assert mcp_audit["instance"] == mcp_instance, mcp_audit
         assert mcp_audit["caseRevision"] == mcp_after["instanceRevision"], mcp_audit
+        assert mcp_audit["author"] == "alice", mcp_audit
         assert mcp_audit["applyActor"] == "bob" and mcp_audit["reviewer"] == "bob", mcp_audit
         assert mcp_audit["sourceProgramFingerprint"] == token_v1["program"]["fingerprint"], mcp_audit
         assert mcp_audit["targetProgramFingerprint"] == token_v2["program"]["fingerprint"], mcp_audit
