@@ -1786,6 +1786,10 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     [iri('closed-parent-order'),type,'<'+owl+'Class>',closedModel],
     [iri('closed-order'),type,'<'+owl+'Class>',closedModel],
     [iri('closed-order'),'<'+rdfs+'subClassOf>',iri('closed-parent-order'),closedModel],
+    [iri('closed-independent-owner'),type,'<'+owl+'Class>',closedModel],
+    [iri('closed-mixed-order'),type,'<'+owl+'Class>',closedModel],
+    [iri('closed-mixed-order'),'<'+rdfs+'subClassOf>',iri('closed-order'),closedModel],
+    [iri('closed-mixed-order'),'<'+rdfs+'subClassOf>',iri('closed-independent-owner'),closedModel],
     [iri('closed-supplier'),type,'<'+owl+'Class>',closedModel],
     [iri('closed-approved'),type,'<'+owl+'DatatypeProperty>',closedModel],
     [iri('closed-approved'),'<'+rdfs+'domain>',iri('closed-order'),closedModel],
@@ -1793,6 +1797,9 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     [iri('closed-private'),type,'<'+owl+'DatatypeProperty>',closedModel],
     [iri('closed-private'),'<'+rdfs+'domain>',iri('closed-parent-order'),closedModel],
     [iri('closed-private'),'<'+rdfs+'range>','<'+xs+'string>',closedModel],
+    [iri('closed-independent-note'),type,'<'+owl+'DatatypeProperty>',closedModel],
+    [iri('closed-independent-note'),'<'+rdfs+'domain>',iri('closed-independent-owner'),closedModel],
+    [iri('closed-independent-note'),'<'+rdfs+'range>','<'+xs+'string>',closedModel],
     [iri('closed-active'),type,'<'+owl+'DatatypeProperty>',closedModel],
     [iri('closed-active'),'<'+rdfs+'domain>',iri('closed-order'),closedModel],
     [iri('closed-active'),'<'+rdfs+'range>','<'+xs+'boolean>',closedModel],
@@ -1952,6 +1959,18 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    ]});
    if(!closedReport(closedFixed.revision,22).conforms||closedReport(closedPrivateEdge.revision,15).conforms)
     throw Error('Chromium SHACL closed correction or revision preservation failed');
+   const closedIndependentClass=closedPlan.classes['closed-independent-owner'];
+   const closedIndependentField=closedIndependentClass.properties.find(property=>property.id==='closed-independent-note').field;
+   const closedMi=write('ontologyGraphWrite',{...closedGraph,dataRevision:closedFixed.revision,from:30,to:40,
+    edits:[['create','closed-mixed-order','closed-mi',{}],['create','closed-independent-owner','closed-mi',{}]]});
+   const closedMiRejected=write('ontologyGraphWrite',{...closedGraph,dataRevision:closedMi.revision,from:32,to:35,
+    edits:[['correct','closed-independent-owner','closed-mi',{'closed-independent-note':'omitted by closed target'}]]
+   },409);
+   const closedMiUnchanged=client(c,{op:'query',revision:closedMiRejected.revision,at:33,
+    plan:{op:'scan',table:closedIndependentClass.relation,key:'closed-mi'}});
+   if(closedMiRejected.outcome!=='rejected: ontology graph constraint'||
+      !closedMiUnchanged.rows.length||Object.hasOwn(closedMiUnchanged.rows[0].values,closedIndependentField))
+    throw Error('Chromium SHACL closed multiple-inheritance owner edit must roll back atomically');
    const closedExport=client(c,{op:'ontologyExport',...closedScope,format:'nquads-v1',revision:closedPublication.publicationRevision});
    if(!closedExport.document.includes('<'+sh+'closed>'))throw Error('Chromium SHACL closed RDF export omitted the declaration');
    const closedRoundtrip=stageTypedShape('browser-closed-roundtrip','browser-shacl-closed-roundtrip',closedExport.document);
