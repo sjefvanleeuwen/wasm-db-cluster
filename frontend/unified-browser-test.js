@@ -670,7 +670,7 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
       !targetNodeReport(targetNodeRollback.revision,13).conforms)
     throw Error('Chromium targetNode atomic write rollback failed');
    const targetAssertionExport=client(c,{op:'ontologyAssertions',...targetNodeScope,predicate:'target-node-approval',
-    entity:targetNodeKey,direction:'outgoing',at:15,revision:targetApproval.revision,format:'nquads-v1'}).document;
+    entity:targetNodeKey,direction:'outgoing',at:15,revision:targetApproval.revision,includeRetracted:true,format:'nquads-v1'}).document;
    const assertedTargetTerm='<urn:raftdb:vocab:asserted> "true"^^<'+xs+'boolean>';
    if(!targetAssertionExport.includes(assertedTargetTerm))
     throw Error('Chromium targetNode assertion export did not include its asserted slice');
