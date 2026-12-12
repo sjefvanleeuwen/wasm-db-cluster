@@ -32,7 +32,8 @@ with tempfile.TemporaryDirectory() as d:
     def openssl(*args):subprocess.run(['openssl',*map(str,args)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     openssl('req','-x509','-newkey','rsa:2048','-nodes','-days','2','-subj','/CN=Test CA','-keyout',p/'ca.key','-out',p/'ca.pem')
     graphql_test = '--ontology-graphql' in sys.argv[2:]
-    workflow_editor_test = '--workflow-publication' in sys.argv[2:] or '--ontology-catalog' in sys.argv[2:]
+    workflow_draft_validation = '--workflow-draft-validation' in sys.argv[2:]
+    workflow_editor_test = '--workflow-publication' in sys.argv[2:] or workflow_draft_validation or '--ontology-catalog' in sys.argv[2:]
     memory_mcp = '--ontology-memory' in sys.argv[2:] and '--mcp' in sys.argv[2:]
     impact_mcp = '--ontology-impact' in sys.argv[2:] and '--mcp' in sys.argv[2:]
     workflow_mcp = '--workflow-mcp' in sys.argv[2:]
@@ -144,15 +145,17 @@ with tempfile.TemporaryDirectory() as d:
         for action in ['read','write']:
             submit('secPolicy',actor='root',key=action,value={'effect':'allow','action':action,'role':'writer','table':'records','columns':'*'})
         submit('secPolicy',actor='root',key='deny-secret',value={'effect':'deny','action':'read','role':'writer','table':'records','columns':['secret']})
-        if '--workflow-publication' in sys.argv[2:]:
+        if '--workflow-publication' in sys.argv[2:] or workflow_draft_validation:
             from workflow.publication_tests import verify_publication
-            def verify_editor_gateway(alice, ontology_scope, workflow_scope, definition, denied):
+            def verify_editor_gateway(alice, ontology_scope, workflow_scope, definition, denied, draft_id=None):
                 from workflow.editor.https_tests import verify_gateway
-                verify_gateway(port+3+until(leader),p/'ca.pem',alice,ontology_scope,workflow_scope,definition,denied)
+                verify_gateway(port+3+until(leader),p/'ca.pem',alice,ontology_scope,workflow_scope,
+                               definition,denied,draft_id)
             verify_publication(api,submit,token,leader,until,call,start,stop,verify_editor_gateway,
                               decision_mcp=(p/'ca.pem', port+3) if workflow_publication_mcp else None,
                               focus_actions=workflow_action_acceptance,
-                              focus_feel_decimal=workflow_feel_decimal_acceptance)
+                              focus_feel_decimal=workflow_feel_decimal_acceptance,
+                              draft_validation_only=workflow_draft_validation)
             sys.exit(0)
         if '--bpmn-token-journal' in sys.argv[2:]:
             from workflow.token_journal_tests import verify_token_journal

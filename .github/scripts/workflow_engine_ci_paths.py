@@ -22,7 +22,6 @@ FEEL_DECIMAL_ACCEPTANCE_FILES = {
     ".github/scripts/ontology_ci_paths.py",
     ".github/scripts/workflow_engine_ci_paths.py",
     ".github/workflows/core.yml",
-    ".github/workflows/workflow-engine.yml",
     ".github/workflows/pages.yml",
 }
 ACTION_ACCEPTANCE = "workflow-action-acceptance"
@@ -121,6 +120,30 @@ RULE_VERSION_SETUP = RULE_VERSION_FILES | {
 RULE_VERSION_TARGET = {"native": False, "browser": False, "wasi": False, "ode": False,
                        "migration_preview": False, "workflow_impact": False, "ontology_xone": False,
                        "ontology_pattern": False, "ontology_rule_version": True}
+WORKFLOW_DRAFT_VALIDATION_FILES = {
+    "interfaces/workflow-editor/server.mjs",
+    "interfaces/workflow-editor/server.test.mjs",
+    "native-client-tests.py",
+    "native-raft-runtime.cpp",
+    "workflow/CMakeLists.txt",
+    "workflow/README.md",
+    "workflow/bpmn_document.cpp",
+    "workflow/bpmn_document.hpp",
+    "workflow/editor/https_tests.py",
+    "workflow/native_operation_registry.inc",
+    "workflow/native_secured.inc",
+    "workflow/publication_tests.py",
+}
+WORKFLOW_DRAFT_VALIDATION_SETUP = WORKFLOW_DRAFT_VALIDATION_FILES | {
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    ".github/workflows/core.yml",
+    ".github/workflows/pages.yml",
+}
+WORKFLOW_DRAFT_VALIDATION_TARGET = {
+    "native": False, "browser": False, "wasi": False, "ode": False,
+    "migration_preview": False, "workflow_impact": False,
+}
 def is_editor_file(path: str) -> bool:
     return path.startswith("workflow/editor/") or path in {
         "workflow/browser_smoke.cjs",
@@ -167,6 +190,8 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
     if event == "pull_request" and normalized == ACTION_ACCEPTANCE_FILES:
         return {"native": False, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": False, "workflow_impact": False}
+    if event == "pull_request" and normalized == WORKFLOW_DRAFT_VALIDATION_SETUP:
+        return WORKFLOW_DRAFT_VALIDATION_TARGET.copy()
     if event == "pull_request" and normalized == RULE_VERSION_SETUP:
         return RULE_VERSION_TARGET.copy()
     pattern_bundle = WORKFLOW_PATTERN_SETUP | PATTERN_FEATURE_FILES
@@ -461,6 +486,12 @@ def self_test() -> None:
         ([], "pull_request", ALL),
     ]
     cases.extend([
+        (sorted(WORKFLOW_DRAFT_VALIDATION_SETUP), "pull_request", WORKFLOW_DRAFT_VALIDATION_TARGET),
+        (sorted(WORKFLOW_DRAFT_VALIDATION_SETUP), "push", ALL),
+        (sorted(WORKFLOW_DRAFT_VALIDATION_SETUP), "workflow_run", ALL),
+        (sorted(WORKFLOW_DRAFT_VALIDATION_SETUP - {"workflow/publication_tests.py"}), "pull_request", ALL),
+        (sorted(WORKFLOW_DRAFT_VALIDATION_SETUP | {"unknown-draft-file"}), "pull_request", ALL),
+        (sorted(WORKFLOW_DRAFT_VALIDATION_SETUP) + ["workflow/publication_tests.py"], "pull_request", ALL),
         (sorted(RULE_VERSION_SETUP), "pull_request", RULE_VERSION_TARGET),
         (sorted(RULE_VERSION_SETUP), "push", ALL),
         (sorted(RULE_VERSION_SETUP), "workflow_run", ALL),

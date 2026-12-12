@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Route only exact ontology acceptance-fixture changes to focused tests.
+"""Route only exact ontology and workflow acceptance bundles to focused tests.
 
-Only the exact SHACL fixture set or the exact three-file CI-router bootstrap
-bundle may select focused acceptance. Production source, other workflow,
-mixed, unknown, empty, and unsupported-event changes select the full matrix.
+Production source, mixed, unknown, empty, and unsupported-event changes select
+the full matrix unless they match a complete, explicitly tested acceptance set.
 """
 from __future__ import annotations
 
@@ -28,7 +27,6 @@ FEEL_DECIMAL_ACCEPTANCE_FILES = {
     ".github/scripts/ontology_ci_paths.py",
     ".github/scripts/workflow_engine_ci_paths.py",
     ".github/workflows/core.yml",
-    ".github/workflows/workflow-engine.yml",
     ".github/workflows/pages.yml",
 }
 ACTION_RETRY_ACCEPTANCE = "workflow-action-acceptance"
@@ -148,6 +146,27 @@ RULE_VERSION_SETUP = RULE_VERSION_FILES | {
     ".github/workflows/pages.yml",
     ".github/workflows/wasi.yml",
 }
+WORKFLOW_DRAFT_VALIDATION = "workflow-draft-validation"
+WORKFLOW_DRAFT_VALIDATION_FILES = {
+    "interfaces/workflow-editor/server.mjs",
+    "interfaces/workflow-editor/server.test.mjs",
+    "native-client-tests.py",
+    "native-raft-runtime.cpp",
+    "workflow/CMakeLists.txt",
+    "workflow/README.md",
+    "workflow/bpmn_document.cpp",
+    "workflow/bpmn_document.hpp",
+    "workflow/editor/https_tests.py",
+    "workflow/native_operation_registry.inc",
+    "workflow/native_secured.inc",
+    "workflow/publication_tests.py",
+}
+WORKFLOW_DRAFT_VALIDATION_SETUP_FILES = WORKFLOW_DRAFT_VALIDATION_FILES | {
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    ".github/workflows/core.yml",
+    ".github/workflows/pages.yml",
+}
 
 
 def route(paths: list[str], event: str) -> str:
@@ -171,6 +190,8 @@ def route(paths: list[str], event: str) -> str:
         return PATTERN
     if normalized == RULE_VERSION_SETUP:
         return RULE_VERSION
+    if normalized == WORKFLOW_DRAFT_VALIDATION_SETUP_FILES:
+        return WORKFLOW_DRAFT_VALIDATION
     if normalized == XONE_SETUP_FILES:
         return XONE
     if normalized == WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE:
@@ -223,6 +244,11 @@ def self_test() -> None:
         (sorted(RULE_VERSION_SETUP - {"ontology_reasoning_tests.py"}), "pull_request", FULL),
         (sorted(RULE_VERSION_SETUP | {"unknown-rule-file"}), "pull_request", FULL),
         (sorted(RULE_VERSION_SETUP) + ["ROADMAP.md"], "pull_request", FULL),
+        (sorted(WORKFLOW_DRAFT_VALIDATION_SETUP_FILES), "pull_request", WORKFLOW_DRAFT_VALIDATION),
+        (sorted(WORKFLOW_DRAFT_VALIDATION_SETUP_FILES), "push", FULL),
+        (sorted(WORKFLOW_DRAFT_VALIDATION_SETUP_FILES - {"workflow/publication_tests.py"}), "pull_request", FULL),
+        (sorted(WORKFLOW_DRAFT_VALIDATION_SETUP_FILES | {"unknown-draft-file"}), "pull_request", FULL),
+        (sorted(WORKFLOW_DRAFT_VALIDATION_SETUP_FILES) + ["workflow/publication_tests.py"], "pull_request", FULL),
         (sorted(FEEL_DECIMAL_ACCEPTANCE_FILES), "pull_request", FEEL_DECIMAL_ACCEPTANCE),
         (sorted(FEEL_DECIMAL_ACCEPTANCE_FILES), "push", FULL),
         (sorted(FEEL_DECIMAL_ACCEPTANCE_FILES), "workflow_run", FULL),

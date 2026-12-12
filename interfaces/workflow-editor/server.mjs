@@ -23,7 +23,7 @@ const assets = new Map([
   ['/conversations.js', ['conversations.js', 'text/javascript; charset=utf-8']],
 ]);
 const allowedOperations = new Set([
-  'ontologyGet', 'workflowDefinition', 'workflowOperations',
+  'ontologyGet', 'workflowDefinition', 'workflowOperations', 'workflowDraftValidate',
 ]);
 
 function send(res, status, value, type = 'application/json; charset=utf-8') {
