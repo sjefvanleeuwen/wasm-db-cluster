@@ -1813,6 +1813,7 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     [iri('closed-parent-open-shape'),'<'+sh+'targetClass>',iri('closed-parent-order'),closedShapes],
     [iri('closed-parent-open-shape'),'<'+sh+'property>','_:closed-private-link-shape',closedShapes],
     ['_:closed-private-link-shape','<'+sh+'path>',iri('closed-private-link'),closedShapes],
+    ['_:closed-private-link-shape','<'+sh+'class>',iri('closed-supplier'),closedShapes],
     [iri('closed-shape'),type,'<'+sh+'NodeShape>',closedShapes],
     [iri('closed-shape'),'<'+sh+'targetClass>',iri('closed-order'),closedShapes],
     [iri('closed-shape'),'<'+sh+'closed>','"true"^^<'+xs+'boolean>',closedShapes],
