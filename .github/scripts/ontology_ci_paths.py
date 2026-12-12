@@ -114,6 +114,14 @@ XONE_SETUP_FILES = XONE_FEATURE_FILES | {
     ".github/workflows/workflow-engine.yml",
     ".github/workflows/wasi.yml",
 }
+OR_ACCEPTANCE_FILES = {
+    "ONTOLOGY-CATALOG.md",
+    "ROADMAP.md",
+    "frontend/unified-browser-test.js",
+    "native-ontology-interchange.h",
+    "ontology_interchange_tests.py",
+    ".github/scripts/ontology_ci_paths.py",
+}
 AND_FEATURE_FILES = XONE_FEATURE_FILES
 AND_SETUP_FILES = AND_FEATURE_FILES | {
     ".github/scripts/ontology_ci_paths.py",
@@ -163,6 +171,8 @@ def route(paths: list[str], event: str) -> str:
         return ACTION_RETRY_ACCEPTANCE
     if normalized == ACTION_ACCEPTANCE_FILES:
         return ACTION_ACCEPTANCE
+    if normalized == OR_ACCEPTANCE_FILES:
+        return XONE
     if normalized == NOT_SETUP_FILES:
         return XONE
     if normalized == AND_SETUP_FILES:
@@ -244,6 +254,10 @@ def self_test() -> None:
         (sorted(ACTION_ACCEPTANCE_FILES - {"interfaces/mcp/workflow-action-raft-test.mjs"}), "pull_request", FULL),
         (sorted(ACTION_ACCEPTANCE_FILES | {"unrecognized-change.txt"}), "pull_request", FULL),
         (sorted(ACTION_ACCEPTANCE_FILES | {"ROADMAP.md"}), "pull_request", FULL),
+        (sorted(OR_ACCEPTANCE_FILES), "pull_request", XONE),
+        (sorted(OR_ACCEPTANCE_FILES), "push", FULL),
+        (sorted(OR_ACCEPTANCE_FILES - {"native-ontology-interchange.h"}), "pull_request", FULL),
+        (sorted(OR_ACCEPTANCE_FILES | {"workflow/unrelated.cpp"}), "pull_request", FULL),
         (sorted(xone_bundle), "pull_request", XONE),
         (sorted(xone_bundle), "push", FULL),
         (sorted(xone_bundle - {"native-ontology-interchange.h"}), "pull_request", FULL),
