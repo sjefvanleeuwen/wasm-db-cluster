@@ -380,8 +380,11 @@ int main(int argc,char** argv) {
   const auto loopback_path=scratch.directory/"choreography-inclusive-loopback.bpmn";
   std::ofstream(loopback_path,std::ios::binary)<<loopback_xml;
   auto loopback_gateway=BpmnBundle::read(loopback_path,"choreography-inclusive-loopback");
-  check(has_issue(loopback_gateway.inspect().diagnostics,"Choose","invalid-choreography-inclusive-gateway-data-visibility"),
-        "A downstream message reached through a loop-back cannot prove visibility before the gateway's first evaluation");
+  const auto loopback_diagnostics=loopback_gateway.inspect().diagnostics;
+  std::string loopback_report;
+  for (const auto& issue:loopback_diagnostics) loopback_report+=issue.code+":"+issue.reason+"; ";
+  check(has_issue(loopback_diagnostics,"Choose","invalid-choreography-inclusive-gateway-data-visibility"),
+        "A downstream message reached through a loop-back cannot prove visibility before the gateway's first evaluation; diagnostics: "+loopback_report);
   const std::string nested_visibility_file="choreography-inclusive-nested-visibility.bpmn";
   auto nested_visible=BpmnBundle::read(choreography_path.parent_path()/nested_visibility_file,"choreography-inclusive-nested-visibility");
   check(nested_visible.inspect().diagnostics.empty(),
