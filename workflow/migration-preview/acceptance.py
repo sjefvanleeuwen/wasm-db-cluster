@@ -865,7 +865,7 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
                                       "equals": token_v2["program"]["fingerprint"]}})
         denied_apply = write("workflowMigrationApply", bearer=bob, expected_status=403,
                              tenant="A", migrationId=token_migration_id)
-        assert denied_apply.get("error"), denied_apply
+        assert denied_apply.get("outcome") == "rejected: authorization denied", denied_apply
         assert request({"op": "workflowState", "tenant": "A",
                         "instance": token_instance})["state"] == token_before
         submit("secPolicy", actor="root", key="token-migration-review-target-deny", value={
