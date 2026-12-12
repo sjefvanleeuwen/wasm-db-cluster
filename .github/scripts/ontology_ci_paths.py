@@ -29,21 +29,6 @@ FEEL_DECIMAL_ACCEPTANCE_FILES = {
     ".github/workflows/core.yml",
     ".github/workflows/pages.yml",
 }
-CANDIDATE_DMN_ACCEPTANCE = "workflow-candidate-dmn-acceptance"
-CANDIDATE_DMN_ACCEPTANCE_FILES = {
-    "workflow/README.md",
-    "workflow/native_secured.inc",
-    "workflow/publication_tests.py",
-    "native-client-tests.py",
-    "interfaces/mcp/server.mjs",
-    "interfaces/mcp/workflow-decision-preview-raft-test.mjs",
-    "interfaces/mcp/README.md",
-    ".github/scripts/ontology_ci_paths.py",
-    ".github/scripts/workflow_engine_ci_paths.py",
-    ".github/workflows/core.yml",
-    ".github/workflows/pages.yml",
-    ".github/workflows/workflow-engine.yml",
-}
 ACTION_RETRY_ACCEPTANCE = "workflow-action-acceptance"
 ACTION_RETRY_ACCEPTANCE_FILES = {
     ".github/scripts/ontology_ci_paths.py",
@@ -207,6 +192,8 @@ NOT_SETUP_FILES = XONE_FEATURE_FILES | {
     ".github/scripts/ontology_ci_paths.py",
     ".github/scripts/workflow_engine_ci_paths.py",
 }
+# The closed profile also changes assertion import dispatch, so include that source path explicitly.
+SHACL_CLOSED_FILES = NOT_SETUP_FILES | {"native-ontology-assertion-import.h"}
 PATTERN = "ontology-pattern-runtime"
 PATTERN_FEATURE_FILES = {
     "ONTOLOGY-CATALOG.md",
@@ -270,8 +257,6 @@ def route(paths: list[str], event: str) -> str:
     normalized = {path.replace("\\", "/") for path in paths}
     if len(normalized) != len(paths):
         return FULL
-    if normalized == CANDIDATE_DMN_ACCEPTANCE_FILES:
-        return CANDIDATE_DMN_ACCEPTANCE
     if normalized == FEEL_DECIMAL_ACCEPTANCE_FILES:
         return FEEL_DECIMAL_ACCEPTANCE
     if normalized == ACTION_RETRY_ACCEPTANCE_FILES:
@@ -287,6 +272,8 @@ def route(paths: list[str], event: str) -> str:
     if normalized == OR_ACCEPTANCE_FILES:
         return XONE
     if normalized == TARGET_NODE_BASE_FILES or normalized == TARGET_NODE_FILES:
+        return XONE
+    if normalized == SHACL_CLOSED_FILES:
         return XONE
     if normalized == NOT_SETUP_FILES:
         return XONE
@@ -337,6 +324,7 @@ def self_test() -> None:
     target_node_bundle = TARGET_NODE_FILES
     and_bundle = AND_SETUP_FILES
     not_bundle = NOT_SETUP_FILES
+    closed_bundle = SHACL_CLOSED_FILES
     pattern_bundle = PATTERN_SETUP_FILES
     token_program_bundle = TOKEN_PROGRAM_MIGRATION_FILES
     cases = [
@@ -366,12 +354,6 @@ def self_test() -> None:
         (sorted(SYNTRIQ_PUBLISH_BRIDGE_SETUP_FILES - {"workflow/editor/syntriq-adapter.test.mjs"}), "pull_request", FULL),
         (sorted(SYNTRIQ_PUBLISH_BRIDGE_SETUP_FILES | {"workflow/editor/unrelated.mjs"}), "pull_request", FULL),
         (sorted(WORKFLOW_DRAFT_VALIDATION_SETUP_FILES) + ["workflow/publication_tests.py"], "pull_request", FULL),
-        (sorted(CANDIDATE_DMN_ACCEPTANCE_FILES), "pull_request", CANDIDATE_DMN_ACCEPTANCE),
-        (sorted(CANDIDATE_DMN_ACCEPTANCE_FILES), "push", FULL),
-        (sorted(CANDIDATE_DMN_ACCEPTANCE_FILES - {"workflow/publication_tests.py"}), "pull_request", FULL),
-        (sorted(CANDIDATE_DMN_ACCEPTANCE_FILES | {"workflow/unrelated.cpp"}), "pull_request", FULL),
-        (sorted(CANDIDATE_DMN_ACCEPTANCE_FILES) + ["workflow/README.md"], "pull_request", FULL),
-        (sorted(CANDIDATE_DMN_ACCEPTANCE_FILES) + ["workflow/native_secured.inc"], "pull_request", FULL),
         (sorted(FEEL_DECIMAL_ACCEPTANCE_FILES), "pull_request", FEEL_DECIMAL_ACCEPTANCE),
         (sorted(FEEL_DECIMAL_ACCEPTANCE_FILES), "push", FULL),
         (sorted(FEEL_DECIMAL_ACCEPTANCE_FILES), "workflow_run", FULL),
@@ -434,6 +416,10 @@ def self_test() -> None:
         (sorted(xone_bundle | {"unexpected-change.txt"}), "pull_request", FULL),
         (sorted(xone_bundle) + ["native-ontology-interchange.h"], "pull_request", FULL),
         (sorted(not_bundle), "pull_request", XONE),
+        (sorted(closed_bundle), "pull_request", XONE),
+        (sorted(closed_bundle), "push", FULL),
+        (sorted(closed_bundle - {"ontology_interchange_tests.py"}), "pull_request", FULL),
+        (sorted(closed_bundle | {"unknown-closed-file"}), "pull_request", FULL),
         (sorted(not_bundle), "push", FULL),
         (sorted(not_bundle - {"ontology_interchange_tests.py"}), "pull_request", FULL),
         (sorted(not_bundle | {"native-ontology-assertions.h"}), "pull_request", FULL),
