@@ -120,6 +120,18 @@ OR_ACCEPTANCE_FILES = {
     ".github/scripts/ontology_ci_paths.py",
     ".github/scripts/workflow_engine_ci_paths.py",
 }
+TARGET_NODE_FILES = {
+    "ONTOLOGY-CATALOG.md",
+    "ROADMAP.md",
+    "frontend/unified-browser-test.js",
+    "native-ontology-assertion-import.h",
+    "native-ontology-graph-write.h",
+    "native-ontology-interchange.h",
+    "native-ontology-validation.h",
+    "ontology_interchange_tests.py",
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+}
 AND_FEATURE_FILES = XONE_FEATURE_FILES
 AND_SETUP_FILES = AND_FEATURE_FILES | {
     ".github/scripts/ontology_ci_paths.py",
@@ -192,6 +204,8 @@ def route(paths: list[str], event: str) -> str:
         return ACTION_ACCEPTANCE
     if normalized == OR_ACCEPTANCE_FILES:
         return XONE
+    if normalized == TARGET_NODE_FILES:
+        return XONE
     if normalized == NOT_SETUP_FILES:
         return XONE
     if normalized == AND_SETUP_FILES:
@@ -233,6 +247,7 @@ def self_test() -> None:
     impact_bundle = WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE
     xone_bundle = XONE_SETUP_FILES
     or_bundle = OR_ACCEPTANCE_FILES
+    target_node_bundle = TARGET_NODE_FILES
     and_bundle = AND_SETUP_FILES
     not_bundle = NOT_SETUP_FILES
     pattern_bundle = PATTERN_SETUP_FILES
@@ -281,6 +296,11 @@ def self_test() -> None:
         (sorted(ACTION_ACCEPTANCE_FILES - {"interfaces/mcp/workflow-action-raft-test.mjs"}), "pull_request", FULL),
         (sorted(ACTION_ACCEPTANCE_FILES | {"unrecognized-change.txt"}), "pull_request", FULL),
         (sorted(ACTION_ACCEPTANCE_FILES | {"ROADMAP.md"}), "pull_request", FULL),
+        (sorted(target_node_bundle), "pull_request", XONE),
+        (sorted(target_node_bundle), "push", FULL),
+        (sorted(target_node_bundle - {"native-ontology-interchange.h"}), "pull_request", FULL),
+        (sorted(target_node_bundle | {"unknown-target-node-file"}), "pull_request", FULL),
+        (sorted(target_node_bundle) + ["ROADMAP.md"], "pull_request", FULL),
         (sorted(or_bundle), "pull_request", XONE),
         (sorted(or_bundle), "push", FULL),
         (sorted(or_bundle), "workflow_run", FULL),
