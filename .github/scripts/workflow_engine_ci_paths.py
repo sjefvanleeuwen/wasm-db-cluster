@@ -31,6 +31,7 @@ FEEL_DECIMAL_NEGATION_ACCEPTANCE_FILES = {
     "workflow/governance.hpp",
     "workflow/publication_tests.py",
     "workflow/tests.cpp",
+    ".github/scripts/ontology_ci_paths.py",
     ".github/scripts/workflow_engine_ci_paths.py",
 }
 CANDIDATE_DMN_ACCEPTANCE = "workflow-candidate-dmn-acceptance"
