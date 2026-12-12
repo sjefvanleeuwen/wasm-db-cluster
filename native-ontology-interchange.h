@@ -786,6 +786,10 @@ static Model compile(const Dataset& data){
     logical_operands.insert(term_id(item->object,true));
    }
   }
+  if(term.predicate==iri(shacl,"not")){
+   require(!term.literal,"SHACL sh:not must point to a NodeShape");
+   logical_operands.insert(term_id(term.object,true));
+  }
  }
  for(const auto& term:subjects){
   if(qualifiers.count(term)||logical_operands.count(term))continue;
@@ -816,6 +820,8 @@ static Model compile(const Dataset& data){
           "SHACL sh:xone is supported only on a relationship PropertyShape");
   require(graph.values(term,iri(shacl,"and")).empty(),
           "SHACL sh:and is supported only on a relationship PropertyShape");
+  require(graph.values(term,iri(shacl,"not")).empty(),
+          "SHACL sh:not is supported only on a relationship PropertyShape");
   auto fields=graph.values(term,iri(shacl,"property"));
   require(!fields.empty(),"SHACL node shape needs a property shape");
   for(const auto* field:fields){
@@ -825,6 +831,7 @@ static Model compile(const Dataset& data){
    const auto* disjunction=shape_parameter(graph,property_shape,iri(shacl,"or"),field->graph);
    const auto* exclusive_disjunction=shape_parameter(graph,property_shape,iri(shacl,"xone"),field->graph);
    const auto* conjunction=shape_parameter(graph,property_shape,iri(shacl,"and"),field->graph);
+   const auto* negated_shape=shape_parameter(graph,property_shape,iri(shacl,"not"),field->graph);
    const auto* path=graph.one(property_shape,iri(shacl,"path"),true);
    require(path->graph==field->graph&&!path->literal,"SHACL path must be a named property in the shape graph");
    const bool numeric_property=properties.count(path->object)!=0;
@@ -832,6 +839,7 @@ static Model compile(const Dataset& data){
     require(!disjunction,"SHACL sh:or is supported only on a relationship PropertyShape");
     require(!exclusive_disjunction,"SHACL sh:xone is supported only on a relationship PropertyShape");
     require(!conjunction,"SHACL sh:and is supported only on a relationship PropertyShape");
+    require(!negated_shape,"SHACL sh:not is supported only on a relationship PropertyShape");
     require(target_class&&property_classes.at(properties.at(path->object))==focus_class,
             "SHACL datatype property requires a matching sh:targetClass");
    }else{
@@ -1019,6 +1027,25 @@ static Model compile(const Dataset& data){
     }
     require(!(conjunction&&(disjunction||exclusive_disjunction)),
             "SHACL relationship sh:and cannot be combined with sh:or or sh:xone");
+    require(!(negated_shape&&(disjunction||exclusive_disjunction||conjunction)),
+            "SHACL relationship sh:not cannot be combined with sh:or, sh:xone or sh:and");
+    if(negated_shape){
+     require(!negated_shape->literal&&negated_shape->graph==field->graph,
+             "SHACL sh:not must reference a same-graph NodeShape");
+     const auto excluded=term_id(negated_shape->object,true);
+     for(const auto& statement:data)if(statement.subject==excluded)
+      require(statement.graph==field->graph&&(statement.predicate==iri(rdf,"type")||statement.predicate==iri(shacl,"class")),
+              "SHACL sh:not supports only one named sh:class");
+     const auto kinds=graph.values(excluded,iri(rdf,"type"));
+     require(kinds.empty()||(kinds.size()==1&&kinds.front()->graph==field->graph&&
+             !kinds.front()->literal&&kinds.front()->object==iri(shacl,"NodeShape")),
+             "SHACL sh:not operand must be a same-graph NodeShape");
+     const auto classes_for_operand=graph.values(excluded,iri(shacl,"class"));
+     require(classes_for_operand.size()==1&&classes_for_operand.front()->graph==field->graph&&
+             !classes_for_operand.front()->literal&&classes.count(classes_for_operand.front()->object),
+             "SHACL sh:not requires exactly one named catalog class");
+     shape["notClass"]=classes.at(classes_for_operand.front()->object);
+    }
     if(conjunction){
      require(!conjunction->literal&&conjunction->graph==field->graph,
              "SHACL sh:and must point to a list in the property shape graph");
@@ -1143,7 +1170,7 @@ static Model compile(const Dataset& data){
     require(shape.value("qualifiedMinCount",0)<=shape.value("qualifiedMaxCount",64),
             "Invalid SHACL qualified count bounds");
    }
-   require((shape.contains("valueClass")||shape.contains("orClasses")||shape.contains("xoneClasses")||shape.contains("andClasses")||shape.contains("minCount")||shape.contains("maxCount")||
+   require((shape.contains("valueClass")||shape.contains("orClasses")||shape.contains("xoneClasses")||shape.contains("andClasses")||shape.contains("notClass")||shape.contains("minCount")||shape.contains("maxCount")||
             shape.contains("qualifiedClass")||shape.contains("hasValue")||shape.contains("disjoint")||
             shape.contains("equals")||
             shape.contains("allowedValues")||shape.contains("equalsProperty")||shape.contains("lessThanProperty")||
