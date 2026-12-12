@@ -45,6 +45,7 @@ constexpr std::size_t engine_source_revision_max_chars=40;
 constexpr std::size_t engine_part_idempotency_key_max_chars=24;
 constexpr std::size_t engine_finalize_idempotency_key_max_chars=32;
 static J record(Db&,const char*,const std::string&,I);
+#include "native_migration_relationships.inc"
 static std::string engine_id(const J&);
 static void validate_engine_scope(const J& body,bool require_catalog=true){
  sec_name(body.at("tenant"));
@@ -144,7 +145,8 @@ static J mutation_body(Db& db,J input){
  if(workflow_operation_registry::mutation(op))return workflow_operation_registry::mutation_body(std::move(input));
  if(migration_mutation(op)){
   const bool proposing=op=="workflowMigrationPropose",reviewing=op=="workflowMigrationReview";
-  require(input.is_object()&&input.size()==(proposing?(input.contains("allowAdditiveFlows")?14u:13u):reviewing?7u:6u),
+  require(input.is_object()&&input.size()==(proposing?(13u+(input.contains("allowAdditiveFlows")?1u:0u)+
+          (input.contains("relationshipMapping")?1u:0u)):reviewing?7u:6u),
           "Invalid workflow migration command fields");
   sec_name(input.at("actor"));sec_name(input.at("tenant"));sec_name(input.at("migrationId"));
   native_domain::client_key(input.at("ik"));native_query::instant(input.at("ts"));
@@ -156,6 +158,7 @@ static J mutation_body(Db& db,J input){
    require(dr.is_number_integer()&&dr.get<double>()>=0&&dr.get<double>()<=SAFE,"Invalid workflow data revision");
    if(input.contains("allowAdditiveFlows"))
     require(input.at("allowAdditiveFlows").is_boolean(),"Invalid additive workflow-flow option");
+   validate_relationship_mapping_request(input);
    const auto& steps=input.at("steps");
    require(steps.is_object()&&!steps.empty()&&steps.size()<=24,"Invalid workflow step mapping");
    std::set<std::string> targets;
@@ -484,9 +487,11 @@ static J mutation_body(Db& db,J input){
 
 static void validate_lookup(const J& input){
  if(input.at("op")=="workflowMigrationPreview"){
-  require(input.size()==9||input.size()==10,"Invalid workflow migration preview");
+  require(input.size()==9+(input.contains("allowAdditiveFlows")?1u:0u)+
+          (input.contains("relationshipMapping")?1u:0u),"Invalid workflow migration preview");
   if(input.contains("allowAdditiveFlows"))
    require(input.at("allowAdditiveFlows").is_boolean(),"Invalid additive workflow-flow option");
+  validate_relationship_mapping_request(input);
   for(const char* item:{"tenant","instance","definition","fromVersion","toVersion"})sec_name(input.at(item));
   const auto& ir=input.at("expectedInstanceRevision");const auto& dr=input.at("expectedDataRevision");
   require(ir.is_number_integer()&&ir.get<double>()>=1&&ir.get<double>()<=SAFE,"Invalid workflow case revision");
@@ -941,14 +946,17 @@ static J migration_preview(Db& db,const J& query,const native_domain::Policy& po
   const bool allow_additive=query.value("allowAdditiveFlows",false);
   if(!additive_steps.empty()&&!allow_additive)
    return {{"kind","workflow-migration-preview"},{"ready",false},{"code","incompatible-workflow-mapping"}};
+  const auto relationship_check=migration_relationship_mapping(db,query,old_model,new_model,policy,data_revision);
+  if(!relationship_check.is_object())return nullptr;
+  if(!relationship_check.value("ready",false))
+   return {{"kind","workflow-migration-preview"},{"ready",false},
+           {"code",relationship_check.value("code",std::string("incompatible-workflow-binding"))}};
+  const J relationship_mapping=relationship_check.at("mapping");
   const bool old_bindings=old_model.contains("bindings"),new_bindings=new_model.contains("bindings");
-  if(old_bindings!=new_bindings)
-   return {{"kind","workflow-migration-preview"},{"ready",false},{"code","incompatible-workflow-binding"}};
-  if(old_bindings){
+  if(old_bindings&&new_bindings){
    const auto& a=old_model.at("bindings");const auto& b=new_model.at("bindings");
-   if(!a.is_object()||!b.is_object()||!a.contains("ontology")||!b.contains("ontology")||
-      !a.contains("tasks")||!b.contains("tasks")||!a.at("tasks").is_array()||!b.at("tasks").is_array()||
-      a.at("ontology")!=b.at("ontology"))
+   if(!a.is_object()||!b.is_object()||!a.contains("tasks")||!b.contains("tasks")||
+      !a.at("tasks").is_array()||!b.at("tasks").is_array())
     return {{"kind","workflow-migration-preview"},{"ready",false},{"code","incompatible-workflow-binding"}};
   }
   for(const auto& from:old_nodes){
@@ -986,7 +994,8 @@ static J migration_preview(Db& db,const J& query,const native_domain::Policy& po
    {"checkpoint",{{"instanceRevision",visible.at("instanceRevision")},{"dataRevision",visible.at("dataRevision")},{"fenceRevision",fence}}},
    {"source",{{"definition",visible.at("definition")},{"version",visible.at("version")},{"revision",old_model.at("revision")}}},
    {"target",{{"definition",new_model.at("definition")},{"version",new_model.at("version")},{"revision",new_model.at("revision")}}},
-   {"activeStep",active},{"targetActiveStep",active_target->second},{"steps",std::move(output)}};
+   {"activeStep",active},{"targetActiveStep",active_target->second},{"steps",std::move(output)},
+   {"relationshipMapping",relationship_mapping}};
  }catch(const std::exception&){return nullptr;}
 }
 
@@ -999,7 +1008,8 @@ static J migration_query(const J& proposal){
          {"fromVersion",proposal.at("fromVersion")},{"toVersion",proposal.at("toVersion")},
          {"expectedInstanceRevision",proposal.at("expectedInstanceRevision")},
          {"expectedDataRevision",proposal.at("expectedDataRevision")},{"steps",proposal.at("steps")},
-          {"allowAdditiveFlows",proposal.value("allowAdditiveFlows",false)}};
+          {"allowAdditiveFlows",proposal.value("allowAdditiveFlows",false)},
+          {"relationshipMapping",proposal.value("relationshipMapping",J::object())}};
 }
 static J migration_case_scope(const J& proposal,const char* version){
  return {{"tenant",proposal.at("tenant")},{"instance",proposal.at("instance")},
@@ -1016,7 +1026,14 @@ static bool migration_case_write_access(const native_domain::Policy& policy,cons
 }
 static bool migration_preview_ready(Db& db,const J& proposal,const native_domain::Policy& policy,I revision,I fence){
  const auto result=migration_preview(db,migration_query(proposal),policy,revision,fence,TIME);
- return result.is_object()&&result.value("ready",false);
+ if(!result.is_object()||!result.value("ready",false))return false;
+ if(proposal.contains("relationshipMapping")&&
+    result.value("relationshipMapping",J::object())!=proposal.at("relationshipMapping"))return false;
+ if(proposal.contains("relationshipSourceRevision")&&
+    result.at("source").at("revision")!=proposal.at("relationshipSourceRevision"))return false;
+ if(proposal.contains("relationshipTargetRevision")&&
+    result.at("target").at("revision")!=proposal.at("relationshipTargetRevision"))return false;
+ return true;
 }
 static J migration_proposal_record(const J& body,const std::string& actor,I revision){
  return {{"tenant",body.at("tenant")},{"migrationId",body.at("migrationId")},
@@ -1025,6 +1042,7 @@ static J migration_proposal_record(const J& body,const std::string& actor,I revi
          {"expectedInstanceRevision",body.at("expectedInstanceRevision")},
          {"expectedDataRevision",body.at("expectedDataRevision")},{"steps",body.at("steps")},
          {"allowAdditiveFlows",body.value("allowAdditiveFlows",false)},
+         {"relationshipMapping",body.value("relationshipMapping",J::object())},
          {"author",actor},{"createdRevision",revision}};
 }
 static bool migration_write_access(const native_domain::Policy& policy,const J& proposal){
@@ -1372,17 +1390,20 @@ static int execute_migration(Host& host,const native_domain::Policy& policy){
  const auto& body=host.body;const auto op=body.at("op").get<std::string>();
  const auto actor=body.at("actor").get<std::string>();const auto key=migration_key(body);
  if(op=="workflowMigrationPropose"){
-  const auto proposal=migration_proposal_record(body,actor,host.revision);
+  auto proposal=migration_proposal_record(body,actor,host.revision);
+  const auto preview=migration_preview(host.db,migration_query(proposal),policy,host.previous,host.revision,TIME);
+  if(!preview.is_object()||!preview.value("ready",false)){
+   const auto stale=preview.is_object()&&preview.value("code",std::string())=="stale-case-checkpoint";
+   return reject(host,stale?"workflow-conflict":"workflow-invalid");
+  }
+  proposal["relationshipMapping"]=preview.value("relationshipMapping",J::object());
+  proposal["relationshipSourceRevision"]=preview.at("source").at("revision");
+  proposal["relationshipTargetRevision"]=preview.at("target").at("revision");
   const auto previous=record(host.db,migration_proposals,key,host.previous);
   if(!previous.is_null()){
    J a=previous,b=proposal;a.erase("createdRevision");b.erase("createdRevision");
    if(a==b){host.outcome="workflow-duplicate";return 1;}
    return reject(host,"workflow-conflict");
-  }
-  const auto preview=migration_preview(host.db,migration_query(proposal),policy,host.previous,host.revision,TIME);
-  if(!preview.is_object()||!preview.value("ready",false)){
-   const auto stale=preview.is_object()&&preview.value("code",std::string())=="stale-case-checkpoint";
-   return reject(host,stale?"workflow-conflict":"workflow-invalid");
   }
   store(host,migration_proposals,key,proposal);return 0;
  }
@@ -1455,6 +1476,9 @@ static int execute_migration(Host& host,const native_domain::Policy& policy){
   {"instance",proposal.at("instance")},{"author",proposal.at("author")},{"reviewer",actor},{"applyActor",actor},
   {"proposal",proposal},{"review",review},{"source",preview.at("source")},{"target",preview.at("target")},
   {"mapping",proposal.at("steps")},{"allowAdditiveFlows",proposal.value("allowAdditiveFlows",false)},
+  {"relationshipMapping",proposal.value("relationshipMapping",J::object())},
+  {"relationshipSourceRevision",proposal.value("relationshipSourceRevision",preview.at("source").at("revision"))},
+  {"relationshipTargetRevision",proposal.value("relationshipTargetRevision",preview.at("target").at("revision"))},
   {"additiveSteps",preview.value("additiveSteps",J::array())},{"sourceActiveStep",visible.at("state")},
   {"targetActiveStep",preview.at("targetActiveStep")},{"caseRevision",expected+1},
   {"dataRevision",host.revision},{"validTime",effective},{"migrationRevision",host.revision}};
