@@ -259,6 +259,10 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
         write("ontologySchemaApply", tenant="A", draft="install-v1", base=schema_preview["base"])
         order_table = schema_preview["classes"]["order"]["relation"]
         supplier_table = schema_preview["classes"]["supplier"]["relation"]
+        for table in (order_table, supplier_table):
+            submit("secPolicy", actor="root", key=f"migration-preview-root-{table}", value={
+                "effect": "allow", "action": "write", "role": "security-admin",
+                "table": table, "columns": "*"})
         submit("secWrite", actor="root", changes=[
             {"op": "set", "table": order_table, "key": "order-1", "from": 0,
              "value": {"tenant": "A"}},
