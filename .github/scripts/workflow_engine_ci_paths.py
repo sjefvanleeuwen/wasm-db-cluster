@@ -235,7 +235,7 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
         return WORKFLOW_DRAFT_VALIDATION_TARGET.copy()
     if event == "pull_request" and normalized == RULE_VERSION_SETUP:
         return RULE_VERSION_TARGET.copy()
-    if event == "pull_request" and normalized in {TARGET_NODE_BASE_ACCEPTANCE_FILES, TARGET_NODE_ACCEPTANCE_FILES}:
+    if event == "pull_request" and (normalized == TARGET_NODE_BASE_ACCEPTANCE_FILES or normalized == TARGET_NODE_ACCEPTANCE_FILES):
         return TARGET_NODE_ACCEPTANCE_TARGET.copy()
     if event == "pull_request" and normalized == OR_ONLY_ACCEPTANCE_FILES:
         return OR_ONLY_ACCEPTANCE_TARGET.copy()
