@@ -168,6 +168,7 @@ WORKFLOW_EXTERNAL_CHECKPOINT_FEATURE = {
 }
 WORKFLOW_EXTERNAL_CHECKPOINT_TEST_SETUP = {
     "workflow/secured_tests.py",
+    "workflow/IMPACT.md",
     ".github/scripts/ontology_ci_paths.py",
     ".github/scripts/workflow_engine_ci_paths.py",
 }
