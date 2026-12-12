@@ -123,6 +123,7 @@ MIGRATION_PREVIEW_SETUP = {
     ".github/scripts/ontology_ci_paths.py",
     ".github/scripts/workflow_engine_ci_paths.py",
     "workflow/migration-preview/acceptance.py",
+    "interfaces/mcp/workflow-migration-raft-test.mjs",
 }
 MIGRATION_MAPPING_FEATURE = {
     "workflow/native_secured.inc",

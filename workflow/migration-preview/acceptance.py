@@ -837,6 +837,7 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
               activation=stale_activation, values={})
         stale_result = request({"op": "workflowMigrationPreview", **stale_base})
         assert stale_result["ready"] is False and stale_result["code"] == "stale-case-checkpoint", stale_result
+        mcp_stale_args = dict(stale_base)
 
         # A completed token case must not be re-opened as a nonterminal migration.
         terminal_instance = "token-terminal-migration-rejection"
@@ -1037,6 +1038,7 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
             "RAFTDB_TOKEN_MIGRATION_PROPOSER": alice,
             "RAFTDB_TOKEN_MIGRATION_REVIEWER": bob,
             "RAFTDB_TOKEN_MIGRATION_ARGS": json.dumps(mcp_args, separators=(",", ":")),
+            "RAFTDB_TOKEN_MIGRATION_STALE_ARGS": json.dumps(mcp_stale_args, separators=(",", ":")),
         })
         subprocess.run(["node", "interfaces/mcp/workflow-migration-raft-test.mjs"],
                        check=True, env=mcp_environment)

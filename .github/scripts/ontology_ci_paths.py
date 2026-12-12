@@ -110,6 +110,7 @@ WORKFLOW_MIGRATION = "workflow-migration"
 TOKEN_PROGRAM_MIGRATION = "workflow-migration"
 WORKFLOW_MIGRATION_ACCEPTANCE_ONLY_FILES = {
     "workflow/migration-preview/acceptance.py",
+    "interfaces/mcp/workflow-migration-raft-test.mjs",
 }
 WORKFLOW_MIGRATION_ACCEPTANCE_ONLY_SETUP = WORKFLOW_MIGRATION_ACCEPTANCE_ONLY_FILES | {
     ".github/scripts/ontology_ci_paths.py",

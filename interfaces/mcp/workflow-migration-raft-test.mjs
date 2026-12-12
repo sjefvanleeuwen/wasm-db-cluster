@@ -52,6 +52,41 @@ try {
   assert.equal(preview.steps && Object.keys(preview.steps).length, 0);
   assert.ok(preview.sourceProgramFingerprint && preview.targetProgramFingerprint);
 
+  const changedSource = await call(proposer, 'preview_token_program_migration', {
+    ...args, toVersion: 'v3',
+  });
+  assert.equal(changedSource.ready, false);
+  assert.equal(changedSource.code, 'incompatible-token-program');
+
+  const changedBinding = await call(proposer, 'preview_token_program_migration', {
+    ...args, toVersion: 'v4',
+  });
+  assert.equal(changedBinding.ready, false);
+  assert.equal(changedBinding.code, 'incompatible-workflow-binding');
+
+  const staleArgs = JSON.parse(process.env.RAFTDB_TOKEN_MIGRATION_STALE_ARGS || 'null');
+  assert.ok(staleArgs?.instance && Number.isSafeInteger(staleArgs.expectedInstanceRevision) &&
+    Number.isSafeInteger(staleArgs.expectedDataRevision), 'stale migration case coordinates');
+  const staleBefore = await call(proposer, 'read_workflow_state', {
+    tenant: 'A', instance: staleArgs.instance,
+  });
+  assert.equal(staleBefore.state.version, 'v1');
+  assert.equal(staleBefore.state.instanceRevision, staleArgs.expectedInstanceRevision + 1);
+  const stalePreview = await call(proposer, 'preview_token_program_migration', staleArgs);
+  assert.equal(stalePreview.ready, false);
+  assert.equal(stalePreview.code, 'stale-case-checkpoint');
+  const staleAfter = await call(proposer, 'read_workflow_state', {
+    tenant: 'A', instance: staleArgs.instance,
+  });
+  assert.deepEqual(staleAfter.state, staleBefore.state,
+    'stale preview rejection leaves the complete stale case unchanged');
+
+  const unchangedAfterRejectedPreviews = await call(proposer, 'read_workflow_state', {
+    tenant: 'A', instance: args.instance,
+  });
+  assert.equal(unchangedAfterRejectedPreviews.state.version, 'v1');
+  assert.equal(unchangedAfterRejectedPreviews.state.instanceRevision, before.state.instanceRevision);
+
   const invalid = await proposer.callTool({ name: 'propose_token_program_migration', arguments: {
     ...args, migrationId: 'mcp-token-invalid-map', ik: 'mcp-token-invalid-map-ik',
     steps: { approve: 'approve' },
