@@ -26,6 +26,20 @@ inline void identifier(const std::string& s){
  if(s.empty()||s.size()>48)throw std::invalid_argument("identifier");
  for(char c:s)if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='_'||c=='-'))throw std::invalid_argument("identifier");
 }
+inline void feel_identifier(const std::string& s){
+ if(s.empty()||s.size()>48)throw std::invalid_argument("FEEL input name");
+ const auto first=static_cast<unsigned char>(s.front());
+ if(!((first>='a'&&first<='z')||(first>='A'&&first<='Z')||first=='_'))
+  throw std::invalid_argument("FEEL input name must start with an ASCII letter or underscore");
+ for(unsigned char c:s)
+  if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='_'))
+   throw std::invalid_argument("FEEL input name contains unsupported characters");
+ static const std::set<std::string> reserved={
+  "and","or","not","true","false","null","if","then","else","for","return",
+  "some","every","satisfies","in","instance","of","function","external","context",
+  "list","range","number","string","boolean","date","time","duration"};
+ if(reserved.count(s))throw std::invalid_argument("FEEL input name is a reserved word or literal");
+}
 inline Definition bpmn(const std::string& input,const std::string& version){
  auto doc=parse(input);auto* root=xmlDocGetRootElement(doc.get());
  if(!is(root,"definitions")||!root->ns||!xmlStrEqual(root->ns->href,BAD_CAST "http://www.omg.org/spec/BPMN/20100524/MODEL"))throw std::invalid_argument("expected BPMN definitions");
@@ -190,7 +204,7 @@ inline DecimalTable dmn_decimal(const std::string& input){
   for(auto* sub=expression->children;sub;sub=sub->next)
    if(sub->type==XML_ELEMENT_NODE&&!is_dmn(sub,"text"))
     throw std::invalid_argument("DMN input expressions must be simple text");
-  const auto name=text_only(expression);identifier(name);
+  const auto name=text_only(expression);feel_identifier(name);
   if(!seen.insert(name).second)throw std::invalid_argument("duplicate DMN input name");
   result.inputs.push_back(name);
  }

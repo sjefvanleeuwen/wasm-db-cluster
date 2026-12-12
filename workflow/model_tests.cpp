@@ -19,6 +19,7 @@ int main(){
  check(feel_decimal::decide(imported.rules,{{"amount","75"},{"guard","0"}},imported.first)=="review");
  check(feel_decimal::decide(imported.rules,{{"amount","150"},{"guard","1"}},imported.first)=="approve");
  check(!feel_decimal::decide(imported.rules,{{"amount","300"},{"guard","0"}},imported.first));
+ std::string padded(100000,' ');padded+="amount";padded.append(100000,' ');check(feel_decimal::trim(padded)=="amount");
  const auto operation=xml::decimal_operation_json(imported);
  check(operation.find("\"id\":\"decision-table-feel-decimal-v1\"")!=std::string::npos&&
        operation.find("\"inputTypes\":{\"amount\":\"decimal\",\"guard\":\"decimal\"}")!=std::string::npos);
@@ -27,6 +28,8 @@ int main(){
  invalid_dmn=decimal_dmn;invalid_dmn.replace(invalid_dmn.find("feel:number"),11,"feel:string");check(rejects_dmn(invalid_dmn));
  invalid_dmn=decimal_dmn;invalid_dmn.replace(invalid_dmn.find("&lt; 100"),8,"not(-)");check(rejects_dmn(invalid_dmn));
  invalid_dmn=decimal_dmn;invalid_dmn.replace(invalid_dmn.find("amount</text>"),13,"amount + 1</text>");check(rejects_dmn(invalid_dmn));
+ invalid_dmn=decimal_dmn;invalid_dmn.replace(invalid_dmn.find("amount</text>"),13,"100</text>");check(rejects_dmn(invalid_dmn));
+ invalid_dmn=decimal_dmn;invalid_dmn.replace(invalid_dmn.find("amount</text>"),13,"true</text>");check(rejects_dmn(invalid_dmn));
  invalid_dmn="<!DOCTYPE definitions [<!ENTITY x 'test'>]>"+decimal_dmn;check(rejects_dmn(invalid_dmn));
  std::cout<<"BPMN/DMN subset tests passed\n";
 }

@@ -38,10 +38,10 @@ struct Test {
 };
 
 inline std::string trim(std::string text){
- auto space=[](unsigned char c){return c==' '||c=='\t'||c=='\r'||c=='\n';};
- while(!text.empty()&&space(static_cast<unsigned char>(text.front())))text.erase(text.begin());
- while(!text.empty()&&space(static_cast<unsigned char>(text.back())))text.pop_back();
- return text;
+ const auto first=text.find_first_not_of(" \t\r\n");
+ if(first==std::string::npos)return {};
+ const auto last=text.find_last_not_of(" \t\r\n");
+ return text.substr(first,last-first+1);
 }
 inline Decimal parse(const std::string& text){
  if(text.empty()||text.size()>128)throw std::invalid_argument("invalid FEEL decimal");

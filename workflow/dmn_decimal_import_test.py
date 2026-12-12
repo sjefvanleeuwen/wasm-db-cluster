@@ -43,6 +43,13 @@ def main():
                 capture_output=True, text=True,
             )
             assert result.returncode != 0, (index, result.stdout)
+        oversized = Path(temp_dir) / "oversized.dmn"
+        oversized.write_bytes(b" " * (1024 * 1024 + 1))
+        result = subprocess.run(
+            [str(model_cli), "--import-dmn-decimal", str(oversized)],
+            capture_output=True, text=True,
+        )
+        assert result.returncode != 0, "oversized DMN file was accepted"
     print("PASS: bounded DMN 1.5 decimal decision-table import and fail-closed rejection")
 
 

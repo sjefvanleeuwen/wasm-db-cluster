@@ -1,5 +1,6 @@
 #include "bpmn_document.hpp"
 #include "publication_bundle.hpp"
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -43,7 +44,24 @@ int main(int argc,char** argv){
   if(argc==3&&std::string(argv[1])=="--import-dmn-decimal"){
    std::ifstream file(std::filesystem::u8path(argv[2]),std::ios::binary);
    if(!file)throw std::invalid_argument("cannot open DMN file");
-   const std::string source{std::istreambuf_iterator<char>(file),std::istreambuf_iterator<char>()};
+   constexpr std::size_t max_dmn_bytes=1024*1024;
+   file.seekg(0,std::ios::end);
+   const auto file_size=file.tellg();
+   if(file_size<0||file_size>static_cast<std::streamoff>(max_dmn_bytes))
+    throw std::invalid_argument("DMN file exceeds the 1 MiB import limit");
+   file.seekg(0,std::ios::beg);
+   if(!file)throw std::invalid_argument("cannot read DMN file");
+   std::string source;source.reserve(static_cast<std::size_t>(file_size)+1);
+   char buffer[8192];
+   while(file&&source.size()<=max_dmn_bytes){
+    const auto remaining=max_dmn_bytes+1-source.size();
+    const auto request=std::min(remaining,sizeof(buffer));
+    file.read(buffer,static_cast<std::streamsize>(request));
+    const auto count=file.gcount();
+    if(count>0)source.append(buffer,static_cast<std::size_t>(count));
+   }
+   if(source.size()>max_dmn_bytes)
+    throw std::invalid_argument("DMN file exceeds the 1 MiB import limit");
    std::cout<<decimal_operation_json(dmn_decimal(source))<<'\n';
    return 0;
   }
