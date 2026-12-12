@@ -1153,11 +1153,15 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
   auto& from = result.nodes[source->second];
   auto& to = result.nodes[target->second];
   std::string condition;
+  bool condition_seen = false;
+  const bool ignored_default_condition =
+    (from.kind == Kind::exclusive || from.kind == Kind::inclusive) &&
+    attr(nodes[source->second],"default") == id;
   for (auto* child : elements(flow)) {
-   if (!is(child,"conditionExpression") || !condition.empty() ||
-       !decision(from.kind))
+   if (!is(child,"conditionExpression") || condition_seen || !decision(from.kind))
     reject(flow,"only exclusive, inclusive and complex gateways may have a condition");
-   condition = expression(child,language);
+   condition_seen = true;
+   if (!ignored_default_condition) condition = expression(child,language);
   }
   const auto index = result.flows.size();
   flow_ids.emplace(id,index);
@@ -1199,9 +1203,8 @@ Process load_process(const xml::BpmnBundle& bundle, const std::string& source_xm
   if (fallback.empty()) continue;
   const auto found = flow_ids.find(fallback);
   if (!decision(node.kind) ||
-      found == flow_ids.end() || std::find(node.outgoing.begin(),node.outgoing.end(),found->second)==node.outgoing.end() ||
-      !result.flows[found->second].condition.empty())
-   reject(nodes[i],"default must be an unconditional outgoing flow of a decision gateway");
+      found == flow_ids.end() || std::find(node.outgoing.begin(),node.outgoing.end(),found->second)==node.outgoing.end())
+   reject(nodes[i],"default must be an outgoing flow of a decision gateway");
   node.fallback = found->second;
  }
  return result;
