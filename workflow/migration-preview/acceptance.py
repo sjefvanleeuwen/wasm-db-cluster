@@ -776,7 +776,7 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
         token_instance = "token-identical-source-migration"
         token_started = write("workflowTokenStart", tenant="A", definition="parallel",
                               version="v1", instance=token_instance, at=200,
-                              values={"reference": "order-7"})
+                              values={"reference": "order-7", "orderTotal": 125.5})
         token_before = request({"op": "workflowState", "tenant": "A",
                                 "instance": token_instance})["state"]
         assert token_before["version"] == "v1" and token_before["state"] == "waiting", token_before
@@ -807,7 +807,7 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
         # waiting status. The earlier preview must fail against both revision pins.
         stale_instance = "token-stale-migration-revision"
         write("workflowTokenStart", tenant="A", definition="parallel", version="v1",
-              instance=stale_instance, at=190, values={"reference": "order-stale"})
+              instance=stale_instance, at=190, values={"reference": "order-stale", "orderTotal": 125.5})
         stale_before = request({"op": "workflowState", "tenant": "A",
                                 "instance": stale_instance})["state"]
         stale_base = {"tenant": "A", "instance": stale_instance, "definition": "parallel",
@@ -826,7 +826,7 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
         # A completed token case must not be re-opened as a nonterminal migration.
         terminal_instance = "token-terminal-migration-rejection"
         write("workflowTokenStart", tenant="A", definition="parallel", version="v1",
-              instance=terminal_instance, at=180, values={"reference": "order-terminal"})
+              instance=terminal_instance, at=180, values={"reference": "order-terminal", "orderTotal": 125.5})
         terminal_state = request({"op": "workflowState", "tenant": "A",
                                   "instance": terminal_instance})["state"]
         for offset in range(32):
@@ -921,6 +921,31 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
 
         print("PASS: relationship migration mapping and history remain verified")
         print("PASS: identical-source token checkpoint migration survives review/apply and resumes on the target version")
+
+        mcp_instance = "mcp-token-program-migration"
+        write("workflowTokenStart", tenant="A", definition="parallel", version="v1",
+              instance=mcp_instance, at=300,
+              values={"reference": "mcp-order-9", "orderTotal": 125.5})
+        mcp_before = request({"op": "workflowState", "tenant": "A",
+                              "instance": mcp_instance})["state"]
+        mcp_args = {
+            "tenant": "A", "instance": mcp_instance, "definition": "parallel",
+            "fromVersion": "v1", "toVersion": "v2",
+            "expectedInstanceRevision": mcp_before["instanceRevision"],
+            "expectedDataRevision": mcp_before["dataRevision"], "steps": {},
+            "tokenProgramMapping": "identical-source-v1",
+        }
+        mcp_leader = until(leader)
+        mcp_environment = os.environ.copy()
+        mcp_environment.update({
+            "RAFTDB_HTTPS_ORIGIN": f"https://127.0.0.1:{base_port + 3 + mcp_leader}",
+            "RAFTDB_HTTPS_CA": str(root / "ca.pem"),
+            "RAFTDB_TOKEN_MIGRATION_PROPOSER": alice,
+            "RAFTDB_TOKEN_MIGRATION_REVIEWER": bob,
+            "RAFTDB_TOKEN_MIGRATION_ARGS": json.dumps(mcp_args, separators=(",", ":")),
+        })
+        subprocess.run(["node", "interfaces/mcp/workflow-migration-raft-test.mjs"],
+                       check=True, env=mcp_environment)
     finally:
         for index in list(nodes):
             stop(index)

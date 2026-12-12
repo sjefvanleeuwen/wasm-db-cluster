@@ -114,6 +114,10 @@ TOKEN_PROGRAM_MIGRATION_FILES = {
     "ROADMAP.md",
     ".github/scripts/ontology_ci_paths.py",
     ".github/scripts/workflow_engine_ci_paths.py",
+    "interfaces/mcp/server.mjs",
+    "interfaces/mcp/workflow-migration-raft-test.mjs",
+    "interfaces/mcp/README.md",
+    ".github/workflows/workflow-engine.yml",
 }
 MIGRATION_PREVIEW_SETUP = {
     ".github/scripts/workflow_engine_ci_paths.py",
