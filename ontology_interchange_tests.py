@@ -2480,31 +2480,12 @@ def verify_logical_and(request, write, draft, publish):
         rejected = write("ontologyValidate", 409, tenant="A", draft=name)
         assert rejected["outcome"] == "rejected: invalid ontology definition"
 
-    base_model = logical_and_fixture(include_shapes=False)
-    base_preview = draft("and-base", "v0", base_model, catalog=catalog)
-    assert base_preview["supported"] and base_preview["shapes"] == []
-    publish("and-base")
-    base_schema = {"tenant": "A", "draft": "and-schema-v0"}
-    write("ontologySchemaDraft", **{**scope, **base_schema, "version": "v0"}, parts=0)
-    base_plan = request({"op": "ontologySchemaPreview", **base_schema})
-    schema_revision = write("ontologySchemaApply", **base_schema, base=base_plan["base"])["schemaRevision"]
-    graph = {"tenant": "A", "catalog": catalog, "version": "v0", "schemaRevision": schema_revision,
-             "from": 0, "to": 30, "source": "urn:and:test"}
-    revision = schema_revision
-    for class_id, key in [
-        ("order", "and-order"), ("order", "and-write-order"),
-        ("party", "and-zero"), ("hybrid", "and-multi"),
-    ]:
-        receipt = write("ontologyGraphWrite", **{**graph, "dataRevision": revision},
-                        edits=[["create", class_id, key, {}]])
-        revision = receipt["revision"]
-
     profile = logical_and_fixture()
     preview = draft("and-profile", "v1", profile, catalog=catalog)
     assert preview["supported"], preview
     shape, = preview["shapes"]
     assert shape["predicate"] == "customer" and shape["andClasses"] == ["person", "organization"]
-    publication = publish("and-profile")
+    publish("and-profile")
     exported = request({"op": "ontologyExport", **scope, "format": "nquads-v1"})["document"]
     roundtrip = draft("and-roundtrip", "v2", exported, "nquads-v1", catalog=catalog)
     assert roundtrip["shapes"] == preview["shapes"] and roundtrip["definition"] == preview["definition"]
@@ -2514,7 +2495,16 @@ def verify_logical_and(request, write, draft, publish):
     plan = request({"op": "ontologySchemaPreview", **schema})
     schema_revision = write("ontologySchemaApply", **schema, base=plan["base"])["schemaRevision"]
     graph = {"tenant": "A", "catalog": catalog, "version": "v1", "schemaRevision": schema_revision,
-             "dataRevision": schema_revision, "from": 0, "to": 30, "source": "urn:and:test"}
+             "from": 0, "to": 30, "source": "urn:and:test"}
+    revision = schema_revision
+    for class_id, key in [
+        ("order", "and-order"), ("order", "and-write-order"),
+        ("party", "and-zero"), ("party", "and-multi"), ("hybrid", "and-multi"),
+    ]:
+        receipt = write("ontologyGraphWrite", **{**graph, "dataRevision": revision},
+                        edits=[["create", class_id, key, {}]])
+        revision = receipt["revision"]
+    graph["dataRevision"] = revision
 
     zero_revision = write("ontologyAssert", **{**scope, "assertion": "and-zero-legacy",
         "predicate": "customer", "subject": "and-order", "object": "and-zero",

@@ -1225,7 +1225,7 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
     from:0,to:30,source:'urn:and:browser'};
    for(const [classId,key] of [
     ['or-order','and-zero-order'],['or-order','and-write-order'],
-    ['or-party','and-zero'],['or-hybrid','and-multi']
+    ['or-party','and-zero'],['or-party','and-multi'],['or-hybrid','and-multi']
    ]){
     const receipt=write('ontologyGraphWrite',{...andGraph,dataRevision:andRevision,
      edits:[['create',classId,key,{}]]});
