@@ -2068,7 +2068,7 @@ struct Execution::Impl {
    return;
   }
   if (node.error_end) {
-   raise_error(current,trace,node.error_code,scope,activation,effective);
+   raise_error(current,trace,node.id,node.error_code,scope,activation,effective);
    return;
   }
   trace.push_back({"activity.end",node.id,activation});
@@ -2246,10 +2246,11 @@ struct Execution::Impl {
   if (!listeners.empty()) resolve_event(next,trace,listeners.front(),effective);
  }
 
- void raise_error(State& next, std::vector<TraceEvent>& trace, const std::string& code,
-                  std::uint64_t scope, std::uint64_t activation, Instant effective) const {
-  trace.push_back({"activity.throw",model.nodes[next.work.at(activation).node].id,activation});
-  trace.push_back({"activity.leave",model.nodes[next.work.at(activation).node].id,activation});
+ void raise_error(State& next, std::vector<TraceEvent>& trace, const std::string& node_id,
+                  const std::string& code, std::uint64_t scope, std::uint64_t activation,
+                  Instant effective) const {
+  trace.push_back({"activity.throw",node_id,activation});
+  trace.push_back({"activity.leave",node_id,activation});
   trace.push_back({"process.error",code,activation});
   auto cursor=scope;
   for (std::size_t depth=0; depth<=max_scope_depth; ++depth) {
