@@ -2992,7 +2992,7 @@ test('require two event gateway branches before BPMN export while allowing incre
       new File([new XMLSerializer().serializeToString(noIdXml)], 'anonymous-gateway.bpmn', { type: 'application/xml' }));
     let noIdRejected = false;
     try {
-      BpmnEditorAuthoring.verifyEventGatewayExport(noIdDocument);
+      BpmnEditorAuthoring.verifyGatewayExport(noIdDocument);
     } catch (error) {
       noIdRejected = /at least two outgoing sequence flows/.test(error.message);
     }
@@ -3008,7 +3008,7 @@ test('require two event gateway branches before BPMN export while allowing incre
     }
     const qualifiedDocument = await BpmnEditorDocument.parse('qualified-gateway.bpmn',
       new File([new XMLSerializer().serializeToString(qualifiedXml)], 'qualified-gateway.bpmn', { type: 'application/xml' }));
-    BpmnEditorAuthoring.verifyEventGatewayExport(qualifiedDocument);
+    BpmnEditorAuthoring.verifyGatewayExport(qualifiedDocument);
     return { noIdRejected, qualifiedAccepted: true };
   }, xml);
   assert.deepEqual(references, { noIdRejected: true, qualifiedAccepted: true });
@@ -3060,7 +3060,7 @@ test('validate declared gateway directions at BPMN export while keeping unspecif
       const parsed = await BpmnEditorDocument.parse(`direction-${index}.bpmn`,
         new File([xml], `direction-${index}.bpmn`, { type: 'application/xml' }));
       try {
-        BpmnEditorAuthoring.verifyEventGatewayExport(parsed);
+        BpmnEditorAuthoring.verifyGatewayExport(parsed);
         results.push({ accepted: true, message: '' });
       } catch (error) {
         results.push({ accepted: false, message: error.message });
