@@ -211,9 +211,10 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
         path for path in class_impact['paths']
         if path.get('step') == 'approve' and path['nodes'][-1] == ['definition', 'v1', 'parallel']
     ]
-    assert len(parallel_approval_paths) == 2, parallel_approval_paths
+    assert len(parallel_approval_paths) == 3, parallel_approval_paths
     assert {tuple(path['nodes'][-2]) for path in parallel_approval_paths} == {
-        ('property', 'v1', 'order-total'), ('rule', 'v1', 'supplier-rule')
+        ('property', 'v1', 'order-total'), ('property', 'v1', 'supplier-id'),
+        ('rule', 'v1', 'supplier-rule')
     }, parallel_approval_paths
     bounded_impact = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
                               'node': ['class', 'v1', 'order'], 'limit': 1})
