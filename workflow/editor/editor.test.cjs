@@ -906,12 +906,13 @@ test('model choreography event-based gateway branches with shared roles', async 
   assert.equal(await page.locator('[data-bpmn-id="choreographyTask_3"] [data-participant-band="participant_3"]').count(), 1);
   await participants({ top: 'participant_1', bottom: 'participant_4' });
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'intermediateCatchEvent_2');
-  await page.getByRole('status').filter({ hasText: 'another gateway, a timer catch or a signal catch' }).waitFor();
+  assert.ok(await page.locator('[data-bpmn-id="sequenceFlow_4"]').count(),
+    'Table 11.7 permits a Conditional catch in a choreography event gateway');
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'intermediateCatchEvent_1');
   await page.getByRole('status').filter({ hasText: 'its branch participants must take part' }).waitFor();
   await participants({ bottom: 'participant_2' });
   await connect(page, 'sequenceFlow', 'eventBasedGateway_1', 'intermediateCatchEvent_1');
-  assert.ok(await page.locator('[data-bpmn-id="sequenceFlow_4"]').count());
+  assert.ok(await page.locator('[data-bpmn-id="sequenceFlow_5"]').count());
   const xml = await download(page);
   const { BpmnModdle } = await import('bpmn-moddle');
   const { rootElement, warnings } = await new BpmnModdle().fromXML(xml);
@@ -919,7 +920,7 @@ test('model choreography event-based gateway branches with shared roles', async 
   const model = rootElement.rootElements.find(node => node.$type === 'bpmn:Choreography');
   const gateway = model.flowElements.find(node => node.$type === 'bpmn:EventBasedGateway');
   assert.deepEqual(model.flowElements.filter(flow => flow.sourceRef === gateway).map(flow => flow.targetRef.id),
-    ['choreographyTask_2', 'choreographyTask_3', 'intermediateCatchEvent_1']);
+    ['choreographyTask_2', 'choreographyTask_3', 'intermediateCatchEvent_2', 'intermediateCatchEvent_1']);
   const independent = await page.context().newPage();
   await independent.goto(`${origin}/independent-choreography`);
   const profile = await independentChoreography(independent, xml, 'choreographyTask_2');
