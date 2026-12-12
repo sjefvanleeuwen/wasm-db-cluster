@@ -255,6 +255,7 @@ def verify_interchange(api, token, leader, until, call, start, stop):
     verify_string_patterns(request, write, draft, publish)
     verify_in_constraint(request, write, draft, publish)
     verify_logical_or(request, write, draft, publish)
+    verify_logical_and(request, write, draft, publish)
 
 
 def qualified_fixture():
@@ -2442,6 +2443,113 @@ def logical_or_fixture(include_shapes=True, *, singleton=False, nested=False, da
         shapes["@graph"][-2][SH + "property"] = [ref("_:nested")]
         shapes["@graph"].append({"@id": "_:nested", SH + "path": [ref(BASE + "person")]})
     return [model, shapes]
+
+
+
+def logical_and_fixture(include_shapes=True, *, singleton=False, nested=False, datatype=False,
+                        mixed=False, node_shape=False, duplicate=False):
+    documents = logical_or_fixture(include_shapes, singleton=singleton, nested=nested,
+                                   datatype=datatype, include_or=False)
+    if not include_shapes:
+        return documents
+    shapes = documents[1]["@graph"]
+    property_shape = next(node for node in shapes if node.get("@id") == "_:or-customer")
+    property_shape[SH + "and"] = property_shape.pop(SH + "xone")
+    if mixed:
+        property_shape[SH + "or"] = [ref("_:or-list-1")]
+    if node_shape:
+        shapes[0][SH + "and"] = [ref("_:or-list-1")]
+    if duplicate and len(shapes) > 5:
+        shapes[-1][SH + "class"] = [ref(BASE + "person")]
+    return documents
+
+
+def verify_logical_and(request, write, draft, publish):
+    catalog = "and-classes"
+    scope = {"tenant": "A", "catalog": catalog, "version": "v1"}
+    for name, document, diagnostic in [
+        ("and-singleton", logical_and_fixture(singleton=True), "2 through 8"),
+        ("and-nested", logical_and_fixture(nested=True), "only one named sh:class"),
+        ("and-datatype", logical_and_fixture(datatype=True), "relationship PropertyShape"),
+        ("and-mixed", logical_and_fixture(mixed=True), "cannot be combined"),
+        ("and-node-shape", logical_and_fixture(node_shape=True), "only on a relationship PropertyShape"),
+        ("and-duplicate", logical_and_fixture(duplicate=True), "class conjuncts must be distinct"),
+    ]:
+        preview = draft(name, "unused", document, catalog=catalog)
+        assert not preview["supported"] and diagnostic in preview["diagnostic"], (name, preview)
+        rejected = write("ontologyValidate", 409, tenant="A", draft=name)
+        assert rejected["outcome"] == "rejected: invalid ontology definition"
+
+    profile = logical_and_fixture()
+    preview = draft("and-profile", "v1", profile, catalog=catalog)
+    assert preview["supported"], preview
+    shape, = preview["shapes"]
+    assert shape["predicate"] == "customer" and shape["andClasses"] == ["person", "organization"]
+    publish("and-profile")
+    exported = request({"op": "ontologyExport", **scope, "format": "nquads-v1"})["document"]
+    roundtrip = draft("and-roundtrip", "v2", exported, "nquads-v1", catalog=catalog)
+    assert roundtrip["shapes"] == preview["shapes"] and roundtrip["definition"] == preview["definition"]
+
+    schema = {"tenant": "A", "draft": "and-schema-v1"}
+    write("ontologySchemaDraft", **{**scope, **schema}, parts=0)
+    plan = request({"op": "ontologySchemaPreview", **schema})
+    schema_revision = write("ontologySchemaApply", **schema, base=plan["base"])["schemaRevision"]
+    graph = {"tenant": "A", "catalog": catalog, "version": "v1", "schemaRevision": schema_revision,
+             "from": 0, "to": 30, "source": "urn:and:test"}
+    revision = schema_revision
+    for class_id, key in [
+        ("order", "and-order"), ("order", "and-write-order"),
+        ("party", "and-zero"), ("party", "and-multi"), ("hybrid", "and-multi"),
+    ]:
+        receipt = write("ontologyGraphWrite", **{**graph, "dataRevision": revision},
+                        edits=[["create", class_id, key, {}]])
+        revision = receipt["revision"]
+    graph["dataRevision"] = revision
+
+    zero_revision = write("ontologyAssert", **{**scope, "assertion": "and-zero-legacy",
+        "predicate": "customer", "subject": "and-order", "object": "and-zero",
+        "source": "urn:and:test", "from": 0, "to": 30})["revision"]
+    multi_revision = write("ontologyAssert", **{**scope, "assertion": "and-multi-legacy",
+        "predicate": "customer", "subject": "and-write-order", "object": "and-multi",
+        "source": "urn:and:test", "from": 0, "to": 30})["revision"]
+
+    def report(at, rev=multi_revision):
+        return request({"op": "ontologyValidateSnapshot", **scope, "revision": rev,
+                        "at": at, "facts": "asserted"})
+
+    initial = report(5)
+    issue, = [result for result in initial["results"] if result["focus"] == "and-order" and
+              result["component"] == SH + "AndConstraintComponent"]
+    assert not initial["conforms"] and issue["value"] == "and-zero"
+    assert issue["requiredClasses"] == ["person", "organization"] and issue["matchedClasses"] == 0
+    assert not [result for result in initial["results"] if result["focus"] == "and-write-order"]
+
+    rejected_edge = write("ontologyGraphWrite", 409,
+        **{**graph, "dataRevision": multi_revision, "from": 10, "to": 20},
+        edits=[["connect", "customer", "and-invalid-edge", "and-write-order", "and-zero"]])
+    assert rejected_edge["outcome"] == "rejected: ontology graph constraint"
+    assert not [result for result in report(15, rejected_edge["revision"])["results"]
+                if result["focus"] == "and-write-order"]
+
+    rejected_partial = write("ontologyGraphWrite", 409,
+        **{**graph, "dataRevision": multi_revision, "from": 10, "to": 20},
+        edits=[["create", "person", "and-zero", {}]])
+    assert rejected_partial["outcome"] == "rejected: ontology graph constraint"
+    corrected = write("ontologyGraphWrite",
+        **{**graph, "dataRevision": multi_revision, "from": 10, "to": 20},
+        edits=[["create", "person", "and-zero", {}], ["create", "organization", "and-zero", {}]])
+    mid = report(15, corrected["revision"])
+    assert mid["conforms"] and not [result for result in mid["results"]
+                                    if result["focus"] == "and-order" and
+                                    result["component"] == SH + "AndConstraintComponent"]
+    end = report(20, corrected["revision"])
+    end_issue, = [result for result in end["results"] if result["focus"] == "and-order" and
+                  result["component"] == SH + "AndConstraintComponent"]
+    assert not end["conforms"] and end_issue["matchedClasses"] == 0
+    assert not [result for result in mid["results"] if result["focus"] == "and-write-order"]
+    print("PASS: bounded SHACL relationship sh:and class conjunctions, subclass closure, zero/two matches, "
+          "RDF round trip, snapshots, half-open atomic edge and class edits")
+
 
 
 def verify_logical_or(request, write, draft, publish):

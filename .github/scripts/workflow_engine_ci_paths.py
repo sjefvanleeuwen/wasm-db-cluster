@@ -62,6 +62,12 @@ XONE_FEATURE_FILES = {
     "ontology_interchange_tests.py",
 }
 WORKFLOW_XONE_SETUP = WORKFLOW_IMPACT_SETUP
+AND_FEATURE_FILES = XONE_FEATURE_FILES
+WORKFLOW_AND_SETUP = AND_FEATURE_FILES | {
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    ".github/workflows/wasi.yml",
+}
 PATTERN_FEATURE_FILES = {
     "ONTOLOGY-CATALOG.md",
     "ROADMAP.md",
@@ -114,6 +120,10 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
         return {"native": False, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": False, "workflow_impact": False, "ontology_xone": False,
                 "ontology_pattern": True}
+    and_bundle = WORKFLOW_AND_SETUP
+    if event == "pull_request" and normalized == and_bundle:
+        return {"native": False, "browser": False, "wasi": False, "ode": False,
+                "migration_preview": False, "workflow_impact": False, "ontology_xone": True}
     xone_bundle = WORKFLOW_XONE_SETUP | XONE_FEATURE_FILES
     if event == "pull_request" and normalized == xone_bundle:
         return {"native": False, "browser": False, "wasi": False, "ode": False,
@@ -182,6 +192,7 @@ def changed_paths(event: str, base: str, head: str) -> list[str]:
 def self_test() -> None:
     impact_bundle = WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE
     xone_bundle = WORKFLOW_XONE_SETUP | XONE_FEATURE_FILES
+    and_bundle = WORKFLOW_AND_SETUP
     pattern_bundle = WORKFLOW_PATTERN_SETUP | PATTERN_FEATURE_FILES
     pattern_target = {"native": False, "browser": False, "wasi": False, "ode": False,
                       "migration_preview": False, "workflow_impact": False, "ontology_xone": False,
@@ -216,6 +227,15 @@ def self_test() -> None:
         (sorted(xone_bundle - {"native-ontology-interchange.h"}), "pull_request", ALL),
         (sorted(xone_bundle | {"unexpected-change.txt"}), "pull_request", ALL),
         (sorted(xone_bundle) + ["native-ontology-interchange.h"], "pull_request", ALL),
+        (sorted(and_bundle), "pull_request",
+         {"native": False, "browser": False, "wasi": False, "ode": False,
+          "migration_preview": False, "workflow_impact": False, "ontology_xone": True}),
+        (sorted(and_bundle), "push", ALL),
+        (sorted(and_bundle), "workflow_run", ALL),
+        (sorted(and_bundle), "workflow_dispatch", ALL),
+        (sorted(and_bundle - {"native-ontology-interchange.h"}), "pull_request", ALL),
+        (sorted(and_bundle | {"unknown-and-file"}), "pull_request", ALL),
+        (sorted(and_bundle) + ["native-ontology-interchange.h"], "pull_request", ALL),
         (
             sorted(impact_bundle),
             "pull_request",

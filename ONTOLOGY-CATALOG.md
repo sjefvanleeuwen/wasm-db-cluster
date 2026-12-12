@@ -205,3 +205,10 @@ Node-shape-level alternatives, datatype-property alternatives, one-item or over-
 A relationship PropertyShape may also declare one `sh:xone` RDF list using the same 2–8 same-graph NodeShape operands, each with exactly one named adopted `sh:class`. This is evaluated independently from `sh:or`: every relationship value must match exactly one alternative after subclass closure. A hybrid member of both Person and Organization passes `sh:or` and violates `sh:xone`; a member of only one passes both. Snapshot reports use `sh:XoneConstraintComponent`, and atomic graph writes reject any staged value matching zero or multiple alternatives. The source RDF list and class IDs survive round trip.
 
 NodeShape-level, datatype-path, nested, duplicate, malformed and cross-graph forms are rejected. This bounded profile does not implement full SHACL logical constraints.
+
+### Bounded SHACL relationship conjunction
+
+A relationship PropertyShape may declare one sh:and RDF list containing 2–8 same-graph NodeShapes. Each operand must contain exactly one distinct named class adopted by the ontology catalog. Every linked value must belong to every listed class, including membership inherited through the adopted subclass hierarchy. Snapshot reports identify sh:AndConstraintComponent, the required class IDs and the number matched.
+
+Atomic graph writes check the entire conjunction for new edges and for staged class changes to linked entities. A zero or partial match rejects the transaction; adding all required classes in one batch succeeds for the requested half-open validity interval. sh:and cannot be combined with sh:or or sh:xone in this profile. NodeShape-level, datatype-path, nested, duplicate, malformed and cross-graph forms are rejected. This is an incremental supported-profile extension, not full SHACL support; sh:minCount remains relationship-only and broader SHACL coverage remains open.
+

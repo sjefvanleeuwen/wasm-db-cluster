@@ -1207,6 +1207,68 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
       xoneAfterReject.results.some(result=>result.focus==='xone-zero-write-order'))
     throw Error('Chromium standalone SHACL sh:xone atomic zero-match rollback failed: '+JSON.stringify(xoneOnlyRejected));
    console.log('PASS: Chromium standalone SHACL sh:xone zero-match snapshot and atomic rollback');
+   const andTerms=orTerms.split('\n').filter(line=>!line.includes('<'+sh+'or>')&&!line.includes('<'+sh+'xone>')).join('\n')+
+    '\n_:or-customer-shape <'+sh+'and> _:or-list-1 '+orShapes+' .';
+   const andPreview=stageTypedShape('browser-and-profile','browser-shacl-and',andTerms);
+   if(!andPreview.supported||andPreview.shapes.length!==1||
+      JSON.stringify(andPreview.shapes[0].andClasses)!==JSON.stringify(['or-person','or-organization']))
+    throw Error('Chromium bounded SHACL sh:and compile response: '+JSON.stringify(andPreview));
+   const andScope={tenant:'A',catalog:'browser-shacl-and',version:'v1'};
+   const andDraft={tenant:'A',draft:'browser-and-profile'};
+   for(const op of ['ontologyValidate','ontologyReview','ontologyPublish'])write(op,andDraft);
+   const andSchemaDraft={tenant:'A',draft:'browser-and-schema'};
+   write('ontologySchemaDraft',{...andScope,...andSchemaDraft,parts:0});
+   const andSchemaPlan=client(c,{op:'ontologySchemaPreview',...andSchemaDraft});
+   const andSchema=write('ontologySchemaApply',{...andSchemaDraft,base:andSchemaPlan.base});
+   let andRevision=andSchema.revision;
+   const andGraph={...andScope,schemaRevision:andSchema.schemaRevision,dataRevision:andRevision,
+    from:0,to:30,source:'urn:and:browser'};
+   for(const [classId,key] of [
+    ['or-order','and-zero-order'],['or-order','and-write-order'],
+    ['or-party','and-zero'],['or-party','and-multi'],['or-hybrid','and-multi']
+   ]){
+    const receipt=write('ontologyGraphWrite',{...andGraph,dataRevision:andRevision,
+     edits:[['create',classId,key,{}]]});
+    andRevision=receipt.revision;
+   }
+   const andZero=write('ontologyAssert',{...andScope,assertion:'and-zero-legacy',
+    predicate:'or-customer',subject:'and-zero-order',object:'and-zero',
+    source:'urn:and:browser',from:0,to:30});
+   andRevision=andZero.revision;
+   const andMulti=write('ontologyAssert',{...andScope,assertion:'and-multi-legacy',
+    predicate:'or-customer',subject:'and-write-order',object:'and-multi',
+    source:'urn:and:browser',from:0,to:30});
+   andRevision=andMulti.revision;
+   const andReport=(revision,at=5)=>client(c,{op:'ontologyValidateSnapshot',...andScope,
+    revision,at,facts:'asserted'});
+   const andInitial=andReport(andRevision);
+   const andIssue=andInitial.results.find(result=>result.focus==='and-zero-order'&&
+    result.component===sh+'AndConstraintComponent');
+   if(andInitial.conforms||!andIssue||andIssue.value!=='and-zero'||
+      andIssue.matchedClasses!==0||
+      andInitial.results.some(result=>result.focus==='and-write-order'&&
+       result.component===sh+'AndConstraintComponent'))
+    throw Error('Chromium SHACL sh:and must reject zero matches and accept subclass closure with two matches: '+JSON.stringify(andInitial));
+   const andRejectedEdge=write('ontologyGraphWrite',{...andGraph,dataRevision:andRevision,from:10,to:20,
+    edits:[['connect','or-customer','and-invalid-edge','and-write-order','and-zero']]},409);
+   if(andRejectedEdge.outcome!=='rejected: ontology graph constraint'||
+      andReport(andRejectedEdge.revision,15).results.some(result=>result.focus==='and-write-order'))
+    throw Error('Chromium SHACL sh:and edge write did not roll back atomically: '+JSON.stringify(andRejectedEdge));
+   const andPartialClass=write('ontologyGraphWrite',{...andGraph,dataRevision:andRevision,from:10,to:20,
+    edits:[['create','or-person','and-zero',{}]]},409);
+   if(andPartialClass.outcome!=='rejected: ontology graph constraint')
+    throw Error('Chromium SHACL sh:and accepted a partial class edit: '+JSON.stringify(andPartialClass));
+   const andCompleteClass=write('ontologyGraphWrite',{...andGraph,dataRevision:andRevision,from:10,to:20,
+    edits:[['create','or-person','and-zero',{}],['create','or-organization','and-zero',{}]]});
+   const andMid=andReport(andCompleteClass.revision,15),andEnd=andReport(andCompleteClass.revision,20);
+   const andEndIssue=andEnd.results.find(result=>result.focus==='and-zero-order'&&
+    result.component===sh+'AndConstraintComponent');
+   if(!andMid.conforms||andMid.results.some(result=>result.focus==='and-zero-order'&&
+      result.component===sh+'AndConstraintComponent')||
+      !andEndIssue||andEndIssue.matchedClasses!==0)
+    throw Error('Chromium SHACL sh:and half-open atomic class edit boundaries failed: '+JSON.stringify({andMid,andEnd}));
+   console.log('PASS: Chromium bounded SHACL relationship sh:and zero/two matches, snapshot validation, and atomic edge/class writes');
+
    const orScope={tenant:'A',catalog:'browser-shacl-or',version:'v1'};
    const orDraft={tenant:'A',draft:'browser-or-profile'};
    for(const op of ['ontologyValidate','ontologyReview','ontologyPublish'])write(op,orDraft);
