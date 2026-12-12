@@ -1,4 +1,4 @@
-"""Focused native HTTPS acceptance for an unmapped relationship split."""
+"""Focused native HTTPS acceptance for metadata-only relationship migration mapping."""
 
 import base64
 import http.client
@@ -199,10 +199,14 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
                 "table": "*", "columns": "*"})
         submit("secIdentity", actor="root", subject="alice", value={
             "tenant": "A", "roles": ["writer", "ontology-author", "ontology-reviewer", "ontology-publisher"]})
+        submit("secIdentity", actor="root", subject="bob", value={"tenant": "A", "roles": ["writer"]})
         for action in ("read", "history", "write"):
             for table in ("WorkflowDefinition", "WorkflowCase"):
                 submit("secPolicy", actor="root", key=f"migration-preview-{table}-{action}", value={
                     "effect": "allow", "action": action, "role": "writer", "table": table, "columns": "*"})
+        for table in ("WorkflowMigrationProposal", "WorkflowMigrationReview"):
+            submit("secPolicy", actor="root", key=f"migration-preview-{table}-write", value={
+                "effect": "allow", "action": "write", "role": "writer", "table": table, "columns": "*"})
         for action in ("read", "history", "write"):
             submit("secPolicy", actor="root", key=f"migration-preview-OntologyAssertions-{action}", value={
                 "effect": "allow", "action": action, "role": "writer",
@@ -224,16 +228,17 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
                 return result
             return until(attempt)
 
-        def write(operation, **details):
+        def write(operation, bearer=alice, **details):
             global serial
             serial += 1
-            return request({"op": operation, "ik": f"migration-preview-{serial:04}", **details})
+            return request({"op": operation, "ik": f"migration-preview-{serial:04}", **details},
+                           bearer=bearer)
 
-        def publish_ontology(version, relationships):
+        def publish_ontology(version, relationships, properties=None):
             definition = {
                 "classes": [{"id": "order", "name": "Order"},
                             {"id": "supplier", "name": "Supplier"}],
-                "properties": [],
+                "properties": properties or [],
                 "relationships": relationships,
                 "rules": [],
             }
@@ -249,15 +254,38 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
             return request({"op": "ontologyGet", "tenant": "A", "catalog": "supplier-model",
                             "version": version})
 
-        v1 = publish_ontology("v1", [{"id": "supplier-link", "source": "order", "target": "supplier",
-                                       "name": "Supplier"}])
+        v1 = publish_ontology("v1", [
+            {"id": "supplier-link", "source": "order", "target": "supplier", "name": "Supplier"},
+            {"id": "supplier-parent", "source": "supplier", "target": "order", "name": "Parent supplier"},
+        ])
         v2 = publish_ontology("v2", [
             {"id": "primary-supplier", "source": "order", "target": "supplier", "name": "Primary supplier"},
             {"id": "backup-supplier", "source": "order", "target": "supplier", "name": "Backup supplier"},
+            {"id": "supplier-parent", "source": "supplier", "target": "order", "name": "Parent supplier"},
         ])
-        assert [item["id"] for item in v1["definition"]["relationships"]] == ["supplier-link"]
+        v3 = publish_ontology("v3", [
+            {"id": "preferred-supplier", "source": "order", "target": "supplier", "name": "Preferred supplier"},
+            {"id": "supplier-parent", "source": "supplier", "target": "order", "name": "Parent supplier"},
+        ])
+        v4 = publish_ontology("v4", [
+            {"id": "bounded-supplier", "source": "order", "target": "supplier",
+             "name": "Bounded supplier", "maxTargets": 1},
+            {"id": "supplier-parent", "source": "supplier", "target": "order", "name": "Parent supplier"},
+        ])
+        v5 = publish_ontology("v5", [
+            {"id": "reverse-supplier", "source": "supplier", "target": "order", "name": "Reverse supplier"},
+            {"id": "supplier-parent", "source": "supplier", "target": "order", "name": "Parent supplier"},
+        ])
+        v6 = publish_ontology("v6", [
+            {"id": "preferred-supplier", "source": "order", "target": "supplier", "name": "Preferred supplier"},
+            {"id": "supplier-parent", "source": "supplier", "target": "order", "name": "Parent supplier"},
+        ], properties=[{"id": "order-status", "name": "Status", "class": "order", "type": "string"}])
+        assert {item["id"] for item in v1["definition"]["relationships"]} == {
+            "supplier-link", "supplier-parent"}
         assert {item["id"] for item in v2["definition"]["relationships"]} == {
             "primary-supplier", "backup-supplier"}
+        assert {item["id"] for item in v3["definition"]["relationships"]} == {
+            "preferred-supplier", "supplier-parent"}
         write("ontologySchemaDraft", tenant="A", catalog="supplier-model", draft="install-v1",
               version="v1", parts=0)
         schema_preview = request({"op": "ontologySchemaPreview", "tenant": "A", "draft": "install-v1"})
@@ -312,7 +340,11 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
 
         publish_workflow("v1")
         publish_workflow("v2", ontology_version="v2")
-        publish_workflow("v3", ontology_version="v1", target_review="review-v3")
+        publish_workflow("v3", ontology_version="v3", target_review="review-v3")
+        publish_workflow("v4", ontology_version="v1", target_review="review-v4")
+        publish_workflow("v5", ontology_version="v4", target_review="review-v5")
+        publish_workflow("v6", ontology_version="v5", target_review="review-v6")
+        publish_workflow("v7", ontology_version="v6", target_review="review-v7")
         instance = "unmapped-relationship-split"
         request({"op": "workflowStart", "tenant": "A", "definition": "RelationshipMigration",
                  "version": "v1", "instance": instance, "at": 150,
@@ -332,31 +364,77 @@ with tempfile.TemporaryDirectory(prefix="raftdb-migration-preview-") as temp_dir
                    row["values"]["recordingRevision"] == live_relationship["revision"]
                    for row in edge["rows"]), edge
 
-        compatible = request({
-            "op": "workflowMigrationPreview", "tenant": "A", "instance": instance,
-            "definition": "RelationshipMigration", "fromVersion": "v1", "toVersion": "v3",
+        common = {
+            "tenant": "A", "instance": instance, "definition": "RelationshipMigration",
             "expectedInstanceRevision": before_state["instanceRevision"],
             "expectedDataRevision": before_state["dataRevision"],
-            "steps": {"review": "review-v3", "done": "done"},
-        })
-        assert compatible["ready"] is True and compatible["targetActiveStep"] == "review-v3", compatible
+        }
+        def preview(to_version, target_review, relationship_mapping=None):
+            details = {**common, "fromVersion": "v1", "toVersion": to_version,
+                       "steps": {"review": target_review, "done": "done"}}
+            if relationship_mapping is not None:
+                details["relationshipMapping"] = relationship_mapping
+            return request({"op": "workflowMigrationPreview", **details})
 
-        preview = request({
-            "op": "workflowMigrationPreview", "tenant": "A", "instance": instance,
-            "definition": "RelationshipMigration", "fromVersion": "v1", "toVersion": "v2",
-            "expectedInstanceRevision": before_state["instanceRevision"],
-            "expectedDataRevision": before_state["dataRevision"],
-            "steps": {"review": "review", "done": "done"},
-        })
-        assert preview == {"kind": "workflow-migration-preview", "ready": False,
-                           "code": "incompatible-workflow-binding"}, preview
+        same_pin = preview("v4", "review-v4")
+        assert same_pin["ready"] is True and same_pin["relationshipMapping"] == {}, same_pin
+
+        missing = preview("v3", "review-v3")
+        assert missing == {"kind": "workflow-migration-preview", "ready": False,
+                           "code": "incomplete-relationship-mapping"}, missing
+
+        mapped_relationship = {"supplier-link": "preferred-supplier",
+                               "supplier-parent": "supplier-parent"}
+        compatible = preview("v3", "review-v3", mapped_relationship)
+        assert compatible["ready"] is True and compatible["targetActiveStep"] == "review-v3", compatible
+        assert compatible["relationshipMapping"] == mapped_relationship, compatible
+
+        ambiguous = preview("v2", "review", {"supplier-link": "primary-supplier"})
+        assert ambiguous == {"kind": "workflow-migration-preview", "ready": False,
+                             "code": "ambiguous-relationship-mapping"}, ambiguous
+
+        cardinality = preview("v5", "review-v5", {"supplier-link": "bounded-supplier"})
+        assert cardinality == {"kind": "workflow-migration-preview", "ready": False,
+                               "code": "incompatible-relationship-mapping"}, cardinality
+
+        endpoint = preview("v6", "review-v6", {"supplier-link": "reverse-supplier"})
+        assert endpoint == {"kind": "workflow-migration-preview", "ready": False,
+                            "code": "incompatible-relationship-mapping"}, endpoint
+
+        ontology_drift = preview("v7", "review-v7", {"supplier-link": "preferred-supplier"})
+        assert ontology_drift == {"kind": "workflow-migration-preview", "ready": False,
+                                  "code": "incompatible-workflow-binding"}, ontology_drift
+
+        request({"op": "workflowMigrationPreview", **{
+            **common, "fromVersion": "v1", "toVersion": "v3",
+            "steps": {"review": "review-v3", "done": "done"},
+            "relationshipMapping": {"supplier-link": "preferred-supplier",
+                                    "unknown": "preferred-supplier"},
+        }}, expected_status=400)
+
+        after_previews = request(scope)
+        assert after_previews["state"] == before_state, (before_state, after_previews["state"])
+
+        migration_id = "rename-supplier-relationship"
+        steps = {"review": "review-v3", "done": "done"}
+        write("workflowMigrationPropose", tenant="A", migrationId=migration_id, instance=instance,
+              definition="RelationshipMigration", fromVersion="v1", toVersion="v3",
+              expectedInstanceRevision=before_state["instanceRevision"],
+              expectedDataRevision=before_state["dataRevision"], steps=steps,
+              relationshipMapping=mapped_relationship)
+        write("workflowMigrationReview", bearer=bob, tenant="A", migrationId=migration_id,
+              decision="approve")
+        write("workflowMigrationApply", bearer=bob, tenant="A", migrationId=migration_id)
 
         after = request(scope)
-        assert after["state"] == before_state, (before_state, after["state"])
-        assert after["state"]["version"] == "v1"
-        assert after["state"]["instanceRevision"] == before_state["instanceRevision"]
-        assert after["state"]["dataRevision"] == before_state["dataRevision"]
-        print("PASS: a pinned ontology change covering a live relationship is rejected read-only; same-pin migration is accepted")
+        assert after["state"]["version"] == "v3" and after["state"]["state"] == "review-v3", after["state"]
+        assert after["state"]["instanceRevision"] == before_state["instanceRevision"] + 1, after["state"]
+        historical_after = request({"op": "ontologyAssertions", "tenant": "A", "catalog": "supplier-model",
+                                    "version": "v1", "predicate": "supplier-link", "entity": "order-1",
+                                    "direction": "outgoing", "at": 151,
+                                    "revision": before_state["dataRevision"]}, bearer=root_token)
+        assert historical_after == edge, (edge, historical_after)
+        print("PASS: explicit one-to-one relationship metadata maps apply; splits, drift, and contract changes fail read-only; the old assertion remains at its original ontology pin and revision")
     finally:
         for index in list(nodes):
             stop(index)
