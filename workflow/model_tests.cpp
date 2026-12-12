@@ -23,10 +23,10 @@ int main(){
  check(operation.find("\"id\":\"decision-table-feel-decimal-v1\"")!=std::string::npos&&
        operation.find("\"inputTypes\":{\"amount\":\"decimal\",\"guard\":\"decimal\"}")!=std::string::npos);
  auto rejects_dmn=[](const std::string& model){try{(void)xml::dmn_decimal(model);}catch(const std::invalid_argument&){return true;}return false;};
- auto invalid=decimal_dmn;invalid.replace(invalid.find("FIRST"),5,"RULE_ORDER");check(rejects_dmn(invalid));
- invalid=decimal_dmn;invalid.replace(invalid.find("feel:number"),11,"feel:string");check(rejects_dmn(invalid));
- invalid=decimal_dmn;invalid.replace(invalid.find("&lt; 100"),8,"not(-)");check(rejects_dmn(invalid));
- invalid=decimal_dmn;invalid.replace(invalid.find("amount</text>"),13,"amount + 1</text>");check(rejects_dmn(invalid));
- invalid="<!DOCTYPE definitions [<!ENTITY x 'test'>]>"+decimal_dmn;check(rejects_dmn(invalid));
+ auto invalid_dmn=decimal_dmn;invalid_dmn.replace(invalid_dmn.find("FIRST"),5,"RULE_ORDER");check(rejects_dmn(invalid_dmn));
+ invalid_dmn=decimal_dmn;invalid_dmn.replace(invalid_dmn.find("feel:number"),11,"feel:string");check(rejects_dmn(invalid_dmn));
+ invalid_dmn=decimal_dmn;invalid_dmn.replace(invalid_dmn.find("&lt; 100"),8,"not(-)");check(rejects_dmn(invalid_dmn));
+ invalid_dmn=decimal_dmn;invalid_dmn.replace(invalid_dmn.find("amount</text>"),13,"amount + 1</text>");check(rejects_dmn(invalid_dmn));
+ invalid_dmn="<!DOCTYPE definitions [<!ENTITY x 'test'>]>"+decimal_dmn;check(rejects_dmn(invalid_dmn));
  std::cout<<"BPMN/DMN subset tests passed\n";
 }
