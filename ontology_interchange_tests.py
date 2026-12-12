@@ -3241,6 +3241,11 @@ def closed_fixture():
              RDFS + "domain": [ref(BASE + "parent-order")], RDFS + "range": [ref(BASE + "supplier")]},
         ]},
         {"@id": SHAPES, "@graph": [
+            {"@id": BASE + "parent-order-open-shape", "@type": [SH + "NodeShape"],
+             SH + "targetClass": [ref(BASE + "parent-order")],
+             SH + "property": [ref("_:private-supplier-shape")]},
+            {"@id": "_:private-supplier-shape", "@type": [SH + "PropertyShape"],
+             SH + "path": [ref(BASE + "has-private-supplier")]},
             {"@id": BASE + "closed-order-shape", "@type": [SH + "NodeShape"],
              SH + "targetClass": [ref(BASE + "order")], SH + "closed": [literal("true", XSD + "boolean")],
              SH + "property": [ref("_:approved-note-shape"), ref("_:active-shape"),
