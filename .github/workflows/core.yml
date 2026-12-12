@@ -307,7 +307,7 @@ jobs:
 
   core:
     needs: scope
-    if: needs.scope.outputs.scope != 'ontology-fixture' && needs.scope.outputs.scope != 'ontology-ci-setup' && needs.scope.outputs.scope != 'workflow-migration' && needs.scope.outputs.scope != 'workflow-impact' && needs.scope.outputs.scope != 'ontology-xone-runtime' && needs.scope.outputs.scope != 'workflow-action-acceptance' && needs.scope.outputs.scope != 'workflow-decision-evidence-acceptance' && needs.scope.outputs.scope != 'workflow-feel-decimal-acceptance' && needs.scope.outputs.scope != 'ontology-pattern-runtime' && needs.scope.outputs.scope != 'ontology-rule-version' && needs.scope.outputs.scope != 'workflow-draft-validation' && needs.scope.outputs.scope != 'workflow-token-binding-acceptance' && needs.scope.outputs.scope != 'syntriq-publish-bridge'
+    if: needs.scope.outputs.scope != 'ontology-fixture' && needs.scope.outputs.scope != 'ontology-ci-setup' && needs.scope.outputs.scope != 'workflow-migration' && needs.scope.outputs.scope != 'workflow-impact' && needs.scope.outputs.scope != 'ontology-xone-runtime' && needs.scope.outputs.scope != 'workflow-action-acceptance' && needs.scope.outputs.scope != 'workflow-decision-evidence-acceptance' && needs.scope.outputs.scope != 'workflow-feel-decimal-acceptance' && needs.scope.outputs.scope != 'ontology-pattern-runtime' && needs.scope.outputs.scope != 'ontology-rule-version' && needs.scope.outputs.scope != 'workflow-draft-validation' && needs.scope.outputs.scope != 'workflow-token-binding-acceptance' && needs.scope.outputs.scope != 'workflow-external-checkpoint-acceptance' && needs.scope.outputs.scope != 'syntriq-publish-bridge'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -441,6 +441,32 @@ jobs:
           node-version: '22'
       - name: Verify the explicit Syntriq publication bridge contract
         run: node --test workflow/editor/syntriq-adapter.test.mjs
+
+  workflow-external-checkpoint-acceptance:
+    needs: scope
+    if: needs.scope.outputs.scope == 'workflow-external-checkpoint-acceptance'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: interfaces/mcp/package-lock.json
+      - name: Build native RaftDB node for checkpoint-feed acceptance
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libsqlite3-dev libssl-dev libcurl4-openssl-dev \
+            libp11-kit-dev nlohmann-json3-dev
+          mkdir -p core-dist
+          clang++ -O2 -std=c++17 native-raft-runtime.cpp raft-node.cpp query-kernel.cpp \
+            -pthread -lsqlite3 -lssl -lcrypto -o core-dist/raftdb-raft-local
+      - name: Install MCP dependencies
+        run: npm --prefix interfaces/mcp ci --ignore-scripts --no-audit --no-fund
+      - name: Verify authorized HTTPS and MCP checkpoint freshness, rebinding and ambiguity
+        run: |
+          python3 -m py_compile native-client-tests.py workflow/secured_tests.py
+          python3 native-client-tests.py core-dist/raftdb-raft-local --workflow-external-checkpoint-acceptance
 
   workflow-draft-validation:
     needs: scope

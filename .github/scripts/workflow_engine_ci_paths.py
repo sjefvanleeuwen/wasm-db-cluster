@@ -51,7 +51,6 @@ TOKEN_BINDING_ACCEPTANCE_FILES = {
     ".github/scripts/workflow_engine_ci_paths.py",
     ".github/workflows/core.yml",
     ".github/workflows/pages.yml",
-    ".github/workflows/workflow-engine.yml",
     "native-client-tests.py",
     "workflow/README.md",
     "workflow/native_secured.inc",
@@ -83,6 +82,16 @@ ACTION_ACCEPTANCE_FILES = {
     "workflow/action_tests.py",
     "interfaces/mcp/workflow-action-raft-test.mjs",
 }
+EXTERNAL_CHECKPOINT_ACCEPTANCE = {
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+    ".github/workflows/core.yml",
+    ".github/workflows/pages.yml",
+    "interfaces/mcp/workflow-state-raft-test.mjs",
+    "native-client-tests.py",
+    "workflow/native_impact.inc",
+    "workflow/secured_tests.py",
+}
 TOKEN_PROGRAM_MIGRATION_FILES = {
     "workflow/native_secured.inc",
     "workflow/migration-preview/acceptance.py",
@@ -90,11 +99,9 @@ TOKEN_PROGRAM_MIGRATION_FILES = {
     "ROADMAP.md",
     ".github/scripts/ontology_ci_paths.py",
     ".github/scripts/workflow_engine_ci_paths.py",
-    ".github/workflows/workflow-engine.yml",
 }
 MIGRATION_PREVIEW_SETUP = {
     ".github/scripts/workflow_engine_ci_paths.py",
-    ".github/workflows/workflow-engine.yml",
     "workflow/migration-preview/acceptance.py",
 }
 MIGRATION_MAPPING_FEATURE = {
@@ -112,7 +119,6 @@ MIGRATION_MAPPING_SETUP = MIGRATION_MAPPING_FEATURE | {
 }
 WORKFLOW_IMPACT_SETUP = {
     ".github/scripts/workflow_engine_ci_paths.py",
-    ".github/workflows/workflow-engine.yml",
     ".github/scripts/ontology_ci_paths.py",
     ".github/workflows/core.yml",
     ".github/workflows/pages.yml",
@@ -222,7 +228,6 @@ SYNTRIQ_PUBLISH_ACCEPTANCE_SETUP = SYNTRIQ_PUBLISH_ACCEPTANCE_FILES | {
     ".github/scripts/workflow_engine_ci_paths.py",
     ".github/workflows/core.yml",
     ".github/workflows/pages.yml",
-    ".github/workflows/workflow-engine.yml",
 }
 SYNTRIQ_PUBLISH_ACCEPTANCE_TARGET = {
     "native": False, "browser": False, "wasi": False, "ode": False,
@@ -240,7 +245,6 @@ WORKFLOW_EXECUTION_FOCUS_FILES = {
 }
 WORKFLOW_EXECUTION_FOCUS_SETUP = WORKFLOW_EXECUTION_FOCUS_FILES | {
     ".github/scripts/workflow_engine_ci_paths.py",
-    ".github/workflows/workflow-engine.yml",
 }
 WORKFLOW_EXECUTION_FOCUS_CODE_SETUP = WORKFLOW_EXECUTION_FOCUS_FILES | {
     ".github/scripts/workflow_engine_ci_paths.py",
@@ -343,6 +347,10 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
         return {"native": True, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": False, "workflow_impact": True}
 
+    if event == "pull_request" and normalized == EXTERNAL_CHECKPOINT_ACCEPTANCE:
+        return {"native": True, "browser": False, "wasi": False, "ode": False,
+                "migration_preview": False, "workflow_impact": True}
+
     if event == "pull_request" and normalized == TOKEN_PROGRAM_MIGRATION_FILES:
         return {"native": False, "browser": False, "wasi": False, "ode": False,
                 "migration_preview": True}
@@ -409,6 +417,7 @@ def self_test() -> None:
     not_bundle = WORKFLOW_NOT_SETUP
     pattern_bundle = WORKFLOW_PATTERN_SETUP | PATTERN_FEATURE_FILES
     token_program_bundle = TOKEN_PROGRAM_MIGRATION_FILES
+    external_checkpoint_bundle = EXTERNAL_CHECKPOINT_ACCEPTANCE
     pattern_target = {"native": False, "browser": False, "wasi": False, "ode": False,
                       "migration_preview": False, "workflow_impact": False, "ontology_xone": False,
                       "ontology_pattern": True}
@@ -446,6 +455,11 @@ def self_test() -> None:
         (sorted(or_bundle - {"ontology_interchange_tests.py"}), "pull_request", ALL),
         (sorted(or_bundle | {"unknown-or-file"}), "pull_request", ALL),
         (sorted(or_bundle) + ["ontology_interchange_tests.py"], "pull_request", ALL),
+        (sorted(external_checkpoint_bundle), "pull_request",
+         {"native": True, "browser": False, "wasi": False, "ode": False,
+          "migration_preview": False, "workflow_impact": True}),
+        (sorted(external_checkpoint_bundle), "push", ALL),
+        (sorted(external_checkpoint_bundle - {"workflow/secured_tests.py"}), "pull_request", ALL),
         (sorted(token_program_bundle), "pull_request",
          {"native": False, "browser": False, "wasi": False, "ode": False,
           "migration_preview": True}),

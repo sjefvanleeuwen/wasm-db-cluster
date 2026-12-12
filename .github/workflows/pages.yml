@@ -61,6 +61,7 @@ jobs:
     if: >-
       (github.event_name != 'workflow_run' &&
        needs.scope.outputs.scope != 'workflow-impact' &&
+       needs.scope.outputs.scope != 'workflow-external-checkpoint-acceptance' &&
        needs.scope.outputs.scope != 'workflow-action-acceptance' &&
        needs.scope.outputs.scope != 'workflow-token-binding-acceptance' &&
        needs.scope.outputs.scope != 'workflow-decision-evidence-acceptance' &&
