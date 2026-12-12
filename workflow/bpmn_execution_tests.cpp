@@ -1513,6 +1513,7 @@ void multiple_call_activities(const std::filesystem::path& fixture) {
 }
 
 void replace_fixture_text(std::string& xml, const std::string& original, const std::string& changed) {
+ xml.erase(std::remove(xml.begin(),xml.end(),'\r'),xml.end());
  const auto start = xml.find(original);
  const auto message="expected lexical data fixture element: "+original;
  check(start != std::string::npos,message.c_str());
