@@ -60,6 +60,7 @@ on:
       - 'ontology_impact_tests.py'
       - 'ontology_migration_tests.py'
       - 'ontology_interchange_tests.py'
+      - '.github/scripts/ontology_ci_paths.py'
       - 'ontology_graph_write_tests.py'
       - 'native-sql.h'
       - 'native-sql-tests.py'
@@ -197,6 +198,7 @@ on:
       - 'ontology_impact_tests.py'
       - 'ontology_migration_tests.py'
       - 'ontology_interchange_tests.py'
+      - '.github/scripts/ontology_ci_paths.py'
       - 'ontology_graph_write_tests.py'
       - 'native-sql.h'
       - 'native-sql-tests.py'
@@ -282,7 +284,28 @@ concurrency:
   group: raftdb-core-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  scope:
+    runs-on: ubuntu-24.04
+    outputs:
+      scope: ${{ steps.route.outputs.scope }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Route exact ontology fixture-only changes
+        id: route
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
+        run: |
+          ruby .github/scripts/validate_workflow_yaml.rb .github/workflows/core.yml
+          python3 .github/scripts/ontology_ci_paths.py --self-test
+          python3 .github/scripts/ontology_ci_paths.py
+
   core:
+    needs: scope
+    if: needs.scope.outputs.scope != 'ontology-fixture' && needs.scope.outputs.scope != 'ontology-ci-setup'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -319,3 +342,20 @@ jobs:
           path: core-dist/
           if-no-files-found: error
           retention-days: 30
+
+  ontology-fixture:
+    needs: scope
+    if: needs.scope.outputs.scope == 'ontology-fixture' || needs.scope.outputs.scope == 'ontology-ci-setup'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build native RaftDB node for focused ontology acceptance
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libsqlite3-dev libssl-dev libcurl4-openssl-dev \
+            libp11-kit-dev nlohmann-json3-dev
+          mkdir -p core-dist
+          clang++ -O2 -std=c++17 native-raft-runtime.cpp raft-node.cpp query-kernel.cpp \
+            -pthread -lsqlite3 -lssl -lcrypto -o core-dist/raftdb-raft-local
+      - name: Verify native ontology interchange acceptance
+        run: python3 native-client-tests.py core-dist/raftdb-raft-local --ontology-interchange
