@@ -1835,9 +1835,10 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    const disabledClosedRdf=closedRdf
     .replace([iri('closed-active'),'<'+rdfs+'range>','<'+xs+'boolean>',closedModel].join(' ')+' .',
              [iri('closed-active'),'<'+rdfs+'range>','<'+xs+'string>',closedModel].join(' ')+' .')
-    .replace('"true"^^<'+xs+'boolean>','"false"^^<'+xs+'boolean>')+'\n'+
+    .replace('"true"^^<'+xs+'boolean>','"false"^^<'+xs+'boolean>')
+    .replace([iri('closed-shape'),'<'+sh+'property>','_:closed-active-shape',closedShapes].join(' ')+' .','')
+    .replace([iri('closed-shape'),'<'+sh+'property>','_:closed-approved-link-shape',closedShapes].join(' ')+' .','')+'\n'+
     ['_:closed-approved-shape','<'+sh+'datatype>','<'+xs+'string>',closedShapes].join(' ')+' .\n'+
-    ['_:closed-active-shape','<'+sh+'datatype>','<'+xs+'string>',closedShapes].join(' ')+' .\n'+
     [iri('closed-shape'),'<'+sh+'ignoredProperties>','_:closed-ignored-properties',closedShapes].join(' ')+' .';
    const disabledClosedPreview=stageTypedShape('browser-closed-disabled','browser-shacl-closed-disabled',disabledClosedRdf);
    if(!disabledClosedPreview.supported||disabledClosedPreview.shapes.some(shape=>shape.closedProperties))
