@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   compareOperationBindings,
   createWorkflowDesignerApi,
+  createSameOriginWorkflowDesignerApi,
   createSyntriqDesignerProps,
   diagnoseOperationBindings,
   listRegisteredOperationChoices,
@@ -190,4 +191,92 @@ test('host bridge validates scope before dispatch and propagates authenticated g
   assert.equal(dispatches, 0);
   await assert.rejects(() => api.validateDraft({ draft: 'draft' }), /authorization denied/);
   assert.equal(dispatches, 1);
+});
+
+
+test('same-origin host transport uses caller bearer credentials and fixed workflow gateway routes', async () => {
+  const calls = [];
+  let credential = 'first.credential';
+  const api = createSameOriginWorkflowDesignerApi({
+    tenant: 'tenant-a',
+    getCredential: () => credential,
+    fetchImpl: async (path, options) => {
+      calls.push({ path, options });
+      return { ok: true, status: 200, json: async () => ({ accepted: true }) };
+    },
+  });
+
+  assert.deepEqual(await api.listOperations({ catalog: 'procurement', ontologyVersion: 'v1' }), { accepted: true });
+  assert.equal(calls[0].path, '/v1/execute');
+  assert.equal(calls[0].options.method, 'POST');
+  assert.equal(calls[0].options.credentials, 'omit');
+  assert.equal(calls[0].options.cache, 'no-store');
+  assert.equal(calls[0].options.redirect, 'error');
+  assert.equal(calls[0].options.headers.authorization, 'Bearer first.credential');
+  assert.deepEqual(JSON.parse(calls[0].options.body), {
+    op: 'workflowOperations', tenant: 'tenant-a', catalog: 'procurement', ontologyVersion: 'v1',
+  });
+
+  credential = 'rotated.credential';
+  const project = {
+    ontology: { tenant: 'tenant-a', catalog: 'procurement', version: 'v1' },
+    definition: 'approval', version: 'v2', draft: 'approval-v2', entry: 'approval.bpmn',
+    files: { 'approval.bpmn': 'PGRlZmluaXRpb25zLz4=' },
+    bindings: { ontology: { catalog: 'procurement', version: 'v1' }, tasks: [] },
+  };
+  await api.publishWorkflow(project);
+  assert.equal(calls[1].path, '/v1/workflow/publish');
+  assert.equal(calls[1].options.headers.authorization, 'Bearer rotated.credential');
+  assert.equal(JSON.parse(calls[1].options.body).draft, 'approval-v2');
+});
+
+test('same-origin host transport rejects missing credentials and propagates stale publication errors without retries', async () => {
+  let dispatches = 0;
+  let credential;
+  const api = createSameOriginWorkflowDesignerApi({
+    tenant: 'tenant-a',
+    getCredential: () => credential,
+    fetchImpl: async () => {
+      dispatches += 1;
+      return { ok: false, status: 409, json: async () => ({ error: 'Selected ontology publication is stale' }) };
+    },
+  });
+  await assert.rejects(() => api.listOperations({ catalog: 'procurement', ontologyVersion: 'v1' }), /bearer credential/);
+  assert.equal(dispatches, 0);
+
+  credential = 'valid.credential';
+  const project = {
+    ontology: { tenant: 'tenant-a', catalog: 'procurement', version: 'v1' },
+    definition: 'approval', version: 'v2', draft: 'approval-v2', entry: 'approval.bpmn',
+    files: { 'approval.bpmn': 'PGRlZmluaXRpb25zLz4=' },
+    bindings: { ontology: { catalog: 'procurement', version: 'v1' }, tasks: [] },
+  };
+  await assert.rejects(() => api.publishWorkflow(project), /Selected ontology publication is stale/);
+  assert.equal(dispatches, 1, 'stale authenticated publications are never retried');
+});
+
+
+test('successful workflow publication propagates malformed JSON and body-read failures without retry', async () => {
+  const project = {
+    ontology: { tenant: 'tenant-a', catalog: 'procurement', version: 'v1' },
+    definition: 'approval', version: 'v2', draft: 'approval-v2', entry: 'approval.bpmn',
+    files: { 'approval.bpmn': 'PGRlZmluaXRpb25zLz4=' },
+    bindings: { ontology: { catalog: 'procurement', version: 'v1' }, tasks: [] },
+  };
+  for (const [label, bodyError] of [
+    ['truncated JSON', new SyntaxError('Unexpected end of JSON input')],
+    ['body read rejection', new TypeError('response stream failed')],
+  ]) {
+    let dispatches = 0;
+    const api = createSameOriginWorkflowDesignerApi({
+      tenant: 'tenant-a',
+      getCredential: () => 'valid.credential',
+      fetchImpl: async () => {
+        dispatches += 1;
+        return { ok: true, status: 200, json: async () => { throw bodyError; } };
+      },
+    });
+    await assert.rejects(() => api.publishWorkflow(project), error => error === bodyError, label);
+    assert.equal(dispatches, 1, `${label} is propagated without retrying publication`);
+  }
 });

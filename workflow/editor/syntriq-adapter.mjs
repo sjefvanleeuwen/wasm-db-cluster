@@ -239,3 +239,44 @@ export function createWorkflowDesignerApi({ tenant, execute, publish }) {
     },
   });
 }
+
+
+const BEARER_CREDENTIAL = /^[A-Za-z0-9._-]{1,16384}$/;
+
+/**
+ * Connect the Syntriq host adapter to the fixed same-origin RaftDB workflow endpoints.
+ * Resolve the current user's bearer credential for every request; never persist or accept a URL.
+ */
+export function createSameOriginWorkflowDesignerApi({ tenant, getCredential, fetchImpl = globalThis.fetch }) {
+  if (typeof getCredential !== 'function') throw new TypeError('getCredential callback is required');
+  if (typeof fetchImpl !== 'function') throw new TypeError('fetch implementation is required');
+
+  async function request(path, payload) {
+    const credential = await getCredential();
+    if (typeof credential !== 'string' || !BEARER_CREDENTIAL.test(credential))
+      throw new TypeError('current RaftDB bearer credential is required');
+
+    const response = await fetchImpl(path, {
+      method: 'POST',
+      credentials: 'omit',
+      cache: 'no-store',
+      redirect: 'error',
+      headers: {
+        authorization: `Bearer ${credential}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+    });
+    if (!response.ok) {
+      const errorBody = await response.json().catch(() => ({}));
+      throw new Error(errorBody.diagnostic || errorBody.error || `RaftDB request failed (${response.status}).`);
+    }
+    return await response.json();
+  }
+
+  return createWorkflowDesignerApi({
+    tenant,
+    execute: command => request('/v1/execute', command),
+    publish: payload => request('/v1/workflow/publish', payload),
+  });
+}
