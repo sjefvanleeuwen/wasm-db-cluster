@@ -432,6 +432,53 @@ static void check_imported_shapes(Host& host,const J& publication,const J& class
  const auto relationships=native_ontology_reasoning::relationship_terms(publication);
  std::size_t work=0;
  for(const auto& shape:publication.at("shapes")){
+  if(shape.contains("closedProperties")){
+   const auto type=shape.at("class").get<std::string>();
+   const auto& allowed=shape.at("closedProperties");
+   std::set<std::string> affected;
+   for(const auto& edit:host.body.at("edits")){
+    if(entity_edit(edit)){
+     const auto& changed=edit.at(1).get_ref<const std::string&>();
+     if(types.count({changed,type}))affected.insert(edit.at(2).get<std::string>());
+    }else{
+     const auto relation=relationships.find(edit.at(1).get<std::string>());
+     if(relation!=relationships.end()&&types.count({relation->second.at("source").get<std::string>(),type}))
+      affected.insert(edit.at(3).get<std::string>());
+    }
+   }
+   for(const auto& subject:affected){
+    for(auto concrete=classes.begin();concrete!=classes.end();++concrete){
+     if(!types.count({concrete.key(),type}))continue;
+     const auto& descriptor=concrete.value();
+     const auto rows=native_domain::facts(host.db,descriptor.at("relation").get<std::string>(),host.revision,
+                                          from,to,subject);
+     for(const auto& row:rows){
+      if(++work>100000)throw Reject{invalid_graph};
+      if(row.value.value("tenant",J(nullptr))!=host.body.at("tenant")||
+         row.from>=to||row.to<=double(from))continue;
+      for(const auto& property:descriptor.at("properties")){
+       const auto id=property.at("id").get<std::string>();
+       if(std::find(allowed.begin(),allowed.end(),J(id))!=allowed.end())continue;
+       const auto field=property.at("field").get<std::string>();
+       if(row.value.contains(field)&&!row.value.at(field).is_null())throw Reject{invalid_graph};
+      }
+     }
+    }
+    for(const auto& [predicate,relationship]:relationships){
+     if(!types.count({relationship.at("source").get<std::string>(),type})||
+        std::find(allowed.begin(),allowed.end(),J(predicate))!=allowed.end())continue;
+     auto scope=host.body;
+     scope["predicate"]=predicate;
+     const auto rows=native_ontology_assertions::predicate_rows(host.db,host.revision,scope,"subject",subject,
+                                                                  from,to,false);
+     for(const auto& row:rows){
+      if(++work>100000)throw Reject{invalid_graph};
+      const auto& value=row.stored.at("value");
+      if(value.at("asserted")==true&&row.from<to&&row.to>double(from))throw Reject{invalid_graph};
+     }
+    }
+   }
+  }
   if(shape.contains("property")){
    const auto type=shape.at("class").get<std::string>();
    std::set<std::string> affected;
@@ -561,4 +608,6 @@ static J receipt(Db& db,const J& body,const std::string& actor,I request,I revis
  return {{"requestId",request},{"revision",revision},{"outcome",outcome}};
 }
 }
+
+
 

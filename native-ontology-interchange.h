@@ -798,6 +798,20 @@ static Model compile(const Dataset& data){
   const auto subject_targets=graph.values(term,iri(shacl,"targetSubjectsOf"));
   const auto object_targets=graph.values(term,iri(shacl,"targetObjectsOf"));
   const auto node_targets=graph.values(term,iri(shacl,"targetNode"));
+  const auto closed_values=graph.values(term,iri(shacl,"closed"));
+  require(closed_values.size()<=1,"SHACL sh:closed accepts one boolean value");
+  const bool closed=!closed_values.empty()&&
+                    (closed_values.front()->object=="true"||closed_values.front()->object=="1");
+  if(!closed_values.empty()){
+   const auto& value=*closed_values.front();
+   require(value.graph==target->graph,"SHACL sh:closed declaration must share the target's graph");
+   require(value.literal&&value.datatype==iri(xsd,"boolean")&&
+           (value.object=="true"||value.object=="false"||value.object=="1"||value.object=="0"),
+           "SHACL sh:closed requires one xsd:boolean literal");
+   require(graph.values(term,iri(shacl,"ignoredProperties")).empty(),
+           "SHACL sh:ignoredProperties is unsupported in the closed profile");
+   require(target_class,"SHACL sh:closed supports targetClass NodeShapes only");
+  }
   require(subject_targets.size()+object_targets.size()+std::size_t(target_class!=nullptr)+node_targets.size()<=1,
            "SHACL profile requires one target selector per node shape");
   const bool object_target=!object_targets.empty();
@@ -837,6 +851,8 @@ static Model compile(const Dataset& data){
           "SHACL sh:not is supported only on a relationship PropertyShape");
   auto fields=graph.values(term,iri(shacl,"property"));
   require(!fields.empty(),"SHACL node shape needs a property shape");
+  const auto first_closed_shape=result.shapes.size();
+  std::vector<std::string> closed_properties;
   for(const auto* field:fields){
    require(!field->literal&&field->graph==target->graph,"SHACL property shape must share its target's graph");
    const auto& property_shape=field->object;
@@ -855,6 +871,7 @@ static Model compile(const Dataset& data){
    const auto* path=graph.one(property_shape,iri(shacl,"path"),true);
    require(path->graph==field->graph&&!path->literal,"SHACL path must be a named property in the shape graph");
    const bool numeric_property=properties.count(path->object)!=0;
+   if(closed)closed_properties.push_back(numeric_property?properties.at(path->object):relationships.at(path->object));
    if(node_target){
     require(!numeric_property,"SHACL targetNode supports relationship PropertyShapes only");
     const auto path_term=term_id(path->object,false);
@@ -1211,11 +1228,17 @@ static Model compile(const Dataset& data){
    (void)display_label(graph,property_shape,"");
    result.shapes.push_back(std::move(shape));
   }
+  if(closed){
+   require(result.shapes.size()>first_closed_shape,"SHACL closed NodeShape needs supported property paths");
+   result.shapes[first_closed_shape]["closedProperties"]=std::move(closed_properties);
+  }
  }
  graph.verify_complete();
  require(!classes.empty(),"RDF model must declare at least one class");
  return result;
 }
 }
+
+
 
 

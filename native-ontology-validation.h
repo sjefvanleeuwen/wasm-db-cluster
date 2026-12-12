@@ -118,6 +118,11 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
  };
  std::set<std::string> outputs,object_target_predicates;
  for(const auto& shape:published.at("shapes")){
+  if(shape.contains("closedProperties")){
+   const auto target=shape.at("class").get<std::string>();
+   for(const auto& [predicate,relationship]:terms)
+    if(classes_by_type.count({relationship.at("source").get<std::string>(),target}))outputs.insert(predicate);
+  }
   if(shape.contains("property"))continue;
   outputs.insert(shape.at("predicate").get<std::string>());
   if(shape.contains("disjoint"))outputs.insert(shape.at("disjoint").get<std::string>());
@@ -151,6 +156,41 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
    const auto field=descriptor.at("field").get<std::string>();
    for(const auto& subject:members(target)){
     require(++checks<=1000,"Ontology validation check limit");
+    if(shape.contains("closedProperties")){
+     const auto& allowed=shape.at("closedProperties");
+     std::set<std::pair<std::string,std::string>> reported;
+     for(auto concrete=classes.begin();concrete!=classes.end();++concrete){
+      if(!classes_by_type.count({concrete.key(),target}))continue;
+      const auto concrete_row=entity_at(db,concrete.value().at("relation").get<std::string>(),subject,tenant,revision,at);
+      if(concrete_row.is_null())continue;
+      for(const auto& candidate:concrete.value().at("properties")){
+       const auto property=candidate.at("id").get<std::string>();
+       const auto candidate_field=candidate.at("field").get<std::string>();
+       if(std::find(allowed.begin(),allowed.end(),J(property))!=allowed.end()||
+          !concrete_row.contains(candidate_field)||concrete_row.at(candidate_field).is_null())continue;
+       if(!reported.emplace(property,concrete_row.at(candidate_field).dump()).second)continue;
+       require(results.size()<4000,"Ontology validation result limit");
+       results.push_back({{"shape",shape.at("id")},{"shapeIri",shape.at("shapeIri")},{"focus",subject},
+        {"property",property},{"value",concrete_row.at(candidate_field)},
+        {"component",native_ontology_interchange::iri(native_ontology_interchange::shacl,"ClosedConstraintComponent")},
+        {"severity",shape.value("severity",native_ontology_interchange::iri(native_ontology_interchange::shacl,"Violation"))}});
+      }
+     }
+     for(const auto& [predicate,relationship]:terms){
+      if(!classes_by_type.count({relationship.at("source").get<std::string>(),target})||
+         std::find(allowed.begin(),allowed.end(),J(predicate))!=allowed.end())continue;
+      const auto values=objects.find({predicate,subject});
+      if(values==objects.end())continue;
+      for(const auto& value:values->second){
+       if(!reported.emplace(predicate,value).second)continue;
+       require(results.size()<4000,"Ontology validation result limit");
+       results.push_back({{"shape",shape.at("id")},{"shapeIri",shape.at("shapeIri")},{"focus",subject},
+        {"property",predicate},{"value",value},
+        {"component",native_ontology_interchange::iri(native_ontology_interchange::shacl,"ClosedConstraintComponent")},
+        {"severity",shape.value("severity",native_ontology_interchange::iri(native_ontology_interchange::shacl,"Violation"))}});
+      }
+     }
+    }
     const auto row=entity_at(db,table,subject,tenant,revision,at);
     const auto add_has_value_issue=[&](){
      require(results.size()<4000,"Ontology validation result limit");
@@ -469,5 +509,7 @@ static J read(Db& db,const J& body,const Policy& policy,I revision,I at){
          {"results",std::move(results)}};
 }
 }
+
+
 
 

@@ -183,6 +183,9 @@ NOT_SETUP_FILES = XONE_FEATURE_FILES | {
     ".github/scripts/ontology_ci_paths.py",
     ".github/scripts/workflow_engine_ci_paths.py",
 }
+# The closed-profile acceptance is exercised by the shared SHACL interchange
+# suite, whose bounded subset already uses this exact native/browser/WASI path.
+SHACL_CLOSED_FILES = NOT_SETUP_FILES
 PATTERN = "ontology-pattern-runtime"
 PATTERN_FEATURE_FILES = {
     "ONTOLOGY-CATALOG.md",
@@ -264,6 +267,8 @@ def route(paths: list[str], event: str) -> str:
         return XONE
     if normalized == TARGET_NODE_BASE_FILES or normalized == TARGET_NODE_FILES:
         return XONE
+    if normalized == SHACL_CLOSED_FILES:
+        return XONE
     if normalized == NOT_SETUP_FILES:
         return XONE
     if normalized == AND_SETUP_FILES:
@@ -310,6 +315,7 @@ def self_test() -> None:
     target_node_bundle = TARGET_NODE_FILES
     and_bundle = AND_SETUP_FILES
     not_bundle = NOT_SETUP_FILES
+    closed_bundle = SHACL_CLOSED_FILES
     pattern_bundle = PATTERN_SETUP_FILES
     token_program_bundle = TOKEN_PROGRAM_MIGRATION_FILES
     cases = [
@@ -401,6 +407,11 @@ def self_test() -> None:
         (sorted(xone_bundle | {"unexpected-change.txt"}), "pull_request", FULL),
         (sorted(xone_bundle) + ["native-ontology-interchange.h"], "pull_request", FULL),
         (sorted(not_bundle), "pull_request", XONE),
+        (sorted(closed_bundle), "pull_request", XONE),
+        (sorted(closed_bundle), "push", FULL),
+        (sorted(closed_bundle), "workflow_run", FULL),
+        (sorted(closed_bundle - {"native-ontology-interchange.h"}), "pull_request", FULL),
+        (sorted(closed_bundle | {"unrelated-file.txt"}), "pull_request", FULL),
         (sorted(not_bundle), "push", FULL),
         (sorted(not_bundle - {"ontology_interchange_tests.py"}), "pull_request", FULL),
         (sorted(not_bundle | {"native-ontology-assertions.h"}), "pull_request", FULL),
@@ -486,4 +497,6 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
 

@@ -170,6 +170,9 @@ WORKFLOW_NOT_SETUP = XONE_FEATURE_FILES | {
     ".github/scripts/ontology_ci_paths.py",
     ".github/scripts/workflow_engine_ci_paths.py",
 }
+# The closed-profile acceptance shares the ontology interchange runner, so its
+# exact source/test bundle selects the established bounded SHACL route.
+SHACL_CLOSED_ACCEPTANCE_FILES = WORKFLOW_NOT_SETUP
 PATTERN_FEATURE_FILES = {
     "ONTOLOGY-CATALOG.md",
     "ROADMAP.md",
@@ -232,10 +235,7 @@ SYNTRIQ_PUBLISH_ACCEPTANCE_TARGET = {
 }
 WORKFLOW_EXECUTION_FOCUS_FILES = {
     "workflow/bpmn_execution.cpp",
-    "workflow/bpmn_execution.hpp",
     "workflow/bpmn_execution_tests.cpp",
-    "workflow/editor/MODELING-COVERAGE.md",
-    "workflow/execution-check/trace.test.js",
     "workflow/editor/MODELING-COVERAGE.md",
 }
 WORKFLOW_EXECUTION_FOCUS_SETUP = WORKFLOW_EXECUTION_FOCUS_FILES | {
@@ -319,6 +319,8 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
     if event == "pull_request" and (normalized == TARGET_NODE_BASE_ACCEPTANCE_FILES or normalized == TARGET_NODE_ACCEPTANCE_FILES):
         return TARGET_NODE_ACCEPTANCE_TARGET.copy()
     if event == "pull_request" and normalized == OR_ONLY_ACCEPTANCE_FILES:
+        return OR_ONLY_ACCEPTANCE_TARGET.copy()
+    if event == "pull_request" and normalized == SHACL_CLOSED_ACCEPTANCE_FILES:
         return OR_ONLY_ACCEPTANCE_TARGET.copy()
     pattern_bundle = WORKFLOW_PATTERN_SETUP | PATTERN_FEATURE_FILES
     if event == "pull_request" and normalized == pattern_bundle:
@@ -407,6 +409,7 @@ def self_test() -> None:
     xone_bundle = WORKFLOW_XONE_SETUP | XONE_FEATURE_FILES
     and_bundle = WORKFLOW_AND_SETUP
     not_bundle = WORKFLOW_NOT_SETUP
+    closed_bundle = SHACL_CLOSED_ACCEPTANCE_FILES
     pattern_bundle = WORKFLOW_PATTERN_SETUP | PATTERN_FEATURE_FILES
     token_program_bundle = TOKEN_PROGRAM_MIGRATION_FILES
     pattern_target = {"native": False, "browser": False, "wasi": False, "ode": False,
@@ -534,9 +537,12 @@ def self_test() -> None:
         (sorted(xone_bundle - {"native-ontology-interchange.h"}), "pull_request", ALL),
         (sorted(xone_bundle | {"unexpected-change.txt"}), "pull_request", ALL),
         (sorted(xone_bundle) + ["native-ontology-interchange.h"], "pull_request", ALL),
-        (sorted(not_bundle), "pull_request",
-         {"native": False, "browser": False, "wasi": False, "ode": False,
-          "migration_preview": False, "workflow_impact": False, "ontology_xone": True}),
+        (sorted(not_bundle), "pull_request", OR_ONLY_ACCEPTANCE_TARGET),
+        (sorted(closed_bundle), "pull_request", OR_ONLY_ACCEPTANCE_TARGET),
+        (sorted(closed_bundle), "push", ALL),
+        (sorted(closed_bundle), "workflow_run", ALL),
+        (sorted(closed_bundle - {"native-ontology-interchange.h"}), "pull_request", ALL),
+        (sorted(closed_bundle | {"unrelated-file.txt"}), "pull_request", ALL),
         (sorted(not_bundle), "push", ALL),
         (sorted(not_bundle), "workflow_run", ALL),
         (sorted(not_bundle - {"ontology_interchange_tests.py"}), "pull_request", ALL),
@@ -738,4 +744,6 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
 

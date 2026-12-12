@@ -259,6 +259,7 @@ def verify_interchange(api, token, leader, until, call, start, stop):
     verify_logical_or_only(request, write, draft, publish)
     verify_logical_and(request, write, draft, publish)
     verify_logical_not(request, write, draft, publish)
+    verify_closed_shapes(request, write, draft, publish)
 
 
 def qualified_fixture():
@@ -3214,3 +3215,124 @@ def verify_logical_or_only(request, write, draft, publish):
     }})["rows"] == []
     print("PASS: SHACL relationship sh:or independently accepts one or overlapping subclass matches, "
           "rejects zero matches, pins half-open class history, rolls back edge/class batches, and round-trips RDF")
+
+
+def closed_fixture():
+    return [
+        {"@id": MODEL, "@graph": [
+            {"@id": BASE + "order", "@type": [OWL + "Class"]},
+            {"@id": BASE + "supplier", "@type": [OWL + "Class"]},
+            {"@id": BASE + "approved-note", "@type": [OWL + "DatatypeProperty"],
+             RDFS + "domain": [ref(BASE + "order")], RDFS + "range": [ref(XSD + "string")]},
+            {"@id": BASE + "private-note", "@type": [OWL + "DatatypeProperty"],
+             RDFS + "domain": [ref(BASE + "order")], RDFS + "range": [ref(XSD + "string")]},
+            {"@id": BASE + "has-private-supplier", "@type": [OWL + "ObjectProperty"],
+             RDFS + "domain": [ref(BASE + "order")], RDFS + "range": [ref(BASE + "supplier")]},
+        ]},
+        {"@id": SHAPES, "@graph": [
+            {"@id": BASE + "closed-order-shape", "@type": [SH + "NodeShape"],
+             SH + "targetClass": [ref(BASE + "order")], SH + "closed": [literal("true", XSD + "boolean")],
+             SH + "property": [ref("_:approved-note-shape")]},
+            {"@id": "_:approved-note-shape", "@type": [SH + "PropertyShape"],
+             SH + "path": [ref(BASE + "approved-note")], SH + "datatype": [ref(XSD + "string")]},
+        ]},
+    ]
+
+
+def verify_closed_shapes(request, write, draft, publish):
+    catalog = "closed-profile"
+    scope = {"tenant": "A", "catalog": catalog, "version": "v1"}
+    model = closed_fixture()
+    preview = draft("closed-model", "v1", model, catalog=catalog)
+    assert preview["supported"] is True
+    closed_shape, = [shape for shape in preview["shapes"] if "closedProperties" in shape]
+    assert closed_shape["closedProperties"] == ["approved-note"]
+
+    ignored = closed_fixture()
+    ignored[1]["@graph"][0][SH + "ignoredProperties"] = [ref("_:ignored-property-list")]
+    unsupported = draft("closed-ignored-properties", "ignored", ignored, catalog=catalog)
+    assert unsupported["supported"] is False and "ignoredProperties" in unsupported["diagnostic"]
+
+    alternate = closed_fixture()
+    alternate[1]["@graph"][0].pop(SH + "targetClass")
+    alternate[1]["@graph"][0][SH + "targetSubjectsOf"] = [ref(BASE + "has-private-supplier")]
+    unsupported = draft("closed-alternate-target", "alternate", alternate, catalog=catalog)
+    assert unsupported["supported"] is False and "targetClass" in unsupported["diagnostic"]
+
+    cross_graph = closed_fixture()
+    cross_graph[1]["@graph"][0].pop(SH + "closed")
+    cross_graph[0]["@graph"].append({"@id": BASE + "closed-order-shape",
+                                     SH + "closed": [literal("true", XSD + "boolean")]})
+    unsupported = draft("closed-cross-graph", "cross-graph", cross_graph, catalog=catalog)
+    assert unsupported["supported"] is False and "share the target's graph" in unsupported["diagnostic"]
+
+    publication = publish("closed-model")
+    exported = request({"op": "ontologyExport", **scope, "format": "nquads-v1", "revision": publication})["document"]
+    assert f"<{SH}closed> \"true\"^^<{XSD}boolean>" in exported
+    roundtrip = draft("closed-roundtrip", "v2", exported, "nquads-v1", catalog=catalog)
+    assert roundtrip["supported"] is True
+    assert [shape["closedProperties"] for shape in roundtrip["shapes"] if "closedProperties" in shape] == [
+        ["approved-note"]
+    ]
+
+    schema_draft = "closed-schema"
+    write("ontologySchemaDraft", tenant="A", catalog=catalog, version="v1", draft=schema_draft, parts=0)
+    plan = request({"op": "ontologySchemaPreview", "tenant": "A", "draft": schema_draft})
+    schema_revision = write("ontologySchemaApply", tenant="A", draft=schema_draft, base=plan["base"])["schemaRevision"]
+    classes = plan["classes"]
+    order_table = classes["order"]["relation"]
+    allowed_field = next(prop["field"] for prop in classes["order"]["properties"] if prop["id"] == "approved-note")
+    blocked_field = next(prop["field"] for prop in classes["order"]["properties"] if prop["id"] == "private-note")
+    baseline = write("secWrite", changes=[
+        {"op": "set", "table": order_table, "key": "closed-good", "from": 0, "to": 30,
+         "value": {"tenant": "A", allowed_field: "approved"}},
+        {"op": "set", "table": order_table, "key": "closed-legacy", "from": 10, "to": 20,
+         "value": {"tenant": "A", allowed_field: "ok", blocked_field: "legacy"}},
+        {"op": "set", "table": classes["supplier"]["relation"], "key": "closed-supplier", "from": 0,
+         "value": {"tenant": "A"}},
+    ])["revision"]
+
+    def report(at, revision=baseline):
+        return request({"op": "ontologyValidateSnapshot", **scope, "at": at,
+                       "revision": revision, "facts": "asserted"})
+
+    assert report(9)["conforms"] is True
+    during = report(15)
+    assert during["conforms"] is False and len(during["results"]) == 1
+    issue, = during["results"]
+    assert issue["component"] == SH + "ClosedConstraintComponent"
+    assert issue["focus"] == "closed-legacy" and issue["property"] == "private-note"
+    assert issue["value"] == "legacy"
+    assert report(20)["conforms"] is True
+
+    private_edge = write("ontologyAssert", **scope, predicate="has-private-supplier", subject="closed-legacy",
+                         assertion="closed-private-edge", object="closed-supplier", source="urn:closed:legacy",
+                         **{"from": 12, "to": 16})["revision"]
+    edge_report = report(15, private_edge)
+    assert len(edge_report["results"]) == 2
+    assert any(issue["property"] == "has-private-supplier" and issue["value"] == "closed-supplier"
+               for issue in edge_report["results"])
+    assert report(17, private_edge)["results"][0]["property"] == "private-note"
+
+    rejected = write("ontologyGraphWrite", 409, tenant="A", catalog=catalog, version="v1",
+        schemaRevision=schema_revision, dataRevision=baseline, **{"from": 10}, source="urn:closed:test",
+        edits=[["correct", "order", "closed-legacy", {"approved-note": "would partially update"}]])
+    assert rejected["outcome"] == "rejected: ontology graph constraint"
+    unchanged = request({"op": "query", "at": 15, "revision": baseline,
+                         "plan": {"op": "scan", "table": order_table, "key": "closed-legacy"}})["rows"]
+    assert unchanged[0]["values"][blocked_field] == "legacy"
+    edge_rejected = write("ontologyGraphWrite", 409, tenant="A", catalog=catalog, version="v1",
+        schemaRevision=schema_revision, dataRevision=private_edge, **{"from": 20}, to=25,
+        source="urn:closed:test-edge", edits=[["connect", "has-private-supplier", "closed-private-graph-edge",
+                                                "closed-good", "closed-supplier"]])
+    assert edge_rejected["outcome"] == "rejected: ontology graph constraint"
+    assert report(22, private_edge)["conforms"] is True
+    accepted = write("ontologyGraphWrite", tenant="A", catalog=catalog, version="v1",
+        schemaRevision=schema_revision, dataRevision=private_edge, **{"from": 20}, to=25,
+        source="urn:closed:test", edits=[["correct", "order", "closed-good", {"approved-note": "updated"}]])
+    assert accepted["revision"] > private_edge
+    assert report(20, accepted["revision"])["conforms"] is True
+    print("PASS: bounded SHACL sh:closed targetClass profile rejects undeclared adopted properties, "
+          "reports pinned half-open snapshots, rolls back staged writes, and preserves RDF round trips")
+
+
