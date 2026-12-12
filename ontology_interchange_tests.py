@@ -2623,7 +2623,7 @@ def verify_logical_not(request, write, draft, publish):
     for class_id, key in [
         ("order", "not-order"), ("order", "not-write-order"),
         ("order", "not-org-order"), ("order", "not-hybrid-order"),
-        ("order", "not-empty-order"), ("party", "not-person"),
+        ("order", "not-empty-order"), ("order", "not-zero-order"), ("party", "not-person"),
         ("party", "not-org"), ("party", "not-hybrid"), ("party", "not-plain"),
     ]:
         receipt = write("ontologyGraphWrite", **{**graph, "dataRevision": revision},
@@ -2647,6 +2647,17 @@ def verify_logical_not(request, write, draft, publish):
             "source": "urn:not:test", "from": start, "to": end})
         revision = receipt["revision"]
 
+    for assertion, subject, object in [
+        ("not-valid-person-write", "not-empty-order", "not-person"),
+        ("not-valid-plain-write", "not-empty-order", "not-plain"),
+    ]:
+        receipt = write("ontologyGraphWrite", **{**graph, "dataRevision": revision},
+                        edits=[["connect", "customer", assertion, subject, object]])
+        revision = receipt["revision"]
+    permitted_class = write("ontologyGraphWrite", **{**graph, "dataRevision": revision},
+                            edits=[["create", "person", "not-plain", {}]])
+    revision = permitted_class["revision"]
+
     def report(at, rev=revision):
         return request({"op": "ontologyValidateSnapshot", **scope, "revision": rev,
                         "at": at, "facts": "asserted"})
@@ -2656,7 +2667,7 @@ def verify_logical_not(request, write, draft, publish):
               if result["component"] == SH + "NotConstraintComponent"]
     assert {issue["focus"] for issue in issues} == {"not-org-order", "not-hybrid-order"}, issues
     assert {issue["value"] for issue in issues} == {"not-org", "not-hybrid"}, issues
-    assert not [result for result in initial["results"] if result["focus"] == "not-empty-order"]
+    assert not [result for result in initial["results"] if result["focus"] in {"not-empty-order", "not-zero-order"}]
 
     temporal = report(15)
     temporal_issue, = [result for result in temporal["results"]
@@ -2671,7 +2682,7 @@ def verify_logical_not(request, write, draft, publish):
         **{**graph, "dataRevision": revision, "from": 10, "to": 20},
         edits=[["connect", "customer", "not-bad-edge", "not-write-order", "not-org"]])
     assert rejected_edge["outcome"] == "rejected: ontology graph constraint"
-    assert not [result for result in report(20, rejected_edge["revision"])["results"]
+    assert not [result for result in report(15, rejected_edge["revision"])["results"]
                 if result["focus"] == "not-write-order" and
                 result["component"] == SH + "NotConstraintComponent"]
 
