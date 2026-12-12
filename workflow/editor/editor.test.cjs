@@ -2268,7 +2268,10 @@ test('author a collaboration, enforce flow constraints and exchange it with an i
   assert.equal(verified.endEvent.strokeWidth, authoredEndOutline.strokeWidth);
   assert.equal(verified.endEvent.fill, authoredEndOutline.fill);
   assert.deepEqual(verified.pools, [['Buyer', 'Process_1'], ['Supplier', 'Process_2'], ['Carrier', null]]);
-  assert.deepEqual(verified.sequenceFlows, [[['startEvent_1', 'userTask_1'], ['userTask_1', 'endEvent_1']], []]);
+  assert.deepEqual(verified.sequenceFlows, [
+    [['startEvent_1', 'userTask_1'], ['userTask_1', 'endEvent_1']],
+    [['parallelGateway_1', 'serviceTask_1'], ['parallelGateway_1', 'serviceTask_2']]
+  ]);
   assert.deepEqual(verified.messageFlows, [['userTask_1', 'serviceTask_1', 'Purchase order'], ['participant_2', 'participant_3', null]]);
   assert.match(verified.marker, /stroke-dasharray/);
   assert.ok(verified.gatewayRendered);
