@@ -40,6 +40,16 @@ WORKFLOW_IMPACT_FEATURE = {
     "workflow/token_journal_tests.py",
     "workflow/IMPACT.md",
 }
+XONE_FEATURE_FILES = {
+    "ONTOLOGY-CATALOG.md",
+    "ROADMAP.md",
+    "frontend/unified-browser-test.js",
+    "native-ontology-graph-write.h",
+    "native-ontology-interchange.h",
+    "native-ontology-validation.h",
+    "ontology_interchange_tests.py",
+}
+WORKFLOW_XONE_SETUP = WORKFLOW_IMPACT_SETUP
 def is_editor_file(path: str) -> bool:
     return path.startswith("workflow/editor/") or path in {
         "workflow/browser_smoke.cjs",
@@ -77,6 +87,11 @@ def route(paths: list[str], event: str) -> dict[str, bool]:
     normalized = {path.replace("\\", "/") for path in paths}
     if len(normalized) != len(paths):
         return ALL.copy()
+    xone_bundle = WORKFLOW_XONE_SETUP | XONE_FEATURE_FILES
+    if event == "pull_request" and normalized == xone_bundle:
+        return {"native": False, "browser": False, "wasi": False, "ode": False,
+                "migration_preview": False, "workflow_impact": False, "ontology_xone": True}
+
     impact_bundle = WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE
     if event == "pull_request" and normalized == impact_bundle:
         return {"native": True, "browser": False, "wasi": False, "ode": False,
@@ -139,7 +154,17 @@ def changed_paths(event: str, base: str, head: str) -> list[str]:
 
 def self_test() -> None:
     impact_bundle = WORKFLOW_IMPACT_SETUP | WORKFLOW_IMPACT_FEATURE
+    xone_bundle = WORKFLOW_XONE_SETUP | XONE_FEATURE_FILES
     cases = [
+        (sorted(xone_bundle), "pull_request",
+         {"native": False, "browser": False, "wasi": False, "ode": False,
+          "migration_preview": False, "workflow_impact": False, "ontology_xone": True}),
+        (sorted(xone_bundle), "push", ALL),
+        (sorted(xone_bundle), "workflow_run", ALL),
+        (sorted(xone_bundle), "workflow_dispatch", ALL),
+        (sorted(xone_bundle - {"native-ontology-interchange.h"}), "pull_request", ALL),
+        (sorted(xone_bundle | {"unexpected-change.txt"}), "pull_request", ALL),
+        (sorted(xone_bundle) + ["native-ontology-interchange.h"], "pull_request", ALL),
         (
             sorted(impact_bundle),
             "pull_request",
@@ -269,6 +294,7 @@ def main() -> int:
 
     selected = route(paths, event)
     selected.setdefault("workflow_impact", False)
+    selected.setdefault("ontology_xone", False)
     print(f"Changed paths: {paths}", file=sys.stderr)
     print(f"Selected jobs: {selected}", file=sys.stderr)
     output = os.environ.get("GITHUB_OUTPUT")
