@@ -2623,7 +2623,8 @@ def verify_logical_not(request, write, draft, publish):
     for class_id, key in [
         ("order", "not-order"), ("order", "not-write-order"),
         ("order", "not-org-order"), ("order", "not-hybrid-order"),
-        ("order", "not-empty-order"), ("order", "not-zero-order"), ("party", "not-person"),
+        ("order", "not-empty-order"), ("order", "not-zero-order"),
+        ("order", "not-edge-order"), ("party", "not-person"),
         ("party", "not-org"), ("party", "not-hybrid"), ("party", "not-plain"),
     ]:
         receipt = write("ontologyGraphWrite", **{**graph, "dataRevision": revision},
@@ -2680,10 +2681,10 @@ def verify_logical_not(request, write, draft, publish):
 
     rejected_edge = write("ontologyGraphWrite", 409,
         **{**graph, "dataRevision": revision, "from": 10, "to": 20},
-        edits=[["connect", "customer", "not-bad-edge", "not-write-order", "not-org"]])
+        edits=[["connect", "customer", "not-bad-edge", "not-edge-order", "not-org"]])
     assert rejected_edge["outcome"] == "rejected: ontology graph constraint"
     assert not [result for result in report(15, rejected_edge["revision"])["results"]
-                if result["focus"] == "not-write-order" and
+                if result["focus"] == "not-edge-order" and
                 result["component"] == SH + "NotConstraintComponent"]
 
     rejected_class = write("ontologyGraphWrite", 409,
