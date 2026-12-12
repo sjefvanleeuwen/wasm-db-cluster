@@ -3373,15 +3373,13 @@ def verify_closed_shapes(request, write, draft, publish):
     rejected_import = import_closed_assertions(
         unauthorized_import_document, "closed-import-unauthorized", allowed_import["revision"], 409)
     assert rejected_import["outcome"] == "rejected: ontology graph constraint"
-    assert request({"op": "query", "at": 15, "revision": rejected_import["revision"],
-                    "plan": {"op": "scan", "table": order_table, "key": "closed-good"}})["rows"]
-
     baseline = allowed_import["revision"]
 
     def report(at, revision=baseline):
         return request({"op": "ontologyValidateSnapshot", **scope, "at": at,
                        "revision": revision, "facts": "asserted"})
 
+    assert report(15, rejected_import["revision"])["conforms"] is True
     assert report(9)["conforms"] is True
     during = report(15)
     assert during["conforms"] is False and len(during["results"]) == 1
