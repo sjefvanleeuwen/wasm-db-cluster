@@ -1446,7 +1446,7 @@ const base=process.env.RAFTDB_BASE_URL||'http://127.0.0.1:8080/';
    const orScope={tenant:'A',catalog:'browser-shacl-or-only',version:'v1'};
    const orDraft={tenant:'A',draft:'browser-or-only-profile'};
    for(const op of ['ontologyValidate','ontologyReview','ontologyPublish'])write(op,orDraft);
-   const orSchemaDraft={tenant:'A',draft:'browser-or-schema'};
+   const orSchemaDraft={tenant:'A',draft:'browser-or-only-schema'};
    write('ontologySchemaDraft',{...orScope,...orSchemaDraft,parts:0});
    const orSchemaPlan=client(c,{op:'ontologySchemaPreview',...orSchemaDraft});
    const orSchema=write('ontologySchemaApply',{...orSchemaDraft,base:orSchemaPlan.base});
