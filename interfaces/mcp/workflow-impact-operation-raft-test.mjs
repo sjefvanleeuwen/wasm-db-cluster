@@ -48,11 +48,20 @@ try {
     assert.equal(report.checkpoint.revision, report.freshness.checkpointRevision);
     const paths = report.paths.filter(path => path.nodes.at(-1)?.[0] === 'definition' &&
       path.nodes.at(-1)?.[2] === 'parallel');
+    assert.equal(paths.length, 2, JSON.stringify(report.paths));
     assert.deepEqual(new Set(paths.map(path => path.step)), new Set(['approve', 'check']));
+    assert.ok(paths.every(path => path.nodes[0].join('/') === 'operation/v1/supplier-id-source' &&
+      path.definitionRevision > 0));
     const affected = report.cases.find(item => item.instance === instance);
     assert.ok(affected, JSON.stringify(report.cases));
     assert.equal(affected.position, 'at-affected-step');
     assert.equal(affected.eventRevision, Number(process.env.RAFTDB_TEST_OPERATION_REVISION));
+    assert.deepEqual(affected.activeStepReachability, [
+      { element: 'approve', status: 'at-affected-step' },
+      { element: 'check', status: 'at-affected-step' },
+    ]);
+    assert.equal(report.coverage.complete, false);
+    assert.ok(report.coverage.issues.includes('unregistered-binding'));
 
     const revision = Number(process.env.RAFTDB_TEST_OPERATION_REVISION);
     const historical = await client.callTool({ name: 'read_workflow_impact', arguments: {
