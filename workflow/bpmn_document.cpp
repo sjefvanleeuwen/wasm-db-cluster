@@ -799,7 +799,12 @@ BpmnInspection BpmnBundle::inspect() const {
     };
     auto upstream_message_visibility=[&](xmlNode* start_node) {
      std::set<xmlNode*> visible;
-     const auto after=reachable(start_node,successors,start_node);
+     std::set<xmlNode*> after;
+     const auto first=successors.find(start_node);
+     if (first!=successors.end()) for (auto* next:first->second) {
+      const auto branch=reachable(next,successors,start_node);
+      after.insert(branch.begin(),branch.end());
+     }
      std::set<xmlNode*> visited;
      std::vector<xmlNode*> pending{start_node};
      while (!pending.empty()) {
