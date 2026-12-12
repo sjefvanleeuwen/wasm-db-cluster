@@ -307,7 +307,7 @@ jobs:
 
   core:
     needs: scope
-    if: needs.scope.outputs.scope != 'ontology-fixture' && needs.scope.outputs.scope != 'ontology-ci-setup' && needs.scope.outputs.scope != 'workflow-migration' && needs.scope.outputs.scope != 'workflow-impact' && needs.scope.outputs.scope != 'ontology-xone-runtime' && needs.scope.outputs.scope != 'workflow-action-acceptance' && needs.scope.outputs.scope != 'workflow-decision-evidence-acceptance' && needs.scope.outputs.scope != 'workflow-feel-decimal-acceptance' && needs.scope.outputs.scope != 'ontology-pattern-runtime' && needs.scope.outputs.scope != 'ontology-rule-version' && needs.scope.outputs.scope != 'workflow-draft-validation' && needs.scope.outputs.scope != 'workflow-token-binding-acceptance'
+    if: needs.scope.outputs.scope != 'ontology-fixture' && needs.scope.outputs.scope != 'ontology-ci-setup' && needs.scope.outputs.scope != 'workflow-migration' && needs.scope.outputs.scope != 'workflow-impact' && needs.scope.outputs.scope != 'ontology-xone-runtime' && needs.scope.outputs.scope != 'workflow-action-acceptance' && needs.scope.outputs.scope != 'workflow-decision-evidence-acceptance' && needs.scope.outputs.scope != 'workflow-feel-decimal-acceptance' && needs.scope.outputs.scope != 'workflow-candidate-dmn-acceptance' && needs.scope.outputs.scope != 'ontology-pattern-runtime' && needs.scope.outputs.scope != 'ontology-rule-version' && needs.scope.outputs.scope != 'workflow-draft-validation' && needs.scope.outputs.scope != 'workflow-token-binding-acceptance'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -383,6 +383,29 @@ jobs:
         run: python3 -m py_compile workflow/publication_tests.py native-client-tests.py
       - name: Verify typed FEEL decision, preview, invalid-value rejection and replay
         run: python3 native-client-tests.py core-dist/raftdb-raft-local --workflow-publication --workflow-feel-decimal-acceptance
+  workflow-candidate-dmn-acceptance:
+    needs: scope
+    if: needs.scope.outputs.scope == 'workflow-candidate-dmn-acceptance'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build native RaftDB node for focused candidate decision acceptance
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libsqlite3-dev libssl-dev libcurl4-openssl-dev \
+            libp11-kit-dev nlohmann-json3-dev
+          mkdir -p core-dist
+          clang++ -O2 -std=c++17 native-raft-runtime.cpp raft-node.cpp query-kernel.cpp \
+            -pthread -lsqlite3 -lssl -lcrypto -o core-dist/raftdb-raft-local
+      - name: Install MCP dependencies
+        run: npm --prefix interfaces/mcp ci --ignore-scripts --no-audit --no-fund
+      - name: Check focused acceptance syntax
+        run: |
+          python3 -m py_compile workflow/publication_tests.py native-client-tests.py
+          node --check interfaces/mcp/server.mjs
+          node --check interfaces/mcp/workflow-decision-preview-raft-test.mjs
+      - name: Verify candidate hit policy, fallback, evidence and read-only behavior
+        run: python3 native-client-tests.py core-dist/raftdb-raft-local --workflow-publication --mcp --workflow-candidate-dmn-preview
   workflow-action-acceptance:
     needs: scope
     if: needs.scope.outputs.scope == 'workflow-action-acceptance'
