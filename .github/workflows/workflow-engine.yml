@@ -116,16 +116,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: Install native Raft test dependencies
-        run: sudo apt-get update && sudo apt-get install -y g++ libsqlite3-dev libssl-dev nlohmann-json3-dev openssl
-      - name: Compile the native HTTPS host for migration acceptance
+      - name: Install token migration native dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake g++ libsqlite3-dev libssl-dev nlohmann-json3-dev libxml2-dev openssl
+      - name: Build only the token-enabled Raft host and BPMN package compiler
         run: |
-          mkdir -p build/migration-preview
-          g++ -O1 -g -std=c++17 -DRAFTDB_LINKED_HOST \
-            native-raft-runtime.cpp raft-node.cpp query-kernel.cpp \
-            -pthread -lsqlite3 -lssl -lcrypto -o build/migration-preview/raftdb-native
-      - name: Verify reviewed metadata-only relationship migration and historical fact preservation
-        run: python3 workflow/migration-preview/acceptance.py build/migration-preview/raftdb-native
+          cmake -S workflow -B build/token-migration -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/token-migration --target workflow_raftdb_cluster workflow_bpmn_execute --parallel
+      - name: Verify reviewed relationship and token-program migration acceptance
+        run: >-
+          python3 workflow/migration-preview/acceptance.py
+          build/token-migration/workflow_raftdb_cluster build/token-migration/workflow_bpmn_execute
 
   native-tests:
     needs: [changes, native-build]
