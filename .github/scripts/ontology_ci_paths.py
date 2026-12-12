@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Route only exact ontology acceptance-fixture changes to focused tests.
+"""Route exact ontology fixtures and xone acceptance changes to focused tests.
 
-Only the exact SHACL fixture set or the exact three-file CI-router bootstrap
-bundle may select focused acceptance. Production source, other workflow,
-mixed, unknown, empty, and unsupported-event changes select the full matrix.
+Only the exact SHACL fixture set, exact xone runtime acceptance bundle, or
+exact three-file CI-router bootstrap bundle may select focused acceptance.
+All other production, mixed, unknown, empty, or unsupported-event changes use
+the full matrix.
 """
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ import sys
 
 FOCUSED = "ontology-fixture"
 SETUP = "ontology-ci-setup"
+XONE = "ontology-xone-runtime"
 FULL = "full"
 SETUP_FILES = {
     ".github/scripts/ontology_ci_paths.py",
@@ -24,6 +26,15 @@ ALLOWED = {
     "ONTOLOGY-CATALOG.md",
     "ontology_interchange_tests.py",
     "frontend/unified-browser-test.js",
+}
+XONE_ALLOWED = {
+    "ONTOLOGY-CATALOG.md",
+    "ROADMAP.md",
+    "frontend/unified-browser-test.js",
+    "native-ontology-graph-write.h",
+    "native-ontology-interchange.h",
+    "native-ontology-validation.h",
+    "ontology_interchange_tests.py",
 }
 
 
@@ -38,6 +49,8 @@ def route(paths: list[str], event: str) -> str:
         return SETUP
     if normalized == ALLOWED:
         return FOCUSED
+    if normalized == XONE_ALLOWED:
+        return XONE
     return FULL
 
 
@@ -57,6 +70,17 @@ def self_test() -> None:
     cases = [
         (["ONTOLOGY-CATALOG.md", "ontology_interchange_tests.py",
           "frontend/unified-browser-test.js"], "pull_request", FOCUSED),
+        (["ONTOLOGY-CATALOG.md", "ROADMAP.md", "frontend/unified-browser-test.js",
+          "native-ontology-graph-write.h", "native-ontology-interchange.h",
+          "native-ontology-validation.h", "ontology_interchange_tests.py"],
+         "pull_request", XONE),
+        (["ONTOLOGY-CATALOG.md", "ROADMAP.md", "frontend/unified-browser-test.js",
+          "native-ontology-interchange.h", "ontology_interchange_tests.py"],
+         "pull_request", FULL),
+        (["ONTOLOGY-CATALOG.md", "ROADMAP.md", "frontend/unified-browser-test.js",
+          "native-ontology-graph-write.h", "native-ontology-interchange.h",
+          "native-ontology-validation.h", "ontology_interchange_tests.py", "unknown.txt"],
+         "pull_request", FULL),
         (["ontology_interchange_tests.py"], "pull_request", FULL),
         (["ONTOLOGY-CATALOG.md", "ontology_interchange_tests.py"], "pull_request", FULL),
         ([".github/scripts/ontology_ci_paths.py", ".github/workflows/core.yml",
@@ -71,7 +95,7 @@ def self_test() -> None:
         (["ONTOLOGY-CATALOG.md", "ROADMAP.md", "frontend/unified-browser-test.js",
           "native-ontology-graph-write.h", "native-ontology-interchange.h",
           "native-ontology-validation.h", "ontology_interchange_tests.py"],
-         "pull_request", FULL),
+         "pull_request", XONE),
         (["frontend/unified-browser-test.js", "frontend/unified-engine.cpp"],
          "pull_request", FULL),
         ([".github/workflows/core.yml", "ontology_interchange_tests.py"],
