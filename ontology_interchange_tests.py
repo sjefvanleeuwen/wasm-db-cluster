@@ -3275,11 +3275,10 @@ def verify_closed_shapes(request, write, draft, publish):
                           if node.get("@id") == BASE + "closed-order-shape")
     disabled_shape[SH + "closed"] = [literal("false", XSD + "boolean")]
     disabled_shape[SH + "ignoredProperties"] = [ref("_:ignored-property-list")]
-    disabled_shapes = disabled_closed[1]["@graph"]
-    for property_shape_id in ("_:approved-note-shape", "_:active-shape"):
-        property_shape = next(node for node in disabled_shapes
-                              if node.get("@id") == property_shape_id)
-        property_shape[SH + "datatype"] = [ref(XSD + "string")]
+    disabled_shape[SH + "property"] = [ref("_:approved-note-shape")]
+    disabled_note_shape = next(node for node in disabled_closed[1]["@graph"]
+                               if node.get("@id") == "_:approved-note-shape")
+    disabled_note_shape[SH + "datatype"] = [ref(XSD + "string")]
     disabled_preview = draft("closed-disabled", "disabled", disabled_closed, catalog=catalog)
     assert disabled_preview["supported"] is True, disabled_preview
     assert not any("closedProperties" in shape for shape in disabled_preview["shapes"])
