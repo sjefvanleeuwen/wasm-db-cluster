@@ -267,10 +267,11 @@ export function createSameOriginWorkflowDesignerApi({ tenant, getCredential, fet
       },
       body: JSON.stringify(payload),
     });
-    const result = await response.json().catch(() => ({}));
-    if (!response.ok)
-      throw new Error(result.diagnostic || result.error || `RaftDB request failed (${response.status}).`);
-    return result;
+    if (!response.ok) {
+      const errorBody = await response.json().catch(() => ({}));
+      throw new Error(errorBody.diagnostic || errorBody.error || `RaftDB request failed (${response.status}).`);
+    }
+    return await response.json();
   }
 
   return createWorkflowDesignerApi({
