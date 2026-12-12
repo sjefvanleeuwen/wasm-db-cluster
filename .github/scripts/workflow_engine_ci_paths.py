@@ -9,7 +9,7 @@ import sys
 
 ALL = {"native": True, "browser": True, "wasi": True, "ode": True,
        "migration_preview": True, "workflow_migration_map": False,
-       "workflow_token_binding": False}
+       "workflow_token_binding": True}
 FEEL_DECIMAL_ACCEPTANCE = "workflow-feel-decimal-acceptance"
 FEEL_DECIMAL_ACCEPTANCE_FILES = {
     "ROADMAP.md",

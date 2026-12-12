@@ -426,7 +426,7 @@ jobs:
   verify-selected-targets:
     name: Verify selected workflow targets
     if: always()
-    needs: [changes, native, browser-wasm, wasi-wasmer, migration-preview, mainline-smoke]
+    needs: [changes, native, browser-wasm, wasi-wasmer, migration-preview, token-binding-acceptance, mainline-smoke]
     runs-on: ubuntu-24.04
     steps:
       - name: Require each selected target to pass
@@ -444,6 +444,8 @@ jobs:
           ODE_COMPLETED: ${{ needs.native.outputs.ode_completed }}
           MIGRATION_PREVIEW_EXPECTED: ${{ needs.changes.outputs.migration_preview }}
           MIGRATION_PREVIEW_RESULT: ${{ needs.migration-preview.result }}
+          TOKEN_BINDING_EXPECTED: ${{ needs.changes.outputs.workflow_token_binding }}
+          TOKEN_BINDING_RESULT: ${{ needs.token-binding-acceptance.result }}
         run: |
           set -euo pipefail
           test "$CHANGES_RESULT" = success
@@ -471,6 +473,10 @@ jobs:
           fi
           if [[ "$MIGRATION_PREVIEW_EXPECTED" == "true" && "$MIGRATION_PREVIEW_RESULT" != "success" ]]; then
             echo "Selected migration preview acceptance did not pass (result: $MIGRATION_PREVIEW_RESULT)" >&2
+            exit 1
+          fi
+          if [[ "$TOKEN_BINDING_EXPECTED" == "true" && "$TOKEN_BINDING_RESULT" != "success" ]]; then
+            echo "Selected token-binding acceptance did not pass (result: $TOKEN_BINDING_RESULT)" >&2
             exit 1
           fi
 
