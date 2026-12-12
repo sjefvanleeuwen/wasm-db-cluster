@@ -899,7 +899,12 @@ BpmnInspection BpmnBundle::inspect() const {
       });
       if (has_condition) {
        std::set<xmlNode*> visible=choreography_inherited_visibility[node], affected;
-       const auto after=reachable(gateway,successors,gateway);
+       std::set<xmlNode*> after;
+       const auto first=successors.find(gateway);
+       if (first!=successors.end()) for (auto* next:first->second) {
+        const auto branch=reachable(next,successors,gateway);
+        after.insert(branch.begin(),branch.end());
+       }
        std::set<xmlNode*> visited;
        std::vector<xmlNode*> pending{gateway};
        while (!pending.empty()) {
