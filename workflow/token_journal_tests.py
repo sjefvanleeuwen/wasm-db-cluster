@@ -133,7 +133,8 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
 
     pin = {**definition, 'instance': 'parallel-case'}
     query = {'op': 'workflowState', 'tenant': 'A', 'instance': pin['instance']}
-    original_data = {'quantity': 125.5, 'verified': True, 'reference': 'order-42', 'orderTotal': 125.5}
+    original_data = {'quantity': 125.5, 'verified': True, 'reference': 'order-42',
+                     'orderTotal': 125.5, 'supplierId': 'supplier-42'}
     begun = {'op': 'workflowTokenStart', **pin, 'at': 100, 'ik': 'token-start', 'values': original_data}
     request(begun, 403, outside)
     started = request(begun)
