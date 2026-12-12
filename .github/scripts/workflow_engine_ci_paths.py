@@ -147,8 +147,11 @@ def self_test() -> None:
              "migration_preview": False, "workflow_impact": True},
         ),
         (sorted(impact_bundle), "push", ALL),
+        (sorted(impact_bundle), "workflow_run", ALL),
+        (sorted(impact_bundle), "workflow_dispatch", ALL),
         (sorted(impact_bundle - {"workflow/native_impact.inc"}), "pull_request", ALL),
         (sorted(impact_bundle | {"workflow/unrelated.cpp"}), "pull_request", ALL),
+        (sorted(impact_bundle) + ["workflow/native_impact.inc"], "pull_request", ALL),
         (
             sorted(MIGRATION_MAPPING_FEATURE),
             "pull_request",
