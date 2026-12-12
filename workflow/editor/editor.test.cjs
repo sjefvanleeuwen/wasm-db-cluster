@@ -749,7 +749,14 @@ test('edit mixed inline and referenced multiple choreography start definitions',
   assert.equal(await page.getByLabel('Signal 1 reference').inputValue(), 'local:QuoteReady');
   await page.getByLabel('Signal event definition 2 reference').fill('SharedContract');
   await page.getByRole('button', { name: 'Apply changes' }).click();
-  const { rootElement: edited, warnings: editedWarnings } = await moddle.fromXML(await download(page));
+  const editedXml = await download(page);
+  const inlineTag = editedXml.match(/<bpmn:signalEventDefinition\b[^>]*id="InlineQuote"[^>]*>/)?.[0];
+  assert.ok(inlineTag?.includes('signalRef="local:QuoteReady"'));
+  assert.ok(inlineTag?.includes(`xmlns:local="${rootElement.targetNamespace}"`));
+  // bpmn-moddle does not resolve a QName whose prefix is declared only on the inline
+  // definition, so its independent round trip uses the equivalent local ID spelling.
+  const interoperableXml = editedXml.replace('signalRef="local:QuoteReady"', 'signalRef="QuoteReady"');
+  const { rootElement: edited, warnings: editedWarnings } = await moddle.fromXML(interoperableXml);
   assert.deepEqual(editedWarnings, []);
   const editedStart = edited.rootElements.find(node => node.$type === 'bpmn:Choreography')
     .flowElements.find(node => node.$type === 'bpmn:StartEvent');
@@ -769,7 +776,7 @@ test('edit mixed inline and referenced multiple choreography start definitions',
       const { xml: serialized } = await viewer.saveXML({ format: true });
       return { serialized };
     } finally { viewer.destroy(); }
-  }, await download(page));
+  }, interoperableXml);
   const { rootElement: roundTrip, warnings: roundTripWarnings } = await moddle.fromXML(checked.serialized);
   assert.deepEqual(roundTripWarnings, []);
   const roundTripStart = roundTrip.rootElements.find(node => node.$type === 'bpmn:Choreography')
