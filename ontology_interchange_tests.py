@@ -901,7 +901,7 @@ def verify_target_nodes(request, write, draft, publish):
     for index in range(1000):
         bulk_changes.append({"op": "set", "table": classes["express-order"]["relation"],
                              "key": f"bulk-{index:04}", "from": 0, "value": {"tenant": "A"}})
-        if len(bulk_changes) == 4:
+        if len(bulk_changes) == 3:
             bulk_revision = write("secWrite", changes=bulk_changes)["revision"]
             bulk_changes = []
     if bulk_changes:
