@@ -37,9 +37,32 @@ int main() {
     check(feel_decimal::matches("]0.10..0.20[", "0.15"));
     check(feel_decimal::matches("0.10, >= 0.90", "0.1"));
     check(feel_decimal::matches("0.10, >= 0.90", "0.9"));
+    check(feel_decimal::matches("not(> 1)", "1"));
+    check(!feel_decimal::matches("not(> 1)", "1.01"));
+    check(feel_decimal::matches("not(1, 2)", "3"));
+    check(!feel_decimal::matches("not(1, 2)", "2"));
+    check(feel_decimal::matches(" not ( [1..2], > 5 ) , = 8 ", "3"));
+    check(!feel_decimal::matches("not((1..2))", "1.5"));
+    check(feel_decimal::matches("not((1..2))", "2"));
+    check(feel_decimal::matches("not((1..2])", "1"));
+    check(!feel_decimal::matches("not((1..2])", "1.5"));
+    check(feel_decimal::matches("not([1..2))", "2"));
+    check(!feel_decimal::matches("not([1..2))", "1.5"));
     check(feel_decimal::matches("-", "12345678901234567890123456789012.34"));
     bool invalid_feel=false;
-    try { (void)feel_decimal::matches("not(> 1)", "2"); }
+    try { (void)feel_decimal::matches("not(> 1", "2"); }
+    catch(const std::invalid_argument&) { invalid_feel=true; }
+    check(invalid_feel);
+    invalid_feel=false;
+    try { (void)feel_decimal::matches("not()", "2"); }
+    catch(const std::invalid_argument&) { invalid_feel=true; }
+    check(invalid_feel);
+    invalid_feel=false;
+    try { (void)feel_decimal::matches("not(-)", "2"); }
+    catch(const std::invalid_argument&) { invalid_feel=true; }
+    check(invalid_feel);
+    invalid_feel=false;
+    try { (void)feel_decimal::matches("not(not(> 1))", "2"); }
     catch(const std::invalid_argument&) { invalid_feel=true; }
     check(invalid_feel);
     invalid_feel=false;

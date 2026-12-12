@@ -29,6 +29,15 @@ FEEL_DECIMAL_ACCEPTANCE_FILES = {
     ".github/workflows/core.yml",
     ".github/workflows/pages.yml",
 }
+FEEL_DECIMAL_NEGATION_ACCEPTANCE_FILES = {
+    "ROADMAP.md",
+    "workflow/README.md",
+    "workflow/governance.hpp",
+    "workflow/publication_tests.py",
+    "workflow/tests.cpp",
+    ".github/scripts/ontology_ci_paths.py",
+    ".github/scripts/workflow_engine_ci_paths.py",
+}
 CANDIDATE_DMN_ACCEPTANCE = "workflow-candidate-dmn-acceptance"
 CANDIDATE_DMN_ACCEPTANCE_FILES = {
     "workflow/README.md",
@@ -340,6 +349,8 @@ def route(paths: list[str], event: str) -> str:
         return FULL
     if normalized == CANDIDATE_DMN_ACCEPTANCE_FILES:
         return CANDIDATE_DMN_ACCEPTANCE
+    if normalized == FEEL_DECIMAL_NEGATION_ACCEPTANCE_FILES:
+        return FEEL_DECIMAL_ACCEPTANCE
     if normalized == FEEL_DECIMAL_ACCEPTANCE_FILES:
         return FEEL_DECIMAL_ACCEPTANCE
     if normalized == ACTION_RETRY_ACCEPTANCE_FILES:
@@ -476,6 +487,10 @@ def self_test() -> None:
         (sorted(CANDIDATE_DMN_ACCEPTANCE_FILES) + ["workflow/README.md"], "pull_request", FULL),
         (sorted(CANDIDATE_DMN_ACCEPTANCE_FILES) + ["workflow/native_secured.inc"], "pull_request", FULL),
         (sorted(FEEL_DECIMAL_ACCEPTANCE_FILES), "pull_request", FEEL_DECIMAL_ACCEPTANCE),
+        (sorted(FEEL_DECIMAL_NEGATION_ACCEPTANCE_FILES), "pull_request", FEEL_DECIMAL_ACCEPTANCE),
+        (sorted(FEEL_DECIMAL_NEGATION_ACCEPTANCE_FILES), "push", FULL),
+        (sorted(FEEL_DECIMAL_NEGATION_ACCEPTANCE_FILES - {"workflow/tests.cpp"}), "pull_request", FULL),
+        (sorted(FEEL_DECIMAL_NEGATION_ACCEPTANCE_FILES | {"workflow/unrelated.cpp"}), "pull_request", FULL),
         (sorted(FEEL_DECIMAL_ACCEPTANCE_FILES), "push", FULL),
         (sorted(FEEL_DECIMAL_ACCEPTANCE_FILES), "workflow_run", FULL),
         (sorted(FEEL_DECIMAL_ACCEPTANCE_FILES), "workflow_dispatch", FULL),
