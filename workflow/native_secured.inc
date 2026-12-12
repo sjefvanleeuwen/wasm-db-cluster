@@ -26,6 +26,7 @@ static J mutation_body(J);
 static bool allowed(const Host&,const native_domain::Policy&);
 static int execute(Host&,const native_domain::Policy&);
 static J resolve(Db&,const J&,const J&,I,const native_domain::Policy*,bool historical=true,bool* stale=nullptr);
+static J record(Db&,const J&,I);
 static J reference(const J&);
 static J pinned_reference(const J&);
 static J property_value(Db&,const native_domain::Policy&,const J&,const std::string&,I,I,J*);

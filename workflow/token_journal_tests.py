@@ -13,7 +13,7 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     submit('secIdentity', actor='root', subject='outside', value={'tenant': 'B', 'roles': ['writer']})
     outside = token('outside')
     for action in ('read', 'write', 'history'):
-        for table in ('WorkflowDefinition', 'WorkflowCase'):
+        for table in ('WorkflowDefinition', 'WorkflowCase', 'WorkflowOperation'):
             submit('secPolicy', actor='root', key=f'token-{table}-{action}', value={
                 'effect': 'allow', 'action': action, 'role': 'writer', 'table': table, 'columns': '*'})
 
@@ -33,8 +33,10 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
 
     submit('secIdentity', actor='root', subject='alice', value={
         'tenant': 'A', 'roles': ['writer', 'ontology-author', 'ontology-reviewer', 'ontology-publisher']})
-    ontology = {'classes': [{'id': 'order', 'name': 'Purchase Order'}, {'id': 'organization', 'name': 'Organization'}],
-                'properties': [{'id': 'order-total', 'name': 'Order total', 'class': 'order', 'type': 'number'}],
+    ontology = {'classes': [{'id': 'order', 'name': 'Purchase Order'}, {'id': 'organization', 'name': 'Organization'},
+                            {'id': 'supplier', 'name': 'Supplier'}],
+                'properties': [{'id': 'order-total', 'name': 'Order total', 'class': 'order', 'type': 'number'},
+                               {'id': 'supplier-id', 'name': 'Supplier ID', 'class': 'supplier', 'type': 'string'}],
                 'relationships': [], 'rules': [{'id': 'supplier-rule', 'kind': 'subclass', 'child': 'order', 'parent': 'organization'}]}
     ontology_data = json.dumps(ontology, separators=(',', ':')).encode()
     ontology_parts = [ontology_data[i:i+96].hex() for i in range(0, len(ontology_data), 96)]
@@ -46,6 +48,22 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
                  'index': index, 'hex': chunk, 'ik': f'token-impact-ontology-part-{index}'})
     for op in ('ontologyValidate', 'ontologyReview', 'ontologyPublish'):
         request({'op': op, 'tenant': 'A', 'draft': 'impact-procurement-v1', 'ik': f'token-impact-{op}'})
+    schema_draft = {'tenant': 'A', 'draft': 'impact-procurement-schema-v1'}
+    request({'op': 'ontologySchemaDraft', **schema_draft, 'catalog': 'impact-procurement', 'version': 'v1',
+             'parts': 0, 'ik': 'token-impact-schema-draft-v1'})
+    schema_preview = request({'op': 'ontologySchemaPreview', **schema_draft})
+    request({'op': 'ontologySchemaApply', **schema_draft, 'base': schema_preview['base'],
+             'ik': 'token-impact-schema-apply-v1'})
+    registered_operation = request({'op': 'workflowOperationRegister', 'tenant': 'A',
+                                    'operation': 'supplier-id-source', 'version': 'v1',
+                                    'catalog': 'impact-procurement', 'ontologyVersion': 'v1',
+                                    'property': 'supplier-id', 'ik': 'token-impact-operation-register'})
+    assert registered_operation['outcome'] == 'applied', registered_operation
+    registered_v2_operation = request({'op': 'workflowOperationRegister', 'tenant': 'A',
+                                       'operation': 'supplier-id-source', 'version': 'v2',
+                                       'catalog': 'impact-procurement', 'ontologyVersion': 'v1',
+                                       'property': 'supplier-id', 'ik': 'token-impact-operation-register-v2'})
+    assert registered_v2_operation['outcome'] == 'applied', registered_v2_operation
     def deploy(file, definition, draft, bindings=None):
         raw = subprocess.check_output([executor, '--package', str(fixtures / file), 'v1']).strip()
         package = json.loads(raw)
@@ -72,10 +90,14 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     definition, publication = deploy('parallel.bpmn', 'parallel', 'parallel-package', {
         'ontology': {'catalog': 'impact-procurement', 'version': 'v1'},
         'tasks': [{'element': 'approve', 'rule': 'supplier-rule',
-                   'inputs': {'approveTotal': {'property': 'order-total', 'type': 'number'}},
+                   'inputs': {'approveTotal': {'property': 'order-total', 'type': 'number'},
+                              'supplierId': {'property': 'supplier-id', 'type': 'string',
+                                             'sourceOperation': {'operation': 'supplier-id-source', 'version': 'v1'}}},
                    'outputs': {}},
                   {'element': 'check', 'rule': 'supplier-rule',
-                   'inputs': {'checkTotal': {'property': 'order-total', 'type': 'number'}},
+                   'inputs': {'checkTotal': {'property': 'order-total', 'type': 'number'},
+                              'supplierId': {'property': 'supplier-id', 'type': 'string',
+                                             'sourceOperation': {'operation': 'supplier-id-source', 'version': 'v1'}}},
                    'outputs': {}}]})
     reach_definition, _ = deploy('impact-reachability.bpmn', 'impactReachability',
                                 'impact-reach-package', {
@@ -121,6 +143,63 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     assert active['state'] == 'waiting' and active['dataRevision'] == started['revision']
     assert active['data'] == original_data
     assert [task['element'] for task in active['work']] == ['approve', 'check']
+    pre_start_operation_impact = request({'op': 'workflowImpact', 'tenant': 'A',
+                                          'catalog': 'impact-procurement',
+                                          'node': ['operation', 'v1', 'supplier-id-source'],
+                                          'revision': publication['revision']})
+    assert pre_start_operation_impact['freshness']['status'] == 'historical'
+    assert pre_start_operation_impact['dataRevision'] == publication['revision']
+    assert pre_start_operation_impact['paths'] and not pre_start_operation_impact['cases'], \
+        pre_start_operation_impact
+    assert pre_start_operation_impact['coverage']['externalEngines'] == 'not-applicable'
+    operation_impact = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
+                                'node': ['operation', 'v1', 'supplier-id-source']})
+    assert operation_impact['root'] == ['operation', 'v1', 'supplier-id-source'], operation_impact
+    assert operation_impact['dataRevision'] == operation_impact['checkpoint']['revision']
+    assert operation_impact['freshness']['status'] == 'current'
+    assert operation_impact['checkpoint']['revision'] == operation_impact['freshness']['checkpointRevision']
+    operation_paths = [path for path in operation_impact['paths']
+                       if path['nodes'][-1] == ['definition', 'v1', 'parallel']]
+    assert {path['step'] for path in operation_paths} == {'approve', 'check'}, operation_paths
+    assert all(path['nodes'] == [['operation', 'v1', 'supplier-id-source'],
+                                 ['definition', 'v1', 'parallel']] and
+               path['definitionRevision'] == publication['revision'] for path in operation_paths), operation_paths
+    operation_case = next(item for item in operation_impact['cases'] if item['instance'] == pin['instance'])
+    assert operation_case['position'] == 'at-affected-step', operation_case
+    assert operation_case['eventRevision'] == started['revision'], (operation_case, started)
+    assert operation_case['activeStepReachability'] == [
+        {'element': 'approve', 'status': 'at-affected-step'},
+        {'element': 'check', 'status': 'at-affected-step'}], operation_case
+    assert not operation_impact['coverage']['complete'] and \
+        'unregistered-binding' in operation_impact['coverage']['issues'], operation_impact['coverage']
+    operation_v2_impact = request({'op': 'workflowImpact', 'tenant': 'A',
+                                   'catalog': 'impact-procurement',
+                                   'node': ['operation', 'v2', 'supplier-id-source']})
+    assert operation_v2_impact['root'] == ['operation', 'v2', 'supplier-id-source']
+    assert not operation_v2_impact['paths'] and not operation_v2_impact['cases'], operation_v2_impact
+    historical_operation_impact = request({'op': 'workflowImpact', 'tenant': 'A',
+                                           'catalog': 'impact-procurement',
+                                           'node': ['operation', 'v1', 'supplier-id-source'],
+                                           'revision': started['revision']})
+    assert historical_operation_impact['freshness']['status'] == 'historical'
+    assert historical_operation_impact['dataRevision'] == started['revision']
+    assert historical_operation_impact['checkpoint']['revision'] >= started['revision']
+    assert any(item['instance'] == pin['instance'] and item['position'] == 'at-affected-step'
+               for item in historical_operation_impact['cases']), historical_operation_impact['cases']
+    request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
+             'node': ['operation', 'v1', 'supplier-id-source'],
+             'revision': registered_operation['revision'] - 1}, 404)
+    bounded_operation_impact = request({'op': 'workflowImpact', 'tenant': 'A',
+                                        'catalog': 'impact-procurement',
+                                        'node': ['operation', 'v1', 'supplier-id-source'], 'limit': 1})
+    assert len(bounded_operation_impact['paths']) == 1, bounded_operation_impact
+    assert 'path-limit' in bounded_operation_impact['coverage']['issues'], bounded_operation_impact['coverage']
+    submit('secPolicy', actor='root', key='token-impact-hide-operation', value={
+        'effect': 'deny', 'action': 'read', 'subject': 'alice',
+        'table': 'WorkflowOperation', 'columns': '*'})
+    request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
+             'node': ['operation', 'v1', 'supplier-id-source']}, 404)
+    submit('secPolicy', actor='root', key='token-impact-hide-operation', value=None)
     impact = request({'op': 'workflowImpact', 'tenant': 'A', 'catalog': 'impact-procurement',
                       'node': ['property', 'v1', 'order-total']})
     assert any(path.get('step') == 'approve' and path['nodes'][-1] ==
