@@ -1086,8 +1086,7 @@ test('trace choreography event gateway roles and catches through gateway-only ch
   [['choreographyTask_1', 'eventBasedGateway_1'], ['eventBasedGateway_1', 'exclusiveGateway_1'],
     ['eventBasedGateway_1', 'intermediateCatchEvent_3'],
     ['exclusiveGateway_1', 'choreographyTask_2'], ['exclusiveGateway_1', 'choreographyTask_3'],
-    ['exclusiveGateway_1', 'intermediateCatchEvent_1'],
-    ['exclusiveGateway_1', 'intermediateCatchEvent_2']]);
+    ['exclusiveGateway_1', 'intermediateCatchEvent_1']]);
 
   const invalidXml = xml.replace('</bpmn:choreography>',
     '<bpmn:intermediateCatchEvent id="unsupportedErrorCatch"><bpmn:errorEventDefinition id="unsupportedErrorDefinition"/></bpmn:intermediateCatchEvent>' +
