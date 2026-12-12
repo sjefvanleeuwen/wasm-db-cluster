@@ -2882,7 +2882,7 @@ def verify_logical_or_only(request, write, draft, publish):
     cross_graph.append({"@id": BASE + "foreign-shapes", "@graph": foreign_cells})
     duplicate = logical_or_only_fixture()
     duplicate_node = next(node for node in duplicate[1]["@graph"]
-                          if node.get("@id") == "_:or-organization-shape")
+                          if node.get("@id") == "_:or-organization")
     duplicate_node[SH + "class"] = [ref(BASE + "person")]
     too_many = logical_or_only_fixture()
     too_many[0]["@graph"].extend(
@@ -2891,12 +2891,12 @@ def verify_logical_or_only(request, write, draft, publish):
     too_many_graph = too_many[1]["@graph"]
     too_many_graph[:] = [node for node in too_many_graph
                          if not (isinstance(node.get("@id"), str) and node["@id"].startswith("_:or-list-")) and
-                         node.get("@id") not in ("_:or-person-shape", "_:or-organization-shape")]
+                         node.get("@id") not in ("_:or-person", "_:or-organization")]
     too_many_shapes = [("or-extra-shape-" + str(index), BASE + "or-extra-class-" + str(index))
                        for index in range(7)]
     list_cells = ["_:or-many-" + str(index) for index in range(9)]
-    alternatives = [("_:or-person-shape", BASE + "person"),
-                    ("_:or-organization-shape", BASE + "organization"),
+    alternatives = [("_:or-person", BASE + "person"),
+                    ("_:or-organization", BASE + "organization"),
                     *too_many_shapes]
     too_many_property = next(node for node in too_many_graph if node.get("@id") == "_:or-customer")
     too_many_property[SH + "or"] = [ref(list_cells[0])]
