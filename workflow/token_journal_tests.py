@@ -36,7 +36,7 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
     ontology = {'classes': [{'id': 'order', 'name': 'Purchase Order'}, {'id': 'organization', 'name': 'Organization'},
                             {'id': 'supplier', 'name': 'Supplier'}],
                 'properties': [{'id': 'order-total', 'name': 'Order total', 'class': 'order', 'type': 'number'},
-                               {'id': 'supplier-id', 'name': 'Supplier ID', 'class': 'supplier', 'type': 'string'}],
+            {'id': 'supplier-id', 'name': 'Supplier ID', 'class': 'order', 'type': 'string'}],
                 'relationships': [], 'rules': [{'id': 'supplier-rule', 'kind': 'subclass', 'child': 'order', 'parent': 'organization'}]}
     ontology_data = json.dumps(ontology, separators=(',', ':')).encode()
     ontology_parts = [ontology_data[i:i+96].hex() for i in range(0, len(ontology_data), 96)]
@@ -87,16 +87,16 @@ def verify_token_journal(executor, api, submit, token, leader, until, call, star
         assert len(publication['program']['fingerprint']) == 64
         return scope, publication
 
-    definition, publication = deploy('parallel.bpmn', 'parallel', 'parallel-package', {
+    definition, publication = deploy('impact-parallel.bpmn', 'parallel', 'parallel-package', {
         'ontology': {'catalog': 'impact-procurement', 'version': 'v1'},
         'tasks': [{'element': 'approve', 'rule': 'supplier-rule',
                    'inputs': {'approveTotal': {'property': 'order-total', 'type': 'number'},
-                              'supplierId': {'property': 'supplier-id', 'type': 'string',
+                              'supplierIdInput': {'property': 'supplier-id', 'type': 'string',
                                              'sourceOperation': {'operation': 'supplier-id-source', 'version': 'v1'}}},
                    'outputs': {}},
                   {'element': 'check', 'rule': 'supplier-rule',
                    'inputs': {'checkTotal': {'property': 'order-total', 'type': 'number'},
-                              'supplierId': {'property': 'supplier-id', 'type': 'string',
+                              'supplierIdInput': {'property': 'supplier-id', 'type': 'string',
                                              'sourceOperation': {'operation': 'supplier-id-source', 'version': 'v1'}}},
                    'outputs': {}}]})
     reach_definition, _ = deploy('impact-reachability.bpmn', 'impactReachability',
