@@ -30,7 +30,7 @@ def reserve_port(port):
 with tempfile.TemporaryDirectory() as d:
     p=Path(d);port,reservations=port_range();nodes={}
     def openssl(*args):subprocess.run(['openssl',*map(str,args)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-    openssl('req','-x509','-newkey','rsa:2048','-nodes','-days','2','-subj','/CN=Test CA','-keyout',p/'ca.key','-out',p/'ca.pem')
+    openssl('req','-x509','-newkey','rsa:2048','-nodes','-days','2','-subj','/CN=Test CA','-addext','basicConstraints=critical,CA:TRUE','-addext','keyUsage=critical,keyCertSign,cRLSign','-keyout',p/'ca.key','-out',p/'ca.pem')
     graphql_test = '--ontology-graphql' in sys.argv[2:]
     workflow_draft_validation = '--workflow-draft-validation' in sys.argv[2:]
     workflow_decision_evidence = '--workflow-decision-evidence-acceptance' in sys.argv[2:]
@@ -42,7 +42,8 @@ with tempfile.TemporaryDirectory() as d:
     if workflow_impact_focus:
         assert workflow_operation_impact_mcp, 'workflow-impact CI focus must run the MCP operation-impact HTTPS acceptance'
     workflow_editor_test = ('--workflow-publication' in sys.argv[2:] or workflow_draft_validation or
-                            workflow_candidate_dmn or '--ontology-catalog' in sys.argv[2:])
+                            workflow_candidate_dmn or '--workflow-feel-decimal-acceptance' in sys.argv[2:] or
+                            '--ontology-catalog' in sys.argv[2:])
     memory_mcp = '--ontology-memory' in sys.argv[2:] and '--mcp' in sys.argv[2:]
     impact_mcp = '--ontology-impact' in sys.argv[2:] and '--mcp' in sys.argv[2:]
     workflow_mcp = '--workflow-mcp' in sys.argv[2:]
@@ -160,14 +161,16 @@ with tempfile.TemporaryDirectory() as d:
             verify_workflow=exercise_cases(api,submit,token,l,mcp=True,ca=p/'ca.pem',first_gateway_port=port+3)
             verify_workflow(until(leader))
             sys.exit(0)
-        if '--workflow-publication' in sys.argv[2:] or workflow_draft_validation or workflow_decision_evidence or workflow_candidate_dmn:
+        if ('--workflow-publication' in sys.argv[2:] or workflow_draft_validation or
+                workflow_decision_evidence or workflow_candidate_dmn or workflow_feel_decimal_acceptance):
             from workflow.publication_tests import verify_publication
             def verify_editor_gateway(alice, ontology_scope, workflow_scope, definition, denied, draft_id=None):
                 from workflow.editor.https_tests import verify_gateway
                 verify_gateway(port+3+until(leader),p/'ca.pem',alice,ontology_scope,workflow_scope,
                                definition,denied,draft_id)
             verify_publication(api,submit,token,leader,until,call,start,stop,verify_editor_gateway,
-                              decision_mcp=(p/'ca.pem', port+3) if workflow_publication_mcp or (workflow_candidate_dmn and '--mcp' in sys.argv[2:]) else None,
+                              decision_mcp=(p/'ca.pem', port+3) if workflow_publication_mcp or
+                              ((workflow_candidate_dmn or workflow_feel_decimal_acceptance) and '--mcp' in sys.argv[2:]) else None,
                               focus_actions=workflow_action_acceptance,
                               focus_feel_decimal=workflow_feel_decimal_acceptance,
                               draft_validation_only=workflow_draft_validation,

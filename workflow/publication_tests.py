@@ -627,6 +627,9 @@ def verify_publication(api, submit, token, leader, until, call, start, stop, edi
                                  'candidateRules': short_circuit_candidate}, status=404)
     assert 'candidate' not in invalid_candidate
     if focus_feel_decimal:
+        if decision_mcp is not None:
+            verify_preview_mcp(feel_state['instanceRevision'], feel_decided['revision'],
+                               feel_source['selectedRevision'], mode='feel-decimal-candidate')
         return {'feel_decimal': 'verified'}
     invalid_default_package = json.loads(json.dumps(default_operation_package))
     invalid_default_package['graph']['version'] = 'v5'
